@@ -153,6 +153,16 @@ pub(crate) fn expand(path: &str, codec: u8, mut bytes: &[u8]) -> Result<Vec<u8>>
     decoded.ok_or_else(|| invalid(path, "corrupt or oversized compressed stream"))
 }
 
+mod privacy;
+
+struct Frame {
+    slot: u16,
+    compression: u8,
+    external: bool,
+    timestamp: u32,
+    payload: Vec<u8>,
+}
+
 impl RegionIndex {
     pub(crate) fn coordinates(&self, slot: u16) -> Result<[i32; 2]> {
         let [x, z] = self.region;
@@ -175,114 +185,18 @@ impl RegionIndex {
         sidecars: &mut BTreeSet<String>,
         foreign: bool,
     ) -> Result<bool> {
-        self.coordinates(0)?;
-        let mut file = File::open(root.join(path))?;
-        let size = file.metadata()?.len();
-        let (header_size, sector) = if self.native {
-            (PUMP_HEADER, PUMP_SECTOR)
-        } else {
-            (HEADER, SECTOR)
-        };
-        if self.native && size == 0 {
-            return Ok(false);
-        }
-        if size < header_size as u64 || !size.is_multiple_of(sector as u64) {
-            return Err(invalid(path, "invalid or truncated region"));
-        }
-        let mut header = vec![0; header_size];
-        file.read_exact(&mut header)?;
-        if self.native
-            && (&header[..8] != PUMP_MAGIC
-                || be(&header[8..]) as i32 != self.region[0]
-                || be(&header[12..]) as i32 != self.region[1])
-        {
-            return Err(invalid(path, "invalid native region header"));
-        }
-        let mut ranges = Vec::new();
-        for slot in 0..1024_u16 {
-            let i = usize::from(slot);
-            let (start, length) = if self.native {
-                let entry = &header[PUMP_SECTOR + 8 * i..];
-                (
-                    u64::from(be(entry)) * sector as u64,
-                    be(&entry[4..]) as usize,
-                )
-            } else {
-                let word = be(&header[4 * i..]);
-                (
-                    u64::from(word >> 8) * sector as u64,
-                    (word & 255) as usize * sector,
-                )
-            };
-            if start == 0 && length == 0 {
-                continue;
-            }
-            if length == 0
-                || start < header_size as u64
-                || start + length as u64 > size
-                || length > MAX_NBT_BYTES
-            {
-                return Err(invalid(
-                    format!("{path}[{slot}]"),
-                    "sector range outside region",
-                ));
-            }
-            ranges.push((start, length, slot));
-        }
-        ranges.sort_unstable();
-        let mut end = 0;
+        let mut slots = BTreeMap::new();
         let mut reduced = false;
-        for (start, length, slot) in ranges {
+        self.frames(root, path, sidecars, |frame| {
+            let Frame {
+                slot,
+                mut compression,
+                mut external,
+                timestamp,
+                mut payload,
+            } = frame;
             let [x, z] = self.coordinates(slot)?;
             let label = format!("{path}[{x},{z}]");
-            if start < end {
-                return Err(invalid(label, "overlapping sector allocations"));
-            }
-            end = start + length as u64;
-            file.seek(SeekFrom::Start(start))?;
-            let mut payload = Vec::new();
-            let (mut compression, mut external, timestamp) = if self.native {
-                payload.resize(length, 0);
-                file.read_exact(&mut payload)?;
-                (0, false, 0)
-            } else {
-                let mut prefix = [0; 5];
-                file.read_exact(&mut prefix)?;
-                let count = be(&prefix) as usize;
-                let external = prefix[4] & 128 != 0;
-                let codec = prefix[4] & 127;
-                if !(1..=4).contains(&codec) {
-                    return Err(invalid(label, "unsupported Anvil compression"));
-                }
-                if count < 1 || count > length - 4 || (external && (count != 1 || length != SECTOR))
-                {
-                    return Err(invalid(label, "invalid declared chunk length"));
-                }
-                if external {
-                    let dir = path
-                        .rsplit_once('/')
-                        .ok_or_else(|| invalid(path, "invalid region path"))?
-                        .0;
-                    let sidecar = format!("{dir}/c.{x}.{z}.mcc");
-                    if !sidecars.remove(&sidecar) {
-                        return Err(invalid(sidecar, "missing external chunk"));
-                    }
-                    File::open(root.join(&sidecar))?
-                        .take(MAX_NBT_BYTES as u64 + 1)
-                        .read_to_end(&mut payload)?;
-                    if payload.is_empty() || payload.len() > MAX_NBT_BYTES {
-                        return Err(invalid(sidecar, "invalid external chunk length"));
-                    }
-                } else {
-                    payload.resize(count - 1, 0);
-                    file.read_exact(&mut payload)?;
-                }
-                (
-                    codec,
-                    external,
-                    be(&header[SECTOR + usize::from(slot) * 4..]),
-                )
-            };
             let mut nbt = expand(&label, compression, &payload)?;
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
@@ -331,7 +245,7 @@ impl RegionIndex {
                         source,
                     })?;
             }
-            self.slots.insert(
+            slots.insert(
                 slot,
                 ChunkObject {
                     blob: blobs.put(&payload)?,
@@ -340,60 +254,232 @@ impl RegionIndex {
                     timestamp,
                 },
             );
-        }
+            Ok(())
+        })?;
+        self.slots.extend(slots);
         Ok(reduced)
+    }
+
+    // Shared framing checks for map intake and private entity edits. The
+    // latter must never put an original private frame in the public blob store.
+    fn frames(
+        &self,
+        root: &Path,
+        path: &str,
+        sidecars: &mut BTreeSet<String>,
+        mut visit: impl FnMut(Frame) -> Result<()>,
+    ) -> Result<()> {
+        self.coordinates(0)?;
+        let mut file = File::open(root.join(path))?;
+        let size = file.metadata()?.len();
+        let (header_size, sector) = if self.native {
+            (PUMP_HEADER, PUMP_SECTOR)
+        } else {
+            (HEADER, SECTOR)
+        };
+        if self.native && size == 0 {
+            return Ok(());
+        }
+        if size < header_size as u64 || !size.is_multiple_of(sector as u64) {
+            return Err(invalid(path, "invalid or truncated region"));
+        }
+        let mut header = vec![0; header_size];
+        file.read_exact(&mut header)?;
+        if self.native
+            && (&header[..8] != PUMP_MAGIC
+                || be(&header[8..]) as i32 != self.region[0]
+                || be(&header[12..]) as i32 != self.region[1])
+        {
+            return Err(invalid(path, "invalid native region header"));
+        }
+        let mut ranges = Vec::new();
+        for slot in 0..1024_u16 {
+            let i = usize::from(slot);
+            let (start, length) = if self.native {
+                let entry = &header[PUMP_SECTOR + 8 * i..];
+                (
+                    u64::from(be(entry)) * sector as u64,
+                    be(&entry[4..]) as usize,
+                )
+            } else {
+                let word = be(&header[4 * i..]);
+                (
+                    u64::from(word >> 8) * sector as u64,
+                    (word & 255) as usize * sector,
+                )
+            };
+            if start == 0 && length == 0 {
+                continue;
+            }
+            if length == 0
+                || start < header_size as u64
+                || start + length as u64 > size
+                || length > MAX_NBT_BYTES
+            {
+                return Err(invalid(
+                    format!("{path}[{slot}]"),
+                    "sector range outside region",
+                ));
+            }
+            ranges.push((start, length, slot));
+        }
+        ranges.sort_unstable();
+        let mut end = 0;
+        for (start, length, slot) in ranges {
+            let [x, z] = self.coordinates(slot)?;
+            let label = format!("{path}[{x},{z}]");
+            if start < end {
+                return Err(invalid(label, "overlapping sector allocations"));
+            }
+            end = start + length as u64;
+            file.seek(SeekFrom::Start(start))?;
+            let mut payload = Vec::new();
+            let (compression, external, timestamp) = if self.native {
+                payload.resize(length, 0);
+                file.read_exact(&mut payload)?;
+                (0, false, 0)
+            } else {
+                let mut prefix = [0; 5];
+                file.read_exact(&mut prefix)?;
+                let count = be(&prefix) as usize;
+                let external = prefix[4] & 128 != 0;
+                let codec = prefix[4] & 127;
+                if !(1..=4).contains(&codec) {
+                    return Err(invalid(label, "unsupported Anvil compression"));
+                }
+                if count < 1 || count > length - 4 || (external && (count != 1 || length != SECTOR))
+                {
+                    return Err(invalid(label, "invalid declared chunk length"));
+                }
+                if external {
+                    let dir = path
+                        .rsplit_once('/')
+                        .ok_or_else(|| invalid(path, "invalid region path"))?
+                        .0;
+                    let sidecar = format!("{dir}/c.{x}.{z}.mcc");
+                    if !sidecars.remove(&sidecar) {
+                        return Err(invalid(sidecar, "missing external chunk"));
+                    }
+                    crate::tree::regular(&root.join(&sidecar))?;
+                    File::open(root.join(&sidecar))?
+                        .take(MAX_NBT_BYTES as u64 + 1)
+                        .read_to_end(&mut payload)?;
+                    if payload.is_empty() || payload.len() > MAX_NBT_BYTES {
+                        return Err(invalid(sidecar, "invalid external chunk length"));
+                    }
+                } else {
+                    payload.resize(count - 1, 0);
+                    file.read_exact(&mut payload)?;
+                }
+                (
+                    codec,
+                    external,
+                    be(&header[SECTOR + usize::from(slot) * 4..]),
+                )
+            };
+            visit(Frame {
+                slot,
+                compression,
+                external,
+                timestamp,
+                payload,
+            })?;
+        }
+        Ok(())
     }
 
     pub(crate) fn export(&self, blobs: &BlobStore, path: &Path) -> Result<()> {
         let mut file = File::create_new(path)?;
-        let mut header = if self.native {
+        let mut writer = RegionWriter::new(self, &mut file)?;
+        for (&slot, object) in &self.slots {
+            let frame = Frame {
+                slot,
+                compression: object.compression,
+                external: object.external,
+                timestamp: object.timestamp,
+                payload: blobs.get(object.blob)?,
+            };
+            let [x, z] = self.coordinates(slot)?;
+            if frame.external {
+                let sidecar = path.with_file_name(format!("c.{x}.{z}.mcc"));
+                File::create_new(sidecar)?.write_all(&frame.payload)?;
+            }
+            writer.append(&frame)?;
+        }
+        writer.finish()
+    }
+}
+
+// One slot at a time, shared by map export and the private region rewriter.
+struct RegionWriter<'a> {
+    file: &'a mut File,
+    header: Vec<u8>,
+    native: bool,
+    offset: usize,
+}
+
+impl<'a> RegionWriter<'a> {
+    fn new(index: &RegionIndex, file: &'a mut File) -> Result<Self> {
+        let header = if index.native {
             let mut h = vec![0; PUMP_HEADER];
             h[..8].copy_from_slice(PUMP_MAGIC);
-            h[8..12].copy_from_slice(&self.region[0].to_be_bytes());
-            h[12..16].copy_from_slice(&self.region[1].to_be_bytes());
+            h[8..12].copy_from_slice(&index.region[0].to_be_bytes());
+            h[12..16].copy_from_slice(&index.region[1].to_be_bytes());
             h
         } else {
             vec![0; HEADER]
         };
-        let sector = if self.native { PUMP_SECTOR } else { SECTOR };
-        let mut offset = header.len() / sector;
+        let sector = if index.native { PUMP_SECTOR } else { SECTOR };
+        let offset = header.len() / sector;
         file.seek(SeekFrom::Start(header.len() as u64))?;
-        for (&slot, object) in &self.slots {
-            let [x, z] = self.coordinates(slot)?;
-            let i = usize::from(slot);
-            let payload = blobs.get(object.blob)?;
-            let length = if self.native {
-                let j = PUMP_SECTOR + 8 * i;
-                header[j..j + 4].copy_from_slice(&(offset as u32).to_be_bytes());
-                header[j + 4..j + 8].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-                file.write_all(&payload)?;
-                payload.len()
+        Ok(Self {
+            file,
+            header,
+            native: index.native,
+            offset,
+        })
+    }
+
+    fn append(&mut self, frame: &Frame) -> Result<()> {
+        let i = usize::from(frame.slot);
+        let sector = if self.native { PUMP_SECTOR } else { SECTOR };
+        let length = if self.native {
+            let j = PUMP_SECTOR + 8 * i;
+            self.header[j..j + 4].copy_from_slice(&(self.offset as u32).to_be_bytes());
+            self.header[j + 4..j + 8].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+            self.file.write_all(&frame.payload)?;
+            frame.payload.len()
+        } else {
+            let size = if frame.external {
+                0
             } else {
-                let size = if object.external { 0 } else { payload.len() };
-                let sectors = (size + 5).div_ceil(SECTOR);
-                if sectors > 255 {
-                    return Err(invalid("region", "inline chunk too large"));
-                }
-                let location = ((offset as u32) << 8) | sectors as u32;
-                header[4 * i..4 * i + 4].copy_from_slice(&location.to_be_bytes());
-                header[SECTOR + 4 * i..SECTOR + 4 * i + 4]
-                    .copy_from_slice(&object.timestamp.to_be_bytes());
-                file.write_all(&(1 + size as u32).to_be_bytes())?;
-                file.write_all(&[object.compression | if object.external { 128 } else { 0 }])?;
-                if object.external {
-                    let sidecar = path.with_file_name(format!("c.{x}.{z}.mcc"));
-                    File::create_new(sidecar)?.write_all(&payload)?;
-                } else {
-                    file.write_all(&payload)?;
-                }
-                size + 5
+                frame.payload.len()
             };
-            let padding = length.next_multiple_of(sector) - length;
-            file.write_all(&[0; SECTOR][..padding])?;
-            offset += length.div_ceil(sector);
-        }
-        file.rewind()?;
-        file.write_all(&header)?;
+            let sectors = (size + 5).div_ceil(SECTOR);
+            if sectors > 255 {
+                return Err(invalid("region", "inline chunk too large"));
+            }
+            let location = ((self.offset as u32) << 8) | sectors as u32;
+            self.header[4 * i..4 * i + 4].copy_from_slice(&location.to_be_bytes());
+            self.header[SECTOR + 4 * i..SECTOR + 4 * i + 4]
+                .copy_from_slice(&frame.timestamp.to_be_bytes());
+            self.file.write_all(&(1 + size as u32).to_be_bytes())?;
+            self.file
+                .write_all(&[frame.compression | if frame.external { 128 } else { 0 }])?;
+            if !frame.external {
+                self.file.write_all(&frame.payload)?;
+            }
+            size + 5
+        };
+        let padding = length.next_multiple_of(sector) - length;
+        self.file.write_all(&[0; SECTOR][..padding])?;
+        self.offset += length.div_ceil(sector);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        self.file.rewind()?;
+        self.file.write_all(&self.header)?;
         Ok(())
     }
 }

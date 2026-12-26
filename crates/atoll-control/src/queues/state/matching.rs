@@ -2,6 +2,7 @@
 //! sequence. Runtime reports are evidence only for their exact generation.
 
 mod allocation;
+mod privacy;
 mod roster;
 
 use std::collections::BTreeSet;

@@ -61,6 +61,7 @@ pub(super) fn restore_command() -> Command {
                 .required_unless_present_any(["verify-only", "list"]),
         )
         .arg(arg!(--generation <ID> "Generation to restore (defaults to the newest)"))
+        .arg(arg!(--"allow-missing-erasures" "Accept the risk of restoring erased data if the erasure list cannot be verified"))
         .arg(arg!(--"verify-only" "Decrypt and check the generation without writing anything"))
 }
 
@@ -149,6 +150,7 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
     };
     let key = RecoveryKey::parse(&text).map_err(failed)?;
     let generation = args.get_one::<String>("generation").map(String::as_str);
+    let allow_missing = args.get_flag("allow-missing-erasures");
     if args.get_flag("verify-only") {
         let report = match generation {
             Some(id) => repository.verify(id, Some(&key)),
@@ -158,11 +160,22 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
         if !report.problems.is_empty() {
             return Err(failed(BackupError::Damaged(report.problems)));
         }
-        return serde_json::to_value(report).map_err(|_| invalid("Cannot encode the report"));
+        let mut result =
+            serde_json::to_value(&report).map_err(|_| invalid("Cannot encode the report"))?;
+        match repository.verify_erasures(&report.generation, &key) {
+            Ok(count) => result["erasures_to_replay"] = json!(count),
+            Err(BackupError::ErasureList) if allow_missing => {
+                result["erasure_warning"] = json!(
+                    "Erasure list unavailable. Restoring this generation could bring erased data back."
+                );
+            }
+            Err(error) => return Err(failed(error)),
+        }
+        return Ok(result);
     }
     let target = path("target")?;
     let report = repository
-        .restore(generation, &key, target)
+        .restore_with_options(generation, &key, target, allow_missing)
         .map_err(failed)?;
     serde_json::to_value(report).map_err(|_| invalid("Cannot encode the report"))
 }

@@ -822,7 +822,12 @@ impl Play<'_> {
         {
             return;
         }
-        let cause = std::error::Error::source(error).map(ToString::to_string);
+        // Keep static protocol reasons. Codec and I/O sources can include
+        // packet fields and peer details.
+        let cause = match error {
+            ProxyError::Wire(WireError::Invalid(reason)) => Some(*reason),
+            _ => None,
+        };
         tracing::warn!(%error, cause, "Proxy ends a player's connection");
         // A revoked admission has no text for the player. Only the log has it.
         if matches!(error, ProxyError::Denied) {

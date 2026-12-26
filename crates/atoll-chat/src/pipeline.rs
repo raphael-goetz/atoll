@@ -127,6 +127,12 @@ impl Pipeline {
         self.history.clone()
     }
 
+    /// Remove expired sender quotas on idle listeners. Pass only newly
+    /// received erasures so a returning sender cannot repeatedly reset a limit.
+    pub fn prune_limits(&mut self, now: Timestamp, forgotten: &BTreeSet<PlayerRef>) {
+        self.limiter.prune(now, forgotten);
+    }
+
     /// Final gate after all mutable handlers. The host must enqueue exactly the
     /// supplied display to the current session and return true only on success.
     /// No later hook may change the body, sender, channel or approved recipients.

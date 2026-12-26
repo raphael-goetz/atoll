@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! <repository>/atoll-backup.json        identity, sequence and public recipient key
+//! <repository>/erasures.json            authenticated list of sealed decisions
 //! <repository>/objects/ab/cdef…          sealed chunks, named by BLAKE3 of the ciphertext
 //! <repository>/generations/<id>.json     one manifest per generation
 //! ```
@@ -26,6 +27,7 @@
 //! incoming snapshot is sized and a surviving copy has been checked. Rollback
 //! removes only new objects and leaves them if the manifest might be visible.
 
+mod erasures;
 pub mod keys;
 mod repo;
 mod retention;
@@ -33,6 +35,8 @@ mod source;
 
 use std::io;
 
+pub(crate) use erasures::generation_row;
+pub use erasures::{Erasure, ErasureKey, Publication, REPLAY};
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
     BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,
@@ -46,6 +50,16 @@ pub use source::{checkpoint_digest, live_world_digest, world_digest_unless};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BackupError {
+    /// There is no trustworthy account of deletions since this generation.
+    #[error(
+        "The backup erasure list is missing, unreadable or incomplete. Erased data could return. Repair the list or explicitly accept that risk with --allow-missing-erasures"
+    )]
+    ErasureList,
+    /// An override restore may not manage the repository it recovered from.
+    #[error(
+        "The restore skipped erasure verification. Restore again with a verified list or configure a new repository. Check the original backup deadlines by hand"
+    )]
+    UnverifiedRestore,
     /// The operating system could not supply random bytes.
     #[error("no secure random source")]
     Random,
@@ -151,12 +165,28 @@ impl From<crate::BlobError> for BackupError {
 /// Set in restored installations until an operator reviews the destination.
 pub const SUSPENDED: crate::Table<(), ()> = crate::Table::new("backup.suspended", 1);
 
+/// Older hosts do not enforce the restore queue or its review period.
+/// Record this compatibility barrier even for backups taken before upgrade.
+pub const REPLAY_MIGRATION: crate::StoreMigration = crate::StoreMigration {
+    id: "privacy.erasure-replay",
+    summary: "Require a host that replays staged erasures before sign-in",
+    reversibility: crate::Reversibility::RequiresRestore,
+    batch: |_, _| Ok(None),
+};
+
+/// A restored installation still needs its first-start review window.
+pub const REVIEW_PENDING: crate::Table<(), ()> = crate::Table::new("backup.review_pending", 1);
+
 impl crate::Store {
     fn suspend_backups(&self) -> crate::Result<()> {
         use crate::{ReadTransaction, Storage, Table, WriteTransaction};
 
         const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
+        // The entire restore is still private. Fence pre-replay binaries
+        // before publication, independently of the first host startup.
+        self.fence_migration(&REPLAY_MIGRATION)?;
         self.write(|tx| {
+            tx.put(REVIEW_PENDING, &(), &(), None)?;
             if tx.get(CONFIG, &())?.is_some() {
                 tx.put(SUSPENDED, &(), &(), None)?;
             }

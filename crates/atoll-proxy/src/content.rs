@@ -226,14 +226,14 @@ impl LiveContent {
         if !same {
             last.warned = false;
         }
-        let packet: Result<Option<Arc<[u8]>>, String> = shown
+        let packet: Result<Option<Arc<[u8]>>, &'static str> = shown
             .status(online, max, now)
-            .map_err(|problem| problem.to_string())
+            .map_err(|_| "render")
             .and_then(|status| {
                 status
                     .map(|status| edge::status_packet(&status).map(Arc::from))
                     .transpose()
-                    .map_err(|error| error.to_string())
+                    .map_err(|_| "encode")
             });
         if packet.is_err()
             && !same
@@ -296,10 +296,10 @@ impl Consumer {
         let mut reported = None;
         loop {
             if let Err(error) = self.session().await
-                && reported.as_ref() != Some(&error.message)
+                && reported != Some(error.code)
             {
-                tracing::warn!(code = ?error.code, reason = error.message, "Proxy content subscription interrupted, retrying");
-                reported = Some(error.message);
+                tracing::warn!(code = ?error.code, "Proxy content subscription interrupted, retrying");
+                reported = Some(error.code);
             }
             tokio::time::sleep(RETRY).await;
         }

@@ -41,6 +41,40 @@ pub enum Step {
     },
     /// Publish this staged result in the final fenced transaction.
     Ready(Value),
+    /// A final result with a process-local resource held across commit.
+    Prepared {
+        /// Domain result passed to publication.
+        ready: Value,
+        /// Never persisted or sent to the caller.
+        resource: Prepared,
+    },
+}
+
+/// Private handles for a prepared step. Only the worker attaches the typed
+/// resource to the already authenticated context.
+pub struct Prepared {
+    attach: Box<dyn Fn(Context) -> Context + Send>,
+    finish: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
+}
+
+impl Step {
+    /// Hold a typed resource through the fenced commit. Publish receives it
+    /// as an Arc in the context. Finish runs only after a successful commit.
+    pub fn prepared<T: Send + Sync + 'static>(
+        ready: Value,
+        resource: T,
+        finish: impl FnOnce(&T) -> Result<(), ApiError> + Send + 'static,
+    ) -> Self {
+        let resource = Arc::new(resource);
+        let shared = resource.clone();
+        Self::Prepared {
+            ready,
+            resource: Prepared {
+                attach: Box::new(move |ctx| ctx.with_service(shared.clone())),
+                finish: Box::new(move || finish(&resource)),
+            },
+        }
+    }
 }
 
 /// Declare long-running work using [Registry::register_job]. Inputs must be
@@ -58,6 +92,11 @@ pub trait JobOperation: Operation<Output = JobRef> {
     /// deleted account and a withdrawn grant still end the job. Work started
     /// with a token always ends with the token.
     const OUTLIVES_SESSION: bool = false;
+
+    /// Acquire external preconditions before entering admission or publication.
+    fn prepare_review(&self, ctx: &Context, _: &Self::Input) -> Result<Context, ApiError> {
+        Ok(ctx.clone())
+    }
 
     /// Inspect domain preconditions and disclose the intended effects. Repeated
     /// inside both admission and publication transactions.
@@ -127,6 +166,10 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
     const PRIVATE_REVIEW: bool = O::PRIVATE_REVIEW;
     const HUMAN_CONFIRMATION: bool = O::HUMAN_CONFIRMATION;
     const PRIVATE_EVENTS: bool = true;
+
+    fn prepare(&self, ctx: &Context, input: &O::Input) -> Result<Context, ApiError> {
+        self.0.prepare_review(ctx, input)
+    }
 
     fn related_grants(_: &O::Input, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(O::RELATED_GRANTS
@@ -213,10 +256,67 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
 pub(crate) struct Claim {
     record: Record,
     revision: u64,
-    deadline: Timestamp,
 }
 
 impl Claim {
+    // A single directory listing or region can stall even though surveys
+    // checkpoint in pages. Never extend staging, consent or a lost claim.
+    fn renew(&self, store: &Store, now: Timestamp) -> atoll_store::Result<bool> {
+        store.write(|tx| {
+            let id = self.record.job.job_id;
+            if tx
+                .get(JOBS, &id)?
+                .is_none_or(|row| row.version != self.revision)
+            {
+                return Ok(false);
+            }
+            let mut active = queue(tx)?;
+            let Some(slot) = active.iter_mut().find(|slot| slot.id == id) else {
+                return Ok(false);
+            };
+            let now = now.max(Timestamp::now());
+            if now >= slot.available_at || now >= slot.expires_at {
+                return Ok(false);
+            }
+            slot.available_at = now
+                .checked_add(LEASE)
+                .ok_or_else(internal)?
+                .min(slot.expires_at);
+            tx.put(ACTIVE, &(), &active, None)?;
+            Ok(true)
+        })
+    }
+
+    fn run(
+        &self,
+        store: &Store,
+        work: impl FnOnce() -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        if !matches!(
+            self.record.job.operation.as_str(),
+            crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
+        ) {
+            return work();
+        }
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        wait.recv_timeout(LEASE / 3)
+                    {
+                        if !matches!(self.renew(store, Timestamp::now()), Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|_| internal())?;
+            let result = work();
+            drop(done);
+            result
+        })
+    }
+
     // Checking the revision and the lease in the publication transaction also
     // serializes cancellation with publication. No process-local lock is needed.
     fn update(
@@ -229,11 +329,18 @@ impl Claim {
                 let Some(mut row) = tx.get(JOBS, &self.record.job.job_id)? else {
                     return Ok(());
                 };
-                if row.version != self.revision || Timestamp::now() >= self.deadline {
+                let Some(slot) = queue(tx)?
+                    .into_iter()
+                    .find(|s| s.id == self.record.job.job_id)
+                else {
+                    return Ok(());
+                };
+                let deadline = slot.available_at.min(slot.expires_at);
+                if row.version != self.revision || Timestamp::now() >= deadline {
                     return Ok(());
                 }
                 action(&mut row.value, tx)?;
-                if Timestamp::now() >= self.deadline {
+                if Timestamp::now() >= deadline {
                     return Err(ApiError::new(ErrorCode::Conflict, "Job lease expired").into());
                 }
                 Ok(())
@@ -290,11 +397,7 @@ fn claim(store: &Store) -> Result<Option<Claim>, ApiError> {
                 .get(JOBS, &record.job.job_id)?
                 .ok_or_else(internal)?
                 .version;
-            Ok(Some(Claim {
-                record,
-                revision,
-                deadline,
-            }))
+            Ok(Some(Claim { record, revision }))
         })
         .map_err(Into::into)
 }
@@ -344,7 +447,23 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             .value;
         let input: O::Input =
             serde_json::from_value(stage.input.clone()).map_err(|_| internal())?;
-        let step = self.0.step(&ctx, &input, stage.checkpoint.take())?;
+        let mut step = self.0.step(&ctx, &input, stage.checkpoint.clone())?;
+        if matches!(step, Step::Ready(_) | Step::Prepared { .. }) {
+            match self.0.prepare_review(&ctx, &input) {
+                Ok(prepared) => ctx = prepared,
+                Err(error) if error.retryable => {
+                    step = Step::Yield {
+                        checkpoint: stage.checkpoint.take(),
+                        retry_after: Duration::from_secs(5),
+                    };
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Step::Prepared { resource, .. } = &step {
+            ctx = (resource.attach)(ctx);
+        }
+        let mut published = false;
         claim.update(store, |record, tx| {
             ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
             for grant in O::RELATED_GRANTS {
@@ -353,22 +472,22 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             if !record.owner.matches(&ctx.principal) {
                 return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
             }
-            match step {
+            match &mut step {
                 Step::Progress {
                     percent,
                     checkpoint,
                 } => {
-                    if percent <= record.job.progress || percent >= 100 {
+                    if *percent <= record.job.progress || *percent >= 100 {
                         return Err(ApiError::new(ErrorCode::InvalidInput, "Invalid progress"));
                     }
-                    record.job.progress = percent;
-                    reschedule(tx, record, &mut stage, checkpoint, Duration::ZERO)
+                    record.job.progress = *percent;
+                    reschedule(tx, record, &mut stage, checkpoint.take(), Duration::ZERO)
                 }
                 Step::Yield {
                     checkpoint,
                     retry_after,
-                } => reschedule(tx, record, &mut stage, checkpoint, retry_after),
-                Step::Ready(ready) => {
+                } => reschedule(tx, record, &mut stage, checkpoint.take(), *retry_after),
+                Step::Ready(ready) | Step::Prepared { ready, .. } => {
                     let preview = inspect(self, &ctx, &input, tx)?;
                     if stage.review != review::<O>(&encode(&input)?, &preview)? {
                         return Err(ApiError::new(
@@ -403,7 +522,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                         });
                     }
                     ctx.committing = Some((stage.plan_id, stage.digest.clone()));
-                    let result = self.0.publish(&ctx, &input, ready, tx)?;
+                    let result = self.0.publish(&ctx, &input, ready.take(), tx)?;
                     ctx.service::<WriteServices>()?.audit.record(
                         tx,
                         &AuditEvent {
@@ -424,10 +543,16 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                     )?;
                     record.job.result_ref = result.map(|hash| format!("blake3:{hash}"));
                     record.job.progress = 100;
-                    record.finish(tx, State::Committed)
+                    record.finish(tx, State::Committed)?;
+                    published = true;
+                    Ok(())
                 }
             }
-        })
+        })?;
+        if published && let Step::Prepared { resource, .. } = step {
+            (resource.finish)()?;
+        }
+        Ok(())
     }
 }
 
@@ -464,7 +589,7 @@ impl Registry {
                 .workers
                 .get(record.job.operation.as_str())
                 .ok_or_else(internal)?;
-            worker(store, &claim, ctx)
+            claim.run(store, || worker(store, &claim, ctx))
         });
         if let Err(error) = result {
             if error.retryable {
@@ -517,22 +642,38 @@ impl Registry {
         store: Store,
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
     ) -> Result<(), ApiError> {
+        // A slow mounted volume must not occupy the only worker or hold up
+        // ordinary jobs during the post-commit cleanup pass.
         let restore = Arc::new(restore);
-        let mut next = tokio::time::Instant::now();
+        tokio::try_join!(
+            self.clone().maintain_loop(store.clone()),
+            self.clone().work_loop(store.clone(), restore.clone()),
+            self.work_loop(store, restore),
+        )?;
+        Ok(())
+    }
+
+    async fn maintain_loop(self: Arc<Self>, store: Store) -> Result<(), ApiError> {
+        loop {
+            let (registry, store) = (self.clone(), store.clone());
+            tokio::task::spawn_blocking(move || registry.run_maintenance(&store, Timestamp::now()))
+                .await
+                .map_err(|_| internal())??;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+
+    async fn work_loop(
+        self: Arc<Self>,
+        store: Store,
+        restore: Arc<impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static>,
+    ) -> Result<(), ApiError> {
         loop {
             let (registry, store, restore) = (self.clone(), store.clone(), restore.clone());
-            let due = tokio::time::Instant::now() >= next;
-            if due {
-                next = tokio::time::Instant::now() + Duration::from_secs(60);
-            }
-            let busy = tokio::task::spawn_blocking(move || {
-                if due {
-                    registry.run_maintenance(&store, Timestamp::now())?;
-                }
-                registry.run_job_step(&store, &*restore)
-            })
-            .await
-            .map_err(|_| internal())??;
+            let busy =
+                tokio::task::spawn_blocking(move || registry.run_job_step(&store, &*restore))
+                    .await
+                    .map_err(|_| internal())??;
             if !busy {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }

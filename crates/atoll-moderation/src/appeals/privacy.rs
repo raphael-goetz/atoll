@@ -6,11 +6,11 @@
 //! The caller supplies the clock and the cutoff.
 
 use atoll_store::{ReadTransaction, WriteTransaction};
-use atoll_types::{AccountId, ApiError, AppealId, NetworkId};
+use atoll_types::{AccountId, ApiError, AppealId, NetworkId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{APPEALS, Appeal, BY_SANCTION};
-pub use crate::decisions::privacy::{Protection, Subject};
+pub use crate::decisions::privacy::{ErasureAction, Protection, Subject};
 
 /// Stable appeal key used for retention exceptions.
 pub type Key = (NetworkId, AppealId);
@@ -52,15 +52,23 @@ pub fn discover(tx: &impl ReadTransaction, who: Subject) -> Result<bool, ApiErro
 }
 
 /// The player's own statements and outcomes, and a staff member's role.
-pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, ApiError> {
+pub fn export(
+    tx: &impl ReadTransaction,
+    who: Subject,
+    cutoff: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
-    tx.visit(APPEALS, |(network, _), row| {
+    tx.visit(APPEALS, |key, row| {
+        let network = key.0;
         let appeal = row.value;
+        if due(&appeal, cutoff, Protection::Ordinary) || protection(key)? == Protection::Pending {
+            return Ok(());
+        }
         if own(network, &appeal, who) {
             rows.push(json!({"role":"appellant","at":appeal.filed_at,
                 "statement":appeal.statement,
-                "outcome":appeal.verdict.as_ref().map(|v| v.outcome),
-                "response":appeal.verdict.as_ref().map(|v| v.response.clone())}));
+                "outcome":appeal.verdict.as_ref().map(|v| v.outcome)}));
         } else if staff(&appeal, who) {
             rows.push(json!({"role":"staff","at":appeal.filed_at}));
         }
@@ -85,12 +93,57 @@ fn delete(tx: &mut impl WriteTransaction, key: Key, version: u64) -> Result<(), 
     Ok(())
 }
 
+/// Settle an appellant's open appeals before erasing sanctions and cases.
+/// A hold preserves the statement and the fact of settlement, but never
+/// creates a fictitious staff verdict or leaves the case awaiting one.
+pub fn settle(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    use crate::cases::{self, CASES, EventKind, Status};
+
+    let mut pending = vec![];
+    tx.visit(APPEALS, |key, row| {
+        if own(key.0, &row.value, who) && row.value.pending() {
+            pending.push((key, row));
+        }
+        Ok(())
+    })?;
+    for (key, mut row) in pending {
+        row.value.settled_by_erasure = Some(now);
+        tx.put(APPEALS, &key, &row.value, Some(row.version))?;
+        let case_key = (key.0, row.value.case_id);
+        if let Some(mut case) = tx.get(CASES, &case_key)? {
+            cases::push(
+                &mut case.value,
+                now,
+                EventKind::AppealSettledByErasure { appeal: key.1 },
+            )?;
+            case.value.status = Status::Resolved;
+            cases::close(tx, key.0, &case.value)?;
+            cases::save(tx, key.0, &case.value, Some(case.version), now)?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete the subject's decided appeals and replace their staff identity in
 /// other decided appeals. Pending appeals are deferred unless held.
 pub fn erase(
     tx: &mut impl WriteTransaction,
     who: Subject,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
+) -> Result<Outcome, ApiError> {
+    erase_with(tx, who, protection, |_, action| Ok(action))
+}
+
+/// Erase using the recorded action when restoring an earlier snapshot.
+pub fn erase_with(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+    decide: impl Fn(Key, ErasureAction) -> Result<ErasureAction, ApiError>,
 ) -> Result<Outcome, ApiError> {
     let mut outcome = Outcome::default();
     let mut touched = vec![];
@@ -102,17 +155,23 @@ pub fn erase(
     })?;
     for key in touched {
         let row = tx.get(APPEALS, &key)?.ok_or_else(super::missing)?;
-        let held = protection(key)? == Protection::Held;
-        if row.value.verdict.is_none() {
+        let disposition = protection(key)?;
+        let held = disposition == Protection::Held;
+        let proposed = if held || row.value.pending() {
+            ErasureAction::Keep
+        } else if disposition == Protection::Pending || own(key.0, &row.value, who) {
+            ErasureAction::Delete
+        } else {
+            ErasureAction::Redact
+        };
+        let action = decide(key, proposed)?;
+        if action == ErasureAction::Keep {
             if !held {
                 outcome.deferred.push(key);
             }
             continue;
         }
-        if held {
-            continue;
-        }
-        if own(key.0, &row.value, who) {
+        if action == ErasureAction::Delete {
             delete(tx, key, row.version)?;
         } else {
             let mut appeal = row.value;
@@ -137,13 +196,18 @@ pub fn erase(
 }
 
 fn due(appeal: &Appeal, cutoff: atoll_types::Timestamp, protection: Protection) -> bool {
-    let Some(verdict) = &appeal.verdict else {
+    let Some(decided) = appeal
+        .verdict
+        .as_ref()
+        .map(|v| v.decided_at)
+        .or(appeal.settled_by_erasure)
+    else {
         return false;
     };
     match protection {
         Protection::Held => false,
         Protection::Pending => true,
-        Protection::Ordinary => verdict.decided_at <= cutoff,
+        Protection::Ordinary => decided <= cutoff,
     }
 }
 

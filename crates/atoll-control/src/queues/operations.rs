@@ -11,7 +11,7 @@ use crate::{
 };
 
 const SETTINGS: Table<NetworkId, QueueSettings> = Table::new("control.queue_settings", 1);
-const BOOK: Table<NetworkId, Book> = Table::new("control.queues", 1);
+pub(crate) const BOOK: Table<NetworkId, Book> = Table::new("control.queues", 1);
 
 pub(crate) fn load(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<Book> {
     Ok(tx

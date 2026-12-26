@@ -128,9 +128,9 @@ impl Outbox {
                 return Ok(());
             }
             Err(error) if error.code != ErrorCode::InvalidInput => return Err(error),
-            Err(error) => {
+            Err(_) => {
                 if let [(path, _)] = batch.as_slice() {
-                    self.refuse(path, &error.to_string());
+                    self.refuse(path, "invalid report");
                     return Ok(());
                 }
             }
@@ -140,7 +140,7 @@ impl Outbox {
             match submit(self.instance, self.generation, vec![record]).await {
                 Ok(receipt) => self.stored(&receipt, [path.as_path()]),
                 Err(error) if error.code == ErrorCode::InvalidInput => {
-                    self.refuse(&path, &error.to_string());
+                    self.refuse(&path, "invalid report");
                 }
                 Err(error) => return Err(error),
             }
@@ -159,7 +159,7 @@ impl Outbox {
             let bytes = match read_limited(&path, RESULTS_REPORT_BYTES as u64) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    warn!(file = %path.display(), %error, "game result not read");
+                    warn!(instance = %self.instance, kind = ?error.kind(), "game result not read");
                     continue;
                 }
             };
@@ -177,7 +177,7 @@ impl Outbox {
                     size += bytes.len() + 1;
                     batch.push((path, record));
                 }
-                Err(error) => self.refuse(&path, &error.to_string()),
+                Err(_) => self.refuse(&path, "invalid record"),
             }
         }
         batch
@@ -188,13 +188,13 @@ impl Outbox {
             duplicates = receipt.duplicates, "game results submitted");
         for path in files {
             if let Err(error) = remove(path) {
-                warn!(file = %path.display(), %error, "submitted game result not removed");
+                warn!(instance = %self.instance, kind = ?error.kind(), "submitted game result not removed");
             }
         }
     }
 
     /// Set a record aside that control will never accept.
-    fn refuse(&self, path: &Path, reason: &str) {
+    fn refuse(&self, path: &Path, reason: &'static str) {
         let aside = || -> io::Result<()> {
             let data = self.dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
             let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -210,10 +210,10 @@ impl Outbox {
         };
         match aside() {
             Ok(()) => {
-                error!(instance = %self.instance, file = %path.display(), reason, "game result refused and set aside");
+                error!(instance = %self.instance, reason, "game result refused and set aside");
             }
             Err(error) => {
-                error!(instance = %self.instance, file = %path.display(), reason, %error, "refused game result not set aside");
+                error!(instance = %self.instance, reason, kind = ?error.kind(), "refused game result not set aside");
             }
         }
     }
@@ -249,10 +249,14 @@ mod tests {
             round,
             outcome: RoundEnd::Finished,
             winner: None,
+            winner_player: None,
+            result_at: None,
+            sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![
                 GameStat {
+                    since: None,
                     player: "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a".into(),
                     stat: "falls".into(),
                     delta: 1,
@@ -407,6 +411,40 @@ mod tests {
         assert!(refused.join("0000.json").is_file());
         assert!(refused.join("0002.json").is_file());
         assert_eq!(files(&refused), 2);
+    }
+
+    #[tokio::test]
+    async fn a_future_seal_only_sets_aside_its_own_round() {
+        let root = tempfile::tempdir().unwrap();
+        let outbox = outbox(root.path(), "arena");
+        for round in 1..=3 {
+            write(&outbox, round, 1);
+        }
+        let now = atoll_types::Timestamp::now();
+        let bad = outbox.dir.join("0001.json");
+        let mut record: GameRecord = serde_json::from_slice(&fs::read(&bad).unwrap()).unwrap();
+        record.sealed_at = now.checked_add(std::time::Duration::from_secs(86400));
+        fs::write(&bad, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut stored = Vec::new();
+        drain(std::slice::from_ref(&outbox), |_, _, records| {
+            let accepted = records.iter().try_for_each(|record| record.check_seal(now));
+            let result = accepted.map(|()| {
+                stored.extend(records.iter().map(|record| record.round));
+                receipt(&records)
+            });
+            async move { result }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stored, [2, 3]);
+        assert_eq!(files(&outbox.dir), 0);
+        assert!(
+            outbox
+                .dir
+                .with_file_name(REFUSED)
+                .join("0001.json")
+                .is_file()
+        );
     }
 
     #[tokio::test]

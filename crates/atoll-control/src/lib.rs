@@ -6,6 +6,7 @@
 
 mod access;
 pub mod admission;
+pub mod admission_privacy;
 mod arena;
 mod commands;
 mod content;
@@ -28,6 +29,7 @@ mod routing;
 mod runtime;
 pub mod scaling;
 mod secrets;
+pub mod server_privacy;
 
 pub use access::*;
 pub use arena::*;

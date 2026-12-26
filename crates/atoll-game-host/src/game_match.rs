@@ -288,8 +288,12 @@ impl GameMatch {
             return self.outbox.len();
         };
         while let Some(record) = self.outbox.front() {
-            if let Err(error) = sink.commit(record) {
-                tracing::warn!(match_id = self.id, key = %record.key(), %error, "round record not stored yet");
+            if sink.commit(record).is_err() {
+                tracing::warn!(
+                    match_id = self.id,
+                    round = record.round,
+                    "round record not stored yet"
+                );
                 break;
             }
             self.outbox.pop_front();
@@ -299,11 +303,26 @@ impl GameMatch {
 
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
-        let (result, stats) = {
-            let data = self.data_mut();
-            (data.result.take(), std::mem::take(&mut data.round_stats))
-        };
+        let data = self.data_mut();
+        let result = data.result.take();
+        let result_at = data.result_at.take();
+        let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
+            .into_values()
+            .collect();
+        let mut stats = std::collections::BTreeMap::new();
+        for session in &sessions {
+            let totals = stats
+                .entry(session.player)
+                .or_insert_with(std::collections::BTreeMap::new);
+            for (name, delta) in &session.changes {
+                let total = totals.entry(name.clone()).or_insert(0_i64);
+                *total = total.saturating_add(*delta);
+            }
+        }
         let record = RoundRecord {
+            sealed_at: Some(std::time::SystemTime::now()),
+            result_at,
+            sessions,
             match_id: self.id,
             game: self.build.manifest.game.clone(),
             version: self.build.manifest.version.clone(),
@@ -316,7 +335,11 @@ impl GameMatch {
         if self.outbox.len() >= OUTBOX
             && let Some(dropped) = self.outbox.pop_front()
         {
-            tracing::error!(match_id = self.id, key = %dropped.key(), "round record outbox full, oldest dropped");
+            tracing::error!(
+                match_id = self.id,
+                round = dropped.round,
+                "round record outbox full, oldest dropped"
+            );
         }
         self.outbox.push_back(record);
         self.retry_settlement();
@@ -566,8 +589,7 @@ impl GameMatch {
         let restart = data.round_active;
         data.round_active = false;
         if restart {
-            data.round_stats.clear();
-            data.result = None;
+            data.discard_round();
         }
         let roster: Vec<_> = data
             .roster
@@ -578,8 +600,15 @@ impl GameMatch {
             })
             .collect();
         store.data_mut().data = data;
-        let instance = instantiate(&mut store, next, &info(self.id, self.seed, next))
-            .map_err(|error| error.to_string())?;
+        // A refusal can repeat guest text, which may name a player. The host
+        // logs this reason, so keep only what the host itself wrote.
+        let instance =
+            instantiate(&mut store, next, &info(self.id, self.seed, next)).map_err(|error| {
+                match error {
+                    MatchError::Ended(reason) => reason.to_string(),
+                    _ => "refused in match-created".to_owned(),
+                }
+            })?;
         for player in &roster {
             run(&mut store, &instance, "player-joined", |game, store| {
                 game.atoll_game_callbacks()

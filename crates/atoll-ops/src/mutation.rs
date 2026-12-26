@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
     Risk,
-    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome, resource_target},
     encode, plans,
 };
 
@@ -25,7 +25,8 @@ pub struct Applied {
     pub operation: String,
     /// Exact resource boundary checked during commit.
     pub scope: String,
-    /// Additional subject restriction for changes to personal resources.
+    /// A private notification has an empty marker. Its audience is bound
+    /// to the matching live receipt. A missing marker means scope-wide.
     pub subject: Option<String>,
     /// Audit and receipt correlation.
     pub request_id: OperationId,
@@ -34,6 +35,23 @@ pub struct Applied {
 impl Applied {
     /// Outbox topic for committed registry mutations.
     pub const TOPIC: &'static str = "operation.applied";
+
+    /// Resolve a private notification against its live receipt. A different
+    /// actor can deliberately reuse a request ID, so compare the event ID too.
+    pub fn visible(&self, store: &Store, principal: &crate::Principal) -> Result<bool, ApiError> {
+        if self.scope != principal.scope {
+            return Ok(false);
+        }
+        if self.subject.is_none() {
+            return Ok(true);
+        }
+        let key = (principal.id.clone(), self.scope.clone(), self.request_id);
+        Ok(store.read(|tx| {
+            Ok(tx
+                .get(RECEIPTS, &key)?
+                .is_some_and(|row| row.value.event == Some(self.id)))
+        })?)
+    }
 }
 
 /// The deterministic result of inspecting a mutation against one snapshot.
@@ -60,28 +78,33 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
-/// Audit reference of the resources a mutation touches, without their names.
-fn hashed(resources: &[String]) -> String {
-    let mut hash = blake3::Hasher::new();
-    for resource in resources {
-        hash.update(&(resource.len() as u64).to_le_bytes());
-        hash.update(resource.as_bytes());
-    }
-    hash.finalize().to_hex().to_string()
+/// Correlate requests for the same player without recording the reference
+/// itself. A lookup by name or UUID uses its authorized result instead.
+pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
+    let reference = match name {
+        "observe.start" => input.get("target")?.get("reference")?,
+        "player.resolve"
+        | "player.history"
+        | "player.sessions"
+        | crate::privacy::EXPORT_JOB
+        | crate::privacy::ERASE_JOB => input.get("reference")?,
+        _ => return None,
+    };
+    reference_target(reference)
 }
 
-/// The player a refused `observe.start` named, written as for an accepted one.
-pub(super) fn observation_target(name: &str, input: &Value) -> Option<String> {
-    if name != "observe.start" {
-        return None;
-    }
-    let player = input
-        .get("target")?
-        .get("reference")?
-        .as_str()?
-        .parse::<PlayerRef>()
-        .ok()?;
-    Some(hashed(&[player.to_string()]))
+pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
+    let reference = match name {
+        "player.lookup" => output,
+        "player.resolve" => output.get("reference")?,
+        _ => return None,
+    };
+    reference_target(reference)
+}
+
+fn reference_target(value: &Value) -> Option<String> {
+    let player = value.as_str()?.parse::<PlayerRef>().ok()?;
+    Some(resource_target(&[player.to_string()]))
 }
 
 /// A mutation with a side-effect-free preview and a short transactional commit.
@@ -138,13 +161,29 @@ pub trait Mutation: Operation {
     /// Start durable work after a successful commit. Never called on a retry
     /// receipt. A worker must also recover the request after a crash.
     fn committed(&self, _: &Context) {}
+    /// Keep a minimal replay reference when the response contains protected
+    /// domain data with its own lifetime. One-time outputs bypass this hook.
+    fn receipt(output: &Value) -> Value {
+        output.clone()
+    }
+
+    /// Resolve a stored receipt after rechecking the caller and all grants.
+    /// A replay must not recreate a removed record or repeat the mutation.
+    fn replay(
+        _ctx: &Context,
+        _input: &Self::Input,
+        _tx: &WriteTx,
+        receipt: Value,
+    ) -> Result<Value, ApiError> {
+        Ok(receipt)
+    }
 
     /// Redacted resource reference. Never use free-form input as an audit target.
     fn audit_target(_: &Self::Output, impact: &Impact) -> String {
         if impact.resources.is_empty() {
             return Self::NAME.into();
         }
-        hashed(&impact.resources)
+        resource_target(&impact.resources)
     }
 
     /// Inspect every dependency of the change, including policy and revisions.
@@ -278,18 +317,25 @@ impl WriteServices {
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
+        access: crate::ReadAccess,
     ) -> Result<(), ApiError> {
         let mut row = Self::access_row(ctx, op.name, op.risk, target, reason, plan);
         let store = self.store.clone();
         let audit = self.audit.clone();
-        let principal = ctx.principal.clone();
+        let ctx = ctx.clone();
         let capability = op.capability;
         tokio::task::spawn_blocking(move || {
             store.write(|tx| {
                 // A revocation may have committed while a read was running. Check
                 // again in the audit transaction before releasing its result.
                 let decision = if reason.is_none() {
-                    principal.authorize(capability, Some(tx))
+                    std::iter::once(capability)
+                        .chain(access.grants.iter().copied())
+                        .try_for_each(|grant| ctx.principal.authorize(grant, Some(tx)))
+                        .and_then(|()| match &access.check {
+                            Some(check) => check(&ctx, tx),
+                            None => Ok(()),
+                        })
                 } else {
                     Ok(())
                 };
@@ -320,6 +366,10 @@ struct Pending {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    committed_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<OperationId>,
     request: String,
     plan_id: PlanId,
     output: Value,
@@ -387,6 +437,86 @@ fn check_token(
 
 const PLANS: Table<PlanId, Pending> = Table::new("ops.plans", 1);
 const RECEIPTS: Table<(String, String, OperationId), Receipt> = Table::new("ops.receipts", 1);
+
+pub(crate) fn has_receipt(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+) -> Result<bool, ApiError> {
+    let mut found = false;
+    tx.visit(RECEIPTS, |key, record| {
+        found |= ids.matches(&key.0) || ids.referenced(&record.value.output);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+type ReceiptKey = (String, String, OperationId);
+
+pub(crate) fn expired_receipts(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+) -> Result<Vec<ReceiptKey>, ApiError> {
+    let mut expired = Vec::new();
+    tx.visit(RECEIPTS, |key, row| {
+        // Legacy rows predate the commit timestamp. The server generated
+        // their plan ID just before apply. Never trust a client retry ID.
+        let due = match row.value.committed_at {
+            Some(at) => at <= cutoff,
+            None => {
+                i128::from(row.value.plan_id.into_ulid().timestamp_ms())
+                    <= i128::from(cutoff.into_jiff().as_millisecond())
+            }
+        };
+        if due {
+            expired.push(key);
+        }
+        Ok(())
+    })?;
+    Ok(expired)
+}
+
+pub(crate) fn prune_receipts(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let keys = expired_receipts(tx, cutoff)?;
+    for key in &keys {
+        tx.delete(RECEIPTS, key, None)?;
+    }
+    Ok(keys.len())
+}
+
+pub(crate) const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
+    id: "privacy.private-event-audiences",
+    summary: "Move private event audiences to expiring receipts and remove copied moderation text",
+    reversibility: atoll_store::Reversibility::RequiresRestore,
+    batch: |tx, cursor| {
+        let after = cursor.map(serde_json::from_value).transpose()?.unwrap_or(0);
+        let (next, events) = tx.detach_outbox_subjects(Applied::TOPIC, after)?;
+        for value in events {
+            // Legacy events without a scope or matching receipt stay private
+            // and cannot be replayed to anyone.
+            let Ok(event) = serde_json::from_value::<Applied>(value) else {
+                continue;
+            };
+            let Some(actor) = event.subject else { continue };
+            let key = (actor, event.scope, event.request_id);
+            if let Some(mut receipt) = tx.get(RECEIPTS, &key)? {
+                receipt.value.event = Some(event.id);
+                receipt.value.output = match event.operation.as_str() {
+                    "moderation.appeal.file" => {
+                        crate::appeals::scrub_receipt(&receipt.value.output)
+                    }
+                    "moderation.case.claim"
+                    | "moderation.case.comment"
+                    | "moderation.case.resolve" => {
+                        crate::cases::scrub_receipt(&receipt.value.output)
+                    }
+                    _ => receipt.value.output,
+                };
+                tx.put(RECEIPTS, &key, &receipt.value, Some(receipt.version))?;
+            }
+        }
+        Ok(next.map(Value::from))
+    },
+};
 
 pub(crate) fn erase_receipts(
     tx: &mut WriteTx,
@@ -622,7 +752,7 @@ impl WriteServices {
                             )
                             .into());
                         }
-                        return Ok((receipt.value.output, false));
+                        return Ok((O::replay(ctx, &input, tx, receipt.value.output)?, false));
                     }
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
@@ -711,24 +841,29 @@ impl WriteServices {
                 self.audit.record(tx, &event)?;
                 // Privacy jobs and social changes resolve the audience at
                 // delivery. Keep permanent player references out of the log.
+                let mut private_event = None;
                 if !O::DOMAIN_EVENT_ONLY
                     && !matches!(
                         O::NAME,
                         crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
                     )
                 {
+                    let id = OperationId::generate();
+                    private_event = O::PRIVATE_EVENTS.then_some(id);
                     tx.append(
                         Applied::TOPIC,
                         Applied {
-                            id: OperationId::generate(),
+                            id,
                             operation: O::NAME.into(),
                             scope: ctx.principal.scope.clone(),
-                            subject: O::PRIVATE_EVENTS.then(|| ctx.principal.id.clone()),
+                            subject: O::PRIVATE_EVENTS.then(String::new),
                             request_id: ctx.request_id,
                         },
                     )?;
                 }
                 let receipt = Receipt {
+                    committed_at: Some(event.timestamp),
+                    event: private_event,
                     request,
                     plan_id,
                     approval: pending.approval.clone(),
@@ -736,7 +871,7 @@ impl WriteServices {
                     output: if O::ONE_TIME_OUTPUT {
                         Value::Null
                     } else {
-                        output.clone()
+                        O::receipt(&output)
                     },
                 };
                 tx.put(RECEIPTS, &key, &receipt, Some(0))?;
@@ -801,4 +936,89 @@ fn check_approval<'a, O: Mutation>(
         }
     }
     Ok(Some(&reviewer.id))
+}
+
+#[cfg(test)]
+mod private_events {
+    use atoll_store::EventStream;
+    use atoll_types::{AppealId, moderation::SanctionId};
+
+    use super::*;
+    use crate::{Principal, STORE_MIGRATIONS};
+
+    #[tokio::test]
+    async fn moving_audiences_preserves_order_and_never_opens_private_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        let actor = PlayerRef::generate();
+        let own = Principal::new(actor.to_string(), ["social.write"]);
+        let other = Principal::new(PlayerRef::generate().to_string(), ["social.write"]);
+        let event = Applied {
+            id: OperationId::generate(),
+            scope: own.scope.clone(),
+            operation: "moderation.appeal.file".into(),
+            subject: Some(own.id.clone()),
+            request_id: OperationId::generate(),
+        };
+        let appeal = AppealId::generate();
+        let key = (own.id.clone(), own.scope.clone(), event.request_id);
+        let receipt = Receipt {
+            committed_at: None,
+            event: None,
+            plan_id: PlanId::generate(),
+            request: String::new(),
+            related_grants: vec![],
+            approval: None,
+            output: json!({"id":appeal, "sanction":SanctionId::generate(),
+                "statement":"private statement", "filed_at":Timestamp::now(),
+                "outcome":null, "response":null, "decided_at":null}),
+        };
+        let before = db
+            .write(|tx| {
+                tx.put(RECEIPTS, &key, &receipt, None)?;
+                // Cross a migration batch boundary and include legacy tuple events.
+                for _ in 0..128 {
+                    tx.append(Applied::TOPIC, ("auth.login", OperationId::generate()))?;
+                }
+                let before = tx.outbox_tail()?;
+                tx.append(Applied::TOPIC, &event)?;
+                tx.append("another.topic", json!({"subject": "untouched"}))?;
+                Ok(before)
+            })
+            .unwrap();
+        db.run_migrations(STORE_MIGRATIONS).unwrap();
+        assert!(db.run_migrations(STORE_MIGRATIONS).unwrap().is_empty());
+        let mut stream = db.subscribe_from(before);
+        let migrated = stream.recv().await.unwrap().unwrap();
+        assert_eq!(migrated.seq, before + 1);
+        assert!(!migrated.payload.to_string().contains(&own.id));
+        let changed: Applied = serde_json::from_value(migrated.payload).unwrap();
+        assert_eq!(changed.id, event.id);
+        assert_eq!(changed.subject.as_deref(), Some(""));
+        assert!(changed.visible(&db, &own).unwrap());
+        assert!(!changed.visible(&db, &other).unwrap());
+        assert_eq!(
+            stream.recv().await.unwrap().unwrap().payload["subject"],
+            "untouched"
+        );
+        db.write(|tx| {
+            assert_eq!(
+                tx.get(RECEIPTS, &key)?.unwrap().value.output,
+                json!({"appeal_id":appeal})
+            );
+            crate::privacy::erase_derived(
+                tx,
+                (
+                    atoll_types::NetworkId::generate(),
+                    atoll_types::PlayerId(Default::default()),
+                ),
+                actor,
+                None,
+                crate::jobs::JobId::generate(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed.visible(&db, &own).unwrap());
+    }
 }

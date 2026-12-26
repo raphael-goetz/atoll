@@ -100,6 +100,12 @@ impl Ledger {
         self.seats.iter().any(|s| !s.active(now))
     }
 
+    /// Privacy discovery includes expired rows awaiting collection. This
+    /// lookup never proves that the player holds a live seat.
+    pub fn contains_player(&self, player: PlayerId) -> bool {
+        self.seats.iter().any(|s| s.claim.member.player == player)
+    }
+
     /// A confirmed replacement fences every claim on the previous lifetime.
     pub fn fence(&mut self, replica: &Replica) {
         self.seats.retain(|s| {

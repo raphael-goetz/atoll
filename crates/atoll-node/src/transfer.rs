@@ -322,7 +322,7 @@ impl Transfer {
                 {
                     return Failure::Agent(Error::Control(e.clone()));
                 }
-                warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
+                warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), "content release not provisioned");
                 Failure::Report {
                     reason: error.reason(),
                     retry: matches!(&error, ContentError::Unavailable(e) if transient(e)),

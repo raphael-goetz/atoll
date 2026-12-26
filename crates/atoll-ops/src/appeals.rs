@@ -54,6 +54,28 @@ struct File {
 
 struct FileAppeal;
 
+// Older receipts stored the entire player view, including the statement.
+// Only this operation returns this combination of fields.
+pub(crate) fn scrub_receipt(output: &Value) -> Value {
+    if output
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.parse::<AppealId>().is_ok())
+        && output
+            .get("sanction")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.parse::<SanctionId>().is_ok())
+        && output.get("statement").is_some_and(Value::is_string)
+        && output.get("filed_at").is_some()
+        && output.get("decided_at").is_some()
+        && output.get("outcome").is_some()
+        && output.get("response").is_some()
+    {
+        return json!({"appeal_id": output["id"]});
+    }
+    output.clone()
+}
+
 impl Operation for FileAppeal {
     type Input = File;
     type Output = PlayerAppeal;
@@ -67,6 +89,39 @@ impl Operation for FileAppeal {
 
 impl Mutation for FileAppeal {
     const PRIVATE_EVENTS: bool = true;
+
+    fn receipt(output: &Value) -> Value {
+        json!({"appeal_id":output["id"]})
+    }
+
+    fn replay(
+        ctx: &Context,
+        input: &File,
+        tx: &WriteTx,
+        receipt: Value,
+    ) -> Result<Value, ApiError> {
+        let (network, subject) = player(ctx)?;
+        let changed = || {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "The appeal changed. Check your current appeals",
+            )
+        };
+        let receipt = scrub_receipt(&receipt);
+        let id = receipt["appeal_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(changed)?;
+        let appeal = appeals::get(tx, network, id)?;
+        if appeal.subject != subject
+            || appeal.sanction != input.sanction
+            || appeal.statement != input.statement.trim()
+            || !appeal.pending()
+        {
+            return Err(changed());
+        }
+        encode(PlayerAppeal::from(&appeal))
+    }
 
     fn audit_target(output: &PlayerAppeal, _: &Impact) -> String {
         appeals::audit_reference(output.id)

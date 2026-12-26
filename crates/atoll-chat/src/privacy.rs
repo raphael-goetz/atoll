@@ -18,6 +18,21 @@ const KEEP: Duration = Duration::from_secs(25 * 3600);
 /// Persistent data that refers to a player.
 pub const TABLES: &[&str] = &[ERASED.name];
 
+/// When the network told its listeners to forget this reference. A returning
+/// player can reuse it while an active restriction still binds their identity.
+pub fn notice(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+) -> Result<Option<Timestamp>, ApiError> {
+    Ok(tx.get(ERASED, &(network, player))?.map(|row| row.value))
+}
+
+/// Exclusive deadline of the listener notification.
+pub fn deadline(at: Timestamp) -> Option<Timestamp> {
+    at.checked_add(KEEP)
+}
+
 /// Players whose messages no buffer of this network may hold.
 pub fn erased(
     tx: &impl ReadTransaction,
@@ -50,7 +65,7 @@ fn expired(
 ) -> Result<Vec<(NetworkId, PlayerRef)>, ApiError> {
     let mut keys = Vec::new();
     tx.visit(ERASED, |key, row| {
-        if now.duration_since(row.value).is_some_and(|age| age >= KEEP) {
+        if deadline(row.value).is_some_and(|end| end <= now) {
             keys.push(key);
         }
         Ok(())

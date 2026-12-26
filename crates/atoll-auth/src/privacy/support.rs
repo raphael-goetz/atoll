@@ -1,6 +1,4 @@
-//! Map support conversations to the installation's privacy handlers. An ended
-//! conversation is deleted 180 days after it ended, whatever the policy says
-//! about cases. Staff notes go with it.
+//! Apply independent lifetimes to support conversations, messages and notes.
 
 use atoll_moderation::support::privacy::{self as owner, Key, Protection};
 use atoll_types::ApiError;
@@ -27,13 +25,23 @@ fn protection(limits: &Retention, key: Key) -> Result<Protection, ApiError> {
     })
 }
 
+fn cutoffs(limits: &Retention) -> Result<owner::Cutoffs, ApiError> {
+    Ok(owner::Cutoffs {
+        conversations: limits.cutoff(limits.policy.support)?,
+        messages: limits.cutoff(limits.policy.messages)?,
+        notes: limits.cutoff(limits.policy.staff_notes)?,
+    })
+}
+
 pub(super) fn source() -> Source {
     Source {
         name: NAME,
         tables: owner::TABLES,
         discover: |tx, who| owner::discover(tx, subject(who)),
-        export: |tx, who, _| {
-            let rows = owner::export(tx, subject(who))?;
+        export: |tx, who, limits| {
+            let rows = owner::export(tx, subject(who), cutoffs(limits)?, |key| {
+                protection(limits, key)
+            })?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
         redact: |_, rows| project_rows(rows, &["role", "at", "ended_at", "messages"]),
@@ -44,13 +52,15 @@ pub(super) fn source() -> Source {
             }
             Ok(())
         },
-        preview: |tx, limits| owner::preview(tx, limits.now, |key| protection(limits, key)),
+        preview: |tx, limits| owner::preview(tx, cutoffs(limits)?, |key| protection(limits, key)),
         retain: |tx, limits| {
-            let deleted = owner::retain(tx, limits.now, |key| protection(limits, key))?;
-            for key in &deleted {
+            let affected = owner::retain(tx, limits.now, cutoffs(limits)?, |key| {
+                protection(limits, key)
+            })?;
+            for key in &affected {
                 limits.complete(tx, NAME, key)?;
             }
-            Ok(deleted.len())
+            Ok(affected.len())
         },
     }
 }

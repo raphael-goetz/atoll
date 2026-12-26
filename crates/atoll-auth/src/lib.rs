@@ -78,6 +78,7 @@ pub struct Authenticator {
     store: Store,
     limiter: Arc<limiter::Limiter>,
     previews: Arc<limiter::Limiter>,
+    rejection_budget: Arc<limiter::Limiter>,
     second_factor: Option<Arc<dyn SecondFactor>>,
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
     local_node: Arc<OnceLock<credentials::LocalNode>>,
@@ -93,6 +94,7 @@ impl Authenticator {
             store,
             limiter: Arc::default(),
             previews: Arc::default(),
+            rejection_budget: Arc::default(),
             second_factor: None,
             external_verifier: None,
             local_node: Arc::default(),
@@ -125,25 +127,70 @@ impl Authenticator {
             .with_service(Source(source.into()))
     }
 
-    fn failure(&self, operation: &str, request_id: OperationId, error: ApiError) -> ApiError {
+    /// Record a refusal before registry dispatch. Use only a registered name
+    /// or a fixed endpoint class and a principal from successful authentication.
+    /// Never supply a path, a tool argument or a claimed identity from the wire.
+    pub fn record_refusal(
+        &self,
+        principal: Option<&Principal>,
+        operation: &'static str,
+        request_id: OperationId,
+        reason: ErrorCode,
+    ) -> Result<(), ApiError> {
+        // A bad credential or a flood of requests without credentials must
+        // not turn every packet into a durable write. These buckets are
+        // separate from login limits and never gate registry-level denials.
+        if (principal.is_none_or(|p| p.kind() == PrincipalKind::Anonymous)
+            || reason == ErrorCode::RateLimited)
+            && let Err(error) = self.rejection_budget.check(operation, "transport")
+        {
+            return if error.code == ErrorCode::RateLimited {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+        self.append_refusal(principal, operation, request_id, reason)
+    }
+
+    fn append_refusal(
+        &self,
+        principal: Option<&Principal>,
+        operation: &'static str,
+        request_id: OperationId,
+        reason: ErrorCode,
+    ) -> Result<(), ApiError> {
         let row = AuditRow {
-            actor: "anonymous".into(),
-            kind: PrincipalKind::Anonymous,
-            delegation: None,
+            actor: principal.map_or_else(|| "anonymous".into(), |p| p.id.clone()),
+            kind: principal.map_or(PrincipalKind::Anonymous, Principal::kind),
+            delegation: principal
+                .and_then(Principal::credential)
+                .map(|id| id.to_string()),
             operation: operation.into(),
-            scope: "local".into(),
+            scope: principal.map_or_else(|| "local".into(), |p| p.scope.clone()),
             target: operation.into(),
             request_id,
             timestamp: Timestamp::now(),
             outcome: Outcome::Denied,
             metadata: AuditMetadata {
-                reason: Some(error.code),
+                reason: Some(reason),
                 ..Default::default()
             },
         };
-        match self.store.write(|tx| Ok(audit::append(tx, row)?)) {
+        self.store
+            .write(|tx| Ok(audit::append(tx, row)?))
+            .map_err(Into::into)
+    }
+
+    fn failure(
+        &self,
+        operation: &'static str,
+        request_id: OperationId,
+        error: ApiError,
+    ) -> ApiError {
+        match self.append_refusal(None, operation, request_id, error.code) {
             Ok(()) => error,
-            Err(error) => error.into(),
+            Err(error) => error,
         }
     }
 }

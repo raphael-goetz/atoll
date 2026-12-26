@@ -87,12 +87,45 @@ impl Store {
 }
 
 /// Read-only embedded snapshot scoped to [`Storage::read`].
-pub struct Snapshot(redb::ReadTransaction);
+pub struct Snapshot(redb::ReadTransaction, Arc<Path>);
+
+impl Snapshot {
+    /// Canonical installation root for owners of files outside the database.
+    /// The transaction snapshots rows only. File owners handle concurrent writes.
+    pub fn data_dir(&self) -> &Path {
+        &self.1
+    }
+}
 
 /// Embedded write transaction scoped to [`Storage::write`].
 pub struct WriteTx {
     pub(crate) tx: redb::WriteTransaction,
     pub(crate) appended: bool,
+    pub(crate) data: Arc<Path>,
+}
+
+impl WriteTx {
+    /// Trusted root for checking whether this installation hosts managed files.
+    /// File mutations must wait until the transaction has committed.
+    pub fn data_dir(&self) -> &Path {
+        &self.data
+    }
+}
+
+impl Store {
+    /// Evaluate a prospective database mutation, then roll it back unconditionally.
+    /// No events are published. Use only with transaction-local handlers and
+    /// recheck the proposed effects in the real publication transaction.
+    pub fn preview_write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {
+        let mut writer = WriteTx {
+            tx: self.db.begin_write()?,
+            appended: false,
+            data: self.data.clone(),
+        };
+        let result = f(&mut writer);
+        writer.tx.abort()?;
+        result
+    }
 }
 
 impl Storage for Store {
@@ -105,13 +138,14 @@ impl Storage for Store {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Snapshot) -> Result<T>) -> Result<T> {
-        f(&Snapshot(self.db.begin_read()?))
+        f(&Snapshot(self.db.begin_read()?, self.data.clone()))
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
+            data: self.data.clone(),
         };
         let value = match f(&mut writer) {
             Ok(value) => value,

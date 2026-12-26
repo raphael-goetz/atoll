@@ -13,6 +13,8 @@ mod hot_reload;
 mod live;
 #[path = "up/recovery.rs"]
 mod recovery;
+#[path = "up/redaction.rs"]
+mod redaction;
 #[path = "up/scenes.rs"]
 mod scenes;
 mod support;
@@ -3886,8 +3888,44 @@ async fn backup_status(owner: &Client) -> Result<Value> {
     .context("waiting for the scheduled backup")?
 }
 
-/// CL-039 and CL-041. Compare the bot's last saved writes with what it sees
-/// after recovery. Report both times without turning CI speed into a test.
+// Open only a stopped installation. Verification follows each release back
+// through its revisions and schemas, and checks the bytes at every address.
+struct KrakenHistory {
+    editorial: atoll_store::BlobId,
+    checksum: atoll_store::BlobId,
+    mutations: Vec<atoll_store::BlobId>,
+}
+
+fn kraken_digests(data: &Path, network: NetworkId) -> Result<KrakenHistory> {
+    let cms = atoll_kraken::Kraken::new(Store::open(data)?, network);
+    ensure!(cms.release_history("dev", 2, None)?.items.len() == 2);
+    ensure!(cms.schema("atoll.font", 1)?.is_some());
+    let archive = cms.export_history()?;
+    archive.verify(network)?;
+    let mut mutations = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = cms.mutation_history(50, cursor.as_ref())?;
+        for change in page.items {
+            mutations.push(atoll_store::BlobId::digest(&serde_json::to_vec(&change)?));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    ensure!(!mutations.is_empty());
+    mutations.reverse();
+    Ok(KrakenHistory {
+        editorial: archive.digest,
+        checksum: archive.checksum,
+        mutations,
+    })
+}
+
+/// CL-039, CL-041 and KR-045. Compare the bot's last saved writes with what
+/// it sees after recovery, and Kraken's releases, schemas and history with
+/// the source. Report both times without turning CI speed into a test.
 #[tokio::test]
 async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -3902,6 +3940,18 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let (network, ready) = Network::start_with_args(&data, true, &args).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+    // Keep an older manifest as well as the active release.
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    publish_entry(
+        &staff,
+        "hub:greeting",
+        "atoll.message",
+        json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Welcome"}, "packaged": "Welcome"},
+        }),
+    )
+    .await?;
     let survival = survival_with_stool(&ready, &staff, Some(&data)).await?;
     let staff_password = OperationId::generate().to_string();
     change(
@@ -4007,6 +4057,7 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let lost = last_recovered_write.elapsed();
     network.hard_stop().await?;
     drop(bot);
+    let original = kraken_digests(&data, ready.network_id)?;
 
     // Destroy the installation.
     fs::remove_dir_all(&data)?;
@@ -4042,6 +4093,15 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     ensure!(
         report["generation"] == verified["generation"] && report["worlds"] == 1,
         "{report}"
+    );
+    let recovered = kraken_digests(&restored, ready.network_id)?;
+    assert_eq!(
+        recovered.editorial, original.editorial,
+        "Kraken schemas, revisions, reviews or releases changed"
+    );
+    assert_eq!(
+        recovered.checksum, original.checksum,
+        "Kraken mutation history changed during restore"
     );
     recovery::check_files(&restored.join(&world))?;
     let (network, again) = Network::start_with_args(&restored, true, &args).await?;
@@ -4084,6 +4144,14 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
         );
     }
     network.shutdown().await?;
+    // Starting the host can append mutations. Every original row must
+    // survive unchanged and in order.
+    let restarted = kraken_digests(&restored, again.network_id)?;
+    assert_eq!(restarted.editorial, original.editorial);
+    ensure!(
+        restarted.mutations.starts_with(&original.mutations),
+        "Kraken lost or rewrote history on startup"
+    );
 
     let again = atoll()
         .args(["restore", "--json", "--repository"])

@@ -57,15 +57,40 @@ pub struct Placement {
 pub struct RoundResult {
     /// Winning team or player label, none for a draw or no contest.
     pub winner: Option<String>,
+    /// Host-verified identity when the winning label names a roster member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner_player: Option<Uuid>,
     /// Places by player.
     pub placements: Vec<Placement>,
     /// Short human-readable summary.
     pub summary: String,
 }
 
+/// Changes from one uninterrupted roster membership. A returning player
+/// has another handle, even if they return during the same round.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatSession {
+    /// Engine identity.
+    pub player: Uuid,
+    /// Host clock at the first contribution, independent of the guest clock.
+    pub since: std::time::SystemTime,
+    /// Changes made with this handle.
+    pub changes: BTreeMap<String, i64>,
+}
+
 /// One sealed round: written once, never changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoundRecord {
+    /// Host clock at round end, before any storage attempt. A full disk can
+    /// keep this record in memory across a later erasure or retention cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_at: Option<std::time::SystemTime>,
+    /// Host clock when the game committed its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_at: Option<std::time::SystemTime>,
+    /// Session contributions underlying the round totals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<StatSession>,
     /// Host-local match number.
     pub match_id: u32,
     /// Game identifier.

@@ -16,9 +16,21 @@ pub(super) fn annotations() -> Source {
     Source {
         name: "assist_annotations",
         tables: assist::TABLES,
-        discover: |tx, who| assist::discover(tx, who.subject.network, who.reference),
-        export: |tx, who, _| {
-            let rows = assist::export(tx, who.subject.network, who.reference)?;
+        discover: |tx, who| {
+            if assist::discover(tx, who.subject.network, who.reference)? {
+                return Ok(true);
+            }
+            match who.account {
+                Some(id) => Ok(!assist::staff_activity(tx, id, None)?.is_empty()),
+                None => Ok(false),
+            }
+        },
+        export: |tx, who, limits| {
+            let cutoff = limits.cutoff(limits.policy.annotations)?;
+            let mut rows = assist::export(tx, who.subject.network, who.reference, cutoff)?;
+            if let Some(id) = who.account {
+                rows.extend(assist::staff_activity(tx, id, Some(cutoff))?);
+            }
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
         redact: |_, rows| {
@@ -33,11 +45,18 @@ pub(super) fn annotations() -> Source {
                     "labels",
                     "uncertainty",
                     "accepted",
+                    "role",
                 ],
             )
         },
-        erase: |tx, who, _, _| {
+        erase: |tx, who, limits, _| {
+            if limits.account_only() {
+                return Ok(());
+            }
             assist::erase(tx, who.subject.network, who.reference)?;
+            if let Some(id) = who.account {
+                assist::erase_staff(tx, id)?;
+            }
             Ok(())
         },
         preview: |tx, limits| assist::expired(tx, limits.cutoff(limits.policy.annotations)?),
@@ -49,7 +68,10 @@ pub(super) fn annotations() -> Source {
 mod tests {
     use atoll_ai::triage::{Assessment, Label, Uncertainty};
     use atoll_moderation::cases::{self, Edit, Filing, Reporter, Resolution};
-    use atoll_ops::{assist::Annotation, jobs::JobId};
+    use atoll_ops::{
+        assist::{Annotation, Review},
+        jobs::JobId,
+    };
     use atoll_store::{Storage, Store};
     use atoll_types::{AccountId, CaseId, NetworkId, Timestamp, players::PlayerRef};
 
@@ -159,6 +181,94 @@ mod tests {
     }
 
     #[test]
+    fn annotation_deadlines_and_staff_erasure_apply_before_the_next_case_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let account = AccountId::generate();
+        let staff = Target {
+            subject: Subject {
+                network: NetworkId::generate(),
+                player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            },
+            reference: PlayerRef::generate(),
+            account: Some(account),
+        };
+        let player = Target {
+            subject: Subject {
+                network,
+                ..staff.subject
+            },
+            reference: PlayerRef::generate(),
+            account: None,
+        };
+        let source = annotations();
+        let now = Timestamp::now();
+        let deadline = now.checked_add(super::super::retention::days(30)).unwrap();
+        store
+            .write(|tx| {
+                let case = cases::open(
+                    tx,
+                    network,
+                    AccountId::generate(),
+                    player.reference,
+                    "Report".into(),
+                    &[],
+                    now,
+                )?;
+                let mut item = annotation("Private summary");
+                item.requested_by = account.to_string();
+                item.review = Some(Review {
+                    accepted: true,
+                    by: account.to_string(),
+                    at: now,
+                });
+                item.at = now;
+                assist::append(tx, network, case.case_id, item)?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(|tx| {
+                let limits = Retention::load(tx, now)?;
+                assert!((source.discover)(tx, staff)?);
+                let rows = (source.export)(tx, staff, &limits)?.unwrap();
+                assert_eq!(rows[0]["role"], "requester");
+                assert_eq!(rows[1]["role"], "reviewer");
+                assert!(!rows.to_string().contains("Private summary"));
+                let later = Retention::load(tx, deadline)?;
+                for who in [player, staff] {
+                    assert!((source.export)(tx, who, &later)?.is_none());
+                }
+                assert_eq!((source.preview)(tx, &later)?, 1);
+                Ok(())
+            })
+            .unwrap();
+        store
+            .write(|tx| {
+                let limits = Retention::load(tx, now)?;
+                (source.erase)(tx, staff, &limits, JobId::generate())?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(|tx| {
+                assert!(!(source.discover)(tx, staff)?);
+                assert!((source.discover)(tx, player)?);
+                Ok(())
+            })
+            .unwrap();
+        store
+            .write(|tx| {
+                let limits = Retention::load(tx, deadline)?;
+                assert_eq!((source.retain)(tx, &limits)?, 1);
+                assert_eq!((source.retain)(tx, &limits)?, 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn an_erased_reporter_takes_the_annotations_of_the_redacted_case_along() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -201,7 +311,15 @@ mod tests {
                 .read(|tx| Ok(cases::get(tx, network, case)?.subject))
                 .unwrap();
             store
-                .read(|tx| Ok(assist::export(tx, network, subject)?.len()))
+                .read(|tx| {
+                    Ok(assist::export(
+                        tx,
+                        network,
+                        subject,
+                        now.checked_sub(super::super::retention::days(1)).unwrap(),
+                    )?
+                    .len())
+                })
                 .unwrap()
         };
         assert_eq!([redacted, open, other].map(count), [1, 1, 1]);

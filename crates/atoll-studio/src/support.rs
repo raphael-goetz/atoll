@@ -200,7 +200,7 @@ pub(crate) fn board(s: &Summary) -> Element {
                         &format!("Half within this time, 90 percent within {}", age(talks.p90_first_reply_seconds, talks.p90_first_reply_seconds > 0))) }
                     StatTile { label: "Time to the end", reading: reading(age(talks.median_resolution_seconds, talks.median_resolution_seconds > 0),
                         &format!("Half within this time, 90 percent within {}", age(talks.p90_resolution_seconds, talks.p90_resolution_seconds > 0))) }
-                    StatTile { label: "Resolved or closed", reading: reading(format_number(talks.ended), "Kept for 180 days after the end") }
+                    StatTile { label: "Resolved or closed", reading: reading(format_number(talks.ended), "Kept for the configured support period after the end") }
                 }
             }
             Card { title: "Cases",

@@ -54,7 +54,7 @@ pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{
     KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement, ProgressSink, RoundRecord,
-    RoundResult,
+    RoundResult, StatSession,
 };
 
 use state::MatchState;
@@ -188,7 +188,8 @@ pub enum EndReason {
     Trap {
         /// Callback that trapped.
         callback: &'static str,
-        /// Bounded diagnostic.
+        /// Bounded diagnostic for in-process inspection only. It can contain
+        /// guest input and is omitted from the displayed reason.
         message: String,
     },
     /// The host closed the match.
@@ -204,7 +205,7 @@ impl fmt::Display for EndReason {
             Self::MemoryLimit { callback, limit } => {
                 write!(f, "memory limit of {limit} bytes exceeded in {callback}")
             }
-            Self::Trap { callback, message } => write!(f, "trap in {callback}: {message}"),
+            Self::Trap { callback, .. } => write!(f, "trap in {callback}"),
             Self::Closed => f.write_str("closed by the host"),
         }
     }

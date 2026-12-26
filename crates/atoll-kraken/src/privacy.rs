@@ -412,6 +412,29 @@ pub fn retain(tx: &mut impl WriteTransaction, cutoff: Timestamp) -> Result<usize
     Ok(count)
 }
 
+fn discarded_on_erasure(draft: &Draft, account: AccountId) -> bool {
+    draft.author == account
+        && !matches!(
+            draft.status,
+            DraftStatus::Published(_) | DraftStatus::Discarded
+        )
+}
+
+/// Bind approval to each unfinished draft and its revision across all networks.
+pub fn discarded_drafts(
+    tx: &impl ReadTransaction,
+    account: AccountId,
+) -> Result<Vec<(NetworkId, DraftId, u64)>> {
+    let mut drafts = Vec::new();
+    tx.visit(DRAFTS, |(network, id), row| {
+        if discarded_on_erasure(&row.value, account) {
+            drafts.push((network, id, row.version));
+        }
+        Ok(())
+    })?;
+    Ok(drafts)
+}
+
 /// Sever all attribution to the erased account in the caller's transaction.
 /// A random, unassigned replacement keeps distinct actors distinct in the
 /// publication record. No mapping back to the original identity is stored.
@@ -443,10 +466,7 @@ pub fn erase(tx: &mut impl WriteTransaction, account: AccountId) -> Result<usize
         if draft.author == account {
             // Pending edits bind the original author and agent in the reviewed
             // digest. Clearing the credential must not relax the human gate.
-            if !matches!(
-                draft.status,
-                DraftStatus::Published(_) | DraftStatus::Discarded
-            ) {
+            if discarded_on_erasure(draft, account) {
                 draft.status = DraftStatus::Discarded;
                 draft.discarded_at = Some(Timestamp::now());
                 draft.candidate = None;

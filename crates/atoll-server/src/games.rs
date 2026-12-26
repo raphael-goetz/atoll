@@ -37,7 +37,7 @@ use atoll_pumpkin::{
     TickContext,
 };
 use atoll_store::BlobId;
-use atoll_types::{InstanceId, PlayerId, ReleaseId};
+use atoll_types::{InstanceId, PlayerId, ReleaseId, Timestamp};
 use tokio::sync::mpsc;
 use tracing::warn;
 use uuid::Uuid;
@@ -82,7 +82,33 @@ impl ResultFiles {
     /// Convert a round sealed by a generation of an instance to the control
     /// plane's record.
     pub fn record(round: &RoundRecord, (instance, generation): (InstanceId, u64)) -> GameRecord {
+        let timestamp = |time: std::time::SystemTime| {
+            let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>().ok()?;
+            match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(delta) => epoch.checked_add(delta),
+                Err(delta) => epoch.checked_sub(delta.duration()),
+            }
+        };
         let result = round.result.as_ref();
+        let mut stats = Vec::new();
+        let mut append =
+            |player: Uuid, since: Option<Timestamp>, changes: &BTreeMap<String, i64>| {
+                stats.extend(changes.iter().map(|(stat, delta)| GameStat {
+                    player: player.to_string(),
+                    since,
+                    stat: stat.clone(),
+                    delta: *delta,
+                }));
+            };
+        if round.sessions.is_empty() {
+            for (player, changes) in &round.stats {
+                append(*player, None, changes);
+            }
+        } else {
+            for session in &round.sessions {
+                append(session.player, timestamp(session.since), &session.changes);
+            }
+        }
         GameRecord {
             key: GameRecord::key_of(
                 instance,
@@ -102,6 +128,9 @@ impl ResultFiles {
                 RoundOutcome::Aborted => RoundEnd::Aborted,
             },
             winner: result.and_then(|r| r.winner.clone()),
+            winner_player: result.and_then(|r| r.winner_player).map(PlayerId),
+            sealed_at: round.sealed_at.and_then(timestamp),
+            result_at: round.result_at.and_then(timestamp),
             summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
             placements: result
                 .map(|r| {
@@ -115,17 +144,7 @@ impl ResultFiles {
                         .collect()
                 })
                 .unwrap_or_default(),
-            stats: round
-                .stats
-                .iter()
-                .flat_map(|(player, stats)| {
-                    stats.iter().map(|(stat, delta)| GameStat {
-                        player: player.to_string(),
-                        stat: stat.clone(),
-                        delta: *delta,
-                    })
-                })
-                .collect(),
+            stats,
         }
     }
 }
@@ -144,14 +163,15 @@ impl ProgressSink for ResultFiles {
             .ok_or("no results directory")?;
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
-            let record = Self::record(round, (instance, generation));
-            let bytes = serde_json::to_vec(&record)?;
+            let mut record = Self::record(round, (instance, generation));
             let name = blake3::hash(record.key.as_bytes()).to_hex();
             let target = dir.join(format!("{name}.json"));
             if target.is_file() {
                 // The same record again is stored already. Anything else would
                 // lose this round if it were answered with success.
-                return if fs::read(&target)? == bytes {
+                let previous: GameRecord = serde_json::from_slice(&fs::read(&target)?)?;
+                record.sealed_at = previous.sealed_at;
+                return if previous == record {
                     Ok(())
                 } else {
                     Err(Error::other(format!(
@@ -160,11 +180,14 @@ impl ProgressSink for ResultFiles {
                     )))
                 };
             }
-            let partial = dir.join(format!("{name}.partial"));
-            let mut file = fs::File::create(&partial)?;
+            let bytes = serde_json::to_vec(&record)?;
+            // Restricted permissions and automatic cleanup on write failure.
+            // Backups omit the temporary file, including after a crash.
+            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&partial, &target)?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&target)
+                .map_err(|error| error.error)?;
             fs::File::open(&dir)?.sync_all()
         };
         write().map_err(|error| error.to_string())
@@ -907,6 +930,9 @@ mod tests {
 
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
+            result_at: None,
+            sessions: vec![],
+            sealed_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(60)),
             match_id: 1,
             game: "ring".into(),
             version: "1".into(),
@@ -915,11 +941,33 @@ mod tests {
             outcome: RoundOutcome::Finished,
             result: Some(atoll_game_host::RoundResult {
                 winner: Some(winner.into()),
+                winner_player: None,
                 placements: Vec::new(),
                 summary: String::new(),
             }),
             stats: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_write_cannot_make_an_old_round_look_new() {
+        let root = tempfile::tempdir().unwrap();
+        let files = ResultFiles::default();
+        let key = (InstanceId::generate(), 1);
+        let record = round("red");
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, []).unwrap();
+        files.set_dir(blocked, key);
+        assert!(files.commit(&record).is_err());
+        let dir = root.path().join("available");
+        files.set_dir(dir.clone(), key);
+        files.commit(&record).unwrap();
+        let file = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+        let stored: GameRecord = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            stored.sealed_at,
+            Some("1970-01-01T00:01:00Z".parse().unwrap())
+        );
     }
 
     #[test]

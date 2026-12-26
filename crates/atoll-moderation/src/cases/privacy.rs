@@ -4,15 +4,15 @@
 //! snapshots stay for the evidence period and are then erased: the
 //! snapshots go, while the timeline keeps each `evidence_attached` message
 //! ID and digest and gains one `evidence_erased` entry. The whole case
-//! record goes after the longer case period. A privacy hold defers both.
-//! The caller supplies the clock and both cutoffs, so tests need no sleeping.
+//! record goes after the longer case period. Staff notes expire independently
+//! from the time of writing. A privacy hold defers all three.
 
 use atoll_store::{ReadTransaction, WriteTransaction};
 use atoll_types::{AccountId, ApiError, CaseId, NetworkId, Timestamp, players::PlayerRef};
 use serde_json::{Value, json};
 
 use super::{CASES, Case, EventKind, OPEN, QUOTA, REPORT_WINDOW, Reporter, Status, push};
-pub use crate::decisions::privacy::{Protection, Subject};
+pub use crate::decisions::privacy::{ErasureAction, Protection, Subject};
 
 /// Stable case key used for retention exceptions.
 pub type Key = (NetworkId, CaseId);
@@ -36,6 +36,8 @@ pub struct Swept {
     pub evidence_erased: Vec<Key>,
     /// Resolved cases deleted entirely.
     pub cases_deleted: Vec<Key>,
+    /// Cases whose comment or closing text expired in this sweep.
+    pub notes_erased: Vec<Key>,
     /// Report quota rows that no longer hold a recent filing.
     pub quotas_pruned: usize,
 }
@@ -43,7 +45,10 @@ pub struct Swept {
 impl Swept {
     /// Total affected records.
     pub fn len(&self) -> usize {
-        self.evidence_erased.len() + self.cases_deleted.len() + self.quotas_pruned
+        self.evidence_erased.len()
+            + self.cases_deleted.len()
+            + self.notes_erased.len()
+            + self.quotas_pruned
     }
 
     /// True when the sweep changed nothing.
@@ -61,7 +66,9 @@ impl Case {
         self.timeline.iter().rev().find_map(|event| {
             matches!(
                 event.kind,
-                EventKind::Resolved { .. } | EventKind::AppealDecided { .. }
+                EventKind::Resolved { .. }
+                    | EventKind::AppealDecided { .. }
+                    | EventKind::AppealSettledByErasure { .. }
             )
             .then_some(event.at)
         })
@@ -79,16 +86,16 @@ fn recipient(case: &Case, who: PlayerRef) -> bool {
     })
 }
 
-fn reporter(case: &Case, who: Subject) -> bool {
+fn reporter(network: NetworkId, case: &Case, who: Subject) -> bool {
     case.timeline.iter().any(|event| match &event.kind {
-        EventKind::Reported { reporter, .. } => is(*reporter, who),
+        EventKind::Reported { reporter, .. } => is(network, *reporter, who),
         _ => false,
     })
 }
 
-fn is(reporter: Reporter, who: Subject) -> bool {
+fn is(network: NetworkId, reporter: Reporter, who: Subject) -> bool {
     match reporter {
-        Reporter::Player(id) => id == who.reference,
+        Reporter::Player(id) => network == who.network && id == who.reference,
         Reporter::Staff(id) => who.account == Some(id),
     }
 }
@@ -111,22 +118,18 @@ fn staff(case: &Case, who: Subject) -> bool {
 }
 
 fn related(network: NetworkId, case: &Case, who: Subject) -> bool {
-    (network == who.network
-        && (case.subject == who.reference || reporter(case, who) || recipient(case, who.reference)))
+    (network == who.network && (case.subject == who.reference || recipient(case, who.reference)))
+        || reporter(network, case, who)
         || staff(case, who)
 }
 
 /// Include resolved cases, quotas and evidence that lists the subject.
 pub fn discover(tx: &impl ReadTransaction, who: Subject) -> Result<bool, ApiError> {
-    let mut found = tx
-        .get(QUOTA, &(who.network, Reporter::Player(who.reference)))?
-        .is_some()
-        || match who.account {
-            Some(id) => tx
-                .get(QUOTA, &(who.network, Reporter::Staff(id)))?
-                .is_some(),
-            None => false,
-        };
+    let mut found = false;
+    tx.visit(QUOTA, |(network, reporter), _| {
+        found |= is(network, reporter, who);
+        Ok(())
+    })?;
     tx.visit(CASES, |(network, _), row| {
         found |= related(network, &row.value, who);
         Ok(())
@@ -136,10 +139,22 @@ pub fn discover(tx: &impl ReadTransaction, who: Subject) -> Result<bool, ApiErro
 
 /// Project only the subject's own role and dates, and their own reasons.
 /// Never serialize other reporters, recipients, evidence or staff notes.
-pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, ApiError> {
+pub fn export(
+    tx: &impl ReadTransaction,
+    who: Subject,
+    case_cutoff: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
-    tx.visit(CASES, |(network, _), row| {
+    tx.visit(CASES, |key, row| {
+        let network = key.0;
         let case = row.value;
+        // A hold or a longer evidence period can keep an expired case on disk.
+        if case.resolved_at().is_some_and(|at| at <= case_cutoff)
+            || protection(key)? == Protection::Pending
+        {
+            return Ok(());
+        }
         if network == who.network && case.subject == who.reference {
             rows.push(json!({"role":"subject","created_at":case.created_at,
                 "status":case.status}));
@@ -148,9 +163,7 @@ pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, Api
             match &event.kind {
                 EventKind::Reported {
                     reporter, reason, ..
-                } if (network == who.network || matches!(reporter, Reporter::Staff(_)))
-                    && is(*reporter, who) =>
-                {
+                } if is(network, *reporter, who) => {
                     rows.push(json!({"role":"reporter","at":event.at,"reason":reason}));
                 }
                 EventKind::Claimed { by }
@@ -194,28 +207,33 @@ fn erase_evidence(case: &mut Case, at: Timestamp) -> Result<bool, ApiError> {
 }
 
 // Keep the case about someone else, but drop what identifies this subject.
-fn redact(case: &mut Case, who: Subject, now: Timestamp) -> Result<(), ApiError> {
+fn redact(
+    network: NetworkId,
+    case: &mut Case,
+    who: Subject,
+    now: Timestamp,
+) -> Result<(), ApiError> {
     let player = PlayerRef::generate();
     let account = AccountId::generate();
     for event in &mut case.timeline {
         match &mut event.kind {
             EventKind::Reported {
                 reporter, reason, ..
-            } if is(*reporter, who) => {
+            } if is(network, *reporter, who) => {
                 *reporter = match reporter {
                     Reporter::Player(_) => Reporter::Player(player),
                     Reporter::Staff(_) => Reporter::Staff(account),
                 };
                 reason.clear();
             }
-            EventKind::Claimed { by }
-            | EventKind::Resolved { by, .. }
-            | EventKind::AppealDecided { by, .. }
+            EventKind::Claimed { by } | EventKind::AppealDecided { by, .. }
                 if who.account == Some(*by) =>
             {
                 *by = account;
             }
-            EventKind::Commented { by, text } if who.account == Some(*by) => {
+            EventKind::Commented { by, text } | EventKind::Resolved { by, note: text, .. }
+                if who.account == Some(*by) =>
+            {
                 *by = account;
                 text.clear();
             }
@@ -249,6 +267,17 @@ pub fn erase(
     now: Timestamp,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Outcome, ApiError> {
+    erase_with(tx, who, now, protection, |_, action| Ok(action))
+}
+
+/// Erase using the recorded action when restoring an earlier snapshot.
+pub fn erase_with(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    now: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+    decide: impl Fn(Key, ErasureAction) -> Result<ErasureAction, ApiError>,
+) -> Result<Outcome, ApiError> {
     let mut outcome = Outcome::default();
     let mut touched = vec![];
     tx.visit(CASES, |key, row| {
@@ -260,21 +289,30 @@ pub fn erase(
     for key in touched {
         let row = tx.get(CASES, &key)?.ok_or_else(super::missing)?;
         let mut case = row.value;
-        let held = protection(key)? == Protection::Held;
-        if case.status != Status::Resolved {
+        let disposition = protection(key)?;
+        let held = disposition == Protection::Held;
+        let proposed = if held || case.status != Status::Resolved {
+            ErasureAction::Keep
+        } else if disposition == Protection::Pending
+            || (key.0 == who.network && case.subject == who.reference)
+        {
+            ErasureAction::Delete
+        } else {
+            ErasureAction::Redact
+        };
+        let action = decide(key, proposed)?;
+        if action == ErasureAction::Keep {
             if !held {
                 outcome.deferred.push(key);
             }
             continue;
         }
-        if held {
-            continue;
-        }
-        if key.0 == who.network && case.subject == who.reference {
+        if action == ErasureAction::Delete {
+            super::close(tx, key.0, &case)?;
             tx.delete(CASES, &key, Some(row.version))?;
             atoll_store::insights::forget_case(tx, key.0, key.1)?;
         } else {
-            redact(&mut case, who, now)?;
+            redact(key.0, &mut case, who, now)?;
             tx.put(CASES, &key, &case, Some(row.version))?;
         }
         outcome.removed.push(key);
@@ -297,26 +335,42 @@ pub fn erase(
 
 enum Due {
     Keep,
-    Evidence,
+    Prune { evidence: bool, notes: bool },
     Case,
 }
 
+// Keep the event and its revision. Other records refer to timeline revisions.
+fn note(kind: &mut EventKind) -> Option<&mut String> {
+    match kind {
+        EventKind::Commented { text, .. } | EventKind::Resolved { note: text, .. } => Some(text),
+        _ => None,
+    }
+}
+
 fn due(
-    case: &Case,
+    case: &mut Case,
     evidence_cutoff: Timestamp,
     case_cutoff: Timestamp,
+    notes_cutoff: Timestamp,
     protection: Protection,
 ) -> Due {
-    let Some(resolved) = case.resolved_at() else {
+    if protection == Protection::Held {
         return Due::Keep;
-    };
-    match protection {
-        Protection::Held => Due::Keep,
-        Protection::Pending => Due::Case,
-        // The case record never goes before its evidence period ends.
-        Protection::Ordinary if resolved <= case_cutoff.min(evidence_cutoff) => Due::Case,
-        Protection::Ordinary if resolved <= evidence_cutoff && case.has_evidence() => Due::Evidence,
-        Protection::Ordinary => Due::Keep,
+    }
+    let resolved = case.resolved_at();
+    if resolved.is_some_and(|at| {
+        protection == Protection::Pending || at <= case_cutoff.min(evidence_cutoff)
+    }) {
+        return Due::Case;
+    }
+    let evidence = resolved.is_some_and(|at| at <= evidence_cutoff) && case.has_evidence();
+    let notes = case.timeline.iter_mut().any(|event| {
+        event.at <= notes_cutoff && note(&mut event.kind).is_some_and(|text| !text.is_empty())
+    });
+    if evidence || notes {
+        Due::Prune { evidence, notes }
+    } else {
+        Due::Keep
     }
 }
 
@@ -335,16 +389,22 @@ pub fn preview(
     now: Timestamp,
     evidence_cutoff: Timestamp,
     case_cutoff: Timestamp,
+    notes_cutoff: Timestamp,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<usize, ApiError> {
     let mut count = 0;
-    tx.visit(CASES, |key, row| {
-        if !matches!(
-            due(&row.value, evidence_cutoff, case_cutoff, protection(key)?),
-            Due::Keep
+    tx.visit(CASES, |key, mut row| {
+        count += match due(
+            &mut row.value,
+            evidence_cutoff,
+            case_cutoff,
+            notes_cutoff,
+            protection(key)?,
         ) {
-            count += 1;
-        }
+            Due::Keep => 0,
+            Due::Case => 1,
+            Due::Prune { evidence, notes } => usize::from(evidence) + usize::from(notes),
+        };
         Ok(())
     })?;
     tx.visit(QUOTA, |_, row| {
@@ -362,30 +422,46 @@ pub fn retain(
     now: Timestamp,
     evidence_cutoff: Timestamp,
     case_cutoff: Timestamp,
+    notes_cutoff: Timestamp,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Swept, ApiError> {
     let mut swept = Swept::default();
     let mut work = vec![];
-    tx.visit(CASES, |key, row| {
-        match due(&row.value, evidence_cutoff, case_cutoff, protection(key)?) {
-            Due::Keep => {}
-            Due::Evidence => work.push((key, false)),
-            Due::Case => work.push((key, true)),
+    tx.visit(CASES, |key, mut row| {
+        let action = due(
+            &mut row.value,
+            evidence_cutoff,
+            case_cutoff,
+            notes_cutoff,
+            protection(key)?,
+        );
+        if !matches!(action, Due::Keep) {
+            work.push((key, action));
         }
         Ok(())
     })?;
-    for (key, delete) in work {
+    for (key, action) in work {
         let row = tx.get(CASES, &key)?.ok_or_else(super::missing)?;
-        if delete {
+        if let Due::Prune { evidence, notes } = action {
+            let mut case = row.value;
+            if evidence && erase_evidence(&mut case, now)? {
+                swept.evidence_erased.push(key);
+            }
+            if notes {
+                for event in &mut case.timeline {
+                    if event.at <= notes_cutoff
+                        && let Some(text) = note(&mut event.kind)
+                    {
+                        text.clear();
+                    }
+                }
+                swept.notes_erased.push(key);
+            }
+            tx.put(CASES, &key, &case, Some(row.version))?;
+        } else {
             tx.delete(CASES, &key, Some(row.version))?;
             atoll_store::insights::forget_case(tx, key.0, key.1)?;
             swept.cases_deleted.push(key);
-        } else {
-            let mut case = row.value;
-            if erase_evidence(&mut case, now)? {
-                tx.put(CASES, &key, &case, Some(row.version))?;
-                swept.evidence_erased.push(key);
-            }
         }
     }
     let mut idle = vec![];

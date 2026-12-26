@@ -6,10 +6,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::SystemTime,
 };
 
 use atoll_control::{Intent, Phase, ServiceSecrets, Work};
-use atoll_types::InstanceId;
+use atoll_types::{InstanceId, Timestamp};
 use serde::Serialize;
 
 use crate::{
@@ -112,7 +113,11 @@ impl Processes {
                 // owns the data directory exclusively and can stage it anew.
                 discard_unclaimed(&directory)?;
             }
-            crate::access::console_files(&directory, !active.contains(&key));
+            atoll_control::server_privacy::pending_commands(
+                &directory,
+                SystemTime::now(),
+                !active.contains(&key),
+            )?;
         }
         let restored = root.join(RESTORED).try_exists()?;
         Ok((
@@ -244,10 +249,17 @@ impl Processes {
         }
         let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
+        // A fenced erasure can arrive while a server is saving. Reconcile
+        // that final save before a replacement can load it.
+        let data = crate::artifacts::data_dir(&directory);
+        if !atoll_control::server_privacy::before_start(&data, Timestamp::now())? {
+            return Err(Error::Busy);
+        }
         self.prune(key)?;
         let launch = launch(work, executable, config);
         let record = directory.join("launch.json");
         if !record.try_exists()? {
+            crate::live::retire_reports(&data, key, true)?;
             publish(&record, &launch)?;
         } else {
             let recorded: Launch =
@@ -380,6 +392,12 @@ impl Processes {
             };
         }
         if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+            atoll_control::server_privacy::pending_commands(
+                &self.path(key),
+                SystemTime::now(),
+                true,
+            )?;
+            crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
             self.active.remove(&key);
         } else {
             self.request_stop(key, status.is_some())?;
@@ -483,7 +501,12 @@ impl Processes {
         for key in stale {
             let status = monitor::status(&self.path(key))?;
             if status.as_ref().is_some_and(|s| s.exit.is_some()) {
-                crate::access::console_files(&self.path(key), true);
+                atoll_control::server_privacy::pending_commands(
+                    &self.path(key),
+                    SystemTime::now(),
+                    true,
+                )?;
+                crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
                 self.active.remove(&key);
             } else {
                 self.request_stop(key, status.is_some())?;

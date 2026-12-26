@@ -104,11 +104,16 @@ impl Host {
             if Instant::now() > deadline {
                 for instance in &instances {
                     let dir = self.dir(instance);
+                    let record = status(&dir).unwrap_or_default();
                     eprintln!(
-                        "phase {:?}, last reason {:?}, status present {}",
+                        "generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        instance.assignment.generation,
                         instance.phase,
+                        instance.assignment.intent,
                         instance.transitions.last().map(|t| &t.reason),
-                        dir.join("status.json").exists()
+                        record["ready"],
+                        record["exit"],
+                        record["runtime"]["phase"]
                     );
                 }
                 return Err("supervision transition timed out".into());
