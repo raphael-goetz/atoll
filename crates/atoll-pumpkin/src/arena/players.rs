@@ -280,7 +280,19 @@ impl Inputs {
                 break;
             };
             // Preserve capture order unless clicks would defer a downed player.
-            if !backlog {
+            if backlog {
+                // This notification overtakes ordinary input. Never deliver
+                // a pre-death action or hit as if it happened after revival.
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                for index in (0..earlier).rev() {
+                    let (_, producer, event) = &self.ordinary[index];
+                    if *producer == player
+                        || matches!(event, MatchInput::Hit { player: victim, .. } if *victim == player)
+                    {
+                        self.remove(index);
+                    }
+                }
+            } else {
                 let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
                 self.drain_ordinary(earlier, &mut batch);
             }

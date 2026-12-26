@@ -295,6 +295,48 @@ fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
 }
 
 #[test]
+fn a_prioritised_down_never_replays_the_victims_old_clicks_or_hits() {
+    let owner = Some((1, 0));
+    let mut inputs = Inputs::default();
+    inputs.drain(owner);
+    let player = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let click = |player, x| MatchInput::BlockUsed {
+        player,
+        pos: [x, 64, 0],
+    };
+    inputs.push(click(player, 1));
+    inputs.hit(player, Some(other), 1., false);
+    inputs.hit(other, Some(player), 2., false);
+    let normal: Vec<_> = (0..16).map(|x| click(Uuid::new_v4(), x)).collect();
+    for event in &normal {
+        inputs.push(event.clone());
+    }
+    inputs.reserve(player, Some(other), 8.);
+    inputs.push(click(player, 2));
+    let mut got = inputs.drain(owner);
+    got.extend(inputs.drain(owner));
+    assert_eq!(
+        got[0],
+        MatchInput::Hit {
+            player,
+            attacker: Some(other),
+            damage: 8.
+        }
+    );
+    assert_eq!(
+        got[1],
+        MatchInput::Down {
+            player,
+            attacker: Some(other)
+        }
+    );
+    assert_eq!(&got[2..18], normal.as_slice());
+    assert_eq!(&got[18..], [click(player, 2)]);
+    assert!(inputs.shares.is_empty());
+}
+
+#[test]
 fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
     let mut inputs = Inputs::default();
     assert!(inputs.drain(Some((1, 0))).is_empty());

@@ -91,7 +91,9 @@ interface types {
     record hit-info { player: player-id, attacker: option<player-id>, damage: f32 }
     /// A lethal hit. The attacker is absent for hazards and departed players.
     record down-info { player: player-id, attacker: option<player-id> }
-    /// Ordered engine observations, delivered outside simulation.
+    /// Observations in capture order, delivered outside simulation. During
+    /// overload a lethal hit and down take priority over other players' input.
+    /// Older queued clicks and hits involving the victim are discarded.
     variant input-event {
         item-used(item-use),
         block-used(block-use),
