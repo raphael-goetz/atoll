@@ -67,11 +67,21 @@ fn drafts_report_the_field_that_a_server_could_not_place() -> TestResult {
     refused("/shape/display/scale", |p| {
         p["shape"]["display"] = json!({"scale": 2})
     });
+    // Far parts would stand in chunks that nobody checks.
+    refused("/shape/display/translation/2", |p| {
+        p["shape"]["display"] = json!({"translation": [8, -8, 8.1]})
+    });
+    refused("/shape/seats/0/position/0", |p| {
+        p["shape"]["seats"] = json!([{"position": [-9, 0, 0], "yaw": 0}])
+    });
+    refused("/shape/interaction_boxes/0/min/1", |p| {
+        p["shape"]["interaction_boxes"][0]["min"][1] = json!(-8.5)
+    });
     refused("/shape/collision_boxes/0/max/1", |p| {
         p["shape"]["collision_boxes"][0]["max"][1] = json!(0)
     });
     refused("/shape/collision_boxes", |p| {
-        p["shape"]["collision_boxes"][0]["max"] = json!([8.5, 8, 1.5])
+        p["shape"]["collision_boxes"][0]["max"] = json!([7.5, 8, 1.5])
     });
     refused("/shape/interaction_boxes", |p| {
         p["shape"]["collision_boxes"] = json!([]);

@@ -9,6 +9,11 @@ use crate::{Bounds, Furniture, Rotation};
 /// Most block cells one placed piece may fill.
 pub const MAX_FURNITURE_CELLS: usize = 64;
 
+/// Farthest that a box, a seat or the model of a piece may lie from its origin
+/// along one axis, in blocks. A piece at the edge of a chunk then reaches into
+/// the next chunk at most, and players can still click what they see.
+pub const MAX_FURNITURE_REACH: f32 = 8.;
+
 // Boxes that only touch a cell's border do not fill it.
 const TOUCH: f64 = 1e-4;
 
