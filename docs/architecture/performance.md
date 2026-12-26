@@ -10,8 +10,8 @@ distro are in [Benchmarks per distro](benchmarks.md).
 proxy it was 8.9 for Atoll and 21.3 for Velocity with two Paper servers.** The
 mean tick took 10.9 ms on Atoll and 15.7 ms on Paper.
 
-This is **one round**, measured on 26 December 2026. A second round is planned, so
-no table here has a range, and small differences mean nothing yet.
+This is **one round**, measured on 26 December 2026. No table here has a range, so
+small differences mean nothing.
 
 View and simulation distance 4 on both sides. Terrain cost at larger distances is not
 part of this comparison. All worlds are flat.
@@ -98,9 +98,9 @@ kinds with 100 bots were not recorded.
 | 15 seconds ([kinds](benchmarks/kinds.jsonl)) | 20 | 14.19 | 25.84 |
 | 90 seconds ([compare](benchmarks/compare.jsonl)) | 20 | 7.57 | 14.79 |
 | 90 seconds, on servers that had already run for about 2.5 minutes ([compare](benchmarks/compare.jsonl)) | 100 | 15.19 | 21.34 |
-| 5 minutes | 100 | not measured yet | not measured yet |
 
-Paper may therefore need less CPU after a longer warm-up than the first table shows.
+With 20 bots, Paper and Velocity needed nearly twice the CPU after 15 seconds of warm-up as after 90. The
+comparison gave Java 90 seconds, so a longer warm-up can lower its numbers further.
 
 **Machine.** The one described in [Benchmarks per distro](benchmarks.md#results). The
 measured processes had CPUs 0 to 7, the bots 8 to 15. The records are in
@@ -123,7 +123,7 @@ on four Tokio workers. On Linux, `--server-cpus` and `--bot-cpus` keep both on
 | `atoll-proxy` | `atoll-proxy` plus two `atoll-server` replicas, `lobby` and `arena`, with modern forwarding | the proxy, offline mode, client compression threshold 256 |
 | `paper` | Paper 26.4.1 | the server, offline mode |
 | `velocity` | Velocity in front of two Paper servers, `lobby` and `arena`, with modern forwarding | Velocity, offline mode, client compression threshold 256 |
-| `velocity-fast` | The same with Velocity at compression level 1 | An extra row, not part of the main comparison (not measured yet) |
+| `velocity-fast` | The same with Velocity at compression level 1 | An extra row, not part of the main comparison (not measured) |
 
 All Atoll and Paper servers in a comparison use the vanilla superflat preset,
 view distance 4, simulation distance 4, offline mode and loopback only. The bots
@@ -330,9 +330,9 @@ The last row did not move, because this scenario runs without the opt-in backend
 3. **Release build settings.** The release profile uses `lto = "thin"` and the system
    allocator. `lto = "fat"`, `codegen-units = 1` and mimalloc are not measured. Proof: CPU per player-second at unchanged work counters.
 
-## Not measured yet
+## Not measured
 
-- A second round of the comparison, and Paper after five minutes of warm-up.
+- The spread of the comparison between rounds, and Java after a longer warm-up.
 - The least heap that Paper and Velocity need for this load.
 - `velocity-fast`, and view distances above 4.
 - Atoll against the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)).
