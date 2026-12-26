@@ -135,6 +135,9 @@ pub struct LiveValues {
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
     pub answers: Vec<ClickAnswer>,
+    /// Clicks to resend with their original timestamps after the next report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<u64>,
 }
 
 /// Last content rollout of one group, including the reason for replacement.
@@ -280,6 +283,8 @@ pub struct LiveInstance {
     pub server: String,
     /// Content release it runs.
     pub release: Option<ReleaseId>,
+    /// The release offered to this generation but not yet acknowledged.
+    pub pending_release: Option<ReleaseId>,
     /// How the group delivers the content release.
     pub reload: Option<ReloadStatus>,
 }
@@ -308,7 +313,17 @@ pub fn live_instances(
             .iter()
             .filter(|(other, b)| b.group_id == a.group_id && *other <= id)
             .count();
+        let target = crate::rollout::reload::instruction(&state.desired, a)?;
+        let pending_release = if target.revision != a.revision {
+            state
+                .desired
+                .manifest(a.template_id, target.revision)?
+                .content_release
+        } else {
+            None
+        };
         running.push(LiveInstance {
+            pending_release,
             id: *id,
             generation: a.generation,
             group_id: a.group_id,

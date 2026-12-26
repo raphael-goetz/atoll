@@ -409,6 +409,7 @@ impl Authenticator {
         let players = self.network_players(network, now)?;
         let live = &players.online;
         let cms = Kraken::new(self.store.clone(), network);
+        let mut deferred = BTreeMap::<_, Vec<u64>>::new();
         for click in &input.clicks {
             let key = (click.instance_id, click.generation, click.sequence);
             // A retry after a lost answer, or a process that ended meanwhile.
@@ -422,6 +423,16 @@ impl Authenticator {
             let Some(release) = server.release else {
                 continue;
             };
+            let timely = self.clicks.timely(click, input.sent_at, now);
+            if timely && click.release.is_some() && click.release == server.pending_release {
+                // The click loop can beat the serving heartbeat. Keep the
+                // original sequence and timestamp on the node until then.
+                deferred
+                    .entry((server.id, server.generation))
+                    .or_default()
+                    .push(click.sequence);
+                continue;
+            }
             // A sequence is scoped to a process, which can now serve several
             // releases. Never look up an old slot in a different menu.
             let stale = click.release.is_some_and(|pin| pin != release)
@@ -438,7 +449,7 @@ impl Authenticator {
                     None
                 })
             };
-            let state = if stale || !self.clicks.timely(click, input.sent_at, now) {
+            let state = if stale || !timely {
                 State::Ended(ClickOutcome::Expired)
             } else if task.is_none() {
                 State::Ended(ClickOutcome::Failed)
@@ -476,6 +487,9 @@ impl Authenticator {
                     .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
+                deferred: deferred
+                    .remove(&(server.id, server.generation))
+                    .unwrap_or_default(),
                 instance_id: server.id,
                 generation: server.generation,
                 reload: server.reload,

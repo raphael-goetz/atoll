@@ -86,6 +86,59 @@ async fn consumers(host: &Host, f: &Fixture, environment: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_click_before_the_serving_heartbeat_can_be_retried_with_its_original_age() {
+    let dir = TempDir::new().unwrap();
+    let mut host = Host::open(&dir);
+    atoll_auth::register(&mut host.registry).unwrap();
+    let (f, initial) = ready(&host).await;
+    let candidate = publish(&host, &f, "click");
+    pass(&host).await;
+    let assigned = f.node.poll(&host).await;
+    let server = &assigned["assignments"][0];
+    let node = f.node.client(&host);
+    let auth = Authenticator::new(host.store.clone());
+    let live = Client {
+        registry: &host.registry,
+        ctx: auth.context(node.ctx.principal.clone()),
+    };
+    let at = Timestamp::now();
+    let click = |release, sequence, at| {
+        json!({
+            "instance_id": server["id"], "generation": server["generation"],
+            "player": atoll_types::PlayerId(Default::default()), "menu": atoll_types::ContentId::generate(),
+            "page": 0, "slot": 0, "release": release, "sequence": sequence, "at": at,
+        })
+    };
+    let early = click(candidate, 1, at);
+    let late = click(
+        candidate,
+        2,
+        at.checked_sub(std::time::Duration::from_secs(30)).unwrap(),
+    );
+    let exchange = async |clicks: Vec<Value>| {
+        let mut input = f.node.reference();
+        input["sent_at"] = json!(Timestamp::now());
+        input["clicks"] = json!(clicks);
+        live.read(control::NODE_LIVE, input).await
+    };
+    let waiting = exchange(vec![early.clone(), late]).await;
+    assert_eq!(waiting[0]["deferred"], json!([1]));
+    assert_eq!(
+        waiting[0]["answers"],
+        json!([{"sequence":2,"outcome":"expired"}])
+    );
+    node.change(control::NODE_HEARTBEAT, heartbeat(&f, &assigned, candidate))
+        .await;
+    let accepted = exchange(vec![early, click(initial, 3, at)]).await;
+    assert!(accepted[0]["deferred"].is_null());
+    // The test release has no such menu, so looking up the slot fails.
+    // A genuinely stale click never reaches that lookup.
+    let answers = accepted[0]["answers"].as_array().unwrap();
+    assert!(answers.contains(&json!({"sequence":1,"outcome":"failed"})));
+    assert!(answers.contains(&json!({"sequence":3,"outcome":"expired"})));
+}
+
+#[tokio::test]
 async fn a_prepared_comparison_cannot_roll_out_a_superseded_environment_pin() {
     use atoll_control::{BeginRollout, Boundary};
     let dir = TempDir::new().unwrap();

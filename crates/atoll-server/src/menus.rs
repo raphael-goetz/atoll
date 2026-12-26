@@ -2139,6 +2139,7 @@ mod tests {
                 group_online,
                 queue: BTreeMap::new(),
                 answers: answers.to_vec(),
+                deferred: Vec::new(),
             },
         };
         let next = data.join("next");
