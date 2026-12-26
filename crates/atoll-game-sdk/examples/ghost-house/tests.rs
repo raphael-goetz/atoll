@@ -1,0 +1,537 @@
+//! Drive the public callbacks with a virtual clock. No tests mutate a round
+//! behind the game's back. Positions, hands and damage come from the mock.
+
+use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
+use atoll_game_sdk::{
+    DownInfo, HitInfo, InputEvent, ItemUse, MatchInfo, Player, Setting, Vec3,
+    play::{Action, MockGame},
+};
+
+type Game = MockGame<House>;
+
+const SOUTH: Vec3 = Vec3 {
+    x: 0.0,
+    y: 0.0,
+    z: 1.0,
+};
+
+fn info(options: &[(&str, &str)]) -> MatchInfo {
+    let line = |start: i32, count: i32, z: i32| {
+        (start..start + count)
+            .map(|i| format!("{} 64 {z}", i * 4))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    let mut settings: Vec<_> = [
+        ("haunted", line(0, 12, 10)),
+        ("ghost", line(0, 3, -10)),
+        ("lock", line(0, 16, 30)),
+        ("key", line(0, 24, 20)),
+        ("exit", line(0, 2, 40)),
+    ]
+    .into_iter()
+    .map(|(k, value)| Setting {
+        key: k.into(),
+        value,
+    })
+    .collect();
+    settings.extend(options.iter().map(|(k, v)| Setting {
+        key: (*k).into(),
+        value: (*v).into(),
+    }));
+    MatchInfo {
+        match_id: 1,
+        game: "ghost-house".into(),
+        version: "1".into(),
+        seed: 1,
+        settings,
+    }
+}
+
+fn state(g: &Game) -> &Round {
+    g.game().round.as_ref().unwrap()
+}
+
+fn with_options(count: u32, options: &[(&str, &str)]) -> Game {
+    let mut g = Game::create(info(options)).unwrap();
+    for id in 1..=count {
+        g.player_joined(Player {
+            id,
+            name: format!("Guest{id}"),
+        });
+        g.mock().look.insert(id, SOUTH);
+    }
+    g.round_started(1);
+    let actions = g.mock().take();
+    assert!(actions.len() <= 64);
+    for a in actions {
+        if let Action::Teleport(id, p) = a {
+            g.mock().positions.insert(id, p);
+        }
+    }
+    for tick in 1..=10 {
+        g.tick(tick);
+        assert!(g.mock().take().len() <= 64);
+    }
+    g
+}
+
+pub(super) fn round(count: u32) -> Game {
+    with_options(count, &[])
+}
+
+fn use_item(g: &mut Game, i: usize, item: &str, slot: u8) {
+    let player = state(g).seats[i].id;
+    g.on_input(InputEvent::ItemUsed(ItemUse {
+        player,
+        item: item.into(),
+        slot,
+    }));
+}
+
+fn begin_hunt(g: &mut Game) {
+    for i in 0..state(g).seats.len() {
+        if !state(g).seats[i].ghost {
+            use_item(g, i, Kind::Runner.item(), 0);
+        }
+    }
+    g.tick(900);
+    assert_eq!(state(g).phase, Phase::Hunt);
+    g.mock().take();
+}
+
+fn hunt(count: u32) -> Game {
+    let mut g = round(count);
+    begin_hunt(&mut g);
+    g
+}
+
+fn down(g: &mut Game, victim: usize, attacker: usize) {
+    let player = state(g).seats[victim].id;
+    let attacker = Some(state(g).seats[attacker].id);
+    g.on_input(InputEvent::Down(DownInfo { player, attacker }));
+}
+
+fn move_to(g: &mut Game, i: usize, p: Vec3) {
+    let id = state(g).seats[i].id;
+    g.mock().positions.insert(id, p);
+}
+
+fn find_keys(g: &mut Game, indices: &[usize]) {
+    for &i in indices {
+        let p = state(g).seats[i].key_at;
+        move_to(g, i, p);
+    }
+    g.tick(901);
+    for &i in indices {
+        use_item(g, i, Kind::Runner.item(), 0);
+        assert!(state(g).seats[i].has_key());
+    }
+}
+
+fn aim(g: &mut Game, i: usize) {
+    let p = state(g).seats[i].lock_at;
+    move_to(
+        g,
+        i,
+        Vec3 {
+            x: p.x,
+            y: p.y - 1.5,
+            z: p.z - 1.0,
+        },
+    );
+}
+
+fn turn_key(g: &mut Game, i: usize) {
+    let key = assets::KEY[state(g).seats[i].colour];
+    use_item(g, i, key, KEY_SLOT);
+    assert!(state(g).seats[i].opening.is_some());
+}
+
+fn open_together(g: &mut Game, indices: &[usize]) {
+    find_keys(g, indices);
+    for &i in indices {
+        aim(g, i);
+    }
+    g.tick(902);
+    for &i in indices {
+        turn_key(g, i);
+    }
+    g.tick(961);
+    assert!(indices.iter().all(|&i| !state(g).seats[i].opened));
+    g.tick(962);
+}
+
+fn escape(count: u32) -> Game {
+    let mut g = hunt(count);
+    open_together(&mut g, &(1..count as usize).collect::<Vec<_>>());
+    assert_eq!(state(&g).phase, Phase::Escape);
+    g.mock().take();
+    g
+}
+
+fn exit(g: &mut Game, i: usize) {
+    move_to(
+        g,
+        i,
+        Vec3 {
+            x: 0.0,
+            y: 64.0,
+            z: 40.0,
+        },
+    );
+}
+
+fn won(g: &mut Game, reason: Verdict, label: &str) {
+    assert_eq!(state(g).phase, Phase::End);
+    assert_eq!(state(g).verdict, Some(reason));
+    let end = state(g).deadline;
+    g.tick(end - 1);
+    let calls = g.mock().take();
+    assert!(!calls.contains(&Action::FinishRound));
+    let winners: Vec<_> = calls
+        .iter()
+        .filter_map(|a| match a {
+            Action::Commit(v) => v.winning(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(winners, [label]);
+    g.tick(end);
+    assert_eq!(g.mock().take(), [Action::FinishRound]);
+}
+
+#[test]
+fn killing_every_ghost_wins_for_the_haunted() {
+    let mut g = escape(2);
+    down(&mut g, 0, 1);
+    g.tick(963);
+    won(&mut g, Verdict::GhostsDead, "haunted");
+}
+
+#[test]
+fn the_last_living_player_escapes_for_everyone() {
+    let mut g = escape(3);
+    down(&mut g, 2, 0);
+    exit(&mut g, 1);
+    g.tick(963);
+    won(&mut g, Verdict::Out, "haunted");
+}
+
+#[test]
+fn one_escape_is_enough_at_the_deadline() {
+    let mut g = escape(3);
+    exit(&mut g, 1);
+    g.tick(963);
+    assert_eq!(state(&g).phase, Phase::Escape);
+    g.tick(3362);
+    won(&mut g, Verdict::EscapedInTime, "haunted");
+}
+
+#[test]
+fn escape_time_runs_out_before_anyone_escapes() {
+    let mut g = escape(2);
+    g.tick(3362);
+    won(&mut g, Verdict::LockedIn, "ghost");
+}
+
+#[test]
+fn killing_every_haunted_player_wins_for_the_ghost() {
+    let mut g = hunt(2);
+    down(&mut g, 1, 0);
+    down(&mut g, 1, 0);
+    assert_eq!(state(&g).seats[0].kills, 1);
+    g.tick(901);
+    won(&mut g, Verdict::HauntedDead, "ghost");
+}
+
+#[test]
+fn hunt_time_runs_out() {
+    let mut g = hunt(2);
+    g.tick(12900);
+    won(&mut g, Verdict::HuntOver, "ghost");
+}
+
+#[test]
+fn the_last_ghost_leaves_and_its_reservation_expires() {
+    let mut g = hunt(2);
+    g.player_left(state(&g).seats[0].id);
+    g.tick(1499);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    g.tick(1500);
+    won(&mut g, Verdict::GhostsGone, "haunted");
+}
+
+#[test]
+fn the_last_haunted_player_leaves() {
+    let mut g = round(2);
+    g.player_left(state(&g).seats[1].id);
+    g.tick(610);
+    won(&mut g, Verdict::HauntedGone, "ghost");
+}
+
+#[test]
+fn simultaneous_ghost_death_and_last_escape_both_count() {
+    let mut g = escape(2);
+    exit(&mut g, 1);
+    down(&mut g, 0, 1);
+    g.tick(963);
+    assert_eq!(state(&g).seats[1].life, Life::Escaped);
+    assert_eq!(state(&g).seats[1].kills, 1);
+    won(&mut g, Verdict::GhostsDead, "haunted");
+}
+
+#[test]
+fn simultaneous_final_keys_are_both_counted_before_lights_on() {
+    let mut g = hunt(3);
+    open_together(&mut g, &[1, 2]);
+    assert_eq!(state(&g).locks(), (2, 2));
+    assert_eq!(state(&g).phase, Phase::Escape);
+    let calls = g.mock().take();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a,Action::Title(None,Some(t)) if t.text=="Lights on"))
+            .count(),
+        1
+    );
+    assert!(calls.contains(&Action::AllowDamage(2, 1, true)));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a,Action::Equip(_ ,id,_) if id=="escape"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_dead_owner_cannot_block_a_survivor_or_leave_a_usable_key() {
+    let mut g = hunt(3);
+    find_keys(&mut g, &[1]);
+    down(&mut g, 1, 0);
+    g.tick(902);
+    assert!(!state(&g).seats[1].has_key());
+    assert_eq!(state(&g).locks(), (0, 1));
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    let dead = state(&g).seats[1].id;
+    assert!(g.mock().take().iter().any(|a|matches!(a,Action::Equip(id,kit,slots) if *id==dead && kit=="lost" && slots.iter().all(|s|!assets::KEY.contains(&s.item.as_str())))));
+    let p = state(&g).seats[2].key_at;
+    move_to(&mut g, 2, p);
+    g.tick(903);
+    use_item(&mut g, 2, Kind::Runner.item(), 0);
+    aim(&mut g, 2);
+    g.tick(904);
+    turn_key(&mut g, 2);
+    g.tick(964);
+    assert_eq!(state(&g).phase, Phase::Escape);
+}
+
+#[test]
+fn a_spent_key_stays_counted_when_its_owner_dies() {
+    let mut g = hunt(3);
+    open_together(&mut g, &[1]);
+    down(&mut g, 1, 0);
+    g.tick(963);
+    assert_eq!(state(&g).locks(), (1, 2));
+    assert_eq!(state(&g).phase, Phase::Hunt);
+}
+
+#[test]
+fn the_only_unspent_key_dies_and_the_quota_falls_immediately() {
+    let mut g = hunt(3);
+    find_keys(&mut g, &[1, 2]);
+    aim(&mut g, 1);
+    g.tick(902);
+    turn_key(&mut g, 1);
+    g.tick(962);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    down(&mut g, 2, 0);
+    g.tick(963);
+    assert_eq!(state(&g).locks(), (1, 1));
+    assert_eq!(state(&g).phase, Phase::Escape);
+}
+
+#[test]
+fn a_stranger_cannot_pick_up_or_turn_another_players_key() {
+    let mut g = hunt(3);
+    let p = state(&g).seats[1].key_at;
+    move_to(&mut g, 2, p);
+    g.tick(901);
+    use_item(&mut g, 2, Kind::Runner.item(), 0);
+    assert!(!state(&g).seats[2].found);
+    aim(&mut g, 2);
+    g.tick(902);
+    use_item(&mut g, 2, assets::KEY[1], KEY_SLOT);
+    assert!(state(&g).seats[2].opening.is_none());
+}
+
+#[test]
+fn walking_turning_taking_damage_or_using_another_item_interrupts_the_lock() {
+    for interrupt in 0..4 {
+        let mut g = hunt(2);
+        find_keys(&mut g, &[1]);
+        aim(&mut g, 1);
+        g.tick(902);
+        turn_key(&mut g, 1);
+        let s = &state(&g).seats[1];
+        let (id, at) = (s.id, s.pos);
+        match interrupt {
+            0 => move_to(
+                &mut g,
+                1,
+                Vec3 {
+                    x: at.x + 1.01,
+                    ..at
+                },
+            ),
+            1 => {
+                g.mock().look.insert(id, Vec3 { z: -1.0, ..SOUTH });
+            }
+            2 => g.on_input(InputEvent::Hit(HitInfo {
+                player: id,
+                attacker: None,
+                damage: 1.0,
+            })),
+            _ => use_item(&mut g, 1, Kind::Runner.item(), 0),
+        }
+        g.tick(903);
+        g.tick(962);
+        assert!(state(&g).seats[1].opening.is_none());
+        assert_eq!(state(&g).locks(), (0, 1));
+    }
+}
+
+#[test]
+fn each_phase_keeps_or_closes_a_disconnected_seat_and_late_joiners_watch() {
+    for phase in [Phase::Hiding, Phase::Hunt, Phase::Escape, Phase::End] {
+        let mut g = match phase {
+            Phase::Hiding => round(2),
+            Phase::Hunt => hunt(2),
+            Phase::Escape => escape(2),
+            Phase::End => {
+                let mut g = escape(2);
+                exit(&mut g, 1);
+                g.tick(963);
+                g
+            }
+        };
+        let seat = state(&g).seats[1].clone();
+        let now = state(&g).since.max(10);
+        g.player_left(seat.id);
+        g.tick(now + 1);
+        g.mock().take();
+        g.player_joined(Player {
+            id: 90,
+            name: seat.name,
+        });
+        let calls = g.mock().take();
+        if phase == Phase::End {
+            assert!(calls.contains(&Action::Watch(90, true)));
+        } else {
+            assert_eq!(state(&g).seats[1].id, 90);
+            assert_eq!(state(&g).seats[1].kind, seat.kind);
+            assert_eq!(state(&g).seats[1].opened, seat.opened);
+            assert!(calls.contains(&Action::Teleport(90, seat.pos)));
+        }
+        g.player_joined(Player {
+            id: 91,
+            name: "Late".into(),
+        });
+        assert!(g.mock().take().contains(&Action::Watch(91, true)));
+        assert_eq!(state(&g).seats.len(), 2);
+        assert_eq!(state(&g).phase, phase);
+    }
+}
+
+#[test]
+fn returning_during_a_turn_keeps_the_key_but_cancels_the_turn() {
+    let mut g = hunt(2);
+    find_keys(&mut g, &[1]);
+    aim(&mut g, 1);
+    g.tick(902);
+    turn_key(&mut g, 1);
+    let seat = state(&g).seats[1].clone();
+    g.player_left(seat.id);
+    g.tick(962);
+    g.player_joined(Player {
+        id: 90,
+        name: seat.name,
+    });
+    assert!(state(&g).seats[1].has_key());
+    assert!(state(&g).seats[1].opening.is_none());
+    assert_eq!(state(&g).phase, Phase::Hunt);
+}
+
+#[test]
+fn two_players_can_choose_a_locksmith_and_escape_with_a_carried_key() {
+    let mut g = with_options(2, &[("keys", "carried"), ("ghosts", "3")]);
+    let k = Kind::Locksmith;
+    use_item(&mut g, 1, k.item(), k as u8);
+    aim(&mut g, 1);
+    g.tick(900);
+    assert_eq!(state(&g).seats[0].hp.maximum, 28.0);
+    turn_key(&mut g, 1);
+    g.tick(929);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    g.tick(930);
+    assert_eq!(state(&g).phase, Phase::Escape);
+    exit(&mut g, 1);
+    g.tick(931);
+    won(&mut g, Verdict::Out, "haunted");
+}
+
+#[test]
+fn sixteen_players_draw_balanced_colours_distinct_keys_and_shared_plates() {
+    let mut g = hunt(16);
+    let replay = hunt(16);
+    let seats = &state(&g).seats;
+    assert_eq!(seats.iter().filter(|s| s.ghost).count(), 2);
+    assert_eq!(seats[0].hp.maximum, 132.0);
+    assert_eq!(state(&g).locks(), (0, 12));
+    let mut counts = [0; 4];
+    for (i, s) in seats.iter().enumerate() {
+        let other = &state(&replay).seats[i];
+        assert_eq!(
+            (s.id, s.key_at, s.lock_at),
+            (other.id, other.key_at, other.lock_at)
+        );
+        if s.ghost {
+            continue;
+        }
+        counts[s.colour] += 1;
+        for previous in seats[2..i].iter() {
+            assert_ne!(s.key_at, previous.key_at);
+            assert_eq!(s.colour == previous.colour, s.lock_at == previous.lock_at);
+        }
+    }
+    assert_eq!(counts, [4, 4, 3, 3]);
+    open_together(&mut g, &(2..16).collect::<Vec<_>>());
+    assert_eq!(state(&g).locks(), (14, 12));
+    assert_eq!(state(&g).phase, Phase::Escape);
+}
+
+#[test]
+fn weighted_draw_remembers_who_waited_between_rounds() {
+    let mut g = round(4);
+    for n in 2..12 {
+        let old = g.game().history.clone();
+        let ghost = state(&g).seats[0].name.clone();
+        assert_eq!(old[&ghost], 0);
+        g.round_ended(n - 1, atoll_game_sdk::RoundOutcome::Aborted);
+        g.round_started(n);
+        for s in &state(&g).seats {
+            assert_eq!(
+                g.game().history[&s.name],
+                if s.ghost { 0 } else { old[&s.name] + 1 }
+            );
+        }
+    }
+}
+
+#[test]
+fn an_invalid_map_is_rejected_before_play() {
+    let mut bad = info(&[]);
+    bad.settings.retain(|s| s.key != "lock");
+    assert!(Game::create(bad).is_err());
+}

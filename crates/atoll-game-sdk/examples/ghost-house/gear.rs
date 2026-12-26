@@ -1,0 +1,136 @@
+//! Build the fixed kits once. Equipping always replaces the inventory, so
+//! a spent key cannot be passed to another player or survive a death.
+
+use super::{Phase, Seat, abilities::Kind, assets, check, screen};
+use atoll_game_sdk::{
+    Ctx,
+    kits::{Kit, KitEntry},
+};
+
+pub(super) const KEY_SLOT: u8 = 8;
+
+pub(super) struct Gear {
+    ghost: Kit,
+    escape: Kit,
+    choose: Kit,
+    lost: Kit,
+}
+
+fn entry(id: &str, item: &str, slot: u32, count: u32) -> KitEntry {
+    KitEntry {
+        id: id.into(),
+        item: item.into(),
+        slot: Some(slot),
+        count,
+    }
+}
+
+fn kit(id: &str, entries: Vec<KitEntry>) -> Kit {
+    Kit {
+        id: id.into(),
+        entries,
+    }
+}
+
+impl Gear {
+    pub(super) fn read(ctx: &Ctx) -> Result<Self, String> {
+        let weapon = match ctx.setting("weapon") {
+            Some("axe") => assets::WEAPON[1],
+            Some("scythe") => assets::WEAPON[2],
+            _ => assets::WEAPON[0],
+        };
+        let mut ghost = vec![entry("weapon", weapon, 0, 1)];
+        for (i, item) in assets::GHOST_ITEMS.iter().enumerate() {
+            ghost.push(entry(&format!("power{i}"), item, i as u32 + 1, 1));
+        }
+        let arrows = ctx.setting_or("arrows", 2_u32).min(5);
+        let mut escape = vec![
+            entry("sword", assets::SWORD, 1, 1),
+            entry("bow", assets::BOW, 2, 1),
+        ];
+        if arrows > 0 {
+            escape.push(entry("arrows", assets::ARROW, 3, arrows));
+        }
+        let released = |id: &str, defaults: Vec<KitEntry>| {
+            let Some(spec) = ctx.setting(&format!("kit.{id}")) else {
+                return Ok(kit(id, defaults));
+            };
+            let kit = Kit::parse(id, spec).map_err(|e| format!("Check the {id} kit. {e:?}"))?;
+            let layout = kit
+                .layout(&[])
+                .map_err(|e| format!("Check the {id} slots. {e:?}"))?;
+            if defaults.iter().any(|e| {
+                !layout
+                    .iter()
+                    .any(|s| Some(s.slot) == e.slot && s.item == e.item && s.count == e.count)
+            }) || (id == "escape"
+                && layout
+                    .iter()
+                    .any(|s| s.slot == 0 || (s.slot == 3 && arrows == 0)))
+            {
+                return Err(format!("The {id} kit does not match the game settings."));
+            }
+            Ok(kit)
+        };
+        let choose = Kind::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, k)| entry(k.name(), k.item(), i as u32, 1))
+            .collect();
+        Ok(Self {
+            ghost: released("ghost", ghost)?,
+            escape: released("escape", escape)?,
+            choose: kit("choose", choose),
+            lost: kit("lost", vec![entry("knock", assets::KNOCK, 0, 1)]),
+        })
+    }
+
+    fn put(ctx: &Ctx, seat: &Seat, kit: &Kit) -> bool {
+        if let Err(error) = ctx.equip(seat.id, kit, &[]) {
+            ctx.log(&format!("Could not equip {}. {error:?}", kit.id));
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn equip(&self, ctx: &Ctx, s: &Seat, phase: Phase) -> bool {
+        if !s.active() {
+            return Self::put(ctx, s, &self.lost);
+        }
+        if s.ghost {
+            return Self::put(ctx, s, &self.ghost);
+        }
+        let mut loadout = if phase == Phase::Escape {
+            self.escape.clone()
+        } else if s.kind.is_none() {
+            self.choose.clone()
+        } else {
+            kit("haunted", Vec::with_capacity(2))
+        };
+        if let Some(kind) = s.kind {
+            loadout.entries.push(entry("ability", kind.item(), 0, 1));
+        }
+        if phase != Phase::Escape && s.has_key() {
+            loadout
+                .entries
+                .push(entry("key", assets::KEY[s.colour], u32::from(KEY_SLOT), 1));
+        }
+        Self::put(ctx, s, &loadout)
+    }
+
+    // One callback can place at most four full inventories with their locks
+    // and instructions. Do this over the first four ticks of hiding.
+    pub(super) fn enter(&self, ctx: &Ctx, s: &mut Seat, phase: Phase) {
+        if s.ghost {
+            for slot in 0..=4 {
+                check(ctx, ctx.lock_slot(s.id, slot, true));
+            }
+        } else {
+            for slot in [0, 1, 2, 3, 4, 5, KEY_SLOT] {
+                check(ctx, ctx.lock_slot(s.id, slot, true));
+            }
+        }
+        s.equipped = self.equip(ctx, s, phase);
+        screen::role(ctx, s);
+    }
+}

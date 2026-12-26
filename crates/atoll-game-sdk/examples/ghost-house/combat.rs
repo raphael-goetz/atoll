@@ -1,0 +1,161 @@
+//! The engine decides ordinary hits. Lethal hits become Down notifications.
+//! The guest records one death and puts the victim into spectator mode.
+
+use super::{Life, Phase, Round, Seat, check, gear::Gear};
+use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Restrictions, Status, Weather, progress::Outcome};
+
+const GHOST: u8 = 1;
+const HAUNTED: u8 = 2;
+
+pub(super) fn begin(ctx: &Ctx) {
+    check(
+        ctx,
+        ctx.restrict(Restrictions {
+            no_hunger: true,
+            no_healing: true,
+            no_drops: true,
+            no_breaking: true,
+            no_placing: true,
+        }),
+    );
+    check(ctx, ctx.sky(18_000, Weather::Thunder));
+    check(ctx, ctx.intercept(true));
+    for from in [GHOST, HAUNTED] {
+        for to in [GHOST, HAUNTED] {
+            check(ctx, ctx.allow_damage(from, to, false));
+        }
+    }
+}
+
+pub(super) fn phase(ctx: &Ctx, phase: Phase) {
+    match phase {
+        Phase::Hiding => {}
+        Phase::Hunt => check(ctx, ctx.allow_damage(GHOST, HAUNTED, true)),
+        Phase::Escape => check(ctx, ctx.allow_damage(HAUNTED, GHOST, true)),
+        Phase::End => {
+            check(ctx, ctx.allow_damage(GHOST, HAUNTED, false));
+            check(ctx, ctx.allow_damage(HAUNTED, GHOST, false));
+        }
+    }
+}
+
+pub(super) fn spawn(ctx: &Ctx, s: &Seat, round: &Round) {
+    let id = s.id;
+    check(ctx, ctx.side(id, if s.ghost { GHOST } else { HAUNTED }));
+    check(ctx, ctx.teleport(id, s.pos));
+    if s.ghost {
+        check(ctx, ctx.set_health(id, s.hp));
+        if round.phase == Phase::Hiding {
+            check(ctx, ctx.hold(id, true));
+            check(
+                ctx,
+                ctx.effect(
+                    id,
+                    Status::Blindness,
+                    round.deadline.saturating_sub(ctx.tick()) as u32,
+                    1,
+                ),
+            );
+        }
+    } else if matches!(round.phase, Phase::Hiding | Phase::Hunt) {
+        check(ctx, ctx.effect(id, Status::Darkness, 72_000, 1));
+    }
+}
+
+pub(super) fn watch(ctx: &Ctx, id: PlayerId) {
+    check(ctx, ctx.watch(id, true));
+    check(ctx, ctx.hide(id, None, true));
+}
+
+pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool {
+    let Some(i) = round.seat(down.player) else {
+        return false;
+    };
+    let ghost = round.seats[i].ghost;
+    if !round.seats[i].active() {
+        return false;
+    }
+    if !matches!(round.phase, Phase::Hunt | Phase::Escape)
+        || (ghost && round.phase != Phase::Escape)
+    {
+        // Fall damage can still reach a player during a protected phase.
+        check(ctx, ctx.revive(down.player, round.seats[i].pos));
+        return false;
+    }
+    if let Some(attacker) = down.attacker.and_then(|id| round.seat(id)) {
+        let killer = &mut round.seats[attacker];
+        if killer.ghost != ghost && killer.life != Life::Left {
+            killer.kills += 1;
+            score(ctx, killer.id, "kills", killer.kills as i32);
+            stat(ctx, killer.id, "kills", 1);
+        }
+    }
+    let s = &mut round.seats[i];
+    s.life = Life::Dead;
+    s.opening = None;
+    score(ctx, s.id, "deaths", 1);
+    stat(ctx, s.id, "deaths", 1);
+    gear.equip(ctx, s, round.phase);
+    watch(ctx, s.id);
+    check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+    check(
+        ctx,
+        ctx.send(
+            s.id,
+            "Lost soul · Look straight down for one second to knock.",
+        ),
+    );
+    !ghost
+}
+
+// Stats and scores are raw imported WIT functions. The SDK's native player
+// mock records equipment and results, but has no durable progress store.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn score(ctx: &Ctx, id: PlayerId, name: &str, value: i32) {
+    check(ctx, atoll_game_sdk::scores::set_score(name, id, value));
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn score(_: &Ctx, _: PlayerId, _: &str, _: i32) {}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn stat(ctx: &Ctx, id: PlayerId, name: &str, value: i64) {
+    check(
+        ctx,
+        atoll_game_sdk::progress::add_stat(id, name, value).map(|_| ()),
+    );
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn stat(_: &Ctx, _: PlayerId, _: &str, _: i64) {}
+
+pub(super) fn settle(ctx: &Ctx, round: &mut Round) {
+    let Some(v) = round.verdict else {
+        return;
+    };
+    let mut result = Outcome::winner(v.winner()).summary(v.reason());
+    for seat in round.seats.iter().filter(|s| s.until.is_none()) {
+        let won = seat.ghost == v.ghost_won();
+        result = result.place(seat.id, if won { 1 } else { 2 }, i32::from(won));
+    }
+    match ctx.commit(result) {
+        Ok(()) => {
+            round.committed = true;
+            for seat in round
+                .seats
+                .iter()
+                .filter(|s| s.until.is_none() && s.ghost == v.ghost_won())
+            {
+                stat(
+                    ctx,
+                    seat.id,
+                    if seat.ghost {
+                        "ghost_wins"
+                    } else {
+                        "haunted_wins"
+                    },
+                    1,
+                );
+            }
+        }
+        Err(error) => check(ctx, Err(error)),
+    }
+}
