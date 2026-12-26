@@ -1406,19 +1406,20 @@ impl RunningEngine {
     }
 
     /// Install a pinned release. Forwarded players require a matching,
-    /// proxy-confirmed base pack before a grant or action is allowed.
+    /// proxy-confirmed base pack before a grant or action is allowed. A
+    /// release without a Java build still installs an empty registry.
     pub async fn install_item_release(
         &self,
         release: Option<ReleaseId>,
-        registry: Arc<ItemRegistry>,
+        registry: impl Into<Option<Arc<ItemRegistry>>>,
         locale: &str,
     ) -> Result<usize, ItemError> {
         let locale = locale.to_owned();
-        let installed = tokio::task::spawn_blocking(move || {
-            PreparedItems::prepare(release, Some(registry), &locale)
-        })
-        .await
-        .map_err(|_| ItemError::Unavailable)??;
+        let registry = registry.into();
+        let installed =
+            tokio::task::spawn_blocking(move || PreparedItems::prepare(release, registry, &locale))
+                .await
+                .map_err(|_| ItemError::Unavailable)??;
         let switch = self.switch_items(installed);
         let receipt = self
             .commands()
