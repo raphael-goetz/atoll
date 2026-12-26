@@ -106,6 +106,48 @@ struct Observed {
 }
 
 impl Bot {
+    async fn click_respawn(&mut self, server: &Arc<Server>) -> Result {
+        use pumpkin_data::packet::serverbound::play::{CLIENT_COMMAND, PLAYER_LOADED};
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket, VarInt,
+            java::server::play::{SClientCommand, SConfirmTeleport, SPlayerLoaded},
+        };
+
+        self.input(
+            server,
+            CLIENT_COMMAND,
+            SClientCommand::new(VarInt(SClientCommand::PERFORM_RESPAWN)),
+        )?;
+        let sync = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let frame = atoll_wire::read_frame(&mut self.peer, None).await?;
+                if atoll_wire::is_position_sync(&frame)
+                    && let atoll_wire::PlayPacket::PositionSync(sync) =
+                        atoll_wire::decode_play(&frame)?
+                {
+                    return Result::<_>::Ok(sync);
+                }
+            }
+        })
+        .await??;
+        let ([x, y, z], yaw, pitch) = sync.resolve([0.; 3], 0., 0.);
+        self.input(
+            server,
+            PacketId(SConfirmTeleport::to_id(CURRENT_MC_VERSION)),
+            SConfirmTeleport {
+                teleport_id: VarInt(sync.teleport_id),
+                position: Vector3::new(x, y, z),
+                yaw,
+                pitch,
+            },
+        )?;
+        self.input(server, PLAYER_LOADED, SPlayerLoaded)?;
+        assert!(!self.player.is_awaiting_teleport());
+        assert!(!self.player.living_entity.is_dead_or_dying());
+        assert!(self.player.has_client_loaded());
+        Ok(())
+    }
+
     fn id(&self) -> Uuid {
         self.player.gameprofile.id
     }
@@ -237,6 +279,48 @@ fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
     inputs.leave(player);
     assert!(inputs.drain(Some((1, 0))).is_empty());
     assert!(Inputs::default().drain(Some((1, 0))).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_deaths_in_and_between_rounds_wait_for_the_respawn_click() -> Result {
+    let f = Fixture::new().await?;
+    for owner in [Some((1, 0)), None] {
+        let mut bot = f.bot(4.)?;
+        let player = bot.id();
+        f.game.tick(&f.world, owner);
+        bot.player.kill();
+        assert!(bot.read().await?.killed);
+        assert!(!f.game.may_interact(&bot.player));
+        let inputs = f.game.tick(&f.world, owner);
+        assert_eq!(
+            inputs.iter().any(|e| matches!(e, MatchInput::Down { .. })),
+            owner.is_some()
+        );
+        for action in [
+            PlayerAction::Watch {
+                player,
+                enabled: true,
+            },
+            PlayerAction::Revive {
+                player,
+                at: [4., 65., 4.],
+            },
+            PlayerAction::Health {
+                player,
+                current: 10.,
+                maximum: 20.,
+            },
+            PlayerAction::Heal { player, amount: 1. },
+        ] {
+            assert!(!f.game.apply(&f.world, action));
+        }
+        assert_eq!(bot.player.living_entity.health.load(), 0.);
+        assert!(!bot.player.is_spectator());
+        bot.click_respawn(&f.server).await?;
+        assert!(f.game.may_interact(&bot.player));
+        assert_eq!(bot.player.living_entity.health.load(), 20.);
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

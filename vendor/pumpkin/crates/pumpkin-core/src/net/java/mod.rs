@@ -1367,6 +1367,16 @@ impl JavaClient {
             {
                 // Default deny. New packets must be classified before an
                 // observer can send them, including command and item paths.
+                // A death screen must still have a way out. Do not admit
+                // the other actions that share this packet ID.
+                if packet_id == SClientCommand::to_id(version)
+                    && player.living_entity.health.load() <= 0.0
+                {
+                    let command = SClientCommand::read(&mut payload, &version)?;
+                    if command.action_id.0 == SClientCommand::PERFORM_RESPAWN {
+                        self.handle_client_status(player, &command);
+                    }
+                }
                 return Ok(());
             }
         }

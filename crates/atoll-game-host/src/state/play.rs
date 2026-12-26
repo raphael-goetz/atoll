@@ -139,6 +139,18 @@ impl MatchState {
         self.effect(Effect::Player(action))
     }
 
+    fn living_member(&self, handle: u32) -> Checked<Uuid> {
+        let player = self.member(handle)?;
+        valid(
+            self.data
+                .play
+                .health
+                .get(&player)
+                .is_none_or(|hp| hp[0] > 0.0),
+        )?;
+        Ok(player)
+    }
+
     fn present(&mut self, cue: Cue) -> Checked {
         self.effect(Effect::Present(cue))
     }
@@ -328,7 +340,7 @@ impl condition::Host for MatchState {
 
     fn set_health(&mut self, player: u32, value: condition::Vitality) -> Checked {
         self.group(Capability::Condition)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         let condition::Vitality { current, maximum } = value;
         valid((1.0..=1024.0).contains(&maximum) && current > 0.0 && current <= maximum)?;
         self.player_action(Action::Health {
@@ -342,7 +354,7 @@ impl condition::Host for MatchState {
 
     fn heal(&mut self, player: u32, amount: f32) -> Checked {
         self.group(Capability::Condition)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         valid(amount > 0.0 && amount <= 1024.0)?;
         self.player_action(Action::Heal { player, amount })?;
         let hp = self.data.play.health.entry(player).or_insert([20.0, 20.0]);
@@ -420,7 +432,7 @@ impl combat::Host for MatchState {
 impl watching::Host for MatchState {
     fn watch(&mut self, player: u32, enabled: bool) -> Checked {
         self.group(Capability::Watching)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         self.player_action(Action::Watch { player, enabled })?;
         if enabled {
             self.data.play.watching.insert(player);
@@ -432,7 +444,7 @@ impl watching::Host for MatchState {
 
     fn revive(&mut self, player: u32, at: Vec3) -> Checked {
         self.group(Capability::Watching)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         let at = point(at)?;
         self.player_action(Action::Revive { player, at })?;
         self.data.play.watching.remove(&player);
@@ -842,6 +854,29 @@ mod tests {
             Err(LimitExceeded)
         ));
         assert!(items::Host::lock(&mut game, 1, 0, true).is_ok());
+    }
+
+    #[test]
+    fn a_real_death_cannot_be_turned_into_a_watcher_or_healed_by_the_guest() {
+        let mut game = interactive();
+        let player = game.member(1).unwrap();
+        game.data.play.health.insert(player, [0., 20.]);
+        let full = condition::Vitality {
+            current: 20.,
+            maximum: 20.,
+        };
+        for result in [
+            condition::Host::set_health(&mut game, 1, full),
+            condition::Host::heal(&mut game, 1, 1.),
+            watching::Host::watch(&mut game, 1, true),
+            watching::Host::revive(&mut game, 1, vector([0., 64., 0.])),
+        ] {
+            assert!(matches!(result, Err(InvalidArgument)));
+        }
+        assert!(game.data.play.watching.is_empty());
+        assert!(game.data.effects.is_empty());
+        game.data.play.health.insert(player, [1., 20.]);
+        assert!(watching::Host::watch(&mut game, 1, true).is_ok());
     }
 
     #[test]

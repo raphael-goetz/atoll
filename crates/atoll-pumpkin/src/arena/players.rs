@@ -314,6 +314,9 @@ impl GamePlayers {
             return false;
         }
         let online = |id| world.get_player_by_uuid(id).filter(|p| !p.is_observing());
+        // A caught hit leaves one health point. A real death requires the
+        // client's respawn handshake, even if a command was queued earlier.
+        let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
         match action {
             PlayerAction::Allow { from, to, damage } => {
                 let mut state = self.state();
@@ -346,7 +349,7 @@ impl GamePlayers {
                 current,
                 maximum,
             } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 self.state().actor(&player).condition.save_health(&player);
@@ -354,7 +357,7 @@ impl GamePlayers {
                 player.set_health(current);
             }
             PlayerAction::Heal { player, amount } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 self.state().actor(&player).condition.save_health(&player);
@@ -376,13 +379,13 @@ impl GamePlayers {
                 self.hold(&player, still);
             }
             PlayerAction::Watch { player, enabled } => {
-                return online(player).is_some_and(|p| self.watch(world, &p, enabled, true));
+                return alive(player).is_some_and(|p| self.watch(world, &p, enabled, true));
             }
             PlayerAction::Revive {
                 player,
                 at: [x, y, z],
             } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 if !self.watch(world, &player, false, false) {
@@ -504,7 +507,8 @@ impl PlayerPolicy for GamePlayers {
     }
 
     fn may_interact(&self, player: &Player) -> bool {
-        !self.state().get(player).is_some_and(Actor::inactive)
+        !player.living_entity.is_dead_or_dying()
+            && !self.state().get(player).is_some_and(Actor::inactive)
     }
 
     fn locked_slots(&self, player: &Player) -> u64 {

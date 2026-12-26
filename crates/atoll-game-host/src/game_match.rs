@@ -308,6 +308,11 @@ impl GameMatch {
             let play = &mut self.data_mut().play;
             play.look.insert(player, look);
             play.health.insert(player, [current, maximum]);
+            if current <= 0.0 {
+                // A watch request queued just before real death was refused
+                // at the engine boundary. Do not mute the returning player.
+                play.watching.remove(&player);
+            }
         }
     }
 
