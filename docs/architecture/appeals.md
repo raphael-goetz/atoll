@@ -90,7 +90,13 @@ is registered as the `appeals` source of the
 
 An erasure request deletes the player's decided appeals, replaces an erased
 staff account in other verdicts and defers pending appeals with an
-`active_case` exception reviewed every 30 days. An export lists the
-player's own statements, outcomes and responses, and only the role and date
-for staff. The case timeline keeps only appeal IDs, outcomes and the
-deciding account, which follow [case retention](cases.md#retention-and-erasure).
+`active_case` exception reviewed every 30 days. Releasing the exception
+while an appeal is pending schedules deletion after the decision. An export
+lists the player's own statements and outcomes, and only the role and date
+for staff. It omits free-form replies and expired decisions, even before a
+sweep. The case timeline keeps only appeal IDs, outcomes and the deciding
+account, which follow [case retention](cases.md#retention-and-erasure).
+
+Filing receipts keep only the appeal ID. A retry reads the player's own
+pending appeal again. Once decided, the result is available through
+`moderation.appeal.mine` for the rest of the retention period.

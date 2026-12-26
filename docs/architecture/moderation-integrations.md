@@ -311,18 +311,22 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 ### History, privacy and audit
 
 - Each run appends an annotation with its requester, time, provider kind and
-  model. Earlier entries and their reviews are never overwritten.
-- Retention removes annotations and attempts older than `policy.annotations` or
+  model. Erasing a staff account removes its attribution on other players'
+  annotations and reviews. It removes that account's requests and failures
+  and prevents an outstanding reply from being saved.
+- Retention removes annotations and attempts at the `annotations` deadline or
   whose case is gone. Erasure of the case subject removes them too, and a job
   that is still running can then send and store nothing. When a case is redacted
   for an erased reporter, chat recipient or staff member, its annotations and
   attempts go as well, because a summary may retell what that person wrote. An
-  unresolved case keeps its text, and its annotations stay with it.
+  unresolved case keeps its reports. Annotations still expire on schedule.
+  Deleting a case or its preserved evidence removes its annotations and attempts.
 - A privacy export lists the annotations of the subject's cases with time, model
   and staff decision, and with score, labels and uncertainty unless the
   annotation was made from preserved chat. It never holds the summary, which
   retells reports of other people. Nobody is exempt, staff with the privacy duty
-  included.
+  included. A verified staff account can also export its own request and review
+  activity across networks without the case IDs or the players' identities.
 - An answer that was stored or given up leaves the memory of the control process
   with the next job maintenance, at most a minute later.
 - Requests, results and reviews are audited as changes, reads as privileged
