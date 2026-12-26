@@ -54,6 +54,18 @@ pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError>
     network.parse().map_err(|_| denied())
 }
 
+/// Refuse a caller whose grant covers selected entries and fields only. An
+/// answer about whole files, packs or games cannot honor such a grant.
+pub(super) fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
+    if ctx.service::<Grant>().is_ok() {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Restricted content view",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let network = network(ctx)?;
     Ok(

@@ -370,6 +370,58 @@ fn capture(values: Value) -> Value {
     json!({"template": "capture", "key": "hill", "name": "Hill", "values": values})
 }
 
+#[tokio::test]
+async fn a_translation_grant_does_not_expose_the_asset_library_or_games() {
+    use atoll_kraken::distribution::{ConsumerKind, EntryRule, Grant};
+
+    let f = Fixture::new().await;
+    let upload = f.upload(br#"{"parent":"minecraft:block/stone"}"#).await;
+    let path = "demo:models/stone.json";
+    let asset = f
+        .change(
+            "asset.register",
+            json!({
+                "upload":upload,"path":path,"used_as":"model"
+            }),
+        )
+        .await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let reader =
+        f.ctx
+            .fresh()
+            .with_service(
+                Grant::new("translator", ConsumerKind::Studio, "dev").allow(EntryRule {
+                    schema: atoll_kraken::builtin::MESSAGE.into(),
+                    fields: ["/locales/de".into()].into(),
+                    ..EntryRule::default()
+                }),
+            );
+    let mut exposed = Vec::new();
+    for (name, input) in [
+        ("asset.list", json!({})),
+        ("asset.get", json!({"path":path})),
+        ("asset.get", json!({"hash":asset["hash"]})),
+        ("game.list", json!({})),
+        ("game.get", json!({"key":"hill"})),
+        ("game.report", json!({"key":"hill"})),
+        // The dry run includes the component, scenario and draft candidate.
+        ("game.test", json!({"key":"hill"})),
+        ("game.publish", json!({"key":"hill"})),
+    ] {
+        f.read(name, input.clone()).await;
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        match f.ops.dispatch(&reader.fresh(), name, call).await {
+            Ok(_) => exposed.push(name),
+            Err(error) => assert_eq!(error.code, ErrorCode::Forbidden, "{name}"),
+        }
+    }
+    assert!(exposed.is_empty(), "{exposed:?}");
+}
+
 fn id_of(written: &Value, key: &str) -> Value {
     written["entries"]
         .as_array()

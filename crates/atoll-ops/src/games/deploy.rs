@@ -171,7 +171,7 @@ impl Mutation for Deploy {
                 "Granting credentials to a game requires secrets.manage",
             ));
         }
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
@@ -237,7 +237,7 @@ impl Mutation for Deploy {
         tx: &mut WriteTx,
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
@@ -384,7 +384,7 @@ fn parse<T: std::str::FromStr>(id: &str) -> Result<T, ApiError> {
 /// Move the game's group to another revision. The installation's controller
 /// carries the rollout out and returns to the old revision if a gate fails.
 fn roll(ctx: &Context, tx: &mut WriteTx, group: GroupId, revision: u64) -> Result<(), ApiError> {
-    let network = kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let scope = boundary(ctx)?;
     let store = &ctx.service::<WriteServices>()?.store;
     let serving = GroupRef {
@@ -448,7 +448,7 @@ fn dev_group(
     tx: &impl ReadTransaction,
     known: &Record,
 ) -> Result<Option<Group>, ApiError> {
-    let network_id = kraken::network(ctx)?;
+    let network_id = super::network(ctx)?;
     let scope = boundary(ctx)?;
     let group = known
         .servers
@@ -494,7 +494,7 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<crate::ReviewRules, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
@@ -514,7 +514,7 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
@@ -551,7 +551,7 @@ impl Mutation for Rollback {
         tx: &mut WriteTx,
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
@@ -616,7 +616,7 @@ impl Mutation for Publish {
         input: &GameRef,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         let draft = Self::draft(ctx, &known)?;
         let cms = kraken::service(ctx)?;
@@ -657,7 +657,7 @@ impl Mutation for Publish {
         input: GameRef,
         tx: &mut WriteTx,
     ) -> Result<PublishOutput, ApiError> {
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;

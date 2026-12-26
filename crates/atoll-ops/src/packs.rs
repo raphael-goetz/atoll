@@ -2,7 +2,6 @@
 //! supplies immutable candidates. No caller-supplied blob ID can become public.
 
 mod build;
-use atoll_kraken::distribution::Grant;
 use atoll_pack::{
     compiler::Target,
     host::{Delivery, HostError, HostedRelease, PackHost, PublicBaseUrl, Publication},
@@ -27,7 +26,9 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(Deliver)
 }
 
+// The metadata and the registries of a pack describe complete definitions.
 fn host(ctx: &Context) -> Result<PackHost, ApiError> {
+    kraken::unrestricted(ctx)?;
     Ok(PackHost::new(ctx.service::<WriteServices>()?.store.clone()))
 }
 
@@ -38,14 +39,6 @@ pub(super) async fn query_registry<R: 'static, T: Send + 'static>(
     load: fn(&PackHost, &str, ReleaseId, Target) -> Result<R, HostError>,
     read: impl FnOnce(&R) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    // A projected Kraken consumer may only see selected fields. The compiled
-    // registry contains complete definitions and cannot honor that projection.
-    if ctx.service::<Grant>().is_ok() {
-        return Err(ApiError::new(
-            ErrorCode::Forbidden,
-            "Restricted content view",
-        ));
-    }
     let host = host(ctx)?;
     let scope = ctx.principal.scope.clone();
     tokio::task::spawn_blocking(move || read(&load(&host, &scope, release, pinned())?))
@@ -93,6 +86,7 @@ impl Mutation for Publish {
         input: &Selection,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        kraken::unrestricted(ctx)?;
         let (info, published) =
             PackHost::inspect(tx, &ctx.principal.scope, input.release, input.target)?;
         let mut warnings = vec!["Anyone with a ZIP URL can download and cache it.".to_owned()];
@@ -223,13 +217,7 @@ impl Operation for Sessions {
 }
 impl ReadOperation for Sessions {
     async fn execute(&self, ctx: &Context, input: Selection) -> Result<Recent, ApiError> {
-        let network = crate::kraken::network(ctx)?;
-        if ctx.service::<Grant>().is_ok() {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "Restricted content view",
-            ));
-        }
+        let network = kraken::network(ctx)?;
         let host = host(ctx)?;
         let scope = ctx.principal.scope.clone();
         let observer = ctx

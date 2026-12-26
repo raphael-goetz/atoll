@@ -67,6 +67,8 @@ network and credential. The grant limits search, entry and manifest reads to
 its active environment, allowed namespaces, schemas, fields and artifacts.
 Text and reference filters run after projection. Hidden dependencies remove
 their referrers. Raw history, schema and draft reads and writes fail closed.
+So do the operations about the asset library, packs, items, blocks, HUDs and
+games, because their answers describe whole files and entries.
 Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 

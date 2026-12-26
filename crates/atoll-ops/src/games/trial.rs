@@ -159,7 +159,7 @@ fn definition(
     tx: &impl ReadTransaction,
     TestInput { key, draft_id }: &TestInput,
 ) -> Result<Result<(Definition, bool), Vec<Issue>>, ApiError> {
-    let network = kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
     let known = record(tx, network, key)?;
     let rows = match draft_id {
@@ -184,7 +184,7 @@ fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Check,
     if !below {
         return Ok(Check::fail("an earlier level did not pass"));
     }
-    let network = kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
     store(ctx)?
         .read(|tx| {
@@ -325,7 +325,7 @@ impl JobOperation for Test {
     ) -> Result<Option<BlobId>, ApiError> {
         let report: Report = serde_json::from_value(ready)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test report"))?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         known.reports.insert(0, report);
         known.reports.truncate(MAX_REPORTS);
@@ -347,7 +347,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
     let (now, pinned) = match state {
         Ok(now) => now,
         Err(problems) => {
-            let network = kraken::network(ctx)?;
+            let network = super::network(ctx)?;
             let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
             let skipped = |name| level(name, Check::fail("did not run"));
             let report = Report {
@@ -442,7 +442,7 @@ impl ReadOperation for GetReport {
     async fn execute(&self, ctx: &Context, input: ReportRef) -> Result<ReportView, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let network = kraken::network(&ctx)?;
+            let network = super::network(&ctx)?;
             let known = store(&ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
             let report = known
                 .reports

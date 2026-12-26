@@ -4,7 +4,6 @@
 use std::sync::OnceLock;
 
 use atoll_control::{Change, ListInstances, Prepared, Query};
-use atoll_kraken::distribution::Grant;
 use atoll_pack::{compiler::Target, host::HostError};
 use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
 use atoll_types::{
@@ -37,16 +36,6 @@ struct Deployment {
     release: ReleaseId,
 }
 
-fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
-    if ctx.service::<Grant>().is_ok() {
-        return Err(ApiError::new(
-            ErrorCode::Forbidden,
-            "Restricted content view",
-        ));
-    }
-    Ok(())
-}
-
 fn stale() -> ApiError {
     ApiError::new(
         ErrorCode::Conflict,
@@ -56,7 +45,7 @@ fn stale() -> ApiError {
 
 impl Deployment {
     fn pin(&self, ctx: &Context, tx: &impl ReadTransaction) -> Result<BlobId, ApiError> {
-        unrestricted(ctx)?;
+        crate::kraken::unrestricted(ctx)?;
         if self.generation == 0 {
             return Err(ApiError::new(
                 ErrorCode::InvalidInput,
@@ -225,7 +214,7 @@ struct Decision {
 
 impl Mutation for Deliver {
     fn prepare(&self, ctx: &Context, input: &DeliverInput) -> Result<Context, ApiError> {
-        unrestricted(ctx)?;
+        crate::kraken::unrestricted(ctx)?;
         let checked = input.engine.current(ctx).and_then(|pin| {
             input.check_stack(ctx)?;
             Ok(pin)
