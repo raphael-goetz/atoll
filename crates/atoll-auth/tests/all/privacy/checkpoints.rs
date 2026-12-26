@@ -262,7 +262,7 @@ impl Records {
         assert_eq!(sections["social"]["blocked"], 1);
         assert_eq!(sections["chat"][0]["erased_at"], json!(self.notice));
         assert_eq!(sections["cases"][0]["role"], "subject");
-        assert_eq!(sections["cases"][0]["status"], "resolved");
+        assert_eq!(sections["cases"][0]["status"], "claimed");
         assert_eq!(sections["sanctions"][0]["kind"], "warn");
         assert_eq!(sections["appeals"][0]["statement"], "Please review");
         assert!(sections["appeals"][0]["outcome"].is_null());
