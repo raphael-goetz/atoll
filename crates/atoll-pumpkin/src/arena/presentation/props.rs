@@ -129,6 +129,8 @@ struct Appearance {
     waiting: Option<ItemStack>,
     // At most two encodings per pose, independent of the number of viewers.
     initial: [OnceCell<Option<[Bytes; 2]>>; 2],
+    // Stack-only refreshes stay valid through successive glides.
+    refresh: [OnceCell<Option<Bytes>>; 2],
 }
 
 impl Appearance {
@@ -146,7 +148,23 @@ impl Appearance {
             stack,
             waiting,
             initial: Default::default(),
+            refresh: Default::default(),
         })
+    }
+
+    fn stack_for(&self, packed: bool) -> Option<ItemStack> {
+        let stack = if packed {
+            &self.stack
+        } else {
+            self.waiting.as_ref()?
+        };
+        Some(stack.copy_with_count(1))
+    }
+
+    fn refresh_packet(&self, entity: i32, packed: bool) -> Option<Bytes> {
+        self.refresh[usize::from(packed)]
+            .get_or_init(|| actors::update_stack(entity, self.stack_for(packed)?))
+            .clone()
     }
 }
 
@@ -223,11 +241,6 @@ impl Display {
     fn initial(&self, packed: bool) -> Option<[Bytes; 2]> {
         self.appearance.initial[usize::from(packed)]
             .get_or_init(|| {
-                let stack = if packed {
-                    &self.appearance.stack
-                } else {
-                    self.appearance.waiting.as_ref()?
-                };
                 let options = DisplayOptions {
                     // Client distance checks use the original anchor even after
                     // translation. A display can cross the entire match map.
@@ -247,7 +260,7 @@ impl Display {
                     self.anchor,
                     self.pose,
                     options,
-                    stack.copy_with_count(1),
+                    self.appearance.stack_for(packed)?,
                     Some(context),
                 )
             })
@@ -303,12 +316,15 @@ impl Display {
         if *packets < cost {
             return;
         }
-        let Some([spawn, metadata]) = self.initial(packed) else {
-            return;
-        };
         if existing.is_some() {
+            let Some(metadata) = self.appearance.refresh_packet(self.entity, packed) else {
+                return;
+            };
             send(player, [metadata]);
         } else {
+            let Some([spawn, metadata]) = self.initial(packed) else {
+                return;
+            };
             self.unpair(id);
             send(player, [spawn, metadata]);
         }

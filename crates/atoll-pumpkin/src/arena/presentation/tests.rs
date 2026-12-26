@@ -332,10 +332,26 @@ async fn props_follow_the_socket_pack_and_retire_with_the_item() -> Result {
     let full = collect(&player, &mut peer).await?;
     assert_eq!(full.metadata[0].1.item.as_deref(), Some(item.as_str()));
     assert_eq!(full.metadata[0].1.item_model.as_deref(), Some("demo:coin"));
+    assert!(f.send(Presentation::Prop {
+        slot: 31,
+        viewer: None,
+        change: PropChange::Glide {
+            to: [12., 65., 8.],
+            yaw: 45.,
+            pitch: 0.,
+            ticks: 40,
+        },
+    }));
+    let glide = collect(&player, &mut peer).await?;
+    assert_eq!(glide.metadata[0].1.duration, Some(40));
     crate::packs::install(&f.engine.server)?;
     f.game.tick(&f.world);
     let fallback = collect(&player, &mut peer).await?;
     assert!(fallback.displays.is_empty());
+    assert_eq!(fallback.metadata.len(), 1);
+    assert_eq!(fallback.metadata[0].0, full.displays[0].0);
+    assert_eq!(fallback.metadata[0].1.duration, None);
+    assert_eq!(fallback.metadata[0].1.translation, None);
     assert_eq!(fallback.metadata[0].1.item.as_deref(), Some(item.as_str()));
     assert_eq!(
         fallback.metadata[0].1.item_model.as_deref(),

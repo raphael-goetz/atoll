@@ -55,6 +55,13 @@ impl Entries {
             .ok()
     }
 
+    fn item(&mut self, stack: ItemStack) -> Option<()> {
+        self.put(
+            field::DATA_ITEM_STACK_ID,
+            ItemStackSerializer(Cow::Owned(stack)),
+        )
+    }
+
     fn transform(&mut self, t: DisplayTransform, window: InterpolationWindow) -> Option<()> {
         // Resend the start delta even when unchanged, as vanilla does, so the
         // client restarts interpolation towards the new target.
@@ -137,14 +144,18 @@ pub(crate) fn spawn_stack(
         let packed = (i32::from(light.block) << 4) | (i32::from(light.sky) << 20);
         entries.put(field::DATA_BRIGHTNESS_OVERRIDE_ID, VarInt(packed))?;
     }
-    entries.put(
-        field::DATA_ITEM_STACK_ID,
-        ItemStackSerializer(Cow::Owned(stack)),
-    )?;
+    entries.item(stack)?;
     if let Some(context) = context {
         entries.put(field::DATA_ITEM_DISPLAY_ID, context)?;
     }
     Some([spawn, entries.finish(entity)?])
+}
+
+/// Change the item without restarting or ending a client glide.
+pub(crate) fn update_stack(entity: i32, stack: ItemStack) -> Option<Bytes> {
+    let mut entries = Entries::new();
+    entries.item(stack)?;
+    entries.finish(entity)
 }
 
 /// A new transform target with this interpolation window.
