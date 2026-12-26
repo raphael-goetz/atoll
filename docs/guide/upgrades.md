@@ -179,6 +179,23 @@ With both the node and server updated, an announced periodic checkpoint on
 a writable server gets up to 60 seconds from the last advancing tick.
 When ticks resume, the normal five-second probe window starts again.
 Readiness requires a successful connection. Shutdown has a separate deadline.
+
+Each game server has a small monitor process that answers its reports and
+records its state. Other programs can block a disk for many seconds. The
+monitor's answers do not wait for the disk, so a blocked disk alone does not
+end a game server or disconnect its players. These limits apply:
+
+| Wait | Limit |
+| --- | --- |
+| A server in play waits for a late answer of its monitor | 30 seconds. Then it saves and ends. If the monitor process has died, it does so at once |
+| A server that is draining, saving or was told to stop waits for an answer | 2 seconds |
+| The node trusts the last state that the monitor wrote to disk | 30 seconds. After that the server gets no new players until a newer state arrives |
+| Log lines of a server wait in memory | 1 MiB for each output stream. Later lines are left out, and the log says how many |
+
+If the monitor itself stands still for a second or more, for example because
+the host was suspended, the five-second probe window of its server starts
+again. A stop request, a console command and a content update are files, so
+they arrive when the disk works again.
 The settling budget includes the scan and comparisons but cannot interrupt
 a filesystem call or engine flush.
 Check `backup.status` for the latest snapshot time and the oldest
