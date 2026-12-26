@@ -7,7 +7,9 @@ use atoll_types::OperationId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dependencies, Generator, MapStore, Prepared, Result, WorldError};
+use crate::{Dependencies, Generator, MapAction, MapStore, Prepared, Result, WorldError};
+
+const MAIN: &str = "main";
 
 atoll_types::define_id!(MapId, "map");
 atoll_types::define_id!(UploadId, "upl");
@@ -287,6 +289,49 @@ impl MapStore {
         tx.put(BY_SCOPE, scope, &ids, None)?;
         tx.put(MAPS, &(scope.to_owned(), map.id), &map, Some(0))?;
         Ok(map)
+    }
+
+    /// Whether [`Self::replace_world`] would put another world on the main
+    /// branch: it still has the `expected` one, nobody builds there at the
+    /// moment and the actor may edit it.
+    pub fn may_replace(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: &str,
+        map: MapId,
+        expected: BlobId,
+    ) -> Result<bool> {
+        match head(tx, scope, map, MAIN) {
+            Ok(current) if current == expected => {}
+            Ok(_) | Err(WorldError::Conflict | WorldError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if self.is_held(tx, scope, map, MAIN)? {
+            return Ok(false);
+        }
+        match self.authorize_map(tx, scope, map, actor, MapAction::Edit, expected) {
+            Ok(()) => Ok(true),
+            Err(WorldError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Put a generated world on the main branch in place of the `expected` one, which
+    /// stays in every release that has it.
+    pub fn replace_world(
+        &self,
+        tx: &mut WriteTx,
+        scope: &str,
+        actor: &str,
+        map: MapId,
+        expected: BlobId,
+        next: &Prepared,
+    ) -> Result<()> {
+        if !self.may_replace(tx, scope, actor, map, expected)? {
+            return Err(WorldError::Conflict);
+        }
+        advance(tx, scope, map, MAIN, expected, next)
     }
 
     /// List this scope's maps and all their branch heads in one snapshot.
