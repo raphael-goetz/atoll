@@ -220,6 +220,12 @@ impl State {
         let Some(attacker) = attacker else {
             return true;
         };
+        if victim.world().uuid != attacker.world().uuid
+            || (victim.entity_id() != attacker.entity_id()
+                && target.is_some_and(|actor| !actor.view.visible_to(attacker)))
+        {
+            return false;
+        }
         let source = self.get(attacker);
         let side = |actor: Option<&Actor>| actor.map_or(0, |a| usize::from(a.team));
         !source.is_some_and(Actor::inactive) && !self.denied[side(source)][side(target)]

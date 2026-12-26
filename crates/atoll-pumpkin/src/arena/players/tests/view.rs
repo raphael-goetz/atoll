@@ -1,6 +1,50 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arrows_pass_through_only_the_bodies_hidden_from_the_shooter() -> Result {
+    use pumpkin_core::entity::{
+        Entity, EntityBase,
+        projectile::{abstract_arrow::AbstractArrow, arrow::ArrowEntity},
+    };
+    use pumpkin_data::entity::EntityType;
+
+    let f = Fixture::new().await?;
+    let archer = f.bot(4.)?;
+    let other = f.bot(3.)?;
+    let near = f.bot(6.)?;
+    let far = f.bot(8.)?;
+    let trace = |shooter: &Bot| {
+        let from = Vector3::new(4.5, 66., 4.);
+        let to = Vector3::new(9., 66., 4.);
+        let arrow = ArrowEntity::new(
+            Entity::new(f.world.clone(), from, &EntityType::ARROW),
+            Some(shooter.player.get_entity()),
+        );
+        arrow.get_entity().velocity.store(to - from);
+        arrow
+            .find_hit_entities(from, to)
+            .into_iter()
+            .map(|(hit, _)| hit.get_entity().entity_id)
+            .collect::<Vec<_>>()
+    };
+    let hide = |hidden| PlayerAction::Hide {
+        player: near.id(),
+        viewer: Some(archer.id()),
+        hidden,
+    };
+    f.apply(hide(true));
+    assert_eq!(trace(&archer), [far.player.entity_id()]);
+    assert!(trace(&other).contains(&near.player.entity_id()));
+    assert!(!f.game.allow_damage(&near.player, Some(&archer.player)));
+    assert!(f.game.allow_damage(&near.player, Some(&other.player)));
+    assert!(f.game.allow_damage(&near.player, None));
+    f.apply(hide(false));
+    assert!(trace(&archer).contains(&near.player.entity_id()));
+    assert!(f.game.allow_damage(&near.player, Some(&archer.player)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hidden_steps_and_hurt_are_private_but_the_player_hears_their_own_hurt() -> Result {
     use pumpkin_core::entity::EntityBase;
     use pumpkin_data::Block;

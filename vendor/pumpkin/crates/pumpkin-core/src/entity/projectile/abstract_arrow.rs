@@ -186,9 +186,14 @@ pub fn count_down_despawn<A: AbstractArrow + ?Sized>(arrow: &A) {
 /// The owner rule plus the entities a piercing arrow already went through.
 pub fn can_hit_entity<A: AbstractArrow + ?Sized>(arrow: &A, other: &dyn EntityBase) -> bool {
     let world = arrow.get_entity().world.load();
-    if other.get_player().is_some()
+    // Discard invisible bodies before selecting the nearest target. Refusing
+    // damage on contact would still consume or deflect the shot.
+    if let Some(target) = other.get_player()
         && let Some(owner) = arrow.owner().get_player(&world)
-        && !(owner.as_ref() as &dyn EntityBase).do_teams_allow_damage(other)
+        && (!(owner.as_ref() as &dyn EntityBase).do_teams_allow_damage(other)
+            || world.player_policy.get().is_some_and(|policy| {
+                owner.entity_id() != target.entity_id() && !policy.visible_to(target, &owner)
+            }))
     {
         return false;
     }
