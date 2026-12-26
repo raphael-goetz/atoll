@@ -109,8 +109,18 @@ pub struct Appeal {
     pub filed_at: Timestamp,
     /// Staff accounts that may never claim or decide this appeal.
     pub excluded: Vec<AccountId>,
-    /// Absent while pending.
+    /// When erasure settled an undecided appeal. Only held records survive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_by_erasure: Option<Timestamp>,
+    /// Absent while pending or settled by erasure.
     pub verdict: Option<Verdict>,
+}
+
+impl Appeal {
+    /// Whether a staff decision is still possible.
+    pub fn pending(&self) -> bool {
+        self.verdict.is_none() && self.settled_by_erasure.is_none()
+    }
 }
 
 /// Appeal state as the player sees it, without staff identities.
@@ -124,7 +134,10 @@ pub struct PlayerAppeal {
     pub statement: String,
     /// Filing time.
     pub filed_at: Timestamp,
-    /// Absent while pending.
+    /// When erasure settled an undecided appeal. Only held records survive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_by_erasure: Option<Timestamp>,
+    /// Absent while pending or settled by erasure.
     pub outcome: Option<Outcome>,
     /// Reasoned outcome, absent while pending.
     pub response: Option<String>,
@@ -139,6 +152,7 @@ impl From<&Appeal> for PlayerAppeal {
             sanction: appeal.sanction,
             statement: appeal.statement.clone(),
             filed_at: appeal.filed_at,
+            settled_by_erasure: appeal.settled_by_erasure,
             outcome: appeal.verdict.as_ref().map(|v| v.outcome),
             response: appeal.verdict.as_ref().map(|v| v.response.clone()),
             decided_at: appeal.verdict.as_ref().map(|v| v.decided_at),
@@ -227,7 +241,12 @@ pub fn pending(
     for event in &case.timeline {
         match event.kind {
             EventKind::AppealFiled { appeal, .. } => open = Some(appeal),
-            EventKind::AppealDecided { appeal, .. } if open == Some(appeal) => open = None,
+            EventKind::AppealDecided { appeal, .. }
+            | EventKind::AppealSettledByErasure { appeal }
+                if open == Some(appeal) =>
+            {
+                open = None
+            }
             _ => {}
         }
     }
@@ -235,7 +254,7 @@ pub fn pending(
         Some(id) => Ok(tx
             .get(APPEALS, &(network, id))?
             .map(|row| row.value)
-            .filter(|appeal| appeal.verdict.is_none())),
+            .filter(Appeal::pending)),
         None => Ok(None),
     }
 }
@@ -267,7 +286,7 @@ fn refusal(
     if current(sanction).is_none() {
         return Some((ErrorCode::InvalidInput, "This sanction was already lifted"));
     }
-    if appeals.iter().any(|a| a.verdict.is_none()) {
+    if appeals.iter().any(Appeal::pending) {
         return Some((
             ErrorCode::Conflict,
             "An appeal for this sanction is pending",
@@ -360,6 +379,7 @@ pub fn file(
         via,
         filed_at: now,
         excluded,
+        settled_by_erasure: None,
         verdict: None,
     };
     cases::push(
@@ -448,7 +468,7 @@ pub fn list(
     }
     let mut found = vec![];
     tx.visit(APPEALS, |(owner, _), row| {
-        if owner == network && (!pending_only || row.value.verdict.is_none()) {
+        if owner == network && (!pending_only || row.value.pending()) {
             found.push(row.value);
         }
         Ok(())
@@ -546,7 +566,7 @@ pub fn inspect_by(
 ) -> Result<Review, ApiError> {
     let requester = actor.account;
     let appeal = get(tx, network, input.id)?;
-    if appeal.verdict.is_some() {
+    if !appeal.pending() {
         return Err(ApiError::new(ErrorCode::Conflict, "The appeal was decided"));
     }
     if appeal.excluded.contains(&requester) {

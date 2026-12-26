@@ -66,7 +66,9 @@ impl Case {
         self.timeline.iter().rev().find_map(|event| {
             matches!(
                 event.kind,
-                EventKind::Resolved { .. } | EventKind::AppealDecided { .. }
+                EventKind::Resolved { .. }
+                    | EventKind::AppealDecided { .. }
+                    | EventKind::AppealSettledByErasure { .. }
             )
             .then_some(event.at)
         })

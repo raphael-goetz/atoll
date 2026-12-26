@@ -93,6 +93,41 @@ fn delete(tx: &mut impl WriteTransaction, key: Key, version: u64) -> Result<(), 
     Ok(())
 }
 
+/// Settle an appellant's open appeals before erasing sanctions and cases.
+/// A hold preserves the statement and the fact of settlement, but never
+/// creates a fictitious staff verdict or leaves the case awaiting one.
+pub fn settle(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    use crate::cases::{self, CASES, EventKind, Status};
+
+    let mut pending = vec![];
+    tx.visit(APPEALS, |key, row| {
+        if own(key.0, &row.value, who) && row.value.pending() {
+            pending.push((key, row));
+        }
+        Ok(())
+    })?;
+    for (key, mut row) in pending {
+        row.value.settled_by_erasure = Some(now);
+        tx.put(APPEALS, &key, &row.value, Some(row.version))?;
+        let case_key = (key.0, row.value.case_id);
+        if let Some(mut case) = tx.get(CASES, &case_key)? {
+            cases::push(
+                &mut case.value,
+                now,
+                EventKind::AppealSettledByErasure { appeal: key.1 },
+            )?;
+            case.value.status = Status::Resolved;
+            cases::close(tx, key.0, &case.value)?;
+            tx.put(CASES, &case_key, &case.value, Some(case.version))?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete the subject's decided appeals and replace their staff identity in
 /// other decided appeals. Pending appeals are deferred unless held.
 pub fn erase(
@@ -112,7 +147,7 @@ pub fn erase(
         let row = tx.get(APPEALS, &key)?.ok_or_else(super::missing)?;
         let disposition = protection(key)?;
         let held = disposition == Protection::Held;
-        if row.value.verdict.is_none() {
+        if row.value.pending() {
             if !held {
                 outcome.deferred.push(key);
             }
@@ -146,13 +181,18 @@ pub fn erase(
 }
 
 fn due(appeal: &Appeal, cutoff: atoll_types::Timestamp, protection: Protection) -> bool {
-    let Some(verdict) = &appeal.verdict else {
+    let Some(decided) = appeal
+        .verdict
+        .as_ref()
+        .map(|v| v.decided_at)
+        .or(appeal.settled_by_erasure)
+    else {
         return false;
     };
     match protection {
         Protection::Held => false,
         Protection::Pending => true,
-        Protection::Ordinary => verdict.decided_at <= cutoff,
+        Protection::Ordinary => decided <= cutoff,
     }
 }
 

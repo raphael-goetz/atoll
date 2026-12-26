@@ -536,3 +536,37 @@ fn appeal_texts_follow_retention_and_erasure() {
         .unwrap();
     assert!(standing[0].appeals.is_empty());
 }
+
+#[test]
+fn erasure_settles_a_held_appeal_without_deciding_the_sanction() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case = CaseId::generate();
+    let ban = net.sanction(player, SanctionKind::Ban, case);
+    let appeal = net.file(player, ban, net.now).unwrap().id;
+    let who = privacy::Subject {
+        network: net.network,
+        player: PlayerId(Default::default()),
+        reference: player,
+        account: None,
+    };
+    net.store
+        .write(|tx| {
+            privacy::settle(tx, who, net.now)?;
+            privacy::erase(tx, who, |_| Ok(privacy::Protection::Held))?;
+            let saved = appeals::get(tx, net.network, appeal)?;
+            assert_eq!(saved.settled_by_erasure, Some(net.now));
+            assert!(saved.verdict.is_none());
+            assert!(appeals::list(tx, net.network, true, 10)?.is_empty());
+            let closed = cases::get(tx, net.network, case)?;
+            assert_eq!(closed.status, Status::Resolved);
+            assert!(matches!(closed.timeline.last().unwrap().kind,
+            EventKind::AppealSettledByErasure { appeal: id } if id == appeal));
+            assert_eq!(
+                privacy::retain(tx, net.now, |_| Ok(privacy::Protection::Pending))?,
+                vec![(net.network, appeal)]
+            );
+            Ok(())
+        })
+        .unwrap();
+}
