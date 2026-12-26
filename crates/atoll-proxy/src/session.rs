@@ -771,6 +771,8 @@ impl<'a> Session<'a> {
                     // Finish was acknowledged but Join Game never arrived.
                     // Establish a play listener before asking for another ACK.
                     self.play.client.spawn().await?;
+                    // The player stands in a world, if only in an empty one.
+                    self.play.arrived.send_replace(true);
                 } else {
                     self.play.client.fence().await?;
                 }
