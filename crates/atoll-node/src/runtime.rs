@@ -1530,11 +1530,15 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_answer_that_arrived_during_a_stall_of_the_server_counts() -> io::Result<()> {
+        use std::os::fd::AsFd;
+
         let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         report.phase = RuntimePhase::Draining;
         tokio::time::pause();
         // An unordered choice between the two would fail one of these.
         for _ in 0..32 {
+            let stream = runtime.stream.as_ref().ok_or_else(refused)?;
+            let peer = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
             let sent = runtime.report(&report);
             tokio::pin!(sent);
             loop {
@@ -1550,6 +1554,13 @@ pub(crate) mod tests {
                 {
                     break;
                 }
+            }
+            // The loopback of macOS delivers a moment after the write.
+            while peer
+                .peek(&mut [0])
+                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+            {
+                std::thread::sleep(Duration::from_millis(1));
             }
             tokio::time::advance(TIMEOUT * 2).await;
             sent.await?;
