@@ -702,9 +702,9 @@ fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
     report(json!([]), json!(null));
     let settings:SetQueueSettings=serde_json::from_value(json!({
         "network_id":network,"expected_revision":0,"policy":{"rooms":[{
-            "host":"play.example","group":group,"minimum":1,"shorten_at":1,"capacity":1,
+            "host":"play.example","group":group,"minimum":1,"shorten_at":4,"capacity":4,
             "countdown_seconds":0,"short_seconds":0,
-            "matchmaking":{"revision":1,"teams":1,"team_size":1,"prepare_seconds":20,"round_seconds":120}
+            "matchmaking":{"revision":1,"teams":1,"team_size":4,"prepare_seconds":20,"round_seconds":120}
         }]}
     })).unwrap();
     apply(store, LOCAL, settings).unwrap();
@@ -743,5 +743,6 @@ fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
         seats.inspect_queues().unwrap().matches[0].phase,
         MatchPhase::Transferring
     );
+    assert_eq!(seats.inspect_queues().unwrap().matches[0].players, 1);
     assert!(seats.queue_position(ticket, true).unwrap().offer.is_some());
 }

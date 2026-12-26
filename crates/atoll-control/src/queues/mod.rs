@@ -66,7 +66,7 @@ impl Default for QueuePolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPolicy {
-    /// Enable managed matchmaking at a fixed team shape and rules revision.
+    /// Enable managed matchmaking. A single team can start below its size at the room minimum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matchmaking: Option<atoll_routing::matchmaking::Rules>,
     /// Lowercase virtual host used to request the mode.
@@ -116,10 +116,11 @@ impl QueuePolicy {
                 || !hosts.insert(&room.host)
                 || !groups.insert(room.group)
                 || Some(room.group) == self.lobby
-                || room
-                    .matchmaking
-                    .as_ref()
-                    .is_some_and(|r| !r.valid() || room.minimum < r.seats())
+                || room.matchmaking.as_ref().is_some_and(|r| {
+                    !r.valid()
+                        || r.seats() > room.capacity
+                        || (r.teams != 1 && room.minimum < r.seats())
+                })
                 || room.minimum == 0
                 || room.minimum > room.shorten_at
                 || room.shorten_at > room.capacity

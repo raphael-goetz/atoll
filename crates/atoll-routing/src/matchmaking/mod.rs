@@ -298,7 +298,23 @@ impl Search<'_> {
 /// Select the oldest feasible roster for a single mode. Filter incompatible
 /// rules and capabilities first. Search bounds cannot cause a partial roster.
 pub fn select(group: GroupId, rules: &Rules, entries: &[Entry<'_>]) -> Result<Roster, Deferred> {
-    if !rules.valid() || entries.len() > 4096 {
+    select_ready(group, rules, entries, rules.seats())
+}
+
+/// Select the largest feasible ready group down to the room's minimum.
+/// Only a single team can flex. Parties stay whole, and every attempted
+/// size shares the same bounded search budget.
+pub fn select_ready(
+    group: GroupId,
+    rules: &Rules,
+    entries: &[Entry<'_>],
+    minimum: u32,
+) -> Result<Roster, Deferred> {
+    if !rules.valid()
+        || entries.len() > 4096
+        || !(1..=rules.seats()).contains(&minimum)
+        || (rules.teams != 1 && minimum != rules.seats())
+    {
         return Err(Deferred::Invalid);
     }
     let mut tickets = BTreeSet::new();
@@ -326,15 +342,17 @@ pub fn select(group: GroupId, rules: &Rules, entries: &[Entry<'_>]) -> Result<Ro
         }
         search.entries.push((entry, team));
     }
-    if tickets.len() < rules.seats() as usize {
-        return Err(search.deferred);
-    }
+    let maximum = rules.seats().min(tickets.len() as u32);
     search.entries.sort_by_key(|(e, _)| e.sequence);
-    if !search.fill(0, None, &mut Vec::new())? {
-        return Err(search.deferred);
+    let mut subset = Vec::new();
+    for size in (minimum..=maximum).rev() {
+        search.remaining = size;
+        if search.fill(0, None, &mut subset)? {
+            return Ok(Roster {
+                teams: search.chosen,
+                friendly_fire: rules.friendly_fire,
+            });
+        }
     }
-    Ok(Roster {
-        teams: search.chosen,
-        friendly_fire: rules.friendly_fire,
-    })
+    Err(search.deferred)
 }

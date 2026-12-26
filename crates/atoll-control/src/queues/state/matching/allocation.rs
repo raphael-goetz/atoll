@@ -152,6 +152,7 @@ impl Round<'_> {
         if game.is_none() {
             book.failures.remove(&self.room.group);
         }
+        let players = roster.len() as u32;
         Ok(Some(Lease {
             game,
             game_sequence: None,
@@ -174,19 +175,19 @@ impl Round<'_> {
                 slot: None,
                 phase: MatchPhase::Preparing,
                 deadline: after(self.now, self.rules.prepare_seconds),
-                players: self.rules.seats(),
+                players,
                 reason: None,
             },
         }))
     }
 
-    fn route(&self, dest: &Replica) -> RouteRequest {
+    fn route(&self, dest: &Replica, players: usize) -> RouteRequest {
         RouteRequest {
             purpose: Purpose::PartyMove,
             host: self.room.host.clone(),
             group: Some(dest.group.clone()),
             instance: Some(dest.replica.clone()),
-            party_size: self.rules.seats(),
+            party_size: players as u32,
             ..Default::default()
         }
     }
@@ -200,7 +201,11 @@ impl Round<'_> {
     ) -> bool {
         let seconds = self.now.into_jiff().as_second().max(0) as u64;
         self.policy
-            .evaluate(&self.route(dest), std::slice::from_ref(projected), seconds)
+            .evaluate(
+                &self.route(dest, roster.len()),
+                std::slice::from_ref(projected),
+                seconds,
+            )
             .selected
             .is_some()
             && roster.iter().all(|p| {
@@ -253,7 +258,7 @@ impl Round<'_> {
         let Ok(mut claims) = ledger.allocate(
             Allocation {
                 members: &members,
-                route: &self.route(&dest),
+                route: &self.route(&dest, members.len()),
                 policy: self.policy,
                 replica: &dest,
                 includes_local: true,

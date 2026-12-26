@@ -107,13 +107,15 @@ impl Round<'_> {
                     .collect(),
             });
         }
-        let chosen = matchmaking::select(self.room.group, self.rules, &units).map_err(|d| {
-            if d == Deferred::Population && incomplete {
-                Deferred::Party
-            } else {
-                d
-            }
-        })?;
+        let minimum = self.room.minimum.min(self.rules.seats());
+        let chosen = matchmaking::select_ready(self.room.group, self.rules, &units, minimum)
+            .map_err(|d| {
+                if d == Deferred::Population && incomplete {
+                    Deferred::Party
+                } else {
+                    d
+                }
+            })?;
         chosen
             .teams
             .into_iter()

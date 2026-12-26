@@ -208,3 +208,44 @@ fn sealed_challenge_reuses_selection_and_replay_policy_without_reusing_tickets()
     assert_eq!(replay.previous, Some(sealed.round));
     assert!(!replay.rewards);
 }
+
+#[test]
+fn one_team_can_start_alone_or_take_the_largest_complete_party_roster() {
+    let group = GroupId::generate();
+    let mode = Rules {
+        teams: 1,
+        team_size: 4,
+        ..rules()
+    };
+    let solo = entry(group, &mode, 1, 1);
+    let entrants = [solo, entry(group, &mode, 2, 2), entry(group, &mode, 3, 2)];
+    assert_eq!(
+        select(group, &mode, &entrants[..1]),
+        Err(Deferred::Population)
+    );
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..1], 1)
+            .unwrap()
+            .teams
+            .len(),
+        1
+    );
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..2], 1)
+            .unwrap()
+            .teams
+            .len(),
+        3
+    );
+    let full = select_ready(group, &mode, &entrants, 1).unwrap();
+    assert_eq!(full.teams.len(), 4);
+    assert!(!full.teams.contains_key(&entrants[0].players[0].id));
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..1], 2),
+        Err(Deferred::Population)
+    );
+    assert_eq!(
+        select_ready(group, &rules(), &[], 1),
+        Err(Deferred::Invalid)
+    );
+}
