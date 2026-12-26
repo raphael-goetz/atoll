@@ -1046,6 +1046,7 @@ async fn measure(
         .iter()
         .map(|proc| Process {
             name: proc.name.clone(),
+            counters: proc.stats.is_some(),
             ticks: match (&proc.rcon, proc.server) {
                 (_, false) => Ticks::None,
                 (None, true) => Ticks::Counted,

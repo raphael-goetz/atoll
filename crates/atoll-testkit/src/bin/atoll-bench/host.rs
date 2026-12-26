@@ -1257,6 +1257,7 @@ async fn measure(
             ticks: heard
                 .get(&member.name)
                 .map_or(Ticks::None, |heard| Ticks::Reported(heard.rate())),
+            counters: false,
         })
         .collect();
     let (failed, lost) = (tally.failed.load(Relaxed), tally.disconnected.load(Relaxed));

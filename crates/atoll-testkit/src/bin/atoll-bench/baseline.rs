@@ -1310,6 +1310,15 @@ mod tests {
 
     /// Every rule on its own: the record is good except for one value.
     #[test]
+    fn a_proxy_without_its_stats_file_is_refused() {
+        assert_eq!(faults(&crate::record::sample::proxied()), [""; 0]);
+        assert_eq!(
+            faults(&crate::record::sample::behind_proxy(false)),
+            ["the counters of proxy have no time span"]
+        );
+    }
+
+    #[test]
     fn each_broken_rule_refuses_the_record() {
         let good = || record("a", 1, 2.0, 30_000);
         assert_eq!(faults(&good()), Vec::<String>::new());

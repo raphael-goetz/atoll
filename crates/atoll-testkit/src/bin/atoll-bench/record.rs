@@ -164,6 +164,8 @@ pub(crate) enum Ticks {
 pub(crate) struct Process {
     pub(crate) name: String,
     pub(crate) ticks: Ticks,
+    /// It was told to write its counters to a file.
+    pub(crate) counters: bool,
 }
 
 /// The bots over a window, and what went wrong since the session began.
@@ -264,7 +266,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         // them to the window, by which everything else is divided.
         let span = stats_span(a, b);
         let scale = span.map_or(1.0, |span| seconds / span);
-        if !b.is_empty() {
+        if proc.counters {
             entry["stats_span_s"] = json!(span);
         }
         // A server always has this field. Without an answer it stays null.
@@ -542,6 +544,7 @@ pub(crate) mod sample {
         let server = Process {
             name: "server".into(),
             ticks: Ticks::Counted,
+            counters: true,
         };
         observe(
             run,
@@ -555,6 +558,11 @@ pub(crate) mod sample {
 
     /// The same with a proxy in front, whose counters all rose by 15,000.
     pub(crate) fn proxied() -> Value {
+        behind_proxy(true)
+    }
+
+    /// The same, where the proxy may have written no stats file.
+    pub(crate) fn behind_proxy(counted: bool) -> Value {
         let with_proxy = || {
             let mut snapshots = window(2.0, 30_000);
             for (snapshot, count) in snapshots.iter_mut().zip([0, 15_000]) {
@@ -572,6 +580,7 @@ pub(crate) mod sample {
                     text.push_str(&format!("{name} {count}\n"));
                 }
                 snapshot.usage.push(snapshot.usage[0]);
+                let text = if counted { text } else { String::new() };
                 snapshot.metrics.push(parse_prometheus(&text));
             }
             snapshots
@@ -580,10 +589,12 @@ pub(crate) mod sample {
             Process {
                 name: "server".into(),
                 ticks: Ticks::Counted,
+                counters: true,
             },
             Process {
                 name: "proxy".into(),
                 ticks: Ticks::None,
+                counters: true,
             },
         ];
         observe("a", 1, with_proxy(), with_proxy(), processes, None)
@@ -612,6 +623,7 @@ pub(crate) mod sample {
         let server = Process {
             name: "server".into(),
             ticks: Ticks::Counted,
+            counters: true,
         };
         let quiet = window(2.0, 30_000);
         let mut record = observe("a", 1, snapshots, quiet, vec![server], Some(wanted));
