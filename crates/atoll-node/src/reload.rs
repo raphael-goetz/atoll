@@ -74,13 +74,19 @@ pub fn managed_content_dir(data: &Path, pin: Option<ReleaseId>) -> PathBuf {
 // and only while holding the permit of this server's cache.
 fn prune(data: &Path, active: ReleaseId, candidate: ReleaseId) -> io::Result<()> {
     let directory = data.join(LIVE_CACHE);
+    // The running server can write here. Never follow a link it left.
+    if fs::symlink_metadata(&directory).is_ok_and(|entry| !entry.is_dir()) {
+        fs::remove_file(&directory)?;
+    }
     fs::create_dir_all(&directory)?;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let Ok(release) = entry.file_name().to_string_lossy().parse::<ReleaseId>() else {
             continue;
         };
-        if release != active && release != candidate && entry.file_type()?.is_dir() {
+        if !entry.file_type()?.is_dir() {
+            fs::remove_file(entry.path())?;
+        } else if release != active && release != candidate {
             fs::remove_dir_all(entry.path())?;
         }
     }
@@ -568,6 +574,27 @@ mod tests {
         assert_eq!(poll(&cleared, &rejected, later)?, None);
         assert_eq!(poll(&cleared, &ready, later)?, Some(failed.expected));
         assert!(transfers.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_live_cache_never_redirects_a_transfer() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir()?;
+        let (data, other) = (root.path().join("data"), root.path().join("other"));
+        let (active, next) = (ReleaseId::generate(), ReleaseId::generate());
+        fs::create_dir(&data)?;
+        fs::create_dir(&other)?;
+        fs::write(other.join("private"), b"private")?;
+        symlink(&other, data.join(LIVE_CACHE))?;
+        prune(&data, active, next)?;
+        assert!(data.join(LIVE_CACHE).symlink_metadata()?.is_dir());
+        let candidate = data.join(LIVE_CACHE).join(next.to_string());
+        symlink(&other, &candidate)?;
+        prune(&data, active, next)?;
+        assert!(candidate.symlink_metadata().is_err());
+        assert_eq!(fs::read(other.join("private"))?, b"private");
         Ok(())
     }
 
