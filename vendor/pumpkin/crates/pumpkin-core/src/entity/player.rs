@@ -862,6 +862,8 @@ pub struct Player {
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting_simulated: AtomicBool,
+    /// Keeps the next login of this player waiting until this one is saved.
+    pub(crate) session: Mutex<Option<crate::data::player_server::Session>>,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1099,6 +1101,7 @@ impl Player {
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
+            session: Mutex::default(),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1632,6 +1635,14 @@ impl Player {
             },
             None,
         )
+    }
+
+    /// Lets the next login of this player read their data.
+    pub(crate) fn end_session(&self) {
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     async fn disconnect_simulated(

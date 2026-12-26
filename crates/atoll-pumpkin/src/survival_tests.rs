@@ -111,6 +111,61 @@ async fn unreadable_player_data_does_not_replace_a_persistent_inventory() -> Res
     Ok(())
 }
 
+async fn saving_engine(
+    dir: &std::path::Path,
+) -> std::result::Result<RunningEngine, crate::EngineError> {
+    Engine::start(EngineConfig {
+        data_dir: dir.into(),
+        online_mode: false,
+        port: 0,
+        ..EngineConfig::default()
+    })
+    .await
+}
+
+async fn join_saved(
+    engine: &RunningEngine,
+) -> std::result::Result<Arc<pumpkin_core::entity::player::simulated_player::SimulatedPlayer>, String>
+{
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let at = Vector3::new(0.5, 80., 0.5);
+    engine
+        .server
+        .spawn_simulated_player_with_persistence(&world, "Saved", at, GameMode::Creative, true)
+        .await
+}
+
+/// The player is out of the world but their inventory is not on the disk yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn nobody_comes_back_before_their_last_save_has_ended() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let player = join_saved(&engine).await?;
+    player.set_held_item(Hand::Right, ItemStack::new(13, &Item::DIAMOND))?;
+    let id = player.player().gameprofile.id;
+    {
+        // Drive the disconnect by hand and stop it between the removal and the end.
+        let mut leaving = Box::pin(player.disconnect());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        while engine.server.get_player_by_uuid(id).is_some() {
+            assert!(leaving.as_mut().poll(&mut cx).is_pending());
+            tokio::task::yield_now().await;
+        }
+        assert!(join_saved(&engine).await.is_err());
+        leaving.await?;
+    }
+    // Of two logins at once, one gets the inventory.
+    let (one, two) = tokio::join!(join_saved(&engine), join_saved(&engine));
+    let back = match (one, two) {
+        (Ok(player), Err(_)) | (Err(_), Ok(player)) => player,
+        _ => return Err("one of two logins must be refused".into()),
+    };
+    assert_eq!(back.inventory_count(&Item::DIAMOND), 13);
+    back.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

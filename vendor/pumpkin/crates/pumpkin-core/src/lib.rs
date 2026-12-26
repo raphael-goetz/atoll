@@ -250,6 +250,15 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
             java_client.start_outgoing_packet_task();
 
+            // Somebody who comes back at once meets their own last save. A session that
+            // plays on is not waited for, and `add_player` then refuses this login.
+            if server
+                .get_player_by_uuid(profile.id)
+                .is_none_or(|old| old.client.closed())
+            {
+                server.wait_for_session_end(&profile.id).await;
+            }
+
             if let Some((player, world)) = server.add_player(
                 Arc::new(ClientPlatform::Java(java_client)),
                 profile,

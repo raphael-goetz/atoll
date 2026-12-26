@@ -285,6 +285,44 @@ async fn unreadable_player_files_refuse_login_and_survive_a_checkpoint() -> Resu
     Ok(())
 }
 
+/// A change of server and back is this fast. The last save may still be running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_comes_back_at_once_finds_what_they_left_with() -> Result {
+    let root = tempfile::tempdir()?;
+    let id = crate::arena::offline_uuid("Builder");
+    fs::create_dir(root.path().join("data"))?;
+    fs::write(
+        root.path().join("data/ops.json"),
+        format!(r#"[{{"uuid":"{id}","name":"Builder","level":4}}]"#),
+    )?;
+    let server = Engine::start(config(root.path().to_owned())).await?;
+    let mut bot = join(&server).await?;
+    for round in 1..=8_u8 {
+        let x = f64::from(round) + 0.5;
+        bot.command(&format!("tp @s {x} 90 0.5")).await?;
+        bot.wait_for(
+            |e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] == x),
+            WAIT,
+        )
+        .await?;
+        bot.disconnect().await?;
+        bot = timeout(WAIT, async {
+            loop {
+                match Bot::connect(server.local_addr(), BotOptions::named("Builder")).await {
+                    // The server has not noticed yet that the old connection is gone.
+                    Err(BotError::Disconnected(_)) => sleep(Duration::from_millis(5)).await,
+                    back => return back,
+                }
+            }
+        })
+        .await??;
+        assert_eq!(server.online_players().len(), 1);
+        assert_eq!(bot.position()[0], x);
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unreadable_player_in_base_does_not_create_an_overlay_save() -> Result {
     let root = tempfile::tempdir()?;

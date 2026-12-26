@@ -1382,6 +1382,20 @@ impl Server {
         Ok((self.get_world_from_dimension(dimension), Some(data)))
     }
 
+    /// Waits until the last session of a player is saved and gone. False if that takes
+    /// longer than ten seconds, or if this server stops.
+    pub(crate) async fn wait_for_session_end(&self, id: &uuid::Uuid) -> bool {
+        let ended = async {
+            while self.player_data_storage.has_session(id) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), ended) => result.is_ok(),
+            () = self.stop_token.cancelled() => false,
+        }
+    }
+
     pub fn add_player(
         self: &Arc<Self>,
         client: Arc<ClientPlatform>,
@@ -1394,6 +1408,14 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
+        // Taken before the data is read and given back after the last save.
+        let Some(session) = self.player_data_storage.open_session(profile.id) else {
+            client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text(crate::net::CLOSING_LOGIN),
+            );
+            return None;
+        };
         let (world, nbt) = match self.load_player_world(&profile.id) {
             Ok(loaded) => loaded,
             Err(refusal) => {
@@ -1410,6 +1432,7 @@ impl Server {
             &world,
             gamemode,
         );
+        player.session = std::sync::Mutex::new(Some(session));
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
@@ -1467,7 +1490,12 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
 
-        self.admit_new_player(player, world, config)
+        let admitted = self.admit_new_player(player.clone(), world, config);
+        if admitted.is_none() {
+            // A background task can keep a refused player in memory for a while.
+            player.end_session();
+        }
+        admitted
     }
 
     fn admit_new_player(
@@ -1616,6 +1644,14 @@ impl Server {
             gamemode,
         );
         if persistent {
+            let Some(session) = self.player_data_storage.open_session(id) else {
+                return Err(if self.get_player_by_name(name).is_some() {
+                    format!("Player '{name}' is already online")
+                } else {
+                    crate::net::CLOSING_LOGIN.to_string()
+                });
+            };
+            player.session = std::sync::Mutex::new(Some(session));
             let server = self.clone();
             player = self
                 .runtime
@@ -1649,8 +1685,10 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
+        let Some((player, world)) =
+            self.admit_new_player(player.clone(), world.clone(), Some(config))
         else {
+            player.end_session();
             return Err("Simulated player login was cancelled".to_string());
         };
         world.announce_player_join(&player, self).await;
@@ -1678,6 +1716,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
         self.forget_player(player);
+        player.end_session();
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
     }
