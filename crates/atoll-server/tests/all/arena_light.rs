@@ -78,20 +78,23 @@ async fn join(addr: SocketAddr, name: &str) -> Result<Bot> {
         },
     )
     .await?;
-    let first = bot
-        .wait_for(
-            |e| {
-                matches!(
-                    e,
-                    BotEvent::Chunk {
-                        position: [0, 0],
-                        ..
-                    }
-                )
-            },
-            WAIT,
-        )
-        .await?;
+    let mut pending = vec![[0, 0], [1, 0], [0, 1], [1, 1]];
+    let mut first = None;
+    while !pending.is_empty() {
+        let chunk = bot
+            .wait_for(
+                |event| matches!(event, BotEvent::Chunk { position, .. } if pending.contains(position)),
+                WAIT,
+            )
+            .await?;
+        if let BotEvent::Chunk { position, .. } = chunk {
+            pending.retain(|p| *p != position);
+            if position == [0, 0] {
+                first = Some(chunk);
+            }
+        }
+    }
+    let first = first.context("spawn chunk missing")?;
     // Check the *first* terrain packet, before an update can hide stale light.
     for (pos, sky, block) in [
         (CANDLE, 0, 0),
@@ -113,14 +116,23 @@ async fn join(addr: SocketAddr, name: &str) -> Result<Bot> {
     Ok(bot)
 }
 
-async fn update(bot: &mut Bot, at: [i32; 3], expected: u8) -> Result<()> {
+async fn update(bot: &mut Bot, positions: &[[i32; 3]], expected: u8) -> Result<()> {
+    let mut missing = positions.to_vec();
     timeout(WAIT, async {
         loop {
             let event = bot.events().recv().await?;
-            if matches!(event, BotEvent::LightUpdate { .. })
-                && event.light_at(at, -64)?.block == Some(expected)
-            {
-                return Ok(());
+            if matches!(event, BotEvent::LightUpdate { .. }) {
+                for i in (0..missing.len()).rev() {
+                    if event.light_at(missing[i], -64)?.block == Some(expected) {
+                        missing.swap_remove(i);
+                    }
+                }
+                if missing.is_empty() {
+                    return Ok(());
+                }
+            }
+            if matches!(&event, BotEvent::SystemMessage(text) if text == "light check") {
+                anyhow::bail!("light was late at {missing:?}");
             }
             if let BotEvent::Disconnect { reason } = event {
                 anyhow::bail!("viewer disconnected: {reason}");
@@ -129,6 +141,10 @@ async fn update(bot: &mut Bot, at: [i32; 3], expected: u8) -> Result<()> {
     })
     .await
     .context("light update did not arrive")?
+}
+
+fn below_lamps() -> Vec<[i32; 3]> {
+    lamps().map(|[x, y, z]| [x, y - 1, z]).collect()
 }
 
 async fn illuminate(server: &RunningEngine, id: MatchId) -> Result<u64> {
@@ -185,18 +201,28 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
             .wait()
             .await?;
         ensure!(previous.is_some_and(|old| old != state));
-        update(&mut first, BESIDE, expected).await?;
-        update(&mut second, BESIDE, expected).await?;
+        update(&mut first, &[BESIDE], expected).await?;
+        update(&mut second, &[BESIDE], expected).await?;
     }
-    illuminate(&server, a).await?;
-    update(&mut first, UNDER_LAMP, 14).await?;
-    update(&mut second, UNDER_LAMP, 14).await?;
-    // The marker follows the propagation tick. A timeout cannot prove isolation.
-    server
-        .commands()
-        .try_enqueue(|ctx| ctx.broadcast("light check"))?
-        .wait()
-        .await?;
+    let tick = illuminate(&server, a).await?;
+    // Order the check on the socket after three simulation ticks. The
+    // clients can take as long as they need to read through that marker.
+    loop {
+        let (now, ()) = server
+            .commands()
+            .try_enqueue(move |ctx| {
+                if ctx.tick >= tick + 3 {
+                    ctx.broadcast("light check");
+                }
+            })?
+            .wait()
+            .await?;
+        if now >= tick + 3 {
+            break;
+        }
+    }
+    update(&mut first, &below_lamps(), 14).await?;
+    update(&mut second, &below_lamps(), 14).await?;
     other
         .wait_for(
             |event| {
@@ -235,7 +261,7 @@ async fn measure_sixteen_lamps() -> Result<()> {
         }
         println!("All light viewers ready");
         for bot in &mut bots {
-            update(bot, UNDER_LAMP, 14).await?;
+            update(bot, &below_lamps(), 14).await?;
         }
         return Ok(());
     }
