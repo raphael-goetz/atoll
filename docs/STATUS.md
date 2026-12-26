@@ -7,6 +7,17 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Insights (90, part)**. A page in Studio shows the players of a network by hour or day, an estimate of
+  how many different people came each day, waits and abandoned tickets of managed queues, unresolved
+  cases, and how long support takes to answer and to resolve. A second board for administrators and
+  auditors counts repeat reports, outcomes of appeals, sanctions taken back, exceptions to chat filters,
+  failed deliveries and economy adjustments. Both hold numbers only, no names, messages or case texts.
+  `insights.activity`, `insights.oversight` and `insights.cases` give the same to the command line, REST
+  and MCP, and staff can add the figures to a question for Tern. Counting starts when Atoll first runs
+  with Insights or when a network is made; earlier events are not counted. After a crash, `atoll up`
+  closes the sessions of the time before it lets anybody in, so nobody stays online by mistake. Checked
+  by tests only. [How the counts are made](architecture/moderation-integrations.md#dashboards).
+  [Limits](#other-limits-and-follow-ups).
 - **Scenes (48)**. A Kraken entry `atoll.scene` holds a timeline of camera moves, performers with clips,
   sounds, particles, titles, a fade and events for the running game. `scene.play` shows it to one to four
   players on a server, each with a camera of their own, and `scene.stop` ends it. A player skips it with
@@ -570,7 +581,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 |---|---|---|
 | Server distros | 28 dev, 30 benchmarks | |
 | Content creation | 50 content hot reload | |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
+| Moderation and support | 83 chat pipeline, 90 privacy | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -708,6 +719,14 @@ built. A point leaves this list once it has been seen working on a running netwo
   that uses it. Starting a cast with thousands of keyframes can hold up the server for a moment. Studio
   gets slow with an entry of thousands of cues; there is no timeline editor. Nobody has checked with a
   real client that the fade covers the whole screen.
+- Insights (90): only finished waits are counted, so a queue in which nobody moves looks like an empty
+  one. A ticket that had expired and was let in a moment later counts as an ordinary wait. Publishing a
+  very long chat filter holds up other changes while its exceptions are counted. If a player's departure
+  arrives before the arrival and the history ends between the two, the number of players online stays one
+  too low. With a history of one day, yesterday's figures stay visible until the first clean-up after
+  midnight. A custom role that could remove a supporter needs `insights.read` for that now. The figures are
+  written together with what they count, so a damaged statistics table would also stop logins and cases.
+  Nobody has looked at the page on a phone or with a screen reader.
 - Furniture (38): no real client has placed furniture yet, and nobody has measured what a client
   does with thousands of clickable boxes in view. Players place furniture only in the overworld of a
   server with writable terrain; the lobby has none, and matches show the pieces of their map without
@@ -849,8 +868,6 @@ built. A point leaves this list once it has been seen working on a running netwo
   [game host](architecture/game-host.md#not-yet-covered) lists this, and no open step carries it.
 - Network: a running game cannot ask for a player to be moved to another server (NW-021). Steps 51, 55
   and 56 share the requirement, are marked done, and do not implement it.
-- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Live support (87) added
-  the times of support conversations. Step 90 carries what is left.
 - Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
   Java client. A person has to do it.
 - Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
