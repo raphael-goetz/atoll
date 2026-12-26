@@ -11,7 +11,7 @@ Choose one of four templates.
 | `capture` | Two teams fight for a hill. The first to reach the target wins. |
 | `ring` | Two teams push each other out of a ring, best of several rounds. |
 | `parkour` | A course with checkpoints. The fastest run wins. |
-| [`ghost-house`](ghost-house.md) | Open locks in a haunted manor. Escape together or hunt the other players. |
+| [`ghost-house`](ghost-house.md) | Escape a haunted manor alone or with friends, or play the ghost. |
 
 Release archives carry all four components. From source, run
 `cargo xtask games` once and start Atoll in the repository.
@@ -89,9 +89,12 @@ update of Atoll, a game needs a new test before its next change is published.
 
 ## Let players in
 
-Map a host name to the group with `queue.settings.set`, as described in
+The first [Ghost House](ghost-house.md) deployment includes a waiting room
+in its plan. For other templates, map a host name to the group with
+`queue.settings.set` as described in
 [From a queue](../architecture/game-host.md#delivery-and-durable-results).
-`game.get` shows the `group_id`.
+`game.get` shows the `group_id`. With a single matchmaking team, set
+`minimum` to 1 to admit a lone player. The game must support that roster.
 
 New development groups run the `dev` distro. Players in a match are in Survival
 there, as on an `arena` server, and nothing spawns unless the game does it.
@@ -171,7 +174,7 @@ in the match. There are 20 ticks in a second.
 | `combat` | `side` sets a side from 0 to 15. Everyone starts on side 0. `allow_damage(1, 2, false)` stops side 1 hurting side 2. Set the reverse direction separately. |
 | `events` | Implement `Game::input` for `InputEvent::ItemUsed` (player, item and slot), `BlockUsed` (player and block position), `Hit` (victim, optional attacker and damage) and `Down` (victim and optional attacker). |
 | `watching` | `watch(player, true)` makes someone an unseen spectator who cannot interact or score. Pass `false` to return to play. `revive(player, at)` returns a player at full health at a point you choose. |
-| `world-view` | `block` reads a loaded block at a `BlockPos`. `block_state("minecraft:candle[candles=3,lit=true]")` resolves a state ID. `look` gives a player's direction. `free_way` finds a clear destination up to 32 blocks away. |
+| `world-view` | `block` reads a loaded block at a `BlockPos`. `block_state("minecraft:candle[candles=3,lit=true]")` resolves a state ID. `look` gives a player's direction. `free_way` finds a clear destination up to 32 blocks away. `line_clear` tests a ray. `motion` and `arrow_crossed` read the current tick. |
 | `items` | `lock_slot(player, 0, true)` prevents moving or dropping the first hotbar slot. Use `false` to unlock. `item_cooldown(player, "minecraft:stick", 120)` shows a six-second cooldown. Zero ticks clears it. |
 | `rules` | `restrict` sets all five switches together in `Restrictions` with `no_hunger`, `no_healing` (natural healing), `no_drops`, `no_breaking` and `no_placing`. The arena already stops the clock and weather cycle. `sky(18000, Weather::Thunder)` sets a storm at midnight. `lightning(at)` shows a flash without damage or fire. |
 
@@ -195,6 +198,14 @@ the player cannot hear their footsteps or hurt sounds, land a hit on them
 or hit them with an arrow. The arrow can hit someone behind them. A watcher
 also disappears from the tab list and cannot interact. A player on hold
 can still turn to look around.
+
+With `world-view`, `ctx.motion(player)?` returns the sneak and sprint flags
+and a wrapping count of main-hand swings. Compare consecutive counts to
+notice a swing at empty air. A simulation may return `None`.
+`ctx.line_clear(start, end)?` checks up to 32 blocks, including the endpoints.
+Equal points test a single block. Partial collision shapes and unloaded
+blocks obstruct the ray. `ctx.arrow_crossed(centre, radius)?` checks the paths
+of up to 128 moving arrows against a sphere of radius 0–2 blocks.
 
 A block click while holding an item can report both `BlockUsed` and
 `ItemUsed`. Each player can have up to eight ordinary inputs queued at

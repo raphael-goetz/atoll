@@ -111,14 +111,16 @@ call queues nothing. A guest cannot use up the host's cleanup allowance.
 | `combat` | 64 / 128 | Side assignment, directional damage rule or lethal interception |
 | `events` | 1 / 16 | One input per callback, all sharing one 20,000,000 fuel allowance per tick |
 | `watching` | 64 / 128 | Change spectator state or revive at a point |
-| `world-view` | 64 / 128 | One per look, block or name query, eight per free path |
+| `world-view` | 64 / 128 | One per look, block, name, motion or arrow query. Eight per free path. One for a ray plus one per started eight blocks. |
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
 | `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash |
 
-Sound, screen, dust and hide calls share 1,024 viewer units per tick.
-An audience of all players costs the current roster size, at least one.
-Multiply by three for a title, two for a boss bar and the sample count
-for a line. This bounds requests. The wire cost of a broad sound stop
+Sound, screen, dust, visibility and spectator changes share 1,024 viewer
+units per tick. An audience of all players costs the current roster size,
+at least one. Multiply by three for a title or picture, two for a boss bar,
+eight for hide, glow, watch or revive, and the sample count for a line.
+Watch and revive always count the entire roster. This bounds requests.
+The wire cost of a broad sound stop
 can reach 64 packets per viewer, one for each tracked event and channel.
 The stock client stops all instances of that pair together.
 
@@ -423,9 +425,15 @@ To run a game from a queue by hand:
    and has `matchmaking` rules (teams, team size, time limits). Read the
    current revision with `queue.settings.get` first.
 
-Players who join through that host name wait in the proxy until the roster is
-complete and are then handed over to the match. The room names the group, not
-the game: the group's template decides which game it plays.
+Players who join through that host name wait in the proxy. The room names
+the group, whose template decides which game runs. The first Ghost House
+deployment also creates this room, using a single team. Later deployments
+leave the room settings alone.
+
+For a single team, `team_size` is the maximum. Once the room countdown
+ends, the allocator selects the largest compatible roster down to the room
+minimum. It keeps parties together and uses the actual roster size for
+routing and reservations. Multiple teams still need every seat filled.
 
 Operator console lines (`instance.console.send`) control matches of a
 managed arena that has no proxy in front: `game place <match> <uuid>...`
