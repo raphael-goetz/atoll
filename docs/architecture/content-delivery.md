@@ -270,7 +270,8 @@ running server reports `distro.<name>` among its capabilities.
 - `crates/atoll-node/src/content.rs`: provisioning and the rendered
   sections.
 - `crates/atoll-server/src/content.rs`: the release-level `[content]`
-  section. A standalone host can still name one required entry and its
-  schema instead.
+  section. A template or a standalone host can also name one required entry
+  and its schema. The server then refuses a release without this entry, at
+  the start and in a live update.
 - `crates/atoll-kraken`: `Grant::pinned` projects one exact release, and
   `View::release` names the restored release.

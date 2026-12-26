@@ -396,7 +396,8 @@ fn record(data: &Path, provisioned: &Provisioned) -> Result<(), ContentError> {
 
 /// Replace any `[content]` and `[items]` tables of the pinned configuration
 /// with the node's own: the trusted projection and the item build pin. The
-/// item language is the template's choice and stays.
+/// entry that the server must have and the item language are the template's
+/// choice and stay.
 pub(crate) fn configure(directory: &Path, content: Option<&Provisioned>) -> io::Result<()> {
     let Some(content) = content else {
         return Ok(());
@@ -408,6 +409,13 @@ pub(crate) fn configure(directory: &Path, content: Option<&Provisioned>) -> io::
     section.insert("consumer".into(), content.consumer.clone().into());
     section.insert("environment".into(), content.environment.clone().into());
     section.insert("projection".into(), content.projection.to_string().into());
+    if let Some(template) = config.remove("content") {
+        for name in ["required_entry", "schema"] {
+            if let Some(value) = template.get(name) {
+                section.insert(name.into(), value.clone());
+            }
+        }
+    }
     config.insert("content".into(), Value::Table(section));
     let locale = config
         .remove("items")
@@ -516,6 +524,41 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_required_entry_survives_the_nodes_trusted_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoll.toml");
+        let entry = atoll_types::ContentId::generate().to_string();
+        fs::write(
+            &path,
+            format!("[content]\nrequired_entry = '{entry}'\nschema = 'atoll.message'\nprojection = 'old'\n"),
+        )
+        .unwrap();
+        let pin = Provisioned {
+            release: ReleaseId::generate(),
+            consumer: "server".into(),
+            environment: "dev".into(),
+            capabilities: BTreeSet::new(),
+            projection: BlobId::digest(b"trusted"),
+            items: None,
+        };
+        configure(dir.path(), Some(&pin)).unwrap();
+        let config: Table = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let content = &config["content"];
+        assert_eq!(
+            content["projection"].as_str(),
+            Some(pin.projection.to_string().as_str())
+        );
+        assert_eq!(
+            content.get("required_entry").and_then(Value::as_str),
+            Some(entry.as_str())
+        );
+        assert_eq!(
+            content.get("schema").and_then(Value::as_str),
+            Some("atoll.message")
+        );
     }
 
     #[test]
