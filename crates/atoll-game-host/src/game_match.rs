@@ -1016,15 +1016,80 @@ mod tests {
         testing,
     };
 
-    #[test]
-    fn abort_discards_a_committed_winner() -> Result<(), Box<dyn std::error::Error>> {
+    fn guests() -> Result<testing::Fixtures, Box<dyn std::error::Error>> {
         let binary = std::env::current_exe()?;
         let target = binary
             .ancestors()
             .find(|dir| dir.join(".rustc_info.json").exists())
             .ok_or("target directory")?
             .join("tmp");
-        let bytes = std::fs::read(testing::fixtures(&target)?.first)?;
+        Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn a_prop_alone_is_cleared_once_on_trap_or_live_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::{
+            props,
+            types::{HostError, Vec3},
+        };
+
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        let manifest =
+            |version| GameManifest::new("props", version).with_capability(Capability::Props);
+        host.activate(
+            manifest("1").with_setting("mode", "trap"),
+            &std::fs::read(files.first)?,
+        )?;
+        let mut trapped = host.create_match(1, 0, "props")?;
+        let mut swapped = host.create_match(2, 0, "props")?;
+        let at = || Vec3 {
+            x: 1.,
+            y: 64.,
+            z: 2.,
+        };
+        for game in [&mut trapped, &mut swapped] {
+            assert!(game.start_round());
+            // No players and no other owned changes. The first viewer could
+            // arrive after either teardown, so the slot itself needs release.
+            let body = props::Body {
+                item: "minecraft:lantern".into(),
+                at: at(),
+                yaw: 0.,
+                pitch: 0.,
+                scale: 1.,
+                full_bright: false,
+                transform: props::Transform::Fixed,
+            };
+            assert!(props::Host::show(game.store.data_mut(), 0, None, body).is_ok());
+            assert!(matches!(
+                game.take_effects().as_slice(),
+                [Effect::Present(crate::Presentation::Prop { .. })]
+            ));
+        }
+        trapped.tick();
+        assert!(matches!(
+            trapped.status(),
+            MatchStatus::Ended(EndReason::Trap { .. })
+        ));
+        host.stage_reload(manifest("2"), &std::fs::read(files.next)?)?
+            .activate(Some(&mut swapped))?;
+        assert_eq!(swapped.reloads(), 1);
+        assert!(matches!(
+            props::Host::glide(swapped.store.data_mut(), 0, at(), 0., 0., 1),
+            Err(HostError::InvalidHandle)
+        ));
+        for game in [&mut trapped, &mut swapped] {
+            game.close();
+            assert_eq!(game.take_effects(), [Effect::Clear(None)]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn abort_discards_a_committed_winner() -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = std::fs::read(guests()?.first)?;
         let host = GameHost::new(HostPolicy::default())?;
         host.activate(
             GameManifest::new("fixture", "1").with_capability(Capability::Results),

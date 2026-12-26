@@ -286,8 +286,16 @@ async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
     assert!(f.world.remove_player(&a, false).await.is_some());
     f.game.clear(&f.world, private);
     assert_eq!(collect(&a, &mut first).await?.removed, [private_id]);
+    // Reset retires the presentation even if the guest has already stopped.
+    assert!(f.send(lantern(None, "minecraft:lantern")));
+    let retired = collect(&b, &mut second).await?.displays[0].0;
     f.game.retire(&f.world);
     assert!(!f.send(lantern(None, "minecraft:lantern")));
+    f.game.tick(&f.world);
+    f.game.clear(&f.world, None);
+    let last = collect(&b, &mut second).await?;
+    assert_eq!(last.removed, [retired]);
+    assert!(last.displays.is_empty());
     for player in [a, b, late, outside] {
         player.client.clear_player();
     }
