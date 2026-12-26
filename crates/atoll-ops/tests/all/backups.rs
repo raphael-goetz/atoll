@@ -702,6 +702,11 @@ async fn an_unreadable_generation_does_not_stop_an_erasure_deadline() {
         status["unsatisfied"].to_string().contains(&before[1].id),
         "{status}"
     );
+    assert!(
+        status["unsatisfied"]
+            .to_string()
+            .contains("Keep the manifests")
+    );
     // The list still works and marks the generation that cannot be restored.
     let listed = host.read(&owner, "backup.list", json!({})).await.unwrap();
     let marked: Vec<_> = listed

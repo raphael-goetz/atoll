@@ -547,6 +547,7 @@ impl Watch<'_> {
         let started = Instant::now();
         let mut last_sample = None;
         let mut last_healthy = None;
+        let mut paused_for_save = false;
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
@@ -620,6 +621,13 @@ impl Watch<'_> {
                     .as_ref()
                     .is_some_and(|r| r.phase.accepting())
                     && link.fresh(now);
+                // The first tick after a long save starts a fresh probe window.
+                // Readiness still requires a successful connection.
+                if engine_ready && paused_for_save && last_healthy.is_some() {
+                    last_healthy = Some(now);
+                    next_probe = now;
+                }
+                paused_for_save = !engine_ready && link.saving(now);
                 if !engine_ready {
                     changed |= self.state.ready;
                     self.state.ready = false;

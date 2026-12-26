@@ -25,9 +25,20 @@ pub(super) fn before_copy(writer: &Writer) -> Result<(), EngineError> {
     Ok(recover(&writer.control)?)
 }
 
-/// Only used for a new digest, never when reusing an existing checkpoint.
-pub(super) fn begin(control: &Path, digest: &str) -> io::Result<()> {
-    atomic_write(control, PENDING, digest)
+/// Keep both names until pruning finishes. A reused target was already
+/// published and must survive an interruption before the pointer changes.
+pub(super) fn begin(
+    control: &Path,
+    digest: &str,
+    previous: Option<&str>,
+    reused: bool,
+) -> io::Result<()> {
+    let kind = if reused { "reuse" } else { "new" };
+    atomic_write(
+        control,
+        PENDING,
+        &format!("{kind}\n{digest}\n{}", previous.unwrap_or_default()),
+    )
 }
 
 pub(super) fn clear(control: &Path) -> io::Result<()> {
@@ -41,13 +52,26 @@ pub(super) fn recover(control: &Path) -> io::Result<()> {
     let path = control.join(PENDING);
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Ok(metadata) if metadata.is_file() && metadata.len() == 64 => {}
+        Ok(metadata) if metadata.is_file() && metadata.len() <= 135 => {}
         Ok(_) => return Err(io::Error::other("invalid pending checkpoint")),
         Err(error) => return Err(error),
     }
-    let digest = fs::read_to_string(path)?;
-    if !checkpoint_name(&digest) {
+    let marker = fs::read_to_string(path)?;
+    let (reused, digest, previous) = match marker.split('\n').collect::<Vec<_>>().as_slice() {
+        [digest] => (false, *digest, None),
+        [kind @ ("new" | "reuse"), digest, previous] => (
+            *kind == "reuse",
+            *digest,
+            (!previous.is_empty()).then_some(*previous),
+        ),
+        _ => return Err(io::Error::other("invalid pending checkpoint")),
+    };
+    if !checkpoint_name(digest) || previous.is_some_and(|name| !checkpoint_name(name)) {
         return Err(io::Error::other("invalid pending checkpoint name"));
+    }
+    let checkpoints = control.join("checkpoints");
+    if !checkpoints.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("invalid checkpoint directory"));
     }
     let pointer = control.join("CURRENT");
     match pointer.symlink_metadata() {
@@ -64,6 +88,13 @@ pub(super) fn recover(control: &Path) -> io::Result<()> {
             let current =
                 named(&manifest).ok_or_else(|| io::Error::other("invalid checkpoint manifest"))?;
             if current == digest {
+                if let Some(prior) = previous
+                    && prior != current
+                    && !super::prune(&checkpoints, &[current, prior])?
+                {
+                    // A reader still holds a copy. Try again before sizing.
+                    return Ok(());
+                }
                 return clear(control);
             }
         }
@@ -71,9 +102,8 @@ pub(super) fn recover(control: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let checkpoints = control.join("checkpoints");
-    if !checkpoints.symlink_metadata()?.is_dir() {
-        return Err(io::Error::other("invalid checkpoint directory"));
+    if reused {
+        return clear(control);
     }
     let target = checkpoints.join(digest);
     match target.symlink_metadata() {
@@ -140,13 +170,55 @@ mod tests {
         let control = root.join(".atoll");
         let saved = digest(root)?.to_hex().to_string();
         // A crash after CURRENT was synced but before removing the marker.
-        begin(&control, &saved)?;
+        begin(&control, &saved, None, false)?;
         drop(writer);
         let _owner = Writer::acquire(root, None)?;
         assert_eq!(
             digest(&control.join("checkpoints").join(saved))?,
             digest(root)?
         );
+        assert!(!control.join(PENDING).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_draft_retries_pruning_before_it_needs_space()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        let control = root.join(".atoll");
+        let copies = control.join("checkpoints");
+        let mut names = Vec::new();
+        for value in ["first", "second"] {
+            fs::write(root.join("level.dat"), value)?;
+            writer.publish()?;
+            names.push(digest(root)?.to_hex().to_string());
+        }
+        // Lose the process immediately after publishing the third pointer.
+        fs::write(root.join("level.dat"), "third")?;
+        let third = digest(root)?.to_hex().to_string();
+        let target = copies.join(&third);
+        fs::create_dir(&target)?;
+        fs::write(target.join("level.dat"), "third")?;
+        begin(&control, &third, Some(&names[1]), false)?;
+        atomic_write(
+            &control,
+            "CURRENT",
+            &format!("generation = 1\ndigest = \"{third}\"\n"),
+        )?;
+        let abandoned = copies.join(".tmp-draft");
+        fs::create_dir(&abandoned)?;
+        drop(writer);
+        let reader = fs::File::open(copies.join(&names[0]))?;
+        reader.lock_shared()?;
+        let writer = Writer::acquire(root, None)?;
+        assert!(!abandoned.exists());
+        assert!(control.join(PENDING).exists());
+        drop(reader);
+        before_copy(&writer)?;
+        assert!(!copies.join(&names[0]).exists());
+        assert!(copies.join(&names[1]).exists() && target.exists());
         assert!(!control.join(PENDING).exists());
         Ok(())
     }
@@ -163,7 +235,7 @@ mod tests {
         let previous = fs::read(&current)?;
         let abandoned = blake3::hash(b"new").to_hex().to_string();
         let path = control.join("checkpoints").join(&abandoned);
-        begin(&control, &abandoned)?;
+        begin(&control, &abandoned, None, false)?;
         fs::create_dir(&path)?;
         fs::write(&current, "unreadable")?;
         assert!(writer.draft().is_err());

@@ -74,6 +74,11 @@ fn discard(parent: &File, name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static NO_SPACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Stage {
     name: String,
     lease: File,
@@ -103,6 +108,10 @@ impl Stage {
     }
 
     fn create(parent: &File, path: &Path, prefix: &str) -> Result<Self, BackupError> {
+        #[cfg(test)]
+        if NO_SPACE.replace(false) {
+            return Err(io::Error::from(ErrorKind::StorageFull).into());
+        }
         let name = format!("{prefix}{}", directory::random_id()?);
         mkdirat(parent, name.as_str(), Mode::RWXU).map_err(io::Error::from)?;
         let stage = Self::open(parent, path, name)?;
@@ -134,18 +143,16 @@ impl Stage {
         parent.sync_all()
     }
 
-    fn reclaim(&self, parent: &File, path: &Path, prefix: &str) -> Result<(), BackupError> {
-        let owner = self.lease.metadata()?.uid();
+    fn reclaim(parent: &File, path: &Path, prefix: &str) -> Result<(), BackupError> {
+        let owner = rustix::process::geteuid().as_raw();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if name == self.name
-                || !name.strip_prefix(prefix).is_some_and(|suffix| {
-                    suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit())
-                })
-            {
+            if !name.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit())
+            }) {
                 continue;
             }
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
@@ -207,6 +214,8 @@ pub(super) fn install<T>(
     let original = existing(&parent, name)?;
     let anchored = directory_path(&parent, path);
     let prefix = prefix(name);
+    // A previous attempt can consume the last inode on the target disk.
+    Stage::reclaim(&parent, &anchored, &prefix)?;
     let stage = Stage::create(&parent, &anchored, &prefix)?;
     let payload = directory::child(&stage.lease, &stage.payload, false)?;
     let check_payload = || -> Result<(), BackupError> {
@@ -218,7 +227,6 @@ pub(super) fn install<T>(
     };
     let mut published = false;
     let result = (|| {
-        stage.reclaim(&parent, &anchored, &prefix)?;
         let report = build(&directory_path(&payload, &stage.data()))?;
         check_payload()?;
         if !directory::same(&parent, &directory::open_dir(path, false)?)? {

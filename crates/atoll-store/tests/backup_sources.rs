@@ -221,3 +221,127 @@ fn a_source_link_is_refused_even_when_an_ancestor_changes_after_listing() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn delivered_commands_and_accepted_rounds_can_disappear_during_backup() -> TestResult {
+    use atoll_store::{Table, WriteTransaction};
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir()?;
+    let (store, repo, options, key) = fixture(root.path())?;
+    let instance = "node/dev/instances/arena";
+    let dir = store.data_dir().join(instance);
+    let spool = dir.join("1/console");
+    let results = dir.join("data/results");
+    fs::create_dir_all(&spool)?;
+    fs::create_dir_all(&results)?;
+    fs::create_dir_all(dir.join("data/clicks"))?;
+    fs::write(spool.join("1.cmd"), "list")?;
+    fs::write(spool.join("2.cmd"), "list")?;
+    fs::write(dir.join("data/clicks/1.json"), "{}")?;
+    fs::write(dir.join("1/arena.json"), "{}")?;
+    let result = |key: &str| results.join(format!("{}.json", blake3::hash(key.as_bytes())));
+    let accepted = "arena/1/ring/build/1/1";
+    let pending = "arena/1/ring/build/1/2";
+    for key in [accepted, pending] {
+        fs::write(result(key), serde_json::to_vec(&json!({"key": key}))?)?;
+    }
+    const ROUNDS: Table<str, Value> = Table::new("control.game_results", 1);
+    let record = json!({"instance_id":"arena", "record":{"key":accepted}});
+    store.write(|tx| {
+        tx.put(ROUNDS, accepted, &record, None)?;
+        Ok(())
+    })?;
+    fs::write(store.data_dir().join("before-node"), "first")?;
+    store.backup_observed(&repo, &options, &mut |path| {
+        if path == "before-node" {
+            fs::remove_file(spool.join("1.cmd")).unwrap();
+            fs::remove_file(result(accepted)).unwrap();
+        }
+    })?;
+    let target = root.path().join("restored");
+    repo.restore(None, &key, &target)?;
+    let restored = target.join(instance);
+    for skipped in ["1/console", "1/arena.json", "data/clicks"] {
+        assert!(!restored.join(skipped).exists());
+    }
+    assert!(
+        restored
+            .join("data/results")
+            .join(result(pending).file_name().unwrap())
+            .exists()
+    );
+    let recovered = Store::open(target)?;
+    use atoll_store::ReadTransaction;
+    assert_eq!(
+        recovered
+            .read(|tx| tx.get(ROUNDS, accepted))?
+            .unwrap()
+            .value,
+        record
+    );
+
+    // Control accepting the other result after the snapshot is too late.
+    let attempt = store.backup_observed(&repo, &options, &mut |path| {
+        if path == "before-node" {
+            store
+                .write(|tx| {
+                    tx.put(
+                        ROUNDS,
+                        pending,
+                        &json!({"instance_id":"arena", "record":{"key":pending}}),
+                        None,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            fs::remove_file(result(pending)).unwrap();
+        }
+    });
+    assert!(attempt.is_err());
+    assert_eq!(repo.generations()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn asset_and_render_roots_require_their_payloads() -> TestResult {
+    use atoll_store::{Table, WriteTransaction};
+    use serde_json::{Value, json};
+    const ASSETS: Table<str, Value> = Table::new("assets.entries", 1);
+    const PREVIEWS: Table<(), Value> = Table::new("ops.map_render_roots", 1);
+    let root = tempfile::tempdir()?;
+    let (store, repo, options, _) = fixture(root.path())?;
+    let asset = store.blobs().put(b"schematic")?;
+    let texture = store.blobs().put(b"embedded")?;
+    let tile = store.blobs().put(b"tile")?;
+    let thumb = store.blobs().put(b"thumbnail")?;
+    let iso = store.blobs().put(b"isometric")?;
+    let report = store.blobs().put(&serde_json::to_vec(&json!({
+        "thumbnail":thumb, "isometric":iso, "tiles":[{"blob":tile}]
+    }))?)?;
+    store.write(|tx| {
+        tx.put(
+            ASSETS,
+            "asset",
+            &json!({"hash":asset, "textures":[{"hash":texture}]}),
+            None,
+        )?;
+        tx.put(PREVIEWS, &(), &json!([report]), None)?;
+        Ok(())
+    })?;
+    let generation = store.backup(&repo, &options)?;
+    for id in [asset, texture, report, tile, thumb, iso] {
+        let hash = id.to_string();
+        let path = store
+            .data_dir()
+            .join("blobs")
+            .join(&hash[..2])
+            .join(&hash[2..]);
+        let aside = root.path().join("missing");
+        fs::rename(&path, &aside)?;
+        assert!(store.backup(&repo, &options).is_err(), "omitted {hash}");
+        fs::rename(&aside, &path)?;
+    }
+    assert_eq!(repo.generations()?, [generation]);
+    Ok(())
+}

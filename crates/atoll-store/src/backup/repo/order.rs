@@ -1,6 +1,8 @@
 //! A publication sequence orders manifests. The snapshot's high water mark
 //! in the erasure table separately orders it against deletion decisions.
 
+use std::collections::HashMap;
+
 use super::{BackupError, Manifest, Repository, directory};
 
 impl Repository {
@@ -10,6 +12,28 @@ impl Repository {
                 .objects
                 .iter()
                 .all(|o| self.check_object(o).is_ok())
+    }
+
+    // Retention must assign each slot from intact generations only. Hash a
+    // shared object once per lease, including its declared length in the key.
+    pub(super) fn verified(&self) -> Result<(Vec<Manifest>, Vec<String>), BackupError> {
+        let (mut manifests, mut unreadable) = self.readable()?;
+        let mut checked = HashMap::new();
+        manifests.retain(|manifest| {
+            let sound = !manifest.objects.is_empty()
+                && manifest.objects.iter().all(|object| {
+                    let key = (object.id.clone(), object.size);
+                    *checked
+                        .entry(key)
+                        .or_insert_with(|| self.check_object(object).is_ok())
+                });
+            if !sound {
+                unreadable.push(format!("{}.json", manifest.id));
+            }
+            sound
+        });
+        unreadable.sort_unstable();
+        Ok((manifests, unreadable))
     }
 
     pub(super) fn complete(&self) -> Result<(Vec<Manifest>, Vec<String>), BackupError> {

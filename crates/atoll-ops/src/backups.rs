@@ -269,8 +269,8 @@ pub struct PruneSummary {
     pub bytes_held: u64,
     /// Whether retained generations alone exceed the storage limit.
     pub over_limit: bool,
-    /// File names of the manifests that cannot be read. Retention leaves them
-    /// alone and frees no space until they are repaired or removed by hand.
+    /// Manifests whose generations could not be checked. Retention preserves
+    /// them and skips object collection. Check access to the files and objects.
     #[serde(default)]
     pub unreadable: Vec<String>,
 }
@@ -411,7 +411,8 @@ struct StatusOutput {
     repository_id: Option<String>,
     /// Revision of the settings bound to this repository.
     settings_revision: Option<u64>,
-    generations: usize,
+    /// Readable generations, unknown while the repository cannot be inspected.
+    generations: Option<usize>,
     bytes_held: Option<u64>,
     last_success: Option<GenerationSummary>,
     last_failure: Option<Failure>,
@@ -493,7 +494,7 @@ fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expir
     let unreadable = inventory.unreadable();
     if !unreadable.is_empty() {
         problems.push(format!(
-            "Backup manifests cannot be read: {}. Their generations cannot be restored. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
+            "Atoll could not check the generations listed in {}. Keep the manifests and check access to the repository and its objects. Object cleanup and privacy erasure may be delayed",
             unreadable.join(", ")
         ));
     }
@@ -534,12 +535,13 @@ impl ReadOperation for Status {
                 let inspection = target.as_ref()
                     .ok_or(BackupError::NotARepository)
                     .and_then(|target| target.open(config))
-                    .and_then(|repo| Ok((repo.inventory()?, repo.usage()?)));
+                    .and_then(|repo| Ok((repo.catalogue()?, repo.usage()?)));
                 match inspection {
                     Ok((list, usage)) => {
                         inventory = Some(list);
                         bytes_held = Some(usage);
                     }
+                    Err(BackupError::Busy) => unsatisfied.push("The backup repository is busy. Check again when the current operation finishes".into()),
                     Err(_) => unsatisfied.push("The configured backup repository is unavailable or has changed. Check its mount and recipient".into()),
                 }
             }
@@ -553,7 +555,7 @@ impl ReadOperation for Status {
                 config,
                 repository_id: target.as_ref().map(|t| t.id.clone()),
                 settings_revision: target.as_ref().map(|t| t.revision),
-                generations: inventory.map_or(0, |i| i.len()),
+                generations: inventory.as_ref().map(Inventory::len),
                 bytes_held,
                 last_success: state.last_success,
                 last_failure: state.last_failure,
@@ -633,7 +635,7 @@ impl ReadOperation for List {
         blocking(move || {
             let inventory = target
                 .open(&config)
-                .and_then(|repo| repo.inventory())
+                .and_then(|repo| repo.catalogue())
                 .map_err(|e| backup_error(&e))?;
             let mut listed: Vec<_> = inventory
                 .unreadable()
@@ -669,11 +671,11 @@ impl ReadOperation for Verify {
         let (config, target) = configured(&store(ctx)?)?;
         blocking(move || {
             let repo = target.open(&config).map_err(|e| backup_error(&e))?;
-            let id = match input.generation {
-                Some(id) => id,
-                None => repo.latest().map_err(|e| backup_error(&e))?.id,
-            };
-            repo.verify(&id, None).map_err(|e| backup_error(&e))
+            match input.generation {
+                Some(id) => repo.verify(&id, None),
+                None => repo.verify_latest(None),
+            }
+            .map_err(|e| backup_error(&e))
         })
         .await
     }
@@ -697,6 +699,8 @@ impl Operation for Configure {
 /// the store's only write transaction.
 struct Staged {
     path: String,
+    previous_path: Option<String>,
+    moved: bool,
     id: Option<String>,
     create: bool,
     inventory: Result<Inventory, ApiError>,
@@ -713,8 +717,9 @@ impl Staged {
             repo.check(&config.recipient.parse()?, repo.id())?;
             Ok(repo)
         });
-        let missing = matches!(opened, Err(BackupError::NotARepository))
-            && current.is_some_and(|c| same_directory(&c.repository, repository));
+        let moved = current.is_some_and(|c| !same_directory(&c.repository, repository));
+        let missing =
+            matches!(opened, Err(BackupError::NotARepository)) && current.is_some() && !moved;
         let id = opened.as_ref().ok().and_then(|r| r.id().map(str::to_owned));
         let create = matches!(opened, Err(BackupError::NotARepository)) && !missing;
         let inventory = match opened {
@@ -731,6 +736,8 @@ impl Staged {
         };
         Self {
             path: repository.into(),
+            previous_path: current.map(|c| c.repository.clone()),
+            moved,
             id,
             create,
             inventory,
@@ -789,7 +796,9 @@ fn with_staged<T>(
             &read
         }
     };
-    if staged.path != config.repository {
+    if staged.path != config.repository
+        || staged.previous_path.as_deref() != current.as_ref().map(|c| c.repository.as_str())
+    {
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The backup destination changed. Plan again",
@@ -799,7 +808,8 @@ fn with_staged<T>(
         return Err(not_mounted(&config.repository));
     }
     if !staged.missing
-        && current.is_some_and(|c| same_directory(&c.repository, &config.repository))
+        && current.is_some()
+        && !staged.moved
         && let Some(target) = binding::current(state)?
         && staged.id.as_ref() != Some(&target.id)
     {
@@ -851,8 +861,11 @@ impl Mutation for Configure {
         input: &BackupConfig,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let store = store(ctx)?;
-        validate(input, store.data_dir())?;
+        // Apply already resolved and validated both paths in prepare.
+        // An ordinary plan runs in a read transaction without staging.
+        if ctx.service::<Staged>().is_err() {
+            validate(input, store(ctx)?.data_dir())?;
+        }
         let current = state.get(CONFIG, &())?;
         let target = binding::current(state)?;
         let mut warnings =
@@ -866,28 +879,31 @@ impl Mutation for Configure {
             );
         }
         let unchanged = same_policy(current.as_ref().map(|row| &row.value), input);
-        let (candidate, create, plan, missing) = with_staged(ctx, state, input, |staged| {
+        let (candidate, create, plan, missing, moved) = with_staged(ctx, state, input, |staged| {
             let plan = if staged.missing && unchanged && !input.enabled {
                 Inventory::default().plan(&input.retention, None)
             } else {
                 staged.plan(state, input)?
             };
-            Ok((staged.id.clone(), staged.create, plan, staged.missing))
+            Ok((
+                staged.id.clone(),
+                staged.create,
+                plan,
+                staged.missing,
+                staged.moved,
+            ))
         })?;
-        let moved = current
-            .as_ref()
-            .is_some_and(|row| !same_directory(&row.value.repository, &input.repository));
         if let Some(old) = current
             .as_ref()
             .map(|row| &row.value.repository)
             .filter(|_| moved)
         {
             let mut note = format!(
-                "Atoll no longer looks after {old}. Its generations stay until you delete them by hand"
+                "Atoll no longer looks after {old}. Manage retention there by hand and preserve any unreadable manifests"
             );
             if open_erasures(state)? {
                 note.push_str(
-                    ". Some may hold data of erased players, so delete those before the erasure deadlines pass",
+                    ". Some generations may hold data of erased players. Check the erasure deadlines there too",
                 );
             }
             warnings.push(note);
@@ -975,10 +991,7 @@ impl Mutation for Configure {
             staged.id.as_deref()
         };
         let previous = tx.get(CONFIG, &())?;
-        let moved = old.as_ref().is_none_or(|t| id != Some(&t.id))
-            || previous
-                .as_ref()
-                .is_some_and(|row| !same_directory(&row.value.repository, &input.repository));
+        let moved = staged.moved || old.as_ref().is_none_or(|t| id != Some(&t.id));
         let revision = tx.put(CONFIG, &(), &input, None)?;
         binding::bind(tx, &input, revision, id, staged.create)?;
         let mut state = tx
@@ -1157,7 +1170,7 @@ impl Mutation for Prune {
         }
         if !plan.unreadable.is_empty() {
             warnings.push(format!(
-                "The manifests {} cannot be read. They stay, and no space is freed while they are there",
+                "Atoll could not check the generations listed in {}. Their manifests stay and object collection is paused",
                 plan.unreadable.join(", ")
             ));
         }
@@ -1283,8 +1296,9 @@ fn prune_planned(
     planned: &BTreeSet<String>,
     now: u64,
 ) -> Result<(), ApiError> {
+    let expiry = store.read(|tx| expire_before(tx, now))?;
     let result = attempt(repo, |repo| {
-        let report = repo.remove(planned, &config.retention)?;
+        let report = repo.remove_expiring(planned, &config.retention, expiry)?;
         store.sync_erasures(repo)?;
         Ok(report)
     });

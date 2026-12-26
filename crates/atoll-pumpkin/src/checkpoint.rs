@@ -439,13 +439,12 @@ impl Writer {
         if let Err(error) = pending::recover(&control) {
             tracing::warn!(%error, "could not reclaim an unfinished world checkpoint");
         }
-        atomic_write(&control, "generation", &generation.to_string())?;
-        sync_directory(root)?;
-        // Only a server that died can have left these. It costs space, not
-        // safety, so it never keeps the world from opening.
+        // The counter itself needs a free inode and a block.
         if let Err(error) = remove_staging(&control.join("checkpoints")) {
             tracing::warn!(%error, "could not remove unfinished world checkpoints");
         }
+        atomic_write(&control, "generation", &generation.to_string())?;
+        sync_directory(root)?;
         Ok(Self {
             root: root.to_owned(),
             control,
@@ -626,34 +625,28 @@ impl Writer {
             return Err(EngineError::InvalidConfig("linked checkpoint"));
         }
         let reused = target.try_exists()?;
-        if reused {
-            if digest(&target)? != content {
-                return Err(EngineError::Checkpoint(
-                    "stored checkpoint is corrupt".into(),
-                ));
-            }
-        } else {
-            pending::begin(&self.control, &hash)?;
+        if reused && digest(&target)? != content {
+            return Err(EngineError::Checkpoint(
+                "stored checkpoint is corrupt".into(),
+            ));
+        }
+        let previous = fs::read_to_string(self.control.join("CURRENT")).ok();
+        let previous = previous.as_deref().and_then(named);
+        if !reused || previous.is_some_and(|prior| prior != hash) {
+            pending::begin(&self.control, &hash, previous, reused)?;
+        }
+        if !reused {
             fs::rename(staging, &target)?;
         }
         sync_directory(&checkpoints)?;
         self.check()?;
-        let previous = fs::read_to_string(self.control.join("CURRENT")).ok();
         let generation = self.generation;
         let manifest = format!("generation = {generation}\ndigest = \"{hash}\"\n");
         atomic_write(&self.control, "CURRENT", &manifest)?;
         *published = number;
-        if !reused && let Err(error) = pending::clear(&self.control) {
-            tracing::warn!(%error, "could not clear the pending world checkpoint");
-        }
-        if let Some(previous) = previous.as_deref().and_then(named)
-            && previous != hash
-        {
-            // Every checkpoint is a full copy. The new one is durable, so a
-            // failure here only costs space until the next publication.
-            if let Err(error) = prune(&checkpoints, &[&hash, previous]) {
-                tracing::warn!(%error, "could not remove superseded world checkpoints");
-            }
+        // Leave the intent until superseded copies are durably pruned.
+        if let Err(error) = pending::recover(&self.control) {
+            tracing::warn!(%error, "could not finish checkpoint cleanup");
         }
         Ok(SaveOutcome::Saved {
             generation,
@@ -674,8 +667,7 @@ fn checkpoint_name(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Remove what is not a finished checkpoint. The caller holds the lease and has
-/// published its generation, so nobody is still writing any of it.
+/// The caller holds the world lease before starting any new drafts.
 fn remove_staging(checkpoints: &Path) -> io::Result<()> {
     match fs::symlink_metadata(checkpoints) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -700,7 +692,8 @@ fn remove_staging(checkpoints: &Path) -> io::Result<()> {
 
 /// Remove every published checkpoint except those in `keep`. Staging copies
 /// have other names and belong to whoever is still writing them.
-fn prune(checkpoints: &Path, keep: &[&str]) -> io::Result<()> {
+fn prune(checkpoints: &Path, keep: &[&str]) -> io::Result<bool> {
+    let mut complete = true;
     for entry in fs::read_dir(checkpoints)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -715,14 +708,18 @@ fn prune(checkpoints: &Path, keep: &[&str]) -> io::Result<()> {
             #[cfg(unix)]
             let _lease = match instance::lock_world(&entry.path(), false) {
                 Ok(lease) => lease,
-                Err(EngineError::AlreadyRunning) => continue,
+                Err(EngineError::AlreadyRunning) => {
+                    complete = false;
+                    continue;
+                }
                 Err(EngineError::Io(error)) => return Err(error),
                 Err(error) => return Err(io::Error::other(error)),
             };
             fs::remove_dir_all(entry.path())?;
         }
     }
-    sync_directory(checkpoints)
+    sync_directory(checkpoints)?;
+    Ok(complete)
 }
 
 fn parse_generation(value: &str) -> Result<u64, EngineError> {

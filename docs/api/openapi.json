@@ -7568,7 +7568,7 @@
               },
               "unreadable": {
                 "default": [],
-                "description": "File names of the manifests that cannot be read. Retention leaves them\nalone and frees no space until they are repaired or removed by hand.",
+                "description": "Manifests whose generations could not be checked. Retention preserves\nthem and skips object collection. Check access to the files and objects.",
                 "items": {
                   "type": "string"
                 },
@@ -7647,9 +7647,13 @@
             ]
           },
           "generations": {
+            "description": "Readable generations, unknown while the repository cannot be inspected.",
             "format": "uint",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "last_failure": {
             "anyOf": [

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Error, Result, Storage, Store, backup::BackupError, embedded, migrations::PROGRESS, outbox,
 };
-use required::Required;
+pub(crate) use required::Required;
 
 const KIND: &str = "atoll.store.dump";
 

@@ -10,9 +10,9 @@
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
 //! | `privacy-nodes/` | Original volumes of offline hosts, mounted only for privacy work. |
-//! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
-//! | node console commands, queued clicks, live reports | Live generation only. |
+//! | Node console and arena commands, live menu state and clicks | Replaying a delivery after recovery would repeat an action. |
+//! | Node result files already present in the snapshot | Control has the sealed round. Unacknowledged results stay. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -44,6 +44,7 @@ use std::{
 };
 
 use super::{BackupError, repo::directory};
+use crate::dump::Required;
 pub(crate) use item::Item;
 use item::sorted_names;
 
@@ -73,30 +74,40 @@ pub(super) fn edge_cache(relative: &str) -> bool {
     Path::new(relative).starts_with("proxy/sanctions")
 }
 
-fn skipped_path(relative: &str) -> bool {
+fn skipped_path(relative: &str, required: &Required) -> bool {
     edge_cache(relative)
-        || disposable_world(relative)
         || matches!(
             relative,
             "atoll.redb" | "blobs/private-exports" | "build" | "privacy-nodes"
         )
-        || (relative.starts_with("node/")
-            && relative.contains("/results/")
-            && relative.ends_with(".partial"))
         || node_dir(relative, "cache")
-        // Rejected payloads are never ingested. Even unreadable or oversized
-        // files in the node's quarantine must stay out of recovery copies.
-        || matches!(
-            relative.split('/').collect::<Vec<_>>().as_slice(),
-            ["node", _, "instances", _, "data", "refused"]
-                | ["node", "instances", _, "data", "refused"]
-        )
-        || (relative.starts_with("node/")
-            && matches!(
-                relative.split('/').collect::<Vec<_>>().as_slice(),
-                ["node", _, "instances", _, "data", "live.json" | "clicks"]
-                    | ["node", _, "instances", _, _, "console", _] if !relative.ends_with("/last")
-            ))
+        || disposable_world(relative)
+        || delivered_or_transient(relative, required)
+}
+
+// Only recognize the node's instance layout. Never skip a similarly named
+// directory inside a world, a release or another installation resource.
+fn delivered_or_transient(relative: &str, required: &Required) -> bool {
+    let Some(node) = relative.strip_prefix("node/") else {
+        return false;
+    };
+    let Some(instance) = node
+        .strip_prefix("instances/")
+        .or_else(|| node.split_once('/')?.1.strip_prefix("instances/"))
+    else {
+        return false;
+    };
+    let Some((id, path)) = instance.split_once('/') else {
+        return false;
+    };
+    if let Some(file) = path.strip_prefix("data/results/") {
+        return !file.contains('/') && (file.ends_with(".partial") || required.accepted(id, file));
+    }
+    // Never carry rejected payloads, including unreadable quarantine files.
+    matches!(path, "data/clicks" | "data/live.json" | "data/refused")
+        || path.split_once('/').is_some_and(|(generation, name)| {
+            generation.parse::<u64>().is_ok() && matches!(name, "console" | "arena.json" | "stop")
+        })
 }
 
 // The node's artifact renderer puts temporary terrain in the numbered
@@ -189,9 +200,9 @@ fn join(prefix: &str, name: &str) -> String {
 }
 
 /// List the items in a stable order: parents before children, names sorted.
-pub(crate) fn collect(root: &Path) -> Result<Vec<Listed>, BackupError> {
+pub(crate) fn collect(root: &Path, required: &Required) -> Result<Vec<Listed>, BackupError> {
     let mut items = Vec::new();
-    walk(root, "", &mut items)?;
+    walk(root, "", &mut items, required)?;
     Ok(items)
 }
 
@@ -218,7 +229,12 @@ fn persistent_world(prefix: &str, names: &[String]) -> bool {
                 )))
 }
 
-fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupError> {
+fn walk(
+    dir: &Path,
+    prefix: &str,
+    items: &mut Vec<Listed>,
+    required: &Required,
+) -> Result<(), BackupError> {
     let (metadata, names) = sorted_names(dir)?;
     if persistent_world(prefix, &names) {
         items.push(Listed::World(World {
@@ -230,7 +246,7 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
     }
     for name in names {
         let relative = join(prefix, &name);
-        if skipped_name(&name) || skipped_path(&relative) {
+        if skipped_name(&name) || skipped_path(&relative, required) {
             continue;
         }
         let path = dir.join(name);
@@ -238,7 +254,7 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
         let directory = item.directory;
         items.push(Listed::Item(item));
         if directory {
-            walk(&path, &relative, items)?;
+            walk(&path, &relative, items, required)?;
         }
     }
     Ok(())

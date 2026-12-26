@@ -678,6 +678,87 @@ impl Repository {
         let _lease = self.read_lock()?;
         let manifest = self.requested(id)?;
         let (_, unreadable) = self.readable()?;
+        self.verify_locked(manifest, key, unreadable)
+    }
+
+    /// Check the newest publication without silently substituting an older one.
+    /// Keep the read lease while checking any fallback named in the report.
+    pub fn verify_latest(&self, key: Option<&RecoveryKey>) -> Result<VerifyReport, BackupError> {
+        let _lease = self.read_lock()?;
+        let (mut manifests, unreadable) = self.readable()?;
+        let Some(newest) = manifests.pop() else {
+            if unreadable.is_empty() {
+                return Err(BackupError::Empty);
+            }
+            return Err(BackupError::Damaged(
+                unreadable
+                    .into_iter()
+                    .map(|name| format!("cannot read manifest {name}"))
+                    .collect(),
+            ));
+        };
+        if key.is_some_and(|key| key.recipient() != self.recipient) {
+            return Err(BackupError::WrongRecoveryKey);
+        }
+        let generation = newest.id.clone();
+        let objects = newest.objects.len();
+        let mut report = self
+            .verify_locked(newest, key, Vec::new())
+            .unwrap_or_else(|error| VerifyReport {
+                generation,
+                objects,
+                entries: None,
+                worlds: None,
+                problems: vec![error.to_string()],
+                unreadable: Vec::new(),
+            });
+        report.unreadable = unreadable;
+        let intact = report.problems.is_empty();
+        // An unreadable manifest has no trustworthy publication sequence.
+        for name in &report.unreadable {
+            report.problems.push(format!(
+                "Cannot establish the newest generation because manifest {name} is unreadable"
+            ));
+        }
+        if report.problems.is_empty() {
+            return Ok(report);
+        }
+        if intact {
+            report.problems.push(format!(
+                "Generation {} passed verification",
+                report.generation
+            ));
+            return Ok(report);
+        }
+        report.problems.insert(
+            0,
+            format!("Generation {} failed verification", report.generation),
+        );
+        for candidate in manifests.into_iter().rev() {
+            let id = candidate.id.clone();
+            let reason = match self.verify_locked(candidate, key, Vec::new()) {
+                Ok(older) if older.problems.is_empty() => {
+                    report
+                        .problems
+                        .push(format!("Older generation {id} passed verification"));
+                    break;
+                }
+                Ok(older) => older.problems.join(", "),
+                Err(error) => error.to_string(),
+            };
+            report.problems.push(format!(
+                "Older generation {id} failed verification. {reason}"
+            ));
+        }
+        Ok(report)
+    }
+
+    fn verify_locked(
+        &self,
+        manifest: Manifest,
+        key: Option<&RecoveryKey>,
+        unreadable: Vec<String>,
+    ) -> Result<VerifyReport, BackupError> {
         let mut problems: Vec<String> = manifest
             .objects
             .iter()
@@ -797,8 +878,21 @@ impl Repository {
         self.inventory_locked()
     }
 
+    /// A quick listing for display, without hashing the entire repository.
+    /// Use inventory for retention planning.
+    pub fn catalogue(&self) -> Result<Inventory, BackupError> {
+        let _lease = self.read_lock()?;
+        self.listed(self.complete()?)
+    }
+
     fn inventory_locked(&self) -> Result<Inventory, BackupError> {
-        let (manifests, unreadable) = self.complete()?;
+        self.listed(self.verified()?)
+    }
+
+    fn listed(
+        &self,
+        (manifests, unreadable): (Vec<Manifest>, Vec<String>),
+    ) -> Result<Inventory, BackupError> {
         let dir = self.manifests()?;
         let generations = manifests
             .into_iter()
@@ -817,19 +911,37 @@ impl Repository {
         })
     }
 
-    /// Delete exactly these generations, as far as they still exist, then the
-    /// objects no other generation references.
+    /// Remove approved generations that are still outside retention.
     pub fn remove(
         &self,
         ids: &BTreeSet<String>,
         policy: &Retention,
     ) -> Result<PruneReport, BackupError> {
+        self.remove_expiring(ids, policy, None)
+    }
+
+    /// Recheck the approved deletion against today's intact survivors. A
+    /// damaged slot winner can make its predecessor necessary again.
+    pub fn remove_expiring(
+        &self,
+        ids: &BTreeSet<String>,
+        policy: &Retention,
+        expiry: Option<Expiry>,
+    ) -> Result<PruneReport, BackupError> {
         self.delete(policy, |manifests| {
-            manifests
+            let mut keep: BTreeSet<_> = manifests
                 .iter()
                 .map(|m| m.id.as_str())
                 .filter(|id| !ids.contains(*id))
-                .collect()
+                .collect();
+            // An empty selection must still trigger the last-copy refusal.
+            if !keep.is_empty() {
+                let pairs = manifests
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
+                keep.extend(kept(pairs, policy, expiry, None));
+            }
+            keep
         })
     }
 
@@ -849,14 +961,9 @@ impl Repository {
         pinned: &BTreeMap<String, u64>,
         select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
     ) -> Result<PruneReport, BackupError> {
-        let (manifests, unreadable) = self.complete()?;
+        let (manifests, unreadable) = self.verified()?;
         let keep = select(&manifests);
-        if keep.len() < manifests.len()
-            && !manifests
-                .iter()
-                .rev()
-                .any(|m| keep.contains(m.id.as_str()) && self.verified_survivor(m))
-        {
+        if !manifests.is_empty() && keep.is_empty() {
             return Err(BackupError::NoReplacement);
         }
         let mut report = PruneReport {
@@ -1227,10 +1334,12 @@ impl Store {
         let epoch = self
             .world_cleanup_epoch()?
             .ok_or(BackupError::WorldCleanup)?;
-        let sources = source::collect(data)?;
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
         let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        // A result file can be omitted only if this exact snapshot holds it.
+        // List under the existing collection pin after capturing all rows.
+        let sources = source::collect(data, &required)?;
         dump.rewind()?;
         let mut entries =
             vec![writer.entry(STORE_ENTRY.into(), Kind::Store, None, BufReader::new(dump))?];

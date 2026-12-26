@@ -159,7 +159,8 @@ fn offline_restore_lists_recovery_candidates_without_a_key_or_host() -> anyhow::
     let data = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     let store = Store::open(data.path())?;
-    let repo = Repository::init(root.path(), &RecoveryKey::generate()?.recipient())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
     let mut options = BackupOptions {
         dedup_key: [7; 32].into(),
         max_bytes: None,
@@ -190,6 +191,19 @@ fn offline_restore_lists_recovery_candidates_without_a_key_or_host() -> anyhow::
         Some(2)
     );
     assert_eq!(restore(&["--verify-only"])?.status.code(), Some(2));
+    let key_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(key_file.path(), key.encode().as_bytes())?;
+    let check = restore(&[
+        "--verify-only",
+        "--recovery-key",
+        key_file.path().to_str().unwrap(),
+    ])?;
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        message.contains(&broken) && message.contains(&first.id),
+        "{check:?}"
+    );
     assert_eq!(restore(&["--target", "unused"])?.status.code(), Some(2));
     Ok(())
 }

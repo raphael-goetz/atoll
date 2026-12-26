@@ -104,3 +104,47 @@ fn a_damaged_encrypted_manifest_cannot_displace_the_last_restorable_copy() -> Re
     assert_eq!(fs::read(target.join("state"))?, b"first");
     Ok(())
 }
+
+#[test]
+fn each_retention_slot_keeps_its_newest_intact_generation() -> Result {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    let store = Store::open(&data)?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
+    let first = store.backup(&repo, &options(1_000))?;
+    let middle = store.backup(&repo, &options(4_000))?;
+    fs::write(data.join("new"), b"last")?;
+    let last = store.backup(&repo, &options(4_100))?;
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(
+        repo.root()
+            .join("generations")
+            .join(format!("{}.json", last.id)),
+    )?)?;
+    let id = manifest["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["size"] == 20)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let path = repo.root().join("objects").join(&id[..2]).join(&id[2..]);
+    let mut bytes = fs::read(&path)?;
+    bytes[0] ^= 1;
+    fs::write(path, bytes)?;
+    let policy = Retention {
+        hourly: 2,
+        daily: 0,
+        weekly: 0,
+        max_bytes: None,
+    };
+    let plan = repo.inventory()?.plan(&policy, None);
+    assert!(plan.kept.contains(&middle));
+    let approved = [middle.id.clone()].into_iter().collect();
+    assert!(repo.remove(&approved, &policy)?.removed.is_empty());
+    let report = repo.prune(&policy, None)?;
+    assert_eq!(report.kept, [first.id, middle.id.clone()]);
+    assert!(repo.verify(&middle.id, Some(&key))?.problems.is_empty());
+    Ok(())
+}

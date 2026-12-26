@@ -132,7 +132,7 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
     };
     let repository = Repository::open(path("repository")?).map_err(failed)?;
     if args.get_flag("list") {
-        let inventory = repository.inventory().map_err(failed)?;
+        let inventory = repository.catalogue().map_err(failed)?;
         return Ok(json!({
             "generations": inventory.summaries().collect::<Vec<_>>(),
             "unreadable": inventory.unreadable(),
@@ -152,17 +152,17 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
     let generation = args.get_one::<String>("generation").map(String::as_str);
     let allow_missing = args.get_flag("allow-missing-erasures");
     if args.get_flag("verify-only") {
-        let id = match generation {
-            Some(id) => id.to_owned(),
-            None => repository.latest().map_err(failed)?.id,
-        };
-        let report = repository.verify(&id, Some(&key)).map_err(failed)?;
+        let report = match generation {
+            Some(id) => repository.verify(id, Some(&key)),
+            None => repository.verify_latest(Some(&key)),
+        }
+        .map_err(failed)?;
         if !report.problems.is_empty() {
             return Err(failed(BackupError::Damaged(report.problems)));
         }
         let mut result =
-            serde_json::to_value(report).map_err(|_| invalid("Cannot encode the report"))?;
-        match repository.verify_erasures(&id, &key) {
+            serde_json::to_value(&report).map_err(|_| invalid("Cannot encode the report"))?;
+        match repository.verify_erasures(&report.generation, &key) {
             Ok(count) => result["erasures_to_replay"] = json!(count),
             Err(BackupError::ErasureList) if allow_missing => {
                 result["erasure_warning"] = json!(
