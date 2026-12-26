@@ -335,6 +335,11 @@ impl Fixture {
         let job = self
             .change("game.test", json!({"key": key, "draft_id": draft}))
             .await;
+        self.finish(key, &job).await
+    }
+
+    /// Run a job of `game.test` to its end and return its report.
+    async fn finish(&self, key: &str, job: &Value) -> Value {
         for _ in 0..600 {
             // A waiting run releases its slot for a moment.
             if !self
@@ -972,6 +977,38 @@ async fn a_test_of_a_draft_reports_that_its_pack_does_not_compile() {
     assert_eq!(levels[3]["passed"], true, "{report}");
     let release = levels[4]["detail"].as_str().unwrap();
     assert!(release.contains("demo:models/gone.json"), "{report}");
+}
+
+#[tokio::test]
+async fn a_test_counts_only_for_the_version_of_the_draft_that_was_played() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    *f.lab.endless.lock().unwrap() = true;
+    let job = f.change("game.test", json!({"key": "hill"})).await;
+    while f.lab.runs.lock().unwrap().is_empty() {
+        f.ops.run_job_step(&f.store, |_| Ok(f.ctx.fresh())).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The game does not use this item, but the same release would hold it.
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+            },
+        }),
+    )
+    .await;
+    *f.lab.endless.lock().unwrap() = false;
+    let report = f.finish("hill", &job).await;
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    assert_eq!(levels[4]["passed"], false, "{report}");
+    let detail = levels[4]["detail"].as_str().unwrap();
+    assert!(detail.contains("changed after the test began"), "{report}");
+    assert_eq!(f.test("hill").await["passed"], true);
 }
 
 #[tokio::test]

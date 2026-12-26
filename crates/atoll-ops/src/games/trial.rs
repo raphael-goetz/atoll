@@ -104,6 +104,10 @@ struct Run {
     suite: SuiteBy,
     candidate: Candidate,
     digest: BlobId,
+    /// Draft and edit version that the bots play. `None` for the published
+    /// entries.
+    #[serde(default)]
+    draft: Option<(DraftId, u64)>,
     build: Check,
     /// The [Trial]. A restarted host begins the same run again.
     trial: BlobId,
@@ -179,25 +183,41 @@ fn definition(
     )
 }
 
+/// The draft that a test is about, with its edit version now.
+fn tested(ctx: &Context, input: &TestInput) -> Result<Option<(DraftId, u64)>, ApiError> {
+    let network = super::network(ctx)?;
+    let cms = kraken::service(ctx)?;
+    let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
+    match input.draft_id.or(open_draft(&cms, Some(&known))?) {
+        Some(id) => Ok(Some((id, cms.draft(id)?.edit_version))),
+        None => Ok(None),
+    }
+}
+
 /// Whether the entries of a passing game can go into a release. `None` while
 /// the pack compiler is busy with another draft.
-fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Option<Check>, ApiError> {
+fn release_check(
+    ctx: &Context,
+    input: &TestInput,
+    draft: Option<(DraftId, u64)>,
+    below: bool,
+) -> Result<Option<Check>, ApiError> {
     if !below {
         return Ok(Some(Check::fail("an earlier level did not pass")));
     }
-    let network = super::network(ctx)?;
+    // The bots played the earlier version, and that says nothing about this one.
+    if tested(ctx, input)? != draft {
+        return Ok(Some(Check::fail(
+            "the draft changed after the test began. Test it again",
+        )));
+    }
+    let Some((id, version)) = draft else {
+        return Ok(Some(Check::pass("the published entries are unchanged")));
+    };
     let cms = kraken::service(ctx)?;
+    let submission = Submission::new(id, version);
     store(ctx)?
-        .read(|tx| {
-            let known = record(tx, network, &input.key)?;
-            let own = open_draft(&cms, Some(&known))?;
-            let Some(id) = input.draft_id.or(own) else {
-                return Ok(Some(Check::pass("the published entries are unchanged")));
-            };
-            let draft = cms.draft(id)?;
-            let submission = Submission::new(id, draft.edit_version);
-            Ok(verdict(submission.query(tx, &cms, None).map(drop)))
-        })
+        .read(|tx| Ok(verdict(submission.query(tx, &cms, None).map(drop))))
         .map_err(Into::into)
 }
 
@@ -304,7 +324,7 @@ impl JobOperation for Test {
         let below = run.build.passed && startup.passed && playability.passed && limit.is_none();
         // The run is over and the lab keeps its result. Ask again until the
         // job's own time is up.
-        let Some(release) = release_check(ctx, input, below)? else {
+        let Some(release) = release_check(ctx, input, run.draft, below)? else {
             return wait(&run);
         };
         let report = Report {
@@ -354,7 +374,15 @@ fn wait(run: &Run) -> Result<Step, ApiError> {
 
 fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
     let id = OperationId::generate();
+    let draft = tested(ctx, input)?;
     let state = store(ctx)?.read(|tx| Ok(definition(ctx, tx, input)?))?;
+    if tested(ctx, input)? != draft {
+        // Somebody saved in between. Begin again with one version.
+        return Ok(Step::Yield {
+            checkpoint: Value::Null,
+            retry_after: POLL,
+        });
+    }
     let (now, pinned) = match state {
         Ok(now) => now,
         Err(problems) => {
@@ -404,6 +432,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
         suite: now.suite,
         candidate: now.candidate,
         digest: now.digest,
+        draft,
         build,
         trial: put(ctx, &trial)?,
         percent: 1,
