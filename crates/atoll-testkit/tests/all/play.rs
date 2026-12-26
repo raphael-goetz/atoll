@@ -611,3 +611,49 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_match_observes_sneaking_sprinting_and_untargeted_swings() -> Result {
+    let root = tempfile::tempdir()?;
+    let server = arena(root.path()).await?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "courtyard".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    server.start_match(id)?;
+    let bot = join(&server, id, "Walker").await?;
+    let player = bot.uuid();
+    let sample = |expected| {
+        let server = &server;
+        async move {
+            timeout(WAIT, async {
+                loop {
+                    let (_, observed) = server
+                        .commands()
+                        .try_enqueue(move |ctx| ctx.game_world(id)?.motion(player))?
+                        .wait()
+                        .await?;
+                    if observed == Some(expected) {
+                        return Result::Ok(());
+                    }
+                }
+            })
+            .await?
+        }
+    };
+    sample((false, false, 0)).await?;
+    bot.input(atoll_wire::serverbound::SNEAK).await?;
+    bot.swing().await?;
+    sample((true, false, 1)).await?;
+    bot.input(0).await?;
+    bot.sprint(true).await?;
+    bot.swing().await?;
+    sample((false, true, 2)).await?;
+    server.shutdown().await?;
+    Ok(())
+}

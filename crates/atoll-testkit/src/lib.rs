@@ -644,9 +644,14 @@ impl Bot {
             .await
     }
 
+    /// Swing the main hand without an entity target.
+    pub async fn swing(&self) -> Result<(), BotError> {
+        self.send(serverbound::swing()?, Change::None).await
+    }
+
     /// Swing the main hand and attack an entity in the current world.
     pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
-        self.send(serverbound::swing()?, Change::None).await?;
+        self.swing().await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
             .await
     }
