@@ -922,8 +922,8 @@ fn load_table(records: &[Value]) -> String {
     }
     let mut text = String::from(
         "What the bots did, summed over all rounds including refused ones, and what the load should give:\n\n\
-         | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Corrections | Undecoded positions | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|---|\n",
+         | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Deaths | Corrections | Undecoded positions | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for ((scenario, bots), records) in rows {
         let sum = |value: &dyn Fn(&Value) -> Option<f64>| -> f64 {
@@ -956,7 +956,7 @@ fn load_table(records: &[Value]) -> String {
         };
         let _ = writeln!(
             text,
-            "| {scenario} | {bots} | {:.0} of {:.0} | {:.0} of {:.0} | {:.0} of {:.0} ({:.0}) | {:.0} of {:.0} ({:.0}) | {:.0} | {:.0} | {:.3} %{unread} | {slowest:.1} | {:.2} % | {busiest:.2} |",
+            "| {scenario} | {bots} | {:.0} of {:.0} | {:.0} of {:.0} | {:.0} of {:.0} ({:.0}) | {:.0} of {:.0} ({:.0}) | {:.0} | {:.0} | {:.0} | {:.3} %{unread} | {slowest:.1} | {:.2} % | {busiest:.2} |",
             action("moves"),
             expected("moves"),
             action("attacks"),
@@ -967,6 +967,7 @@ fn load_table(records: &[Value]) -> String {
             action("switches"),
             expected("switches"),
             action("switch_failures"),
+            action("deaths"),
             action("corrections"),
             top("undecoded_positions"),
             share(action("undecoded"), action("packets")),
