@@ -42,6 +42,13 @@ Select a network in Studio and open **Insights**. Choose 24 hours, 7 days,
 in UTC. Choose **View data** for the chart values in a table. **Refresh**
 updates the counts. A group selection changes only players and queues.
 
+**Counting since** shows when this network began collecting figures.
+For an existing network, that is the first start of Atoll with Insights.
+New networks start counting at creation. Earlier events are excluded.
+If the selected range begins before collection or reaches beyond retained
+history, each dashboard shows the first available time. Tern uses those
+same dates when you add figures to a question.
+
 - **Activity** shows players online now, peak concurrency and estimated
   unique players per day. A transfer within the network counts the same
   player once. Queue waits cover admitted tickets. Abandoned tickets have
@@ -49,12 +56,13 @@ updates the counts. A group selection changes only players and queues.
   observations. “No sample” means there was no recorded duration. The
   median and 90th percentile are [upper estimates](../architecture/moderation-integrations.md#dashboards).
 - **Unresolved cases** includes all open and claimed cases, even older
-  ones. **View unresolved cases** requests the 100 oldest and their links
-  to Support. This separate read requires `moderation.read` and is audited.
+  ones recorded since collection began. **View unresolved cases** loads
+  all pages, oldest first. This separate read requires `moderation.read`
+  and is audited. Follow a case link to Support. Readers without assist
+  access see the case timeline. Evidence requires `moderation.evidence`.
 - **Oversight** shows repeat reports, appeal decisions, reversed sanctions,
   explicit chat filter exceptions, failed deliveries and authorized economy
-  adjustments. Atoll has no built-in economy ledger. Completed queue waits
-  and filter exceptions start when Insights is installed.
+  adjustments. Atoll has no built-in economy ledger.
 
 The CLI, REST and MCP use the same network reads. Use `insights.activity`
 with `{"range":"7d"}` and optionally a `group` ID, `insights.oversight` with

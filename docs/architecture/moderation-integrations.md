@@ -337,7 +337,7 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 | `/queues` | `queue.inspect`, `reservation.inspect` | Waiting players, oldest wait, rooms and matches (step 53). |
 | `/insights` | `insights.activity` (`insights.read`) | Player peaks and daily unique estimates, admitted waits, abandoned tickets, unresolved cases and support times. |
 | `/insights` | `insights.oversight` (`insights.oversight`) | Network outcomes and exceptions, without case material. |
-| `/insights` | `insights.cases` (`moderation.read`) | Up to 100 unresolved case IDs, opening times and claim states, oldest first. |
+| `/insights` | `insights.cases` (`moderation.read`) | All unresolved case IDs, opening times and claim states, oldest first. |
 
 ### Reading Insights
 
@@ -351,23 +351,31 @@ and queue results within that network. Only Studio looks up group names.
 The 24-hour view combines this UTC hour and the previous 23. Longer views
 combine today so far and the preceding 6, 29 or 89 UTC days. The
 [history policy](privacy.md#configure-and-enforce-retention) may shorten a
-range. Online players and unresolved cases are current at the read.
+range. Each dashboard returns the start of collection (`counted_since`),
+the first requested bucket (`requested_from`) and the effective interval
+(`from` through `as_of`). The first bucket can begin partway through an
+hour or day. Online players and unresolved cases are current at the read.
+MCP signs the activity timestamp into continuations. Each page rechecks
+access and the result digest. If the figures change, restart the read.
 
 ### How counts are maintained
 
 Source writers update hourly and daily buckets in the same store transaction
 as the change. A receipt hashes the network, event kind and stable source
-key. Retries reuse it. Late events update their original bucket. The first
-read per network imports retained sessions, cases, appeals, decisions,
-support transitions and relevant audit entries under the same writer lock.
-The import marker commits with the counts. An interrupted import can retry.
-Later reads use the buckets, current group totals and the open-case index.
+key. Retries reuse it. Late events update their original bucket.
+
+Collection starts when the control plane first starts with Insights or
+when it creates a new network. The network keeps this timestamp across
+restarts. Earlier activity is excluded. Reads use only the buckets,
+current group totals and the open-case index.
 
 - Session starts and ends at the same instant cancel in the network total.
   Each interval stores its population change and peak relative to its start.
   A late boundary recomputes the affected second, minute, hour and day.
   Reading backwards from the live population gives the peak in each bucket.
-  Unassigned sessions count toward the network only.
+  Unassigned sessions count toward the network only. During bundled startup
+  the local proxy closes surviving epochs from its previous process through
+  the normal disconnect path before accepting players.
 - Daily distinct players use 16,384 HyperLogLog registers per network or
   group and UTC day, allocated in pages. The hash includes the scope and
   date. Small counts use linear counting. Typical relative standard error
@@ -378,8 +386,7 @@ Later reads use the buckets, current group totals and the open-case index.
 - A ticket contributes once on leaving a managed queue. Admission records
   its wait. Cancellation and expiry count as abandonment. A support ticket
   contributes its first staff reply once and a resolution for each finished
-  cycle. Closing a resolved conversation adds no second resolution. Older
-  cycles can be recovered only when their boundaries survive in the ticket.
+  cycle. Closing a resolved conversation adds no second resolution.
 - An additional accepted report on a case is a repeat. Appeal outcomes say
   whether the sanction was upheld, reduced or lifted. Each reduction or
   revocation also counts as a reversal. A webhook failure counts after
@@ -388,8 +395,7 @@ Later reads use the buckets, current group totals and the open-case index.
 - A filter publication counts once if an explicit allow rule's text was
   previously restricted and is now allowed. Removing an earlier restriction
   can expose a retained allow rule and count as an override. This check can
-  miss exceptions that affect only other matching texts. Old publications have no timestamps and closed queue tickets were
-  not archived, so those two histories begin at installation.
+  miss exceptions that affect only other matching texts.
 
 ### Timing accuracy
 
@@ -401,7 +407,8 @@ and 2,592,000. Zero is exact. Each other bound can overstate the ranked
 whole-second sample by at most the gap from the preceding bound minus one
 second. For example, 16 through 20 seconds all display as 20 seconds.
 Above 30 days the result is the observed maximum and the error is at most
-that maximum minus 2,592,001 seconds. A missing percentile means no samples.
+that maximum minus 2,592,001 seconds. Studio rounds up to the displayed
+minute or hour for long durations. A missing percentile means no samples.
 
 ## Built-in roles
 
