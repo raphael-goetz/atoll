@@ -8,7 +8,10 @@
 use std::{
     fs, io,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -153,12 +156,14 @@ impl Failure {
 /// blocking copy running after the node had acknowledged the withdrawal.
 pub(crate) struct Running {
     task: JoinHandle<Result<PathBuf, Failure>>,
+    cancel: Arc<AtomicBool>,
     world: Option<(PathBuf, WorldChange)>,
     local_node: Option<PathBuf>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
         self.task.abort();
     }
 }
@@ -190,9 +195,13 @@ impl Running {
             Err(_) => None,
             Ok(Ok(Ok(executable))) if self.world.is_some() => {
                 let (data, change) = self.world.take()?;
+                let cancel = self.cancel.clone();
                 self.task = tokio::task::spawn_blocking(move || {
                     let _lease = lease;
-                    crate::world::prepare(&data, &change).map_err(|error| {
+                    crate::world::prepare_unless(&data, &change, &|| {
+                        cancel.load(Ordering::Acquire)
+                    })
+                    .map_err(|error| {
                         warn!(
                             reason = error.reason(),
                             "cannot prepare the world for this rollout"
@@ -210,10 +219,17 @@ impl Running {
         }
     }
 
-    /// Stop and wait until the task no longer touches the data directory.
-    pub(crate) async fn cancel(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    /// Abort a pending download, or ask a blocking copy to wind down.
+    /// Keep its handle until the worker has actually dropped its locks.
+    pub(crate) fn cancelled_and_done(&self) -> bool {
+        if !self.cancel.swap(true, Ordering::AcqRel) {
+            self.task.abort();
+        }
+        self.task.is_finished()
     }
 }
 
@@ -230,6 +246,7 @@ impl Transfer {
             .clone()
             .map(|change| (artifacts::data_dir(&self.directory), change));
         Running {
+            cancel: Arc::default(),
             local_node: self
                 .forwarding
                 .as_ref()

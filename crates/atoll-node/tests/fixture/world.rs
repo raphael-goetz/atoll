@@ -1,6 +1,6 @@
 //! A writable test runtime and the operator's recovery drill for it.
 
-use std::{env, fs, io, path::Path};
+use std::{env, fs, io, path::Path, time::Duration};
 
 use atoll_control::{Phase, RuntimeOutcome};
 use atoll_node::Agent;
@@ -179,7 +179,7 @@ pub(crate) async fn irreversible(
         "limits":{"max_startup_seconds":120, "max_tick_ns":50_000_000,
                   "max_rss_bytes":536_870_912, "min_tps_milli":18_000}
     });
-    change(owner, "group.rollout.begin", begin).await?;
+    change(owner, "group.rollout.begin", begin.clone()).await?;
     host.until(agent, |items| items[0].phase == Phase::Stopped)
         .await?;
     let step = change(owner, "group.rollout.advance", host.group.clone()).await?;
@@ -243,8 +243,90 @@ pub(crate) async fn irreversible(
     let state = owner.read::<Value>("group.get", &host.group).await?.output;
     assert_eq!(state["rollout"]["status"], "rolled_back");
     assert_eq!(state["revision"], 1);
+    withdrawn_copy(&host, previous, agent, &data, begin).await?;
     host.scale(0).await?;
     host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    Ok(())
+}
+
+/// Hold an actual checkpoint read past withdrawal. A second writer must
+/// wait, but the lobby must get a fresh routing heartbeat in the meantime.
+async fn withdrawn_copy(
+    host: &Host,
+    lobby: &Host,
+    agent: &mut Agent,
+    data: &Path,
+    begin: Value,
+) -> Result {
+    lobby.scale(1).await?;
+    let serving = |i: &atoll_control::Instance| i.serving_runtime(Timestamp::now()).is_some();
+    lobby
+        .until(agent, |items| items.iter().any(serving))
+        .await?;
+    change(&host.owner, "group.rollout.begin", begin).await?;
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    let next = change(&host.owner, "group.rollout.advance", host.group.clone()).await?;
+    let checkpoint = &next["rollout"]["slots"][0]["checkpoint"];
+    let digest = checkpoint["digest"].as_str().ok_or("checkpoint digest")?;
+    let source = fs::File::open(data.join("world/.atoll/checkpoints").join(digest))?;
+    source.try_lock()?;
+    let staging = || {
+        fs::read_dir(data).is_ok_and(|mut entries| {
+            entries.any(|e| {
+                e.is_ok_and(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".tmp-rollout-v1-")
+                })
+            })
+        })
+    };
+    host.until(agent, |items| {
+        items[0].phase == Phase::Preparing && staging()
+    })
+    .await?;
+    change(&host.owner, ROLLBACK, host.group.clone()).await?;
+    let withdrawn = Timestamp::now();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            agent.tick().await?;
+            assert!(staging());
+            assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
+            let neighbours = lobby.instances().await?;
+            let live = neighbours
+                .iter()
+                .find(|i| serving(i))
+                .ok_or("lobby lost its route")?;
+            if live.runtime_at.is_some_and(|at| at > withdrawn) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    assert!(
+        matches!(host.owner.plan(ROLLBACK, &host.group).await, Err(e) if e.code == ErrorCode::Conflict)
+    );
+    drop(source);
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    assert!(!staging());
+    assert!(
+        !data
+            .join("rollout-checkpoint")
+            .join(format!("{}-{digest}", checkpoint["generation"]))
+            .exists()
+    );
+    change(&host.owner, ROLLBACK, host.group.clone()).await?;
+    host.until(agent, |items| serving(&items[0])).await?;
+    lobby.scale(0).await?;
+    lobby
+        .until(agent, |items| {
+            items.iter().all(|i| i.phase == Phase::Stopped)
+        })
         .await?;
     Ok(())
 }

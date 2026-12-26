@@ -38,7 +38,7 @@ pub use repo::{
     RestoreReport, VerifyReport,
 };
 pub use retention::Retention;
-pub use source::{checkpoint_digest, live_world_digest};
+pub use source::{checkpoint_digest, live_world_digest, world_digest_unless};
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]

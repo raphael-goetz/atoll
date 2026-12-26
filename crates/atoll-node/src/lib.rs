@@ -294,14 +294,16 @@ impl Agent {
     /// transition. This final cleanup also works if control has stopped.
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
-        for (_, transfer) in self.transfers.drain() {
-            transfer.cancel().await;
-        }
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
+            self.transfers
+                .retain(|_, running| !running.cancelled_and_done());
             self.processes.reap()?;
-            if !self.processes.retire_absent(&[])? && self.processes.reaped() {
+            if !self.processes.retire_absent(&[])?
+                && self.processes.reaped()
+                && self.transfers.is_empty()
+            {
                 return Ok(());
             }
             if started.elapsed() > grace.saturating_add(Duration::from_secs(5)) {
@@ -385,25 +387,25 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
-        // A withdrawn lifetime needs no download. Its successor writes the
-        // same data directory, so wait until the task has ended.
-        let withdrawn: Vec<_> = self
-            .transfers
-            .keys()
-            .filter(|(id, generation)| {
-                !snapshot.assignments.iter().any(|w| {
-                    w.assignment.id == *id
-                        && w.assignment.generation == *generation
+        // A blocking filesystem call can outlive cancellation. Withhold
+        // both exit acknowledgement and reuse for just this instance.
+        let mut fenced = HashSet::new();
+        self.transfers.retain(|&(id, generation), running| {
+            if !running.cancelled()
+                && snapshot.assignments.iter().any(|w| {
+                    w.assignment.id == id
+                        && w.assignment.generation == generation
                         && w.assignment.intent == Intent::Run
                 })
-            })
-            .copied()
-            .collect();
-        for key in withdrawn {
-            if let Some(running) = self.transfers.remove(&key) {
-                running.cancel().await;
+            {
+                return true;
             }
-        }
+            if running.cancelled_and_done() {
+                return false;
+            }
+            fenced.insert(id);
+            true
+        });
         self.processes.reap()?;
         let settled = self
             .processes
@@ -420,7 +422,7 @@ impl Agent {
         for work in snapshot
             .assignments
             .iter()
-            .filter(|w| w.assignment.intent != Intent::Run)
+            .filter(|w| w.assignment.intent != Intent::Run && !fenced.contains(&w.assignment.id))
         {
             changed |= self.stop(work).await?;
         }
@@ -443,7 +445,7 @@ impl Agent {
         for work in snapshot
             .assignments
             .iter_mut()
-            .filter(|w| w.assignment.intent == Intent::Run)
+            .filter(|w| w.assignment.intent == Intent::Run && !fenced.contains(&w.assignment.id))
         {
             changed |= self.run_instance(work, &mut starting).await?;
         }

@@ -30,7 +30,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -121,29 +121,52 @@ impl TreeHash {
 /// incrementally and refuse anything that cannot be restored as a normal
 /// file or directory. The caller must keep the tree stable during the read.
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
-    digest(directory, false)
+    world_digest_unless(directory, false, &|| false)
 }
 
 /// Check a stopped world's data against a checkpoint, excluding only the
 /// top-level control directory as the engine does. Hold the world lease
 /// while comparing the digest and acting on it.
 pub fn live_world_digest(directory: &Path) -> Result<String, BackupError> {
-    digest(directory, true)
+    world_digest_unless(directory, true, &|| false)
 }
 
-fn digest(directory: &Path, live: bool) -> Result<String, BackupError> {
+/// Hash a checkpoint or stopped live world, checking for withdrawal between
+/// entries and chunks. Only a live world has a control directory to skip.
+pub fn world_digest_unless(
+    directory: &Path,
+    live: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, BackupError> {
     if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(BackupError::DamagedSource(
             "expected a checkpoint directory".into(),
         ));
     }
     let mut tree = TreeHash::default();
+    let mut buffer = vec![0; 128 * 1024];
     walk_all(directory, "", live, &mut |item| {
+        if cancelled() {
+            return Err(io::Error::from(ErrorKind::Interrupted).into());
+        }
         let content = if item.directory {
             None
         } else {
             let mut hash = blake3::Hasher::new();
-            hash.update_reader(File::open(&item.path)?)?;
+            let mut input = File::open(&item.path)?;
+            loop {
+                if cancelled() {
+                    return Err(io::Error::from(ErrorKind::Interrupted).into());
+                }
+                match input.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        hash.update(&buffer[..n]);
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
             Some(hash.finalize())
         };
         tree.add(&item.relative, content);
