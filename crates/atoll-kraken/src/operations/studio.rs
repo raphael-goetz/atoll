@@ -99,8 +99,12 @@ fn deployments(
         if let Some(value) = generations.get(&id) {
             return Ok(*value);
         }
-        let manifest = release::release(tx, cms.network, id)?;
-        let value = (manifest.environment == environment).then_some(manifest.generation);
+        // Historical acknowledgements can outlive retention. Omit a missing
+        // pin like a missing hub generation, without hiding other consumers.
+        let value = tx
+            .get(release::RELEASES, &(cms.network, id))?
+            .filter(|row| row.value.environment == environment)
+            .map(|row| row.value.generation);
         generations.insert(id, value);
         Ok(value)
     };
@@ -599,6 +603,44 @@ mod tests {
         ] {
             assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
         }
+    }
+
+    #[test]
+    fn a_missing_historical_rejection_does_not_hide_the_active_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        cms.register_schema(Schema::new("card", 1, json!({"type":"object"})))
+            .unwrap();
+        let card = cms
+            .create("hub:card".parse().unwrap(), "card", 1, json!({}))
+            .unwrap();
+        let author = AccountId::generate();
+        let draft = cms.create_draft("dev", "First", author).unwrap();
+        let draft = cms
+            .save_draft(
+                draft.id,
+                draft.edit_version,
+                &[crate::DraftEdit::Pin(card.reference())],
+            )
+            .unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+        let cms = cms.with_server_delivery(vec![ServerDelivery {
+            instance: InstanceId::generate(),
+            desired: release.release,
+            active: Some(release.release),
+            rejected: Some((ReleaseId::generate(), "Previous attempt failed.".into())),
+            server: ServerDeployment {
+                group: "hub".into(),
+                generation: 1,
+                live: true,
+                replacement_reason: None,
+            },
+        }]);
+        let page = query::<ListConsumers>(&cms, json!({"environment":"dev"}), None).unwrap();
+        let server = &page["items"][0];
+        assert_eq!(server["active_release"], json!(release.release));
+        assert!(server["rejected"].is_null() && server["reason"].is_null());
     }
 
     #[test]
