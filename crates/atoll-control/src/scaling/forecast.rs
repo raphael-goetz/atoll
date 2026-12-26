@@ -207,6 +207,18 @@ pub(crate) fn current_target(
     Ok(assess(tx, s, group.id, now)?.limits.target)
 }
 
+// Rollouts pause scaling, but must still observe the same continuous idle
+// window, pending commands and allocation holds as the scaling worker.
+pub(crate) fn dev_retirable(
+    tx: &impl ReadTransaction,
+    s: &Snapshot,
+    group: GroupId,
+    instance: InstanceId,
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    Ok(assess(tx, s, group, now)?.limits.retire.contains(&instance))
+}
+
 fn assess(
     tx: &impl ReadTransaction,
     s: &Snapshot,

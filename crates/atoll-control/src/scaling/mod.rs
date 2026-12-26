@@ -19,7 +19,9 @@ pub(crate) use controller::{PendingEvents, record_idle, reset_idle};
 pub use controller::{ScaleEvents, run_once};
 pub use demand::{DemandStage, DemandTicket, replace_demand};
 pub use forecast::Forecast;
-pub(crate) use forecast::{current_target, evaluate, verify_candidate_idle, verify_cutover};
+pub(crate) use forecast::{
+    current_target, dev_retirable, evaluate, verify_candidate_idle, verify_cutover,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {

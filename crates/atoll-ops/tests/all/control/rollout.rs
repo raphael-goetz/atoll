@@ -351,6 +351,42 @@ async fn a_retiring_lobby_waits_for_confirmed_seats_before_starting_the_drain_cl
 }
 
 #[tokio::test]
+async fn dev_rollout_retires_an_empty_running_round_at_the_idle_limit() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20,"matches":1}), "dev", 1).await;
+    let op = host.operator();
+    let mut policy = f.group.clone();
+    policy["policy"] = json!({"fixed":{"replicas":1}});
+    policy["dev_idle_seconds"] = json!(10);
+    op.change("group.scaling.set", policy).await;
+    serve(&host, &f.node, &f.group, 100_000, Some("running")).await;
+    let to = publish(&host, &f.template, b"dev2").await;
+    op.change(BEGIN, begin(&f.group, 1, to, settings(1, 1)))
+        .await;
+    serve(&host, &f.node, &f.group, 100_000, Some("running")).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    let pending = |at| {
+        host.store
+            .read(|tx| {
+                let steps = atoll_control::pending_rollouts(tx, &host.store, at).unwrap();
+                let count = steps.len();
+                for step in steps.into_values() {
+                    step.unwrap();
+                }
+                Ok(count)
+            })
+            .unwrap()
+    };
+    let now = Timestamp::now();
+    assert_eq!(pending(now), 0);
+    assert_eq!(
+        pending(now.checked_add(std::time::Duration::from_secs(10)).unwrap()),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_active_match_finishes_on_the_previous_revision() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

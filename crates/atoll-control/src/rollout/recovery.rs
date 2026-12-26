@@ -24,7 +24,7 @@ pub(super) fn advance(
         if slot.state != SlotState::Retiring {
             continue;
         }
-        if empty(env, s.desired.network.id, group, target, new, effects)? {
+        if empty(env, s, group, target, new, effects)? {
             drain(s, group.id, new, Intent::Drain, env.now, effects)?;
             slot.state = SlotState::Draining;
         }
