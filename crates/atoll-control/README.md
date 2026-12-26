@@ -12,7 +12,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
-| `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps and every checkpoint restore require `ops.production` approval. |
+| `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps, requested irreversible stops and checkpoint restores require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
@@ -165,10 +165,13 @@ confirmed socket losses separately from planned switches.
 
 For writable worlds, add `settings.migration` with `reversible` or
 `restore_required`. Verify that the previous revision can open the upgraded
-data before choosing `reversible`. Upgrade the node agents first and start
-every persistent world on the serving revision. Each writer goes offline
-during its restart. Keep a verified installation backup from before the
-upgrade as well.
+data before choosing `reversible`. Upgrade the control plane first, then the
+node agents. Do not roll out writable groups between those steps, including
+through automatic content updates. Wait for a current `world_recovery: true`
+heartbeat from each owner and start every persistent world on the serving
+revision. Each writer goes offline during its restart.
+[Verify the chosen backup with the recovery key](../../docs/guide/upgrades.md#steps)
+before an irreversible change. Back up remote worlds separately.
 
 ```sh
 atoll ops call group.rollout.begin --input @rollout.json --dry-run
@@ -185,17 +188,22 @@ gates and the two ways to roll back.
 
 ## Recover a halted world rollout
 
-With `restore_required`, a failed upgrade halts once a replacement has
-been assigned. A requested rollback also halts there. The first step
-withdraws the upgraded writers. **Restoring loses all world changes since
-the checkpoints listed in the plan.** For a completed irreversible rollout,
-you can still request this rollback while it is the latest rollout and the
-same set of worlds remains on the same hosts. All writers must still be
-wanted. If you scaled down, bring the worlds back on their original hosts
-first. End any manual scale override or wait for it to expire. A later
-rollout remembers incompatible template revisions and refuses to start
-them, even with new resource limits or capability checks. To return to
-one of those revisions, restore the backup taken before the upgrade.
+With `restore_required`, a failed upgrade or requested rollback halts once
+writers have begun draining. The first step withdraws upgraded writers.
+Requesting the stop and applying the restore each require `ops.production`
+approval in every environment. **Restoring loses all world changes since
+the selected checkpoints.** If the original writer died during its final
+save, the rollback plan identifies that writer and asks to restore its last
+published local checkpoint. The node verifies it before replacing the world.
+A missing or invalid save leaves the rollout halted for repair and retry.
+
+After a completed irreversible rollout, the same worlds must still belong to
+the same hosts.
+The way back through this checkpoint ends when the next rollout of this group starts, including an automatic content rollout.
+If you scaled down, bring the worlds back on their original hosts first.
+End any manual scale override or wait for it to expire. A later rollout
+refuses the incompatible server program by runtime digest, even if its port,
+pack or resource limits changed.
 
 Sign in as the owner. Save the two IDs in `group.json`, replacing both
 placeholders.
@@ -208,7 +216,7 @@ placeholders.
    still running or completed, run the rollback command below once to
    request the stop. If it is already `halted`, read `rollout.recovery`.
 2. Run `atoll ops call instance.list --input @group.json`. Wait until
-   each upgraded writer is `stopped` or `failed`. Check the old revision,
+   each draining writer is `stopped` or `failed`. Check the old revision,
    host and checkpoint of each affected world in the rollback plan.
 3. To restore, review the plan and type `apply` at the prompt.
 
@@ -229,8 +237,10 @@ If the rollout halts again, check `rollout.slots` in `group.get`.
 | `waiting_for_capacity` | The host or network could not fit every startup at once. Check the original host and port, then repeat step 3 for the remaining writers |
 | `restore_failed` | Read the last transition in `instance.list`. Free space for two copies of the saved world, resolve a writer still holding the lock, or recover the exact saved checkpoint from a trusted copy. Then repeat step 3 |
 
-If the checkpoint or its host is lost, use the
-[pre-upgrade backup](../../docs/guide/upgrades.md#restore).
+If the checkpoint or its host is lost, follow the
+[coordinated recovery procedure](../../docs/guide/upgrades.md#before-an-irreversible-upgrade).
+The installation backup does not contain remote worlds. Restore a remote
+node from its own backup together with the matching controller state.
 
 ## Route new arrivals
 
@@ -523,7 +533,9 @@ as the Rust wire types. Authenticate as the node on both operations.
    the cursor to receive a complete snapshot. A matching cursor returns
    `unchanged: true`. Otherwise replace the local snapshot, including when
    the assignment list is empty. Persist the returned snapshot generation
-   only after processing all assignments.
+   only after processing all assignments. Advertise `world_recovery: true`
+   in both polls and heartbeats if the agent enforces checkpoint instructions.
+   Without it, a poll omits only writers that require such an instruction.
 2. Key each child by instance ID and process generation. For `run`, adopt
    an existing matching process or reserve the assigned port, verify the
    pinned manifest and start once. Never infer a new lifetime from a new

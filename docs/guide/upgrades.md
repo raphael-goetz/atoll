@@ -182,8 +182,11 @@ restored until a backup succeeds.
 ## Restore
 
 Stop Atoll and its game servers. Keep the old data until you have checked
-the restored installation. Use a new or empty target and the recovery key
-for this repository. For a downgrade, use the previous executable and add
+the restored installation. **Isolate the first start from players and remote
+nodes.** Before reopening access, [replay earlier erasures](../architecture/privacy.md)
+from your current records and check the restored worlds.
+
+Use a new or empty target and the recovery key for this repository. For a downgrade, use the previous executable and add
 `--generation <id>` to select the verified pre-upgrade backup. Otherwise
 the examples restore the newest readable generation.
 
@@ -259,9 +262,9 @@ A restored network starts without running servers. `atoll up` brings back
 the lobby. Once the local node has checked that the old processes are gone,
 it reports its current capacity and asks to restart servers that were
 running at the time of the backup. Lost servers that were serving players
-restart one at a time so their startup memory fits. The lobby goes first.
-Each restart keeps the same host, port
-and data. The usual capacity checks, rollout rules and restart limits apply.
+restart one at a time. The lobby takes priority over other local
+preparations. Each restart keeps the same host, port and data. The usual
+capacity checks, rollout rules and restart limits apply.
 
 Sign in again and check `instance.list`. Use the network ID from
 `atoll status --json` on the restored data directory. For a group with a
@@ -359,6 +362,23 @@ key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
 Atoll's backups hold both; if you copy files by hand, copy both. See
 [the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
 
+### Before an irreversible upgrade
+
+Pause writable group rollouts, including automatic deployments from Kraken.
+Upgrade the control plane first, then the node agents. Wait for a fresh
+`node.health` sample with `world_recovery: true` from every owner before
+resuming writable rollouts. An older agent can supervise other servers but
+cannot start a writer that needs a checkpoint instruction.
+
+**A remote world needs its own backup.** The installation backup covers
+only the local node. Stop admissions and drain the remote writers before
+taking the installation backup. Save each remote node's data and ownership
+records at the same recovery point, including its cursor and each world's
+checkpoint. Keep the writers stopped until the copies are complete. Test
+recovering the installation and those nodes together in isolation before
+upgrading. A node refuses a controller behind its cursor. Never delete the
+cursor to force a remote node to accept an older assignment.
+
 ### Steps
 
 1. Download, verify and unpack the new archive in a separate folder as in
@@ -368,8 +388,23 @@ Atoll's backups hold both; if you copy files by hand, copy both. See
    Run `atoll ops call backup.create --review`, read the plan and type
    `apply`. Wait for a new ID in `backup.status`. Save that ID and check it
    with `atoll ops call backup.verify --input '{"generation":"<id>"}'`.
-   Continue only if `problems` is empty. Keep a separate copy of the
-   repository so retention cannot remove this generation during the upgrade.
+   Make a separate copy of the repository so retention cannot remove this
+   generation during the upgrade. The online check verifies stored objects.
+   For this upgrade and any irreversible change, **check the copy with the recovery key**
+   on an isolated host. Use the new archive's executable and replace the
+   path and ID with the separate copy and the ID you saved.
+
+   ```sh
+   ./atoll restore --repository /mnt/offline/atoll-backups \
+     --generation '<id>' --recovery-key /media/offline/atoll-recovery.key \
+     --verify-only
+   ```
+
+   Continue only on success with the exact `generation`, an empty
+   `problems` list and the expected number of persistent local `worlds`.
+   The keyed check decrypts files and checks each current world against
+   its checkpoint. It does not check a separate rollout copy against
+   the digest in the rollout plan. Disconnect the recovery key.
 3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
@@ -458,24 +493,34 @@ the declaration is missing, the old executable predates this check or the
 format or table checks fail, use the backup. You can also restore if the
 new version cannot finish the upgrade.
 
-This version contains one store migration:
+This version records two store migrations. Even if Discord links were
+already removed, the previous controller refuses the new recovery records.
+To downgrade, restore the verified generation from step 2.
 
 | Migration | Declaration | Effect |
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
+| `control.world-recovery-v1` | `requires_restore` | Protects restored writer states and the history of incompatible server revisions from older controllers. |
 
 ### Go back after a world upgrade
 
 For a compatible change the old template can use the current world. For
 an irreversible change (`restore_required`), a failed rollout or a request
-to go back halts the rollout and stops the upgraded writers. Read
-`rollout.recovery` in `group.get`. Follow the
-[world recovery steps](../../crates/atoll-control/README.md#recover-a-halted-world-rollout)
-to review and apply `group.rollout.rollback` with production approval.
-It restores each affected world's verified pre-upgrade checkpoint and
-starts the old template. **Later changes to those worlds are lost.** If the
-checkpoint is unavailable or a later rollout has replaced the record,
-restore the network backup taken before the upgrade.
+to go back halts the rollout and stops the upgraded writers.
+The way back through this checkpoint ends when the next rollout of this group starts, including an automatic content rollout.
+Read `rollout.recovery` in `group.get`. Follow the
+[world recovery steps](../../crates/atoll-control/README.md#recover-a-halted-world-rollout).
+Requesting the stop and applying the restore each require `ops.production`
+approval, even in development. The node restores each affected world's
+verified pre-upgrade checkpoint and starts the old template. If the original
+writer failed during its final save, the plan asks to use its last verified
+local checkpoint instead. **Later changes to those worlds are lost.**
+
+If a checkpoint or its host is lost, or the next rollout has already begun,
+recover from the backups taken [before the upgrade](#before-an-irreversible-upgrade).
+For a remote world, recover the matching node and controller together,
+with all other writers fenced. Restoring the installation alone can discard
+unrelated changes and cannot recover that remote world.
 
 ### Changes for scripts
 

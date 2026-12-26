@@ -105,12 +105,15 @@ world on the serving revision first. Each world keeps a single writer.
    one independent copy under `data/rollout-checkpoint` beside the live
    world. A later irreversible upgrade replaces that copy. Ordinary
    checkpoint rotation leaves it alone. Installation backups include the
-   local node's copy.
+   local node's copy. Back up remote worlds separately. The node excludes
+   retained and staging directories from `instance.files`.
 4. The new generation passes the same health gates.
 
 Players of the world fall back to a lobby or limbo while the writer
-restarts. A writer that stops without a verified checkpoint rolls the
-rollout back without starting the new revision.
+restarts. A writer that stops without a verified final save halts the
+rollout before the new revision starts. An approved rollback verifies
+and restores the last published checkpoint on the original host. A missing
+or corrupt checkpoint leaves that writer offline for repair and retry.
 
 ## Rollback
 
@@ -133,8 +136,9 @@ before retiring the remaining upgraded replicas. Active matches still
 finish first. Inspect `rollout.failure` for the first failed gate and
 affected lifetime.
 
-For a `restore_required` migration, a rollback halts once a new writer
-has been assigned. Wait for all upgraded writers to exit. Review and apply
+For a `restore_required` migration, rollback halts once a drain has begun.
+Both a requested stop and the restore require `ops.production` approval
+in every environment. Wait for all draining writers to exit. Review and apply
 `group.rollout.rollback` on the halted group. **All world changes since
 the recorded checkpoints are lost.** The controller reserves the previous
 template on each original host and port. The node verifies the saved
@@ -145,23 +149,29 @@ all restored writers report ready. Each plan lists the writers that can
 start within the current budget. When a batch finishes with failures or
 writers still waiting for capacity, the rollout halts again. Review
 `group.rollout.rollback` for the remaining writers. It skips worlds already
-back in service.
+back in service. The integrated node holds the backup lock through the
+controller's acknowledgement of restoration. A withdrawn copy checks for
+cancellation between files and chunks. Only its own successor waits for
+the copy to exit.
 
 After a completed reversible rollout, begin another rollout to the previous
 revision. After a completed irreversible rollout, use the
 [halt and restore procedure](../../crates/atoll-control/README.md#recover-a-halted-world-rollout)
 while the recorded rollout, worlds and owners still match. Later rollouts
 carry the incompatible revisions forward. They reject a return to one of
-those revisions, including a new publication of the same manifest.
-Use the backup taken before the irreversible upgrade to return to one.
+those revisions and to any other revision with the same runtime digest.
+To return to one, use the [coordinated backups](../guide/upgrades.md#before-an-irreversible-upgrade)
+taken before the upgrade.
 
 ## Limits
 
 - The disconnect gate measures counts from the managed seat authority.
   Standalone proxy sessions and local restart recovery are outside that count.
 - A writable world is unavailable to its players while its writer restarts.
-- Upgrade the control plane and node agents before rolling out writable
-  worlds. Agents that do not advertise checkpoint support cannot receive
-  these launches. Allow space for one retained copy and, during restore,
+- Upgrade the control plane first, then the node agents. Pause writable
+  rollouts throughout. Before the first drain the controller requires a
+  fresh heartbeat advertising checkpoint support from every owner. It
+  checks each later batch again. A poll without support still receives
+  unrelated assignments. Allow space for one retained copy and, during restore,
   two more copies of the saved world. Restore requires a Linux or macOS
   filesystem that supports atomic directory exchange.
