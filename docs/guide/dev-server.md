@@ -25,6 +25,7 @@ to `group.create`.
 ```
 
 Only the non-production environment named `dev` accepts this group.
+A host shared with production is supported only with enforced kernel filesystem isolation and delegated cgroup v2 limits for CPU, memory and process counts.
 `follow` selects the Kraken environment to track. Omit it to use the
 template's release. For lasting world edits, use `template.publish` to
 publish a revision with `world` set to `writable` and omit `follow`.
