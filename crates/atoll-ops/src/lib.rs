@@ -28,7 +28,7 @@ pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
-mod insights;
+pub mod insights;
 pub mod instances;
 pub mod item_delivery;
 mod items;

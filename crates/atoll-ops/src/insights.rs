@@ -12,19 +12,23 @@ use serde::Deserialize;
 
 use crate::{Context, Operation, ReadOperation, RegistrationError, Registry, Risk, WriteServices};
 
+/// Trusted clock for a paged read. Every page still reads the live store.
+pub struct SnapshotTime(pub Timestamp);
+
 async fn read<T: Send + 'static>(
     ctx: &Context,
     query: impl FnOnce(&Snapshot, NetworkId, Timestamp) -> atoll_store::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {
     let (network, _) = crate::cases::staff(ctx)?;
     let store = ctx.service::<WriteServices>()?.store.clone();
+    let at = ctx.service::<SnapshotTime>().ok().map(|time| time.0);
     tokio::task::spawn_blocking(move || {
         store
             .read(|tx| {
                 if insights::counted_since(tx, network)?.is_none() {
                     return Err(ApiError::new(ErrorCode::NotFound, "Unknown network").into());
                 }
-                query(tx, network, Timestamp::now())
+                query(tx, network, at.unwrap_or_else(Timestamp::now))
             })
             .map_err(ApiError::from)
     })
