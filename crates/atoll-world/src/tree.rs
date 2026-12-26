@@ -224,7 +224,7 @@ fn channel(path: &str) -> Option<(&str, ChunkKind)> {
     ))
 }
 
-fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
+pub(crate) fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
     let (directory, name) = split(path);
     let (prefix, kind) =
         channel(directory).ok_or_else(|| invalid(path, "region outside dimension"))?;

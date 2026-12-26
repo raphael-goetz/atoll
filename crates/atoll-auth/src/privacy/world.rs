@@ -61,6 +61,7 @@ pub(super) fn source() -> Source {
                     "save",
                     "statistics",
                     "advancements",
+                    "entity_links",
                     "furniture",
                     "owned",
                     "pending",

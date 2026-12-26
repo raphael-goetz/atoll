@@ -3,6 +3,7 @@
 //! Only the engine's exclusive writer can replace files or retire checkpoints.
 
 mod checkpoints;
+mod entities;
 mod lists;
 mod reports;
 mod temporary;
@@ -277,6 +278,9 @@ fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> R
                 }
             }
         }
+    }
+    if action != Action::Find || !found {
+        found |= entities::scan(root, who, action, rows)?;
     }
     Ok(found)
 }

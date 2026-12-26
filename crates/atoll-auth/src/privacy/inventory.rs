@@ -101,6 +101,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-world/src/player_files.rs", 4, "world"),
     ("atoll-world/src/player_files/checkpoints.rs", 3, "world"),
     ("atoll-world/src/region.rs", 2, "block state"),
+    ("atoll-world/src/region/privacy.rs", 1, "world"),
     ("atoll-world/src/tree.rs", 2, "map checkout"),
 ];
 
@@ -117,7 +118,7 @@ const KINDS: &str = "
     live.json item-deliveries-v1.json atoll-blocks.json atoll-furniture.json atoll-mobs.json
     usercache.json ops.json banned-ips.json banned-players.json whitelist.json
     level.dat chunk_tickets.dat forced_chunks.dat {prefix}level.dat
-    {stem}.mca c.{x}.{z}.mcc edit.json cursor.json arena-map.json
+    {stem}.mca c.{x}.{z}.mcc r.{x}.{z}.pump entities edit.json cursor.json arena-map.json
     content.json manifest.json registry.json game.json job.json crate.json
     data.json README.txt Thumbs.db ehthumbs.db default.json materials.json
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json

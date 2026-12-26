@@ -2,6 +2,7 @@
 //! remains authoritative even when a consumer only needs a few modeled fields.
 
 pub mod contents;
+pub(crate) mod links;
 mod nbt;
 pub mod schematic;
 
@@ -322,16 +323,7 @@ fn decode(
             record_spans(&root, "block_entities", &mut records)?;
         }
         ChunkKind::Entities => {
-            check_position(&root, ["Position-X", "Position-Z"], position)?;
-            if let Some(tag) = root.get("Position") {
-                let expected = position.map(i32::to_be_bytes);
-                if !matches!(tag, Tag::Ints(bytes) if *bytes == expected.as_flattened()) {
-                    return Err(invalid(
-                        "Position",
-                        "entity coordinates disagree with region",
-                    ));
-                }
-            }
+            entity_position(&root, position)?;
             record_spans(&root, "Entities", &mut records)?;
         }
         ChunkKind::Poi => {
@@ -351,6 +343,20 @@ fn decode(
         sections,
         records,
     })
+}
+
+fn entity_position(root: &Compound<'_>, position: [i32; 2]) -> Result<()> {
+    check_position(root, ["Position-X", "Position-Z"], position)?;
+    if let Some(tag) = root.get("Position") {
+        let expected = position.map(i32::to_be_bytes);
+        if !matches!(tag, Tag::Ints(bytes) if *bytes == expected.as_flattened()) {
+            return Err(invalid(
+                "Position",
+                "entity coordinates disagree with region",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_position(root: &Compound<'_>, keys: [&str; 2], position: [i32; 2]) -> Result<()> {
