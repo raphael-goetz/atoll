@@ -100,6 +100,37 @@ fn selected_references(
         .collect())
 }
 
+/// Files that the running release has with other contents. A model names its
+/// textures by path, so entries outside the draft can change with them.
+fn replaced_files(
+    tx: &impl ReadTransaction,
+    n: NetworkId,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Option<String>> {
+    let Some(parent) = manifest.parent else {
+        return Ok(None);
+    };
+    let before = release::release(tx, n, parent)?.artifacts;
+    let changed: Vec<_> = manifest
+        .artifacts
+        .iter()
+        .filter(|(name, digest)| before.get(*name).is_some_and(|old| old != *digest))
+        .filter_map(|(name, _)| release::library_file(name))
+        .collect();
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let named = changed.iter().take(8).copied().collect::<Vec<_>>();
+    let more = match changed.len() - named.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Ok(Some(format!(
+        "These files have other contents than in the running release: {}{more}. Every entry that uses them changes, also one that is not in the draft.",
+        named.join(", ")
+    )))
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -267,6 +298,12 @@ pub(super) fn prepare_submission(
     impact
         .warnings
         .extend(selected_references(tx, cms, &item, &proposal.manifest)?);
+    // A restore or a promotion brings its own files on purpose.
+    if item.kind == ReleaseKind::Changes
+        && let Some(replaced) = replaced_files(tx, n, &proposal.manifest)?
+    {
+        impact.warnings.push(replaced);
+    }
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }

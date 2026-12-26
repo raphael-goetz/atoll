@@ -14,9 +14,10 @@ use crate::{
     draft::{DRAFTS, draft, rebase},
     graph,
     release::{
-        AUDIT, ENVIRONMENTS, RELEASES, conflict, environment, environments, release,
-        unknown_environment,
+        AUDIT, ENVIRONMENTS, RELEASES, conflict, environment, environments, file_artifacts,
+        release, unknown_environment,
     },
+    restore::Mix,
     schema::{invalid, valid_id},
     storage,
 };
@@ -113,8 +114,28 @@ fn resolve_changes(
 }
 
 enum Inputs {
-    Changes(Content),
+    Changes {
+        content: Content,
+        restores: Option<ReleaseId>,
+    },
     Retained(Box<ReleaseManifest>),
+}
+
+/// Who provides the artifacts of new content.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Provider {
+    /// A callback with a compiler of its own.
+    Caller,
+    /// The host's check, with the library files that the content uses.
+    Check,
+    /// Nobody. The content is JSON only.
+    Nobody,
+}
+
+impl From<Option<&ReleaseCheck>> for Provider {
+    fn from(check: Option<&ReleaseCheck>) -> Self {
+        check.map_or(Self::Nobody, |_| Self::Check)
+    }
 }
 
 // Provisional rows have no globally allocated revision until publication.
@@ -164,7 +185,7 @@ fn inputs(
     item: &Draft,
     expected: u64,
     pending: &Content,
-    json_only: bool,
+    provider: Provider,
 ) -> Result<(Environment, Inputs)> {
     item.check_version(expected)?;
     let env = environment(tx, network, &item.environment)?;
@@ -178,17 +199,29 @@ fn inputs(
     let inputs = match item.kind {
         ReleaseKind::Changes => {
             let head = env.active.map(|id| release(tx, network, id)).transpose()?;
-            if json_only
-                && head.as_ref().is_some_and(|m| {
-                    !m.artifacts.is_empty() || m.compatibility != crate::Compatibility::default()
-                })
-            {
+            let lacking = head.as_ref().is_some_and(|m| match provider {
+                Provider::Caller => false,
+                Provider::Check => m.compiled(),
+                Provider::Nobody => m.compiled() || !m.artifacts.is_empty(),
+            });
+            if lacking {
                 return Err(invalid("provide an explicit build for compiled content"));
             }
-            Inputs::Changes(resolve_changes(tx, network, item, head.as_ref(), pending)?)
+            Inputs::Changes {
+                content: resolve_changes(tx, network, item, head.as_ref(), pending)?,
+                restores: None,
+            }
         }
-        ReleaseKind::Rollback(_) => {
-            Inputs::Retained(Box::new(crate::restore::snapshot(tx, network, item)?))
+        ReleaseKind::Rollback(source) => {
+            let restored = crate::restore::snapshot(tx, network, item)?;
+            match restored.mix {
+                Some(_) if provider == Provider::Check => Inputs::Changes {
+                    content: restored.manifest.content,
+                    restores: Some(source),
+                },
+                Some(Mix { files: true }) => return Err(crate::restore::mixed_build()),
+                _ => Inputs::Retained(Box::new(restored.manifest)),
+            }
         }
         ReleaseKind::Promotion(source) => {
             if env.active == Some(source) {
@@ -235,13 +268,14 @@ fn build_candidate(
     build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
 ) -> Result<Candidate> {
     let (content, artifacts, compatibility, digest) = match inputs {
-        Inputs::Changes(content) => {
+        Inputs::Changes { content, restores } => {
             let BuildOutput {
                 artifacts,
                 compatibility,
             } = build(&ProposedRelease {
                 content: &content,
                 parent: env.active,
+                restores,
             })?;
             if !valid_id(&compatibility.compiler) || artifacts.keys().any(|name| !valid_id(name)) {
                 return Err(invalid("provide a compiler identity and named artifacts"));
@@ -290,17 +324,18 @@ pub(crate) fn submission(
     pending: &Content,
     check: Option<&ReleaseCheck>,
 ) -> Result<Candidate> {
-    let (env, inputs) = inputs(tx, network, item, expected, pending, true)?;
+    let (env, inputs) = inputs(tx, network, item, expected, pending, check.into())?;
     build_candidate(network, item, &env, inputs, pending, |proposed| {
         checked(check, proposed)
     })
 }
 
 fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<BuildOutput> {
-    if let Some(check) = check {
-        check(proposed)?;
-    }
-    Ok(BuildOutput::default())
+    let files = check.map(|check| check(proposed)).transpose()?;
+    Ok(BuildOutput {
+        artifacts: file_artifacts(files.unwrap_or_default()),
+        ..BuildOutput::default()
+    })
 }
 
 pub(crate) fn check_submission(
@@ -537,8 +572,9 @@ impl<S: Storage> Kraken<S> {
     /// Submit a JSON-only changeset or a retained snapshot. A changeset on top
     /// of compiled outputs requires an explicit builder via [Self::submit_with].
     pub fn submit_draft(&self, id: DraftId, expected: u64) -> Result<Candidate> {
-        self.submit(id, expected, true, |proposed| {
-            checked(self.release_check.as_deref(), proposed)
+        let check = self.release_check.as_deref();
+        self.submit(id, expected, check.into(), |proposed| {
+            checked(check, proposed)
         })
     }
 
@@ -552,21 +588,23 @@ impl<S: Storage> Kraken<S> {
         expected: u64,
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
-        self.submit(id, expected, false, |proposed| build(proposed.content))
+        self.submit(id, expected, Provider::Caller, |proposed| {
+            build(proposed.content)
+        })
     }
 
     fn submit(
         &self,
         id: DraftId,
         expected: u64,
-        json_only: bool,
+        provider: Provider,
         build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
         let network = self.network;
         let (item, env, inputs, pending) = self.store.read(|tx| {
             let item = draft(tx, network, id)?;
             let pending = crate::operations::pending(tx, network, item.id)?;
-            let (env, inputs) = inputs(tx, network, &item, expected, &pending, json_only)?;
+            let (env, inputs) = inputs(tx, network, &item, expected, &pending, provider)?;
             Ok((item, env, inputs, pending))
         })?;
         let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;

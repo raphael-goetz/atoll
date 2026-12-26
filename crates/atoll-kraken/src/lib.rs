@@ -188,7 +188,7 @@ pub use publish::Candidate;
 #[cfg(not(target_arch = "wasm32"))]
 pub use release::{
     BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
-    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment,
+    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment, library_file,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 
@@ -223,11 +223,15 @@ pub struct ProposedRelease<'a> {
     pub content: &'a BTreeMap<ContentId, RevisionMetadata>,
     /// Release that this one would follow in its environment.
     pub parent: Option<ReleaseId>,
+    /// Earlier release that a partial restore takes entries from.
+    pub restores: Option<ReleaseId>,
 }
 
-/// Host check of a proposed release. See [Kraken::with_release_check].
+/// Host check of a proposed release. It returns the files of the asset
+/// library that the release uses, by path. See [Kraken::with_release_check].
 #[cfg(not(target_arch = "wasm32"))]
-pub type ReleaseCheck = dyn Fn(&ProposedRelease<'_>) -> Result<()> + Send + Sync;
+pub type ReleaseCheck =
+    dyn Fn(&ProposedRelease<'_>) -> Result<BTreeMap<String, BlobId>> + Send + Sync;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
@@ -249,10 +253,16 @@ impl<S: Storage> Kraken<S> {
     /// check sees the entries that the release would hold, including those
     /// that came in through a reference, and names the entry at fault in the
     /// details of its error. It may run inside a write transaction, so it must
-    /// only read. A handle without it checks definitions and references.
+    /// only read.
+    ///
+    /// The release is bound to the files that the check returns, see
+    /// [library_file]. Its digest covers them, it keeps their bytes, and it
+    /// takes them along into another environment. A handle without a check
+    /// looks at definitions and references only, and it cannot submit a
+    /// changeset on top of a release with files.
     pub fn with_release_check(
         mut self,
-        check: impl Fn(&ProposedRelease<'_>) -> Result<()> + Send + Sync + 'static,
+        check: impl Fn(&ProposedRelease<'_>) -> Result<BTreeMap<String, BlobId>> + Send + Sync + 'static,
     ) -> Self {
         self.release_check = Some(Arc::new(check));
         self

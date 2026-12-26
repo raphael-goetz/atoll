@@ -120,11 +120,16 @@ source only while its own environment has no build. A new build extends the
 carrier table of the nearest ancestor that has one, so custom blocks keep
 their carriers when releases in between were never built.
 
-**Known gap:** library files are bound by path when a pack is compiled, and
-the release does not record the file hashes. A release that was never built
-is therefore compiled with the files the library holds at that moment, also
-when it is restored. For the same reason a replaced library file alone does
-not change the pack: the release needs a content change.
+A release is bound to the files it was reviewed with. The review request
+compiles the pack once, and the release lists each file of the asset library
+that the pack uses with its digest, as the artifact `file:<path>`. The
+release digest covers them. A file that somebody replaces later changes
+neither the approved release nor a copy of it in another environment, and a
+replaced file reaches players with the next release. Two limits remain. A
+release from before this rule lists no files, so it is compiled with the
+files the library holds at that moment. And the carriers of custom blocks
+belong to the environment: a promoted release has the same blocks and files,
+but its blocks can use other carriers there.
 
 A release that cannot be used is not pinned: its pack does not build, it
 targets another distro, or it requires a capability the distro lacks. The

@@ -29,7 +29,9 @@ If the library path is already taken, the upload is refused. Choose another
 path, or tick **Replace an existing file at this path** (`--replace` on the
 command line). Replacing a Blockbench project also replaces its embedded
 textures. Content that already uses the old file keeps it until you choose the
-file again.
+file again. A picture that a model names by its path is different: a published
+release keeps the old one, and the next release takes the new one. The review
+request lists such files.
 
 ## In Studio
 

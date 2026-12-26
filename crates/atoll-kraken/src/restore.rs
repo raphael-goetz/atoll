@@ -1,14 +1,15 @@
 //! Restores can only select existing pins. No build callback or operational
-//! data store is reachable from this path.
+//! data store is reachable from this path. The entries of two releases that a
+//! partial restore brings together pass the host's release check on submission.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{ReadTransaction, Storage, WriteTransaction};
-use atoll_types::{AccountId, ContentId, NetworkId, ReleaseId};
+use atoll_types::{AccountId, ApiError, ContentId, NetworkId, ReleaseId};
 use serde_json::json;
 
 use crate::{
-    Compatibility, Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
+    Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
     history::{self, Attribution},
     publish::{self, GuardRecovery},
     release::{conflict, environment, release},
@@ -96,13 +97,35 @@ pub(crate) fn open(
     Ok(item)
 }
 
+/// What a restore brings back.
+pub(crate) struct Restored {
+    /// The source, or a partial restore without artifacts.
+    pub manifest: ReleaseManifest,
+    /// Set if the entries of two releases come together.
+    pub mix: Option<Mix>,
+}
+
+/// Entries of two releases that nobody has seen together yet.
+#[derive(Clone, Copy)]
+pub(crate) struct Mix {
+    /// Whether either release is bound to files of the asset library. The
+    /// host's release check has to choose among them.
+    pub files: bool,
+}
+
+pub(crate) fn mixed_build() -> ApiError {
+    invalid(
+        "a partial restore cannot reuse a different graph's build, restore the complete release",
+    )
+}
+
 /// A rollback with explicit pins is a locked partial restore. Resolve the
 /// remainder exclusively from the inspected deployment, never authoring heads.
 pub(crate) fn snapshot(
     tx: &impl ReadTransaction,
     network: NetworkId,
     item: &Draft,
-) -> Result<ReleaseManifest> {
+) -> Result<Restored> {
     let ReleaseKind::Rollback(source) = item.kind else {
         return Err(invalid("select a restore draft"));
     };
@@ -116,6 +139,7 @@ pub(crate) fn snapshot(
     if restored.environment != env.name || restored.generation >= current.generation {
         return Err(invalid("select an earlier release of this environment"));
     }
+    let mut mix = None;
     if !item.changes.is_empty() {
         if item.base != env.active {
             return Err(conflict(
@@ -139,14 +163,13 @@ pub(crate) fn snapshot(
         // Compiled outputs belong to the entire graph. Only reuse them when
         // the resulting graph is exactly the one that produced those bytes.
         if content != restored.content {
-            if [&current, &restored]
-                .iter()
-                .any(|m| !m.artifacts.is_empty() || m.compatibility != Compatibility::default())
-            {
-                return Err(invalid(
-                    "a partial restore cannot reuse a different graph's build, restore the complete release",
-                ));
+            if current.compiled() || restored.compiled() {
+                return Err(mixed_build());
             }
+            mix = Some(Mix {
+                files: !current.artifacts.is_empty() || !restored.artifacts.is_empty(),
+            });
+            restored.artifacts.clear();
             restored.content = content;
             restored.digest = publish::hash((
                 "kraken.snapshot.v1",
@@ -158,7 +181,10 @@ pub(crate) fn snapshot(
     }
     compatible(tx, network, &restored, &current)?;
     env.check(&restored.compatibility)?;
-    Ok(restored)
+    Ok(Restored {
+        manifest: restored,
+        mix,
+    })
 }
 
 impl<S: Storage> Kraken<S> {

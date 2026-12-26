@@ -1,6 +1,7 @@
 //! Build only the authorized network's frozen Kraken inputs. Previewing a
 //! draft never stages bytes, and staging never publishes public ZIPs.
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     sync::{Mutex, MutexGuard, PoisonError, TryLockError},
     time::{Duration, Instant},
@@ -10,6 +11,7 @@ use atoll_content::{AssetHash, ContentId, Key};
 use atoll_kraken::{
     Kraken, ProposedRelease,
     builtin::in_pack,
+    library_file,
     operations::{DiffTarget, PackSnapshot},
 };
 use atoll_pack::{
@@ -130,9 +132,10 @@ fn predecessor(
     Ok(fallback)
 }
 
-/// An earlier release with a build and the same content digest. Library
-/// files are bound by path, so compiling a restored release again could give
-/// it another pack than it had. Releases of its own history come first.
+/// An earlier release with a build and the same digest. The digest covers the
+/// files that a release was reviewed with, but not the carriers of its
+/// blocks. A release from before files were bound can also have another pack
+/// than its content gives today. Releases of its own history come first.
 /// Another environment is asked only while this one has no build yet,
 /// since its builds can use other carriers.
 fn reusable(
@@ -254,11 +257,14 @@ fn summary(m: &PackManifest, base: Option<&(ReleaseId, PackManifest)>) -> Summar
 struct Assets<'a> {
     blobs: &'a BlobStore,
     allowed: HashSet<BlobId>,
+    /// What the compiler asked for.
+    used: RefCell<HashSet<BlobId>>,
 }
 
 impl AssetSource for Assets<'_> {
     fn read(&self, id: BlobId) -> Result<Option<Vec<u8>>, BlobError> {
         if self.allowed.contains(&id) {
+            self.used.borrow_mut().insert(id);
             self.blobs.read(id)
         } else {
             Ok(None)
@@ -292,10 +298,10 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
         let m = manifest(&site.store, info.manifest)?;
         (Some(summary(&m, source.parent.as_ref())), vec![])
     } else {
-        let (pack, diagnostics) = compile_inputs(site, &source, target)?;
+        let Compiled { pack, issues, .. } = compile_inputs(site, &source, target)?;
         (
             pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
-            diagnostics,
+            issues,
         )
     };
     Ok(CheckResult {
@@ -337,7 +343,7 @@ impl Site {
             return Ok(host.prepare_reuse(&self.scope, earlier, release, target)?);
         }
         let source = self.inputs(DiffTarget::Release(release), target)?;
-        let (pack, issues) = compile_inputs(self, &source, target)?;
+        let Compiled { pack, issues, .. } = compile_inputs(self, &source, target)?;
         let pack = pack.ok_or_else(|| {
             let mut err = ApiError::new(
                 ErrorCode::InvalidInput,
@@ -510,61 +516,76 @@ fn permit() -> Result<MutexGuard<'static, ()>, ApiError> {
     }
 }
 
-/// Inputs of the last releases that compiled. A plan, its apply and the reads
-/// around them ask about the same release. The answer for equal inputs stays
-/// true, so the writer need not compile.
-static CHECKED: Mutex<VecDeque<BlobId>> = Mutex::new(VecDeque::new());
+/// Files of the asset library by path.
+type Files = BTreeMap<String, BlobId>;
+
+/// Inputs of the last releases that compiled, with the files that each uses.
+/// A plan, its apply and the reads around them ask about the same release.
+/// The answer for equal inputs stays true, so the writer need not compile.
+static CHECKED: Mutex<VecDeque<(BlobId, Files)>> = Mutex::new(VecDeque::new());
 
 /// Compile the pack that a changeset would lead to, before anybody reviews
 /// it. A missing file, bone or clip would otherwise show only after the
 /// publication, when servers cannot follow the release. The error names the
-/// entry and the file.
+/// entry and the file. The release is bound to the files in the answer, so a
+/// file that somebody replaces later does not change it.
 pub(crate) fn review(
     store: &Store,
     network: NetworkId,
     proposed: &ProposedRelease<'_>,
-) -> Result<(), ApiError> {
+) -> Result<Files, ApiError> {
     if !proposed
         .content
         .values()
         .any(|row| in_pack(&row.schema, row.schema_version))
     {
-        return Ok(());
+        return Ok(Files::new());
     }
     let site = Site {
         store: store.clone(),
         cms: Kraken::new(store.clone(), network),
         scope: format!("network:{network}"),
     };
-    let (artifacts, reserved, library) = store.read(|tx| {
-        let artifacts = match proposed.parent {
-            Some(id) => {
-                let parent = site.cms.pack_snapshot(tx, DiffTarget::Release(id))?;
-                parent.artifacts
-            }
-            None => BTreeMap::new(),
+    let (artifacts, restores, reserved, library) = store.read(|tx| {
+        let artifacts = |id| -> Result<_, ApiError> {
+            let release = site.cms.pack_snapshot(tx, DiffTarget::Release(id))?;
+            Ok(release.artifacts)
         };
+        let parent = proposed.parent.map(artifacts).transpose()?;
+        let restores = proposed.restores.map(artifacts).transpose()?;
         let base = predecessor(tx, &site.cms, &site.scope, proposed.parent, pinned(), true)?;
         let library = crate::assets::bindings(tx, &site.scope)?;
-        Ok((artifacts, base.map(|(_, manifest)| manifest), library))
+        Ok((
+            parent.unwrap_or_default(),
+            restores,
+            base.map(|(_, manifest)| manifest),
+            library,
+        ))
     })?;
     let key = json!([
         &site.scope,
         proposed.parent,
         proposed.content,
         &artifacts,
+        &restores,
         reserved,
         library
     ]);
     let key = BlobId::digest(key.to_string().as_bytes());
     let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-    if checked().contains(&key) {
-        return Ok(());
+    let known = checked()
+        .iter()
+        .find(|(inputs, _)| *inputs == key)
+        .map(|(_, files)| files.clone());
+    if let Some(files) = known {
+        return Ok(files);
     }
     let inputs = Inputs {
         snapshot: PackSnapshot {
             entries: proposed.content.clone(),
             artifacts,
+            frozen: false,
+            restores,
             base: proposed.parent,
             edit_version: None,
             digest: None,
@@ -574,16 +595,16 @@ pub(crate) fn review(
         staged: None,
         reusable: None,
     };
-    let (pack, issues) = compile_inputs(&site, &inputs, pinned())?;
-    if pack.is_none() {
-        return Err(refusal(&inputs.snapshot, issues));
+    let compiled = compile_inputs(&site, &inputs, pinned())?;
+    if compiled.pack.is_none() {
+        return Err(refusal(&inputs.snapshot, compiled.issues));
     }
     let mut checked = checked();
     if checked.len() >= 64 {
         checked.pop_front();
     }
-    checked.push_back(key);
-    Ok(())
+    checked.push_back((key, compiled.files.clone()));
+    Ok(compiled.files)
 }
 
 // The first finding becomes the message, with its entry and field. The rest
@@ -606,48 +627,108 @@ fn refusal(snapshot: &PackSnapshot, issues: Vec<Issue>) -> ApiError {
     error
 }
 
-fn compile_inputs(
-    site: &Site,
-    inputs: &Inputs,
-    target: Target,
-) -> Result<(Option<CompiledPack>, Vec<Issue>), ApiError> {
-    let _permit = permit()?;
-    let snapshot = &inputs.snapshot;
-    let mut bindings = BTreeMap::new();
-    let mut assets = Assets {
-        blobs: site.store.blobs(),
-        allowed: HashSet::new(),
+/// A pack or the reasons why there is none.
+struct Compiled {
+    pack: Option<CompiledPack>,
+    issues: Vec<Issue>,
+    /// Files that the content uses.
+    files: Files,
+}
+
+/// The library files that a pack may read, one per path. A release that was
+/// reviewed with files gets exactly those, in every environment and for as
+/// long as it exists. A draft gets the current files, and for a path that the
+/// library no longer has the file of the release under it. The entries of a
+/// partial restore come with the files of their releases.
+fn available(snapshot: &PackSnapshot, library: Vec<(String, BlobId)>) -> BTreeMap<Key, BlobId> {
+    let library: Files = library.into_iter().collect();
+    let bound = |artifacts: &BTreeMap<String, BlobId>| -> Files {
+        artifacts
+            .iter()
+            .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), *digest)))
+            .collect()
     };
-    for (name, &digest) in &snapshot.artifacts {
-        if let Ok(key) = name.parse::<Key>() {
-            let hash = digest
-                .to_string()
-                .parse::<AssetHash>()
-                .map_err(|_| unavailable())?;
-            bindings.insert(key, hash);
-            assets.allowed.insert(digest);
+    let own = bound(&snapshot.artifacts);
+    // A caller's own compiler can name its assets by their plain keys.
+    let mut sources = vec![snapshot.artifacts.clone()];
+    if snapshot.frozen {
+        // Releases from before files were bound have only the library.
+        sources.push(if own.is_empty() { library } else { own });
+    } else if let Some(earlier) = &snapshot.restores {
+        sources.extend([own, bound(earlier), library]);
+    } else {
+        sources.extend([library, own]);
+    }
+    let mut files = BTreeMap::new();
+    for (path, digest) in sources.into_iter().flatten() {
+        if let Ok(key) = path.parse::<Key>() {
+            files.entry(key).or_insert(digest);
         }
     }
-    // Files registered in this scope's asset library are bound to it as well,
-    // by path for model texture references and by hash for direct reads.
+    files
+}
+
+fn asset_hash(digest: BlobId) -> Result<AssetHash, ApiError> {
+    digest.to_string().parse().map_err(|_| unavailable())
+}
+
+fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compiled, ApiError> {
+    let _permit = permit()?;
+    let snapshot = &inputs.snapshot;
     let library = site
         .store
         .read(|tx| crate::assets::bindings(tx, &site.scope))?;
-    for (path, digest) in library {
-        if let (Ok(key), Ok(hash)) = (path.parse::<Key>(), digest.to_string().parse::<AssetHash>())
-        {
-            bindings.entry(key).or_insert(hash);
-            assets.allowed.insert(digest);
-        }
-    }
-    let content = match site.cms.hud_content(&snapshot.entries, bindings) {
+    let mut files = available(snapshot, library);
+    let bindings = files
+        .iter()
+        .map(|(key, digest)| Ok((key.clone(), asset_hash(*digest)?)))
+        .collect::<Result<_, ApiError>>()?;
+    let mut content = match site.cms.hud_content(&snapshot.entries, bindings) {
         Ok(content) => content,
         Err(e) if e.code == ErrorCode::InvalidInput => {
             let entry = e.details["id"].as_str().and_then(|id| id.parse().ok());
             let path = e.details["path"].as_str().unwrap_or_default().into();
-            return Ok((None, vec![issue(snapshot, entry, path, e.message)]));
+            return Ok(Compiled {
+                pack: None,
+                issues: vec![issue(snapshot, entry, path, e.message)],
+                files: Files::new(),
+            });
         }
         Err(e) => return Err(e),
+    };
+    // An entry names its own files with their digests. One that somebody
+    // replaced in the library stays what it was in an unchanged entry.
+    let direct: Vec<_> = content
+        .analyze()
+        .0
+        .nodes
+        .into_values()
+        .flat_map(|node| node.assets)
+        .collect();
+    if !snapshot.frozen {
+        let earlier = [Some(&snapshot.artifacts), snapshot.restores.as_ref()];
+        let earlier: BTreeSet<_> = earlier
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), digest.to_string())))
+            .collect();
+        for asset in &direct {
+            if content.assets.get(&asset.path) != Some(&asset.hash)
+                && earlier.contains(&(asset.path.to_string(), asset.hash.to_string()))
+                && let Ok(digest) = asset.hash.to_string().parse::<BlobId>()
+            {
+                content
+                    .assets
+                    .insert(asset.path.clone(), asset.hash.clone());
+                files.insert(asset.path.clone(), digest);
+            }
+        }
+    }
+    let assets = Assets {
+        blobs: site.store.blobs(),
+        allowed: files.values().copied().collect(),
+        used: RefCell::default(),
     };
     let mut options = CompileOptions::new(target);
     options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
@@ -672,7 +753,22 @@ fn compile_inputs(
             issue(snapshot, entry, finding.path, finding.message)
         })
         .collect();
-    Ok((pack, issues))
+    let mut used = assets.used.into_inner();
+    used.extend(
+        direct
+            .iter()
+            .filter_map(|asset| asset.hash.to_string().parse::<BlobId>().ok()),
+    );
+    let files = files
+        .into_iter()
+        .filter(|(_, digest)| used.contains(digest))
+        .map(|(key, digest)| (key.to_string(), digest))
+        .collect();
+    Ok(Compiled {
+        pack,
+        issues,
+        files,
+    })
 }
 
 struct Check;
@@ -917,6 +1013,128 @@ mod tests {
     // Free carriers go to blocks in ID order, so IDs must differ in time.
     fn pause() {
         std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    #[test]
+    fn a_first_build_uses_the_texture_selected_at_submission() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        let red = crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(BLUE).unwrap());
+        let build = f.follow(first);
+        let built = manifest(&f.store, build.manifest).unwrap();
+        assert_eq!(built.files["assets/demo/textures/coin.png"].blake3, red);
+    }
+
+    #[tokio::test]
+    async fn replacing_a_model_texture_invalidates_a_review_plan() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let item = f.item("coin");
+        let author = f.ctx.principal.id.parse().unwrap();
+        let draft = f.cms.create_draft("dev", "Coin", author).unwrap();
+        let draft = f
+            .cms
+            .save_draft(
+                draft.id,
+                draft.edit_version,
+                &[DraftEdit::Pin(item.reference())],
+            )
+            .unwrap();
+        let registry = Registry::standard().unwrap();
+        let operation = "kraken.review.request";
+        let mut call = crate::Call {
+            mode: Mode::Plan,
+            input: json!({"draft_id":draft.id,"expected":draft.edit_version}),
+            plan_id: None,
+        };
+        let plan = registry
+            .dispatch(&f.ctx, operation, call.clone())
+            .await
+            .unwrap();
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(BLUE).unwrap());
+        call.mode = Mode::Apply;
+        call.plan_id = serde_json::from_value(plan["plan_id"].clone()).unwrap();
+        let error = registry
+            .dispatch(&f.ctx.fresh(), operation, call)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+        assert!(f.cms.draft(draft.id).unwrap().candidate.is_none());
+    }
+
+    #[test]
+    fn promoting_into_an_environment_with_builds_keeps_the_reviewed_pack() {
+        let f = Fixture::new();
+        let author = AccountId::generate();
+        let promote = |id| f.publish(f.cms.promote(id, "staging", author).unwrap());
+        let bind = |png: &str| {
+            let bytes = STANDARD.decode(png).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &bytes);
+        };
+        bind(RED);
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        f.follow(promote(first));
+        let second = f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let reviewed = f.follow(second);
+        bind(BLUE);
+        let promoted = promote(second);
+        assert_eq!(
+            f.cms.release(second).unwrap().digest,
+            f.cms.release(promoted).unwrap().digest
+        );
+        assert_eq!(f.follow(promoted).packs, reviewed.packs);
+    }
+
+    #[test]
+    fn an_entry_outside_the_draft_keeps_its_model_when_the_library_replaces_it() {
+        let f = Fixture::new();
+        let bind = |path: &str, bytes: &[u8]| {
+            crate::assets::bind(&f.store, &f.scope(), path, bytes);
+        };
+        bind("demo:textures/coin.png", &STANDARD.decode(RED).unwrap());
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        bind("demo:coin.json", br#"{"parent":"minecraft:block/stone"}"#);
+        let next = f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let model = |id| f.cms.release(id).unwrap().artifacts["file:demo:coin.json"];
+        assert_eq!(model(next), model(first));
+        f.follow(next);
+    }
+
+    #[test]
+    fn a_partial_restore_brings_the_file_that_its_entry_was_reviewed_with() {
+        let f = Fixture::new();
+        crate::assets::bind(
+            &f.store,
+            &f.scope(),
+            "demo:textures/coin.png",
+            &STANDARD.decode(RED).unwrap(),
+        );
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        let old = coin.payload["model"].clone();
+        let other = br#"{"parent":"minecraft:block/stone"}"#;
+        let hash = crate::assets::bind(&f.store, &f.scope(), "demo:coin.json", other);
+        let mut payload = coin.payload.clone();
+        payload["model"]["hash"] = json!(hash);
+        let changed = f.cms.update(coin.id, 1, 1, payload).unwrap();
+        let gem = f.item("gem");
+        f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
+
+        let author = AccountId::generate();
+        let draft = f
+            .cms
+            .restore_entries(first, &[coin.id].into(), author)
+            .unwrap();
+        let restored = f.cms.release(f.publish(draft)).unwrap();
+        assert_eq!(restored.content.len(), 2);
+        assert_eq!(
+            json!(restored.artifacts["file:demo:coin.json"]),
+            old["hash"]
+        );
+        f.follow(restored.release);
     }
 
     #[test]

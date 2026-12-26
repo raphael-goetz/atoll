@@ -63,14 +63,16 @@ can see when a change depends on applying the matching resource pack.
    digests. The release ID, parent, publication evidence and generation
    identify a new deployment.
 
-The [restore path](../../crates/atoll-kraken/src/restore.rs) never calls a
-builder or accesses progress tables. It checks retained revisions, schemas,
+The [restore path](../../crates/atoll-kraken/src/restore.rs) never accesses
+progress tables, and a complete restore never calls a builder. It checks retained revisions, schemas,
 dependency closure, target and capabilities. A schema version conflict on a
 deployed identity returns its ID and both versions. Migrate the payload in a
 new draft for review. A partial restore retains all other deployed pins and
-rejects a stale base. Compiled outputs can be reused only when the resulting
-graph exactly matches the source build. Otherwise use a full restore or a
-separate reviewed build. Restoring a historical pin leaves a retired authoring
+rejects a stale base. Its entries come with the library files that their
+releases are bound to, and the review request checks them together. Outputs
+of a caller's own compiler can be reused only when the resulting graph
+exactly matches the source build. Otherwise use a full restore or a separate
+reviewed build. Restoring a historical pin leaves a retired authoring
 identity and its reserved key tombstoned.
 
 The corresponding Rust calls are `Kraken::rollback` and

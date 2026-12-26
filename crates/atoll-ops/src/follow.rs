@@ -15,6 +15,7 @@ use atoll_kraken::{
     builtin::{BindingCatalog, in_pack},
     client::Compiler,
     distribution::{ConsumerKind, Grant, Snapshot},
+    library_file,
 };
 use atoll_pack::{
     compiler::Target,
@@ -70,7 +71,7 @@ pub struct ContentBundle {
     pub items: Option<ItemBuild>,
 }
 
-// Exactly the definitions the server's compiler accepts, every release output
+// Exactly the definitions the server's compiler accepts, every build output
 // and the allocation. A family it does not know, such as a custom schema, stays out.
 // Capabilities are the release's own requirements, which control already
 // checked against the distro when the revision was pinned.
@@ -79,8 +80,11 @@ fn grant(compiler: &Compiler, consumer: &str, release: &ReleaseManifest) -> Gran
     for schema in compiler.schemas() {
         grant = grant.allow_schema(schema);
     }
+    // The files of the asset library reach servers and players in the pack.
     for name in release.artifacts.keys() {
-        grant = grant.allow_artifact(name);
+        if library_file(name).is_none() {
+            grant = grant.allow_artifact(name);
+        }
     }
     if release.compatibility.allocation.is_some() {
         grant = grant.allow_allocation();

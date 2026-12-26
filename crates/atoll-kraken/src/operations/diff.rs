@@ -166,7 +166,15 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
     }
     match item.kind {
         ReleaseKind::Promotion(id) => return Ok(release::release(tx, n, id)?.into()),
-        ReleaseKind::Rollback(_) => return Ok(crate::restore::snapshot(tx, n, item)?.into()),
+        ReleaseKind::Rollback(_) => {
+            let restored = crate::restore::snapshot(tx, n, item)?;
+            let undecided = restored.mix.is_some_and(|mix| mix.files);
+            let mut snapshot = Snapshot::from(restored.manifest);
+            if undecided {
+                snapshot.build = None;
+            }
+            return Ok(snapshot);
+        }
         ReleaseKind::Changes => {}
     }
     // A work in progress may contain dangling edges. Show exactly what was
@@ -200,8 +208,15 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
 pub struct PackSnapshot {
     /// Complete revision graph, including pending edits for a draft.
     pub entries: BTreeMap<ContentId, RevisionMetadata>,
-    /// Exact artifact bindings from the selected snapshot.
+    /// Artifact bindings of the selected snapshot, or of the release under a
+    /// draft that nobody submitted yet.
     pub artifacts: BTreeMap<String, BlobId>,
+    /// Whether the artifacts belong to exactly these entries. The current
+    /// files of the asset library then have no say.
+    pub frozen: bool,
+    /// Artifacts of the earlier release that a partial restore takes entries
+    /// from, until it is submitted.
+    pub restores: Option<BTreeMap<String, BlobId>>,
     /// Immediate predecessor used for allocation continuity and comparison.
     pub base: Option<ReleaseId>,
     /// Version to display beside draft diagnostics.
@@ -220,6 +235,7 @@ impl<S: Storage> Kraken<S> {
         source: DiffTarget,
     ) -> Result<PackSnapshot> {
         let n = self.network;
+        let mut restores = None;
         let (snapshot, base, edit_version, digest) = match source {
             DiffTarget::Release(id) => {
                 let release = release::release(tx, n, id)?;
@@ -228,14 +244,14 @@ impl<S: Storage> Kraken<S> {
             }
             DiffTarget::Draft(id) => {
                 let item = draft::draft(tx, n, id)?;
-                (
-                    draft_snapshot(tx, n, &item)?,
-                    item.base,
-                    Some(item.edit_version),
-                    None,
-                )
+                let snapshot = draft_snapshot(tx, n, &item)?;
+                if let (ReleaseKind::Rollback(source), None) = (item.kind, &snapshot.build) {
+                    restores = Some(release::release(tx, n, source)?.artifacts);
+                }
+                (snapshot, item.base, Some(item.edit_version), None)
             }
         };
+        let frozen = snapshot.build.is_some();
         let artifacts = match snapshot.build {
             Some(build) => build.artifacts,
             None => base
@@ -246,6 +262,8 @@ impl<S: Storage> Kraken<S> {
         Ok(PackSnapshot {
             entries: snapshot.entries,
             artifacts,
+            frozen,
+            restores,
             base,
             edit_version,
             digest,
