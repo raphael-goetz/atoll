@@ -156,6 +156,29 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_retained_rollout_checkpoint_keeps_every_file_across_restore() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let retained = Path::new("node/dev/instances/ins_survival/data/rollout-checkpoint");
+    let stage = data.path().join(retained).join("stage");
+    fs::create_dir_all(stage.join(".tmp-world"))?;
+    fs::write(stage.join(".tmp-world/.partial-level"), b"previous schema")?;
+    fs::write(stage.join(".backup-region"), b"old region")?;
+    let digest = checkpoint_digest(&stage)?;
+    let copy = retained.join(format!("7-{digest}"));
+    fs::rename(&stage, data.path().join(&copy))?;
+    let saved = store.backup(&repo, &options(1_000))?;
+    let target = tempfile::tempdir()?;
+    let report = repo.restore(Some(&saved.id), &key, target.path())?;
+    assert_eq!(report.worlds, 1);
+    assert_eq!(checkpoint_digest(&target.path().join(copy))?, digest);
+    Ok(())
+}
+
 /// The server publishes checkpoint B after the backup listed checkpoint A,
 /// and in the second case also prunes A while A is being read.
 #[test]

@@ -172,6 +172,20 @@ fn manifest(world: &Path) -> PathBuf {
 }
 
 fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupError> {
+    // This is an immutable pre-upgrade save, outside the engine's rotating
+    // checkpoint directory. Even names like .tmp* are part of its digest.
+    if prefix.ends_with("/data/rollout-checkpoint")
+        && matches!(
+            prefix.split('/').collect::<Vec<_>>().as_slice(),
+            ["node", "instances", _, "data", "rollout-checkpoint"]
+                | ["node", _, "instances", _, "data", "rollout-checkpoint"]
+        )
+    {
+        return walk_all(dir, prefix, false, &mut |item| {
+            items.push(Listed::Item(item));
+            Ok(())
+        });
+    }
     let mut entries = match fs::read_dir(dir) {
         Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
         // A directory removed while walking, such as a finished instance.
