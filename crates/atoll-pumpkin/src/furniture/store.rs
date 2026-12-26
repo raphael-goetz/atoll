@@ -49,8 +49,10 @@ pub(super) fn load(path: &Path) -> Result<Saved, EngineError> {
         Err(error) => return Err(error.into()),
     };
     // A corrupt or newer file must never be replaced by an empty one.
-    let read: Read = serde_json::from_slice(&bytes)
-        .map_err(|_| EngineError::InvalidConfig("unreadable furniture records"))?;
+    let read: Read = serde_json::from_slice(&bytes).map_err(|source| EngineError::Records {
+        path: path.into(),
+        source,
+    })?;
     let mut pieces = BTreeMap::new();
     for piece in read.pieces {
         if pieces.insert(piece.id, piece).is_some() {

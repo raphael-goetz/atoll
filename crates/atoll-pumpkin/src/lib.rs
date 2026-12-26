@@ -123,6 +123,15 @@ pub enum EngineError {
     /// A filesystem or listener operation failed.
     #[error("server I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// Saved records are damaged or were written by a newer version. Nothing
+    /// replaces the file.
+    #[error("cannot read {}, which is damaged or from a newer version: {source}", path.display())]
+    Records {
+        /// The file to restore or to open with the newer version.
+        path: std::path::PathBuf,
+        /// What did not fit.
+        source: serde_json::Error,
+    },
     /// The new world could not be initialized with the requested terrain.
     #[error("could not load or persist the selected world preset")]
     Preset,

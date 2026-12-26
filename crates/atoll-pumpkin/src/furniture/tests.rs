@@ -1210,6 +1210,8 @@ fn an_unreadable_record_file_is_never_replaced() -> Result {
     store::save(&path, &BTreeMap::new(), Vec::new())?;
     assert!(!path.exists(), "an empty world needs no file");
     fs::write(&path, b"{\"format\":\"atoll:furniture-world/v9\"}")?;
-    assert!(store::load(&path).is_err());
+    let error = store::load(&path).err().ok_or("read a newer file")?;
+    let text = error.to_string();
+    assert!(text.contains(RECORDS) && text.contains("/v9"), "{text}");
     Ok(())
 }
