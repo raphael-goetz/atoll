@@ -46,10 +46,12 @@ impl Cue {
                 target_quality: 0.72,
             })
             .build()?;
-            for block in source[44..].chunks(8192) {
+            let (pcm, remainder) = source[44..].as_chunks::<2>();
+            ensure!(remainder.is_empty(), "incomplete PCM sample");
+            for block in pcm.chunks(4096) {
                 let samples: Vec<f32> = block
-                    .chunks_exact(2)
-                    .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) * gain / 32768.)
+                    .iter()
+                    .map(|&pair| f32::from(i16::from_le_bytes(pair)) * gain / 32768.)
                     .collect();
                 encoder.encode_audio_block([&samples])?;
             }

@@ -174,7 +174,7 @@ mod tests {
                 let join = pcm[0] - pcm[last];
                 assert!((join - (pcm[1] - pcm[0])).abs() < 0.0001);
                 assert!((join - (pcm[last] - pcm[last - 1])).abs() < 0.0001);
-                for portion in pcm.chunks_exact(RATE as usize / 10) {
+                for portion in pcm.chunks(RATE as usize / 10) {
                     assert!(portion.iter().any(|x| x.abs() > 0.03));
                 }
             } else {
