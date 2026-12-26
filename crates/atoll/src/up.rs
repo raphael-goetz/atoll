@@ -238,6 +238,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
     };
+    proxy.export_stats();
 
     #[cfg(unix)]
     let signal = {
