@@ -407,7 +407,14 @@ pub(super) fn reverse(
     rollout.switching_since = Some(now);
     rollout.failure = Some(RolloutFailure { gate, lifetime });
     if rollout.reason.is_none() {
+        let waited = lifetime.is_some_and(|ended| {
+            let mut slots = rollout.slots.iter();
+            slots.any(|slot| slot.new.is_none() && slot.old == ended)
+        });
         let reason = match gate {
+            GateFailure::Interrupted if waited => {
+                "A server stopped or restarted before its turn in the update."
+            }
             GateFailure::Startup => "The server did not confirm the update before the deadline.",
             GateFailure::Memory => "The update exceeded the memory limit.",
             GateFailure::Tick => "A tick exceeded the time limit after the update.",
@@ -504,6 +511,9 @@ pub(super) fn advance(
             continue;
         }
         let gate = match active {
+            // A server that only waited for its turn never saw the release, so
+            // its end says nothing about it.
+            None if slot.new.is_none() => Some(GateFailure::Interrupted),
             None => Some(GateFailure::Exited),
             // A replacement process never inherits the authorization of
             // the generation that passed the initial compatibility check.

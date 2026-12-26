@@ -317,6 +317,62 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
     assert_eq!(consumers(&host, &f, "dev").await[0]["rejected"], 2);
 }
 
+/// Every server of the node reports ready with this release.
+fn fleet(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
+    let mut all = heartbeat(f, snapshot, active);
+    let row = all["instances"][0].clone();
+    let rows = snapshot["assignments"].as_array().unwrap();
+    all["instances"] = rows
+        .iter()
+        .map(|assignment| {
+            let mut row = row.clone();
+            row["instance_id"] = assignment["id"].clone();
+            row["generation"] = assignment["generation"].clone();
+            row
+        })
+        .collect();
+    all
+}
+
+#[tokio::test]
+async fn a_server_that_ends_before_its_turn_does_not_reject_the_release() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 2).await;
+    let initial =
+        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+    let snapshot = f.node.poll(&host).await;
+    let servers = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(servers.len(), 2);
+    for server in servers {
+        for phase in ["preparing", "starting", "ready"] {
+            f.node.report(&host, server, phase).await;
+        }
+    }
+    let node = f.node.client(&host);
+    let snapshot = f.node.poll(&host).await;
+    node.change(control::NODE_HEARTBEAT, fleet(&f, &snapshot, initial))
+        .await;
+    let op = host.operator();
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    publish(&host, &f, "queued");
+    pass(&host).await;
+    let begun = group(&host, &f).await;
+    assert_eq!(begun["rollout"]["strategy"], "live");
+    let slots = begun["rollout"]["slots"].as_array().unwrap();
+    let waiting = slots.iter().find(|slot| slot["new"].is_null()).unwrap();
+    let server = servers
+        .iter()
+        .find(|server| server["id"] == waiting["old"]["instance"])
+        .unwrap();
+    f.node.report(&host, server, "failed").await;
+    let ended = op.change("group.rollout.advance", f.group.clone()).await;
+    assert_eq!(ended["rollout"]["status"], "rolling_back");
+    assert_eq!(ended["rollout"]["failure"]["gate"], "interrupted");
+    let reason = ended["rollout"]["reason"].as_str().unwrap();
+    assert!(reason.contains("before its turn"), "{reason}");
+}
+
 #[tokio::test]
 async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() {
     use atoll_control::{AdvanceRollout, Boundary, Change, RolloutStatus, SlotState};
