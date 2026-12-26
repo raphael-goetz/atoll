@@ -443,6 +443,22 @@ async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
     change(owner, name, input).await
 }
 
+/// Like [`replanned`] for a change that starts a server. The lobby follows a
+/// publication, and until its old server has stopped there is no memory left.
+async fn placed(owner: &Client, name: &str, input: Value) -> Result<Value> {
+    timeout(WAIT * 4, async {
+        loop {
+            match replanned(owner, name, input.clone()).await {
+                Err(error) if error.to_string().contains("Placement blocked") => {}
+                result => return result,
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for room for {name}"))?
+}
+
 /// Like [`replanned`] for a player who joined a moment ago. The directory lists
 /// them before the server has confirmed the arrival.
 async fn on_arrival(owner: &Client, name: &str, input: Value) -> Result<Value> {
@@ -4236,7 +4252,7 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
 }
 
 /// Wait until the game's only server is ready with a component.
-async fn game_server(staff: &Client, component: &Value) -> Result<Value> {
+async fn game_server(staff: &Client, network: &NetworkId, component: &Value) -> Result<Value> {
     timeout(WAIT * 3, async {
         loop {
             let game = staff
@@ -4244,6 +4260,12 @@ async fn game_server(staff: &Client, component: &Value) -> Result<Value> {
                 .await?
                 .output;
             let servers = game["servers"].as_array().context("no servers")?;
+            if let Some(row) = servers.iter().find(|row| row["phase"] == "failed") {
+                let target = json!({"network_id": network, "group_id": game["group_id"],
+                    "instance_id": row["instance"]});
+                let log = staff.read::<Value>("instance.logs", &target).await?;
+                anyhow::bail!("a game server failed: {}", log.output);
+            }
             let live: Vec<_> = servers
                 .iter()
                 .filter(|row| row["phase"] == "ready")
@@ -4394,7 +4416,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         .output()
         .await?;
     ensure!(shown.status.success(), "{shown:?}");
-    let plan: Value = serde_json::from_slice(&shown.stdout)?;
+    let plan = serde_json::from_slice::<Value>(&shown.stdout)?["output"].take();
     let manifest = |value: &Value| -> Result<Value> {
         fn find(value: &Value) -> Option<&Value> {
             match value {
@@ -4425,7 +4447,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     let report = game_report(&staff).await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let built = change(&staff, "game.deploy", json!({"key": "hill"})).await?;
-    let game = game_server(&staff, &built["component"]).await?;
+    let game = game_server(&staff, &ready.network_id, &built["component"]).await?;
 
     // Two players queue for the game and finish a match.
     change(
@@ -4475,7 +4497,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     ensure!(levels(&report) == [true; 5], "{report}");
     staff.plan("game.publish", &json!({"key": "hill"})).await?;
 
-    let second = replanned(&staff, "game.deploy", json!({"key": "hill"})).await?;
+    let second = placed(&staff, "game.deploy", json!({"key": "hill"})).await?;
     ensure!(second["revision"] != built["revision"]);
     // Both builds run the template's component, so compare the revision.
     let serving = |revision: Value| {
@@ -4485,7 +4507,18 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
             timeout(WAIT * 4, async {
                 loop {
                     let group = staff.read::<Value>("group.get", &input).await?.output;
-                    if group["revision"] == revision && group["rollout"]["status"] != "running" {
+                    let key = json!({"key": "hill"});
+                    let game = staff.read::<Value>("game.get", &key).await?.output;
+                    let servers = game["servers"].as_array().context("no servers")?;
+                    // The replaced server gives its memory back when it stops.
+                    let up = servers
+                        .iter()
+                        .filter(|row| row["phase"] != "stopped" && row["phase"] != "failed")
+                        .count();
+                    if group["revision"] == revision
+                        && group["rollout"]["status"] != "running"
+                        && up == 1
+                    {
                         return anyhow::Ok(());
                     }
                     sleep(Duration::from_secs(1)).await;
@@ -4496,13 +4529,14 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         }
     };
     serving(second["revision"].clone()).await?;
-    let back = replanned(&staff, "game.rollback", json!({"key": "hill"})).await?;
+    let back = placed(&staff, "game.rollback", json!({"key": "hill"})).await?;
     ensure!(back["revision"] == built["revision"], "{back}");
     serving(built["revision"].clone()).await?;
 
-    // This one starts, and a time limit below the needed points ends it.
+    // This one starts, but nobody reaches the hill before the time limit.
     let hopeless = json!({"template": "capture", "key": "hill", "name": "Hill",
-        "values": {"numbers": {"target": 100, "interval": 200, "time_limit": 200}}});
+        "values": {"numbers": {"time_limit": 200}, "markers": {
+            "hill": {"kind": "zone", "min": [90, 64, -2], "max": [95, 71, 4]}}}});
     change(&staff, "game.scaffold", hopeless).await?;
     let report = game_report(&staff).await?;
     ensure!(
