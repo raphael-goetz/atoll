@@ -62,6 +62,8 @@ impl HostMonotonicClock for MatchClock {
 pub(crate) struct Member {
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
+    /// Host clock when this membership began. A reload keeps it.
+    pub(crate) joined: std::time::SystemTime,
 }
 
 /// The candidate receives a private copy until all replay callbacks succeed.
@@ -539,6 +541,12 @@ impl stats::Host for MatchState {
         self.call(Some(Capability::Stats))?;
         let handle = player;
         let player = self.member(handle)?;
+        let since = self
+            .data
+            .roster
+            .get(&handle)
+            .ok_or(HostError::InvalidHandle)?
+            .joined;
         self.name(&stat, 32)?;
         let key = (player, stat);
         if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
@@ -565,7 +573,7 @@ impl stats::Host for MatchState {
             .entry(handle)
             .or_insert_with(|| crate::StatSession {
                 player,
-                since: std::time::SystemTime::now(),
+                since,
                 changes: BTreeMap::new(),
             })
             .changes
@@ -676,6 +684,7 @@ mod tests {
             Member {
                 uuid: Uuid::from_u128(1),
                 name: "Player".into(),
+                joined: std::time::SystemTime::now(),
             },
         );
         let value = secrets::Host::read(&mut game, "signing".into()).unwrap();
@@ -719,6 +728,7 @@ mod tests {
                 Member {
                     uuid: Uuid::from_u128(handle.into()),
                     name: format!("P{handle}"),
+                    joined: std::time::SystemTime::now(),
                 },
             );
         }
@@ -777,6 +787,18 @@ mod tests {
             state.data.result.unwrap().winner_player,
             Some(Uuid::from_u128(2))
         );
+    }
+
+    #[test]
+    fn a_new_round_dates_statistics_by_the_membership() {
+        let mut state = state(1);
+        let joined = std::time::UNIX_EPOCH + std::time::Duration::from_secs(60);
+        state.data.roster.get_mut(&1).unwrap().joined = joined;
+        // An erasure accepted now must also cover the round that a reload
+        // starts before the player's connection ends.
+        state.data.discard_round();
+        assert!(stats::Host::add_stat(&mut state, 1, "hits".into(), 1).is_ok());
+        assert_eq!(state.data.round_stats[&1].since, joined);
     }
 
     #[test]

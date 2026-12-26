@@ -424,6 +424,7 @@ impl GameMatch {
             Member {
                 uuid,
                 name: name.to_owned(),
+                joined: std::time::SystemTime::now(),
             },
         );
         let player = Player {

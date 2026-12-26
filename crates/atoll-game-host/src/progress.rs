@@ -72,7 +72,8 @@ pub struct RoundResult {
 pub struct StatSession {
     /// Engine identity.
     pub player: Uuid,
-    /// Host clock at the first contribution, independent of the guest clock.
+    /// Host clock when the membership began, independent of the guest clock.
+    /// An erasure accepted since then covers these changes.
     pub since: std::time::SystemTime,
     /// Changes made with this handle.
     pub changes: BTreeMap<String, i64>,

@@ -66,7 +66,7 @@ pub struct GamePlacement {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GameStat {
-    /// First contribution from this roster session. Absent on legacy reports.
+    /// Start of this roster session. Absent on legacy reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
     /// Player UUID, hyphenated.
