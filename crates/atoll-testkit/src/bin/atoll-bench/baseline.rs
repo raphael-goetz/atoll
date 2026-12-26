@@ -308,7 +308,8 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         }
     }
     // A step that broke a target is the answer of the host scenario. Lost bots
-    // and slow ticks are what it reports then, and less load follows from them.
+    // and slow ticks are what it reports then. The bots that stayed still have
+    // to do their part, or the step says nothing about that many players.
     let broke = record["host"]["broke"].is_string();
     let bots = record["bots"].as_u64().unwrap_or(0);
     let online = record["connected_min"].as_u64().unwrap_or(0);
@@ -326,13 +327,18 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         ));
     }
     let actions = &record["actions"];
+    let stayed = if broke && bots > 0 {
+        online as f64 / bots as f64
+    } else {
+        1.0
+    };
     for name in ["moves", "attacks", "edits_done", "switches"] {
         let expected = &record["expected"][name];
-        let (done, least) = (low(&actions[name]), high(&expected["least"]));
-        if done < least && !broke {
+        let (done, least) = (low(&actions[name]), high(&expected["least"]) * stayed);
+        if done < least {
             found.push(format!(
                 "{done:.0} {name}, the load should give {:.0} and at least {least:.0}",
-                high(&expected["mean"])
+                high(&expected["mean"]) * stayed
             ));
         }
     }
@@ -1651,6 +1657,15 @@ mod tests {
         assert_eq!(faults(&record).len(), 2);
         record["host"]["broke"] = json!("ticks per second of bench-lobby");
         assert_eq!(faults(&record), Vec::<String>::new());
+        // A step without its fights is no answer, whatever broke.
+        let mut idle = record.clone();
+        idle["expected"]["attacks"] = json!({"mean": 1000.0, "least": 700.0});
+        idle["actions"]["attacks"] = json!(0);
+        assert!(faults(&idle)[0].starts_with("0 attacks"));
+        // Half of the bots can only do half of the work.
+        idle["connected_min"] = json!(10);
+        idle["actions"]["attacks"] = json!(360);
+        assert_eq!(faults(&idle), Vec::<String>::new());
         let text = summary(std::slice::from_ref(&record))?;
         for part in [
             "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 61.0 | 40.00 % | ticks per second of bench-lobby |",
