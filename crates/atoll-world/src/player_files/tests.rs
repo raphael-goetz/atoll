@@ -247,3 +247,28 @@ fn active_restrictions_keep_only_enforcement_and_expired_entries_leave_both_list
     assert!(held_bans(instance, network, end)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn live_reports_stay_private_and_disappear_after_drain_even_if_the_world_is_gone() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let instance = dir.path();
+    let who = selector();
+    let now = Timestamp::now();
+    for index in [0, 7, 99] {
+        let path = instance.join(format!("furniture-v1-{index}.json"));
+        replace_json(&path, &json!({"pieces":[{"owner":ONE},{"owner":TWO}]}))?;
+    }
+    assert!(has_live_reports(instance)?);
+    assert!(inspect(instance, who, now, false)?.0);
+    // Expired pages alone are no source of exportable ownership.
+    assert!(inspect(instance, who, now, true)?.1.is_empty());
+    let writer = File::create(instance.join(".atoll.lock"))?;
+    writer.lock()?;
+    assert!(!clean(instance, &[who], now)?);
+    assert!(has_live_reports(instance)?);
+    drop(writer);
+    assert!(clean(instance, &[who], now)?);
+    assert!(!has_live_reports(instance)?);
+    assert!(!inspect(instance, who, now, false)?.0);
+    Ok(())
+}

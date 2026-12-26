@@ -93,6 +93,8 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     fs::write(instance.join("1/console/1.cmd"), "say test")?;
     fs::write(instance.join("1/console/last"), "1")?;
     fs::write(instance.join("data/live.json"), "{}")?;
+    fs::write(instance.join("data/furniture-v1-0.json"), "{}")?;
+    fs::write(instance.join("data/item-deliveries-v1.json"), "{}")?;
     fs::write(instance.join("data/clicks/1.json"), "{}")?;
     store.write(|tx| tx.delete(QUEUE, "job", None).map(drop))?;
     let good = store.backup(&repo, &options(2_000))?;
@@ -104,6 +106,8 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     for private in [
         "1/console/1.cmd",
         "data/live.json",
+        "data/furniture-v1-0.json",
+        "data/item-deliveries-v1.json",
         "data/clicks",
         "data/.atoll-privacy",
     ] {

@@ -202,6 +202,7 @@ impl Processes {
         let launch = launch(work, executable, config);
         let record = directory.join("launch.json");
         if !record.try_exists()? {
+            crate::live::retire_reports(&data, key, true)?;
             publish(&record, &launch)?;
         } else {
             let recorded: Launch =

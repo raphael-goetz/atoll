@@ -5,6 +5,7 @@
 
 mod console;
 
+pub use atoll_world::player_files::live_report;
 pub use console::pending_commands;
 
 use std::{
@@ -157,7 +158,9 @@ fn instances(data: &Path) -> io::Result<Option<(NetworkId, Vec<PathBuf>)>> {
                     .is_some_and(|s| s.parse::<u64>().is_ok())
                     && exists(&attempt.path(), true)?
                     && (exists(&attempt.path().join("world"), true)?
-                        || exists(&attempt.path().join("console"), true)?)
+                        || exists(&attempt.path().join("console"), true)?
+                        || player_files::has_live_reports(&attempt.path())
+                            .map_err(|_| invalid())?)
                 {
                     result.push(attempt.path());
                 }
@@ -438,7 +441,9 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
             scan.buffers(&root, limits, None, Some(&requests))?;
             scan.rounds(&root, limits, network, &fences, None, true)?;
             if jobs.is_empty()
-                || (!exists(&root.join("world"), true)? && !exists(&root.join("data"), true)?)
+                || (!exists(&root.join("world"), true)?
+                    && !exists(&root.join("data"), true)?
+                    && !player_files::has_live_reports(&root).map_err(|_| invalid())?)
             {
                 continue;
             }

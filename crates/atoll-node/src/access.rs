@@ -60,12 +60,43 @@ pub(crate) fn serve(root: &Path, request: &Request) -> Outcome {
         }
         Task::ReadFile { path } => {
             let workspace = workspace(root, request.instance_id);
-            match read(&workspace, path) {
+            match read_report(&workspace, request, path) {
                 Ok(content) => Outcome::Content { content },
                 Err(code) => failed(code),
             }
         }
     }
+}
+
+// While a shorter list is being published, the previous tail can still be
+// present. Check the first page before handing any owner's ID to the relay.
+fn read_report(workspace: &Path, request: &Request, path: &str) -> Result<FileContent, ErrorCode> {
+    use atoll_ops::furniture_live::{FurniturePage, page_file};
+    let content = read(workspace, path)?;
+    if let Some(index) = path
+        .strip_prefix("furniture-v1-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .and_then(|s| s.parse::<usize>().ok())
+        && index != 0
+    {
+        let parse = |file: &FileContent| {
+            file.text
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<FurniturePage>(s).ok())
+                .ok_or(ErrorCode::NotFound)
+        };
+        let first = parse(&read(workspace, &page_file(0))?)?;
+        let page = parse(&content)?;
+        if first.instance_id != request.instance_id
+            || first.generation != request.generation
+            || index >= first.pages
+            || page.total != first.total
+            || page.pages != first.pages
+        {
+            return Err(ErrorCode::NotFound);
+        }
+    }
+    Ok(content)
 }
 
 /// The persistent data directory shared by an instance's generations.
@@ -340,7 +371,9 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     let mut truncated = false;
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
-        if private(&entry.file_name().to_string_lossy()) {
+        if private(&entry.file_name().to_string_lossy())
+            || atoll_control::server_privacy::live_report(&entry.file_name().to_string_lossy())
+        {
             continue;
         }
         if entries.len() == MAX_LISTING {
@@ -484,6 +517,41 @@ mod tests {
     use atoll_types::instances::LogCursor;
 
     use super::*;
+
+    #[test]
+    fn a_shorter_list_hides_the_old_tail_before_unlink() -> io::Result<()> {
+        use atoll_ops::furniture_live::{FurniturePage, page_file};
+        let dir = tempfile::tempdir()?;
+        let request = Request {
+            id: 1,
+            instance_id: InstanceId::generate(),
+            generation: 1,
+            task: Task::ReadFile { path: page_file(1) },
+        };
+        let write = |index, pages| -> io::Result<()> {
+            let page = FurniturePage {
+                instance_id: request.instance_id,
+                generation: request.generation,
+                total: 0,
+                pages,
+                pieces: vec![],
+            };
+            fs::write(
+                dir.path().join(page_file(index)),
+                serde_json::to_vec(&page)?,
+            )
+        };
+        write(0, 2)?;
+        write(1, 2)?;
+        assert!(list(dir.path(), "").is_ok_and(|listing| listing.entries.is_empty()));
+        assert!(read_report(dir.path(), &request, &page_file(1)).is_ok());
+        write(0, 1)?;
+        assert_eq!(
+            read_report(dir.path(), &request, &page_file(1)),
+            Err(ErrorCode::NotFound)
+        );
+        Ok(())
+    }
 
     fn filter(after: Option<LogCursor>) -> LogFilter {
         LogFilter {

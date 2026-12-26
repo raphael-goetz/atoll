@@ -8,7 +8,7 @@
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
-//! | node console commands, queued clicks, live placeholders | Live generation only. |
+//! | node console commands, queued clicks, live reports | Live generation only. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -45,6 +45,8 @@ pub(crate) struct Item {
 
 fn skipped_name(name: &str) -> bool {
     name == ".atoll-privacy"
+        || name == "item-deliveries-v1.json"
+        || (name.starts_with("furniture-v1-") && name.ends_with(".json"))
         || name.starts_with(".partial-")
         || name.starts_with(".tmp")
         || name.starts_with(".backup-")

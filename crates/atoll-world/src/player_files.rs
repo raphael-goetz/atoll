@@ -4,8 +4,10 @@
 
 mod checkpoints;
 mod lists;
+mod reports;
 
 pub use lists::{expired_lists, held_bans};
+pub use reports::{has_live_reports, live_report};
 
 use std::{
     fs::{self, File, TryLockError},
@@ -292,6 +294,11 @@ pub fn inspect(
             found = checkpoints::discover(&root, who)?;
         }
     }
+    if !export && !found {
+        // The archive uses the canonical save. A stale report cannot add
+        // another person's details, or an owner the world no longer has.
+        found = reports::mentions(instance, who)?;
+    }
     Ok((found, rows))
 }
 
@@ -310,7 +317,10 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
     let file = instance.join(".atoll.lock");
     if present(&file)? {
         tree::regular(&file)?;
-    } else if pending.is_empty() && !present(&instance.join("data"))? {
+    } else if pending.is_empty()
+        && !present(&instance.join("data"))?
+        && !has_live_reports(instance)?
+    {
         return Ok(true);
     }
     let lease = File::options()
@@ -322,6 +332,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
     let Some(_lease) = lock(lease)? else {
         return Ok(false);
     };
+    reports::clear(instance)?;
     if pending.is_empty() {
         lists::scan(instance, None, now, Action::Erase, &mut Vec::new())?;
         return Ok(true);
