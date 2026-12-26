@@ -486,6 +486,62 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
 }
 
 #[tokio::test]
+async fn rolling_back_a_completed_upgrade_respects_scale_down_and_manual_overrides() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    let (f, from) = writable_group(&host, 1).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let to = publish(&host, &f.template, b"upgrade").await;
+    let mut request = begin(&f.group, from, to, settings(1, 1));
+    request["settings"]["migration"] = json!("restore_required");
+    op.change(BEGIN, request).await;
+    checkpoint_drained(&host, &f.node).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let done = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(done["rollout"]["status"], "completed");
+
+    let mut temporary = f.scale(1);
+    temporary["expires_at"] = json!(
+        Timestamp::now()
+            .checked_add(std::time::Duration::from_secs(600))
+            .unwrap()
+    );
+    op.change("group.scale", temporary).await;
+    let error = op.preview(ROLLBACK, f.group.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("manual override"));
+    assert_eq!(admitting(&host, &f.group).await.len(), 1);
+
+    op.change("group.scale", f.scale(0)).await;
+    checkpoint_drained(&host, &f.node).await;
+    let error = op.preview(ROLLBACK, f.group.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let current = op.read("group.get", f.group.clone()).await;
+    assert_eq!(current["rollout"]["status"], "completed");
+    assert_eq!(current["revision"], to);
+    assert!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A later generation on the same host is still eligible. Scaling down
+    // after a crash must also be respected, even with no writer to drain.
+    op.change("group.scale", f.scale(1)).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    op.plan(ROLLBACK, &f.group).await;
+    let writer = &f.node.poll(&host).await["assignments"][0];
+    f.node.report(&host, writer, "failed").await;
+    op.plan(ROLLBACK, &f.group).await;
+    op.change("group.scale", f.scale(0)).await;
+    let error = op.preview(ROLLBACK, f.group.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
 async fn a_restore_retries_only_the_worlds_that_failed_or_did_not_fit() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

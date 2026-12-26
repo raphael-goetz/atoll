@@ -86,6 +86,12 @@ pub(super) fn check_owners(
     {
         return Err(changed());
     }
+    // Scale-down retains the assignment for later reuse. A failed writer
+    // may even retain Run intent if it exited before the count changed.
+    let scaled_down = matches!(
+        s.desired.group(id)?.policy,
+        crate::Policy::Fixed { replicas } if (replicas as usize) < rollout.slots.len()
+    );
     for slot in &mut rollout.slots {
         let a = s
             .desired
@@ -99,6 +105,11 @@ pub(super) fn check_owners(
             || slot.new.is_none_or(|n| n.generation > a.generation)
         {
             return Err(changed());
+        }
+        if scaled_down || a.intent != Intent::Run {
+            return Err(conflict(
+                "The group has withdrawn writers. Start every world on its original host before rolling back",
+            ));
         }
         slot.new = Some(Lifetime::of(a));
     }

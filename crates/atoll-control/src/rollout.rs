@@ -1499,6 +1499,11 @@ impl Change for RollbackRollout {
         let mut effects = Effects::new(&s, &group)?;
         match group.rollout.clone() {
             Some(r) if r.status == RolloutStatus::Running || r.completed_irreversible() => {
+                if r.completed_irreversible() && group.manual.is_some_and(|m| m.expires_at > now) {
+                    return Err(conflict(
+                        "Remove the manual override or wait for it to expire before rolling back",
+                    ));
+                }
                 let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
                 effects.events.push(json!({"rollback": summary}));
             }
