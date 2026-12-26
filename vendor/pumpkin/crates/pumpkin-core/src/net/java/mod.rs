@@ -1329,9 +1329,12 @@ impl JavaClient {
             (packet.id, &packet.payload[..])
         };
 
-        if let Some(policy) = server.player_access.get() {
+        let world = player.world();
+        let world_policy = world.player_policy.get();
+        let access = server.player_access.get();
+        if access.is_some() || world_policy.is_some() {
             if packet_id == pumpkin_protocol::java::server::play::SKeepAlive::to_id(version) {
-                if !policy.current(player) {
+                if access.is_some_and(|policy| !policy.current(player)) {
                     player.kick(
                         crate::net::DisconnectReason::Kicked,
                         &pumpkin_util::text::TextComponent::text("Access changed"),
@@ -1355,7 +1358,8 @@ impl JavaClient {
                 SPlayResourcePack::to_id(version),
             ]
             .contains(&packet_id)
-                && !policy.may_interact(player)
+                && (access.is_some_and(|policy| !policy.may_interact(player))
+                    || world_policy.is_some_and(|policy| !policy.may_interact(player)))
             {
                 // Default deny. New packets must be classified before an
                 // observer can send them, including command and item paths.

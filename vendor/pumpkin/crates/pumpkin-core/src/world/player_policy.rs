@@ -7,6 +7,12 @@ use pumpkin_util::{Hand, math::position::BlockPos};
 /// Installed once before admission. Calls are synchronous. Implementations
 /// must only consult local data, never invoke guest code or wait on I/O.
 pub trait PlayerPolicy: Send + Sync {
+    /// False leaves movement and protocol acknowledgements available, but
+    /// denies inventory, entity, block and command interactions.
+    fn may_interact(&self, _player: &Player) -> bool {
+        true
+    }
+
     /// Restrict ordinary entity tracking without overriding distance, chunk
     /// readiness or spectator checks.
     fn visible_to(&self, _subject: &Player, _viewer: &Player) -> bool {

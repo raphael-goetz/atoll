@@ -4429,6 +4429,13 @@ impl Player {
         }
     }
 
+    /// Cancel an ongoing interaction when the host suspends new ones.
+    pub fn stop_interacting(&self) {
+        self.reset_mining();
+        self.living_entity.clear_active_hand();
+        self.living_entity.entity.stop_riding();
+    }
+
     /// Clears normal and delayed mining state and stops its break animation, without sending
     /// block updates. Call it before the player leaves its world, the stop goes there.
     pub(crate) fn reset_mining(&self) {
@@ -7647,6 +7654,7 @@ impl Player {
 
         if gamemode != GameMode::Spectator
             && let Some(id) = self.camera_target_id.load()
+            && self.private_camera.load() != Some(id)
         {
             self.reset_camera_if(id);
         }
