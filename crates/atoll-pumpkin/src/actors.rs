@@ -705,8 +705,8 @@ impl Actors {
         }
     }
 
-    // An instance without actors never pays for the tick callback.
-    fn install(&self, server: &Arc<Server>) {
+    // A scene with a cast needs this callback in the very first tick's handler list.
+    pub(crate) fn install(&self, server: &Arc<Server>) {
         self.inner.installed.get_or_init(|| {
             server.plugin_manager.register_blocking(
                 Arc::new(TickEnd(Arc::downgrade(&self.inner))),

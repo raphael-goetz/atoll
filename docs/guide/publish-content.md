@@ -259,6 +259,7 @@ of a [sound](../development/sounds.md) in the same release.
 ]
 ```
 
+Start each clip before the last tick so the actor has time to appear.
 Each actor track creates a private model at the scene origin. Use
 `"kind": "mob"` inside `actor` with a mob's ID to play a clip on its rig.
 The model has no combat or drops. NPCs have no clips.

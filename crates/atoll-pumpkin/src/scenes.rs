@@ -264,6 +264,9 @@ impl RunningEngine {
             hooks::install(&self.server, &runtime);
             runtime
         });
+        if !catalog.content.actors.is_empty() {
+            runtime.actors.install(&self.server);
+        }
         let mut state = runtime.state();
         state.end_all(runtime, SceneEnd::Reload);
         state.catalog = Some(catalog);

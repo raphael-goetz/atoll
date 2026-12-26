@@ -519,6 +519,10 @@ impl Scene {
                         SceneActor::Rig(id) => (*id, Kind::Rig),
                     };
                     cx.reference("/actor/id", id, kind);
+                    if cues.last().is_some_and(|cue| cue.tick == self.duration_ticks) {
+                        cx.invalid(&format!("/cues/{}/tick", cues.len() - 1),
+                            "Start an actor clip before the last tick so it can be shown");
+                    }
                     self.inspect_cues(cx, cues, |cx, _, clip| {
                         if clip.trim().is_empty() {
                             cx.invalid("", "Animation clip name cannot be blank");
@@ -777,6 +781,20 @@ mod tests {
                 "/tracks/7/kind",
             ],
         );
+    }
+
+    #[test]
+    fn scene_actor_needs_a_render_tick_before_release() {
+        let scene = |tick| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 40, "cancellation": "skippable",
+                "tracks":[{"kind":"actor","actor":{"kind":"rig","id":OTHER},
+                    "cues":[{"tick":0,"value":"idle"},{"tick":tick,"value":"wave"}]}]
+            }))
+            .unwrap()
+        };
+        assert!(scene(39).analyze().1.is_empty());
+        assert_eq!(scene(40).analyze().1[0].path, "/tracks/0/cues/1/tick");
     }
 
     #[test]
