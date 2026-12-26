@@ -217,6 +217,32 @@ struct Roster {
     players: Vec<MatchPlayer>,
 }
 
+#[derive(Default)]
+struct Members {
+    generation: u64,
+    handles: HashMap<PlayerId, u32>,
+}
+
+impl Members {
+    // The tick driver can see the new world before reset finishes retiring
+    // the old one. Whichever observes the swap first ends the round once.
+    fn advance(&mut self, generation: u64, game: Option<&mut GameMatch>) {
+        if generation <= self.generation {
+            return;
+        }
+        self.generation = generation;
+        self.handles.clear();
+        if let Some(game) = game {
+            game.end_round(RoundOutcome::Aborted);
+            for player in game.players() {
+                game.player_left(player);
+            }
+            // Signals and round/roster callbacks may still have queued work.
+            game.take_effects();
+        }
+    }
+}
+
 struct Pending {
     id: MatchId,
     generation: u64,
@@ -235,7 +261,7 @@ pub struct MatchGames {
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<Pending>>,
     // Guest handles of the players in `matches`. Lock `matches` first.
-    handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
+    members: Mutex<HashMap<MatchId, Members>>,
     figures: OnceLock<FigureSwitch>,
 }
 
@@ -273,7 +299,7 @@ impl MatchGames {
             results,
             matches: Mutex::default(),
             pending: Mutex::default(),
-            handles: Mutex::default(),
+            members: Mutex::default(),
             figures: OnceLock::new(),
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
@@ -388,8 +414,8 @@ impl MatchGames {
         Ok(())
     }
 
-    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
-        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
+    fn members(&self) -> std::sync::MutexGuard<'_, HashMap<MatchId, Members>> {
+        self.members.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<MatchId, GameMatch>> {
@@ -419,7 +445,7 @@ impl MatchGames {
         if let Some(mut previous) = matches.insert(id, game) {
             previous.close();
         }
-        self.handles().retain(|(of, _), _| *of != id);
+        self.members().entry(id).or_default().handles.clear();
     }
 
     /// Run a build in a match by component digest. A match without a game
@@ -505,7 +531,15 @@ impl MatchGames {
         if let Some(mut game) = matches.remove(&id) {
             game.close();
         }
-        self.handles().retain(|(of, _), _| *of != id);
+        self.members().remove(&id);
+    }
+
+    pub(crate) fn reset(&self, id: MatchId, generation: u64) {
+        let mut matches = self.lock();
+        self.members()
+            .entry(id)
+            .or_default()
+            .advance(generation, matches.get_mut(&id));
     }
 
     /// Start the next round of a match's game.
@@ -515,8 +549,7 @@ impl MatchGames {
         }
     }
 
-    /// End the current round, for example before an arena reset. This is a
-    /// safe point for hot reload.
+    /// End the current round at a safe point for hot reload.
     pub fn end_round(&self, id: MatchId, outcome: RoundOutcome) {
         if let Some(game) = self.lock().get_mut(&id) {
             game.end_round(outcome);
@@ -559,7 +592,11 @@ impl MatchGames {
             allowed(&game.build().digest()),
             "this game build does not accept the event"
         );
-        let handle = self.handles().get(&(*id, player)).copied();
+        let handle = self
+            .members()
+            .get(id)
+            .and_then(|members| members.handles.get(&player))
+            .copied();
         let handle = handle.context("the player has no handle in this match")?;
         game.signal(name, &handle.to_string());
         Ok(())
@@ -641,6 +678,12 @@ impl MatchGames {
             let Some(roster) = rosters.get(id) else {
                 continue;
             };
+            let mut members = self.members();
+            let members = members.entry(*id).or_default();
+            if roster.generation < members.generation {
+                continue;
+            }
+            members.advance(roster.generation, Some(game));
             let present = &roster.players;
             let uuids: BTreeSet<_> = present.iter().map(|player| player.uuid).collect();
             for gone in game
@@ -649,7 +692,7 @@ impl MatchGames {
                 .filter(|uuid| !uuids.contains(uuid))
             {
                 game.player_left(gone);
-                self.handles().remove(&(*id, PlayerId(gone)));
+                members.handles.remove(&PlayerId(gone));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present
@@ -657,7 +700,7 @@ impl MatchGames {
                 .filter(|player| !known.contains(&player.uuid))
             {
                 if let Some(handle) = game.player_joined(player.uuid, &player.name) {
-                    self.handles().insert((*id, PlayerId(player.uuid)), handle);
+                    members.handles.insert(PlayerId(player.uuid), handle);
                 }
             }
             for player in present {

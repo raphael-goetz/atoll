@@ -202,8 +202,9 @@ that is being replaced.
 `MatchGames` maps arena match IDs to game matches. `attach` runs the active
 build of a game in a match, `start_round`, `end_round` and `signal` forward
 the arena lifecycle, and `detach` closes the game with the arena match. The
-arena profile can reset a match between rounds: end the round first so the
-reset is a safe point.
+arena opens the replacement world before ending the old round. A failed
+reset leaves the round running. A successful swap aborts an unfinished round
+once and releases the old roster before the next world receives a tick.
 
 The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance

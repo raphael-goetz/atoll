@@ -8,7 +8,7 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, DEV_CAPABILITY, DevAction,
     DevReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
-use atoll_game_host::{HostPolicy, RoundOutcome};
+use atoll_game_host::HostPolicy;
 use atoll_node::{ArenaMap, RuntimeLink};
 use atoll_pumpkin::{
     Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate, MissingChunkPolicy,
@@ -607,11 +607,10 @@ async fn apply_match(
             Ok(id)
         }
         ArenaAction::Reset { match_id } => {
-            // The round end before the reset is the game's safe point.
-            if let Some(games) = games {
-                games.end_round(MatchId(match_id), RoundOutcome::Aborted);
-            }
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
+            if let Some(games) = games {
+                games.reset(info.id, info.resets);
+            }
             Ok(info.id)
         }
         ArenaAction::Close { match_id } => {
@@ -803,6 +802,102 @@ mod tests {
         }
         let empty = match_template(None, 3);
         assert_eq!((empty.map.as_str(), empty.map_id), ("empty", None));
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    async fn arena_game(
+        root: &Path,
+        mode: &str,
+    ) -> Result<(RunningEngine, Arc<MatchGames>, MatchId)> {
+        use atoll_game_host::{Capability, GameManifest, testing};
+
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let manifest = GameManifest::new("fixture", "1")
+            .with_capability(Capability::Blocks)
+            .with_setting("mode", mode);
+        games
+            .host()
+            .activate(manifest, &std::fs::read(guests.first)?)?;
+        games.results().set_dir(
+            root.join("results"),
+            (atoll_types::InstanceId::generate(), 1),
+        );
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine.create_match(match_template(None, 1)).await?.id;
+        games.attach(id, 1, "fixture")?;
+        Ok((engine, games, id))
+    }
+
+    #[cfg(feature = "arena")]
+    fn command(action: ArenaAction) -> ArenaCommand {
+        ArenaCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            action,
+        }
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_reset_keeps_playing_the_original_round() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        engine.start_match(id)?;
+        games.start_round(id);
+        let matches = std::fs::read_dir(root.path().join("arena"))?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|entry| entry.path().join(".atoll-matches"))
+            .find(|dir| dir.is_dir())
+            .context("arena scratch directory")?;
+        // A regular file prevents the next world from opening its storage.
+        let obstacle = matches.join(format!("{id}.1"));
+        std::fs::write(&obstacle, [])?;
+        let reset = || command(ArenaAction::Reset { match_id: id.0 });
+        assert!(
+            apply_match(&engine, reset(), None, Some(&games))
+                .await
+                .is_err()
+        );
+        let info = engine.match_info(id)?;
+        assert_eq!(info.state, atoll_pumpkin::MatchState::Running);
+        assert_eq!(info.resets, 0);
+        assert_eq!(games.with(id, |game| game.round_active()), Some(true));
+        assert!(!root.path().join("results").exists());
+        std::fs::remove_file(obstacle)?;
+        games.signal(id, "block", "");
+        apply_match(&engine, reset(), None, Some(&games)).await?;
+        assert_eq!(games.with(id, |game| game.round_active()), Some(false));
+        games.step(&engine.commands()).await?;
+        games.step(&engine.commands()).await?;
+        assert_eq!(engine.match_block(id, [3, -61, 3]).await?, 0);
+        let ended = games.with(id, |game| {
+            game.log()
+                .iter()
+                .filter(|line| line.as_str() == "round 1 ended aborted")
+                .count()
+        });
+        assert_eq!(ended, Some(1));
+        games.start_round(id);
+        // A late observation of the same swap must not end the next round.
+        games.reset(id, engine.match_info(id)?.resets);
+        assert_eq!(games.with(id, |game| game.round_active()), Some(true));
+        engine.shutdown().await?;
         Ok(())
     }
 
