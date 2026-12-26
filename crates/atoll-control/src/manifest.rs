@@ -201,6 +201,10 @@ impl GroupKind {
             "mob_ai" | "natural_spawning" => matches!(self, Self::Survival | Self::Dev),
             "hot_reload"
             | crate::DEV_CAPABILITY
+            | "java"
+            | "velocity"
+            | "commands"
+            | "player_data"
             | "items"
             | "block_ticks"
             | "fluids"
@@ -569,7 +573,10 @@ mod tests {
                         ("pack".into(), pack),
                         ("registry".into(), registry),
                     ]),
-                    ..BuildOutput::default()
+                    compatibility: atoll_kraken::Compatibility {
+                        target: "lobby".into(),
+                        ..Default::default()
+                    },
                 })
             })
             .unwrap();
@@ -589,6 +596,29 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.details["reason"], "missing_release");
         manifest.validate(&store, network).unwrap();
+        // A sandbox can consume the same targeted release, but still needs
+        // its dependencies and a runtime able to supply the requested features.
+        let mut sandbox = manifest.clone();
+        sandbox.distro = "arena".into();
+        assert_eq!(
+            sandbox.validate(&store, network).unwrap_err().details["reason"],
+            "release_target"
+        );
+        sandbox.distro = "dev".into();
+        sandbox.world = WorldPolicy::Writable;
+        sandbox.required_capabilities = ["java", "commands", "player_data", "velocity"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        sandbox.validate(&store, network).unwrap();
+        sandbox.required_capabilities.insert("unknown".into());
+        assert!(sandbox.validate(&store, network).is_err());
+        sandbox.required_capabilities.clear();
+        sandbox.pack = None;
+        assert_eq!(
+            sandbox.validate(&store, network).unwrap_err().field_paths(),
+            ["manifest.pack"]
+        );
         // Simulate an incomplete artifact cache by removing only the registry.
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());
