@@ -94,6 +94,48 @@ impl Reload {
     }
 
     pub(crate) fn read(path: &Path) -> Option<Self> {
+        match Instruction::read(path)? {
+            Instruction::Offer(offer) => Some(offer),
+            Instruction::Withdraw { .. } => None,
+        }
+    }
+}
+
+/// One atomic file and one ordered reply. Replacing an offer with a
+/// withdrawal also prevents a later sample from reissuing that offer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Instruction {
+    Offer(Reload),
+    Withdraw {
+        instance: InstanceId,
+        generation: u64,
+        serving: ReleaseId,
+        cursor: u64,
+    },
+}
+
+impl Instruction {
+    pub(crate) fn expected(&self) -> ReleaseId {
+        match self {
+            Self::Offer(r) => r.expected,
+            Self::Withdraw { serving, .. } => *serving,
+        }
+    }
+
+    pub(crate) fn valid_for(&self, key: (InstanceId, u64)) -> bool {
+        match self {
+            Self::Offer(r) => (r.instance, r.generation) == key && r.expected != r.release,
+            Self::Withdraw {
+                instance,
+                generation,
+                cursor,
+                ..
+            } => (*instance, *generation) == key && *cursor != 0,
+        }
+    }
+
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         let metadata = path.symlink_metadata().ok()?;
         if !metadata.is_file() || metadata.len() > LIMIT as u64 {
             return None;
@@ -109,6 +151,7 @@ pub(super) struct Ready {
     arena: Option<u64>,
     release: Option<ReleaseId>,
     rejected: Option<ReleaseId>,
+    withdrawn: Option<u64>,
 }
 
 impl From<&RuntimeReport> for Ready {
@@ -122,6 +165,7 @@ impl From<&RuntimeReport> for Ready {
                 .map(|a| a.sequence),
             release: report.release,
             rejected: report.reload_failure.as_ref().map(|r| r.release),
+            withdrawn: report.withdrawn,
         }
     }
 }
@@ -170,9 +214,10 @@ pub(super) fn guard_withdrawal(
     }
     // A just-installed request cannot install again. If we cannot read the
     // instruction, even the requested pin is not yet safe to confirm.
-    let release = match Reload::read(path) {
-        Some(offer) if offer.expected != pin || offer.release == pin => return,
-        Some(offer) => offer.release,
+    let release = match Instruction::read(path) {
+        Some(Instruction::Withdraw { .. }) => return,
+        Some(Instruction::Offer(offer)) if offer.expected != pin || offer.release == pin => return,
+        Some(Instruction::Offer(offer)) => offer.release,
         None => pin,
     };
     report.reload_failure = Some(atoll_control::ReloadFailure {
@@ -261,6 +306,23 @@ impl Agent {
         let key = (a.id, a.generation);
         let root = self.processes.directory(work);
         let path = root.join(FILE);
+        if let Some(cursor) = work.withdrawal
+            && report.release == Some(release)
+        {
+            self.reloads.remove(&key);
+            let instruction = Instruction::Withdraw {
+                instance: a.id,
+                generation: a.generation,
+                serving: release,
+                cursor,
+            };
+            if Instruction::read(&path).as_ref() != Some(&instruction)
+                && let Err(error) = local::publish(&path, &instruction)
+            {
+                warn!(instance = %a.id, %error, "could not withdraw content update");
+            }
+            return;
+        }
         let expected = match source_for_transfer(
             &path,
             key,

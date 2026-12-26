@@ -244,6 +244,21 @@ pub(crate) fn instruction(desired: &Desired, a: &Assignment) -> Result<Assignmen
     Ok(instruction)
 }
 
+pub(crate) fn withdrawal(desired: &Desired, a: &Assignment) -> Result<Option<u64>, ApiError> {
+    Ok(desired
+        .group(a.group_id)?
+        .rollout
+        .as_ref()
+        .filter(|r| {
+            r.strategy == Strategy::Live
+                && r.status == RolloutStatus::RollingBack
+                && r.slots.iter().any(|slot| {
+                    slot.state == SlotState::Replacing && slot.new.is_some_and(|n| n.matches(a))
+                })
+        })
+        .and_then(|r| r.cursor))
+}
+
 impl Rollout {
     fn target(&self) -> u64 {
         if self.status == RolloutStatus::RollingBack {
@@ -300,7 +315,6 @@ pub(super) fn observe(
     s: &mut Snapshot,
     health: &crate::InstanceHealth,
     cursor: u64,
-    previous: Option<&crate::HealthSample>,
     now: Timestamp,
 ) -> Result<Option<Value>, ApiError> {
     let Some(report) = health.runtime.as_ref().filter(|_| health.ready) else {
@@ -337,31 +351,9 @@ pub(super) fn observe(
             .is_some_and(|failure| pin == Some(failure.release) && report.release != pin);
     let revision = validate_pin(&s.desired, a, report.release, cursor)?;
     let rollback = rollout.status == RolloutStatus::RollingBack;
-    // On cancellation a node can withdraw the request and immediately send
-    // its cached source report, while a tick already holds the candidate.
-    // A changed pin or a cleared rejection proves the server saw the new
-    // instruction. Otherwise require a later tick on the rollback cursor.
-    let cleared = rollout.failure.is_some_and(|failure| {
-        failure.gate == GateFailure::Reload && failure.lifetime == Some(lifetime)
-    });
-    let confirmed = !rollback
-        || a.revision != target
-        || cleared
-        || previous.is_some_and(|sample| {
-            rollout
-                .cursor
-                .is_some_and(|start| sample.heartbeat.generation >= start)
-                && sample.heartbeat.instances.iter().any(|old| {
-                    old.instance_id == lifetime.instance
-                        && old.generation == lifetime.generation
-                        && old.ready
-                        && old.runtime.as_ref().is_some_and(|r| {
-                            r.release == pin
-                                && r.reload_failure.is_none()
-                                && r.metrics.tick_count < report.metrics.tick_count
-                        })
-                })
-        });
+    // Tick counts and the node's poll cursor can both advance while an
+    // earlier monitor reply is still waiting for its activation receipt.
+    let confirmed = !rollback || report.withdrawn == rollout.cursor;
     if let Some(revision) = revision
         && let Some(a) = s.desired.assignments.get_mut(&health.instance_id)
         && a.revision != revision

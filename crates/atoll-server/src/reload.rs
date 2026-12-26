@@ -192,19 +192,19 @@ impl Driver {
         report: &mut RuntimeReport,
         actors: &mut actors::Commands,
     ) {
+        report.withdrawn = None;
         let Some(request) = link
             .reload()
             .filter(|request| Some(request.expected) == report.release)
         else {
             self.waiting = None;
             report.reload_failure = None;
-            if self
-                .pending
-                .as_ref()
-                .is_some_and(|job| job.worker.is_finished())
-            {
-                self.pending = None;
+            if let Some(job) = self.pending.take() {
+                job.worker.abort();
             }
+            // This loop awaits every submitted tick receipt before reading
+            // another instruction. No older preparation can now install.
+            report.withdrawn = link.withdrawal(report.release);
             return;
         };
         if report

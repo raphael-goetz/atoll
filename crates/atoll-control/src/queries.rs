@@ -325,6 +325,9 @@ pub struct Work {
     /// Current instruction and generation fence.
     #[serde(flatten)]
     pub assignment: Assignment,
+    /// Cancellation cursor to echo only after earlier live offers have settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<u64>,
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
@@ -374,6 +377,7 @@ impl Query for Poll {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
                     assignments.push(Work {
+                        withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
                         arena_command: s.desired.arena_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,

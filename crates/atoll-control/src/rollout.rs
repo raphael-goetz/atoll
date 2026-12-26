@@ -859,26 +859,11 @@ pub(crate) fn roll_back(
 /// Halt and roll back on the first gate breach of a ready replacement, in the
 /// same transaction as the authenticated observation.
 pub(crate) fn check_heartbeat(
-    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     heartbeat: &Heartbeat,
     now: Timestamp,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rolled_back = Vec::new();
-    let reversing = s.desired.groups.values().any(|g| {
-        g.rollout
-            .as_ref()
-            .is_some_and(|r| r.strategy == Strategy::Live && r.status == RolloutStatus::RollingBack)
-    });
-    let previous = if reversing {
-        NodeHealth {
-            network_id: heartbeat.network_id,
-            node_id: heartbeat.node_id,
-        }
-        .latest_sample(tx)?
-    } else {
-        None
-    };
     for health in &heartbeat.instances {
         let Some(report) = &health.runtime else {
             continue;
@@ -888,9 +873,7 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
-        if let Some(summary) =
-            reload::observe(s, health, heartbeat.generation, previous.as_ref(), now)?
-        {
+        if let Some(summary) = reload::observe(s, health, heartbeat.generation, now)? {
             rolled_back.push(summary);
             continue;
         }

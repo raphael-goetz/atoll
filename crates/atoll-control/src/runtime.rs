@@ -208,6 +208,9 @@ pub struct RuntimeReport {
     /// Last unsuccessful attempt to switch the running release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_failure: Option<ReloadFailure>,
+    /// Rollback instruction processed on this generation's ordered server link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<u64>,
     /// World revision pinned to this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]

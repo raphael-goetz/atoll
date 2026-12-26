@@ -113,7 +113,7 @@ pub struct RuntimeLink {
     draining: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
-    reload: Option<Reload>,
+    reload: Option<reload::Instruction>,
 }
 
 impl RuntimeLink {
@@ -208,7 +208,20 @@ impl RuntimeLink {
 
     /// The latest live update, withdrawn on cancellation, acknowledgement or drain.
     pub fn reload(&self) -> Option<&Reload> {
-        self.reload.as_ref()
+        match self.reload.as_ref()? {
+            reload::Instruction::Offer(offer) => Some(offer),
+            reload::Instruction::Withdraw { .. } => None,
+        }
+    }
+
+    /// Return the withdrawal to acknowledge after discarding pending work.
+    pub fn withdrawal(&self, release: Option<atoll_types::ReleaseId>) -> Option<u64> {
+        match self.reload.as_ref()? {
+            reload::Instruction::Withdraw {
+                cursor, serving, ..
+            } if Some(*serving) == release => Some(*cursor),
+            _ => None,
+        }
     }
 
     async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
@@ -261,10 +274,9 @@ impl RuntimeLink {
                         }
                         let mut bytes = vec![0; len];
                         stream.read_exact(&mut bytes).await?;
-                        let next: Reload = serde_json::from_slice(&bytes).map_err(|_| refused())?;
-                        if (next.instance, next.generation) != self.assignment
-                            || next.expected == next.release
-                        {
+                        let next: reload::Instruction =
+                            serde_json::from_slice(&bytes).map_err(|_| refused())?;
+                        if !next.valid_for(self.assignment) {
                             return Err(refused());
                         }
                         reload = Some(next);
@@ -460,15 +472,19 @@ impl MonitorLink {
             && report
                 .capabilities
                 .contains(atoll_control::RELOAD_CAPABILITY)
-            && let Some(request) = self.reload_file.as_deref().and_then(Reload::read)
-            && (request.instance, request.generation) == (launch.instance, launch.generation)
-            && Some(request.expected) == self.active
-            && request.expected != request.release
+            && let Some(request) = self
+                .reload_file
+                .as_deref()
+                .and_then(reload::Instruction::read)
+            && request.valid_for((launch.instance, launch.generation))
+            && Some(request.expected()) == self.active
         {
             let frame = encode(&request)?;
             if frame.len() <= reload::LIMIT {
-                if request.source.is_ok() {
-                    self.offered = Some(request.release);
+                if let reload::Instruction::Offer(offer) = &request
+                    && offer.source.is_ok()
+                {
+                    self.offered = Some(offer.release);
                 }
                 reply.push(RELOAD);
                 reply.extend_from_slice(&(frame.len() as u16).to_be_bytes());
@@ -874,16 +890,29 @@ mod tests {
             exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
             assert_eq!(runtime.reload(), (request == next).then_some(&next));
         }
-        std::fs::remove_file(&path)?;
+        let withdrawal = reload::Instruction::Withdraw {
+            instance: launch.instance,
+            generation: launch.generation,
+            serving: next.expected,
+            cursor: 9,
+        };
+        crate::local::publish(&path, &withdrawal)?;
         exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
         assert!(runtime.reload().is_none());
+        assert_eq!(runtime.withdrawal(report.release), Some(9));
+        assert_eq!(runtime.withdrawal(Some(next.release)), None);
         assert!(link.offered.is_none());
         crate::local::publish(&path, &next)?;
         exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.withdrawal(report.release), None);
+        // The last offer arrived before withdrawal. The new serving pin
+        // must be restored before this server can acknowledge cursor 9.
+        crate::local::publish(&path, &withdrawal)?;
         report.release = Some(next.release);
         exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
         assert_eq!(link.active, report.release);
         assert!(runtime.reload().is_none());
+        assert_eq!(runtime.withdrawal(Some(next.expected)), None);
         report.release = Some(next.expected);
         assert!(
             exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines)

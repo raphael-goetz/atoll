@@ -192,8 +192,10 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
         .change("group.rollout.advance", f.group.clone())
         .await;
     assert_eq!(result["rollout"]["status"], "rolling_back");
-    node.change(control::NODE_HEARTBEAT, heartbeat(&f, &reverting, initial))
-        .await;
+    let mut withdrawn = heartbeat(&f, &reverting, initial);
+    withdrawn["instances"][0]["runtime"]["withdrawn"] =
+        reverting["assignments"][0]["withdrawal"].clone();
+    node.change(control::NODE_HEARTBEAT, withdrawn).await;
     let result = host
         .operator()
         .change("group.rollout.advance", f.group.clone())
@@ -287,7 +289,7 @@ async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() 
 }
 
 #[tokio::test]
-async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_activation() {
+async fn canceling_a_queued_switch_requires_a_server_receipt_even_after_two_fresh_ticks() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
     let (f, initial) = ready(&host).await;
@@ -298,8 +300,9 @@ async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_act
         .change("group.rollout.rollback", f.group.clone())
         .await;
     let reverting = f.node.poll(&host).await;
-    let cached = heartbeat(&f, &reverting, initial);
+    let mut cached = heartbeat(&f, &reverting, initial);
     node.change(control::NODE_HEARTBEAT, cached.clone()).await;
+    cached["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(3);
     node.change(control::NODE_HEARTBEAT, cached).await;
     let advance = async || {
         host.operator()
@@ -310,7 +313,7 @@ async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_act
     assert_eq!(cancel["rollout"]["status"], "rolling_back");
     assert!(cancel["rollout"]["reason"].is_string());
     // Tick progress during a failed withdrawal is not evidence that the
-    // monitor stopped offering the candidate. A clean sample starts over.
+    // monitor stopped offering the candidate.
     let mut pending = heartbeat(&f, &reverting, initial);
     pending["instances"][0]["runtime"]["reload_failure"] =
         json!({"release":candidate,"message":"Pending update could not be withdrawn."});
@@ -336,6 +339,11 @@ async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_act
     );
     let mut restored = heartbeat(&f, &reverting, initial);
     restored["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(14);
+    let cursor = reverting["assignments"][0]["withdrawal"].as_u64().unwrap();
+    restored["instances"][0]["runtime"]["withdrawn"] = json!(cursor - 1);
+    node.change(control::NODE_HEARTBEAT, restored.clone()).await;
+    assert_eq!(advance().await["rollout"]["status"], "rolling_back");
+    restored["instances"][0]["runtime"]["withdrawn"] = json!(cursor);
     node.change(control::NODE_HEARTBEAT, restored).await;
     let done = advance().await;
     assert_eq!(done["rollout"]["status"], "rolled_back");

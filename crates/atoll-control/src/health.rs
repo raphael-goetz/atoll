@@ -381,7 +381,7 @@ impl Change for Heartbeat {
         }
         self.validate(tx, &state)?;
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
-        let rolled_back = crate::rollout::check_heartbeat(tx, &mut state, self, now)?;
+        let rolled_back = crate::rollout::check_heartbeat(&mut state, self, now)?;
         let mut impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),
