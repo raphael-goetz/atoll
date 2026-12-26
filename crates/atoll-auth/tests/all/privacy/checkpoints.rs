@@ -224,15 +224,11 @@ impl Records {
     pub(super) fn check_archive(&self, bytes: &[u8], sources: &[Value]) {
         let (data, guide) = unpack(bytes);
         let sections = data["sections"].as_object().unwrap();
-        assert_eq!(
-            sections.len(),
-            sources.len(),
-            "a registered owner was not exercised"
-        );
         for name in sources {
             let name = name.as_str().unwrap();
             assert!(sections.contains_key(name), "no archive data for {name}");
         }
+        assert_eq!(sections.len(), sources.len(), "unregistered archive data");
         let text = data.to_string();
         for marker in self.private.iter().map(String::as_str).chain([
             "hidden-",
@@ -295,7 +291,7 @@ impl Records {
         );
     }
 
-    pub(super) fn check_erased(&self, host: &Host, f: &Fixture) {
+    pub(super) fn check_committed_store(&self, host: &Host, f: &Fixture) {
         let subject = f.game.subject();
         let network = subject.network;
         let player = subject.player;
@@ -329,6 +325,8 @@ impl Records {
                 assert!(!assets::privacy::discover(tx, &actors)?);
                 assert!(!edits::discover(tx, &actors)?);
                 assert!(!privacy::has_activity(tx, f.reference, Some(account))?);
+                // Check this before the independent maintenance sweep, which
+                // can expire the bystander's command on a slow machine.
                 let commands = tx
                     .get(CONSOLE, &(network, f.game.session().destination.backend))?
                     .unwrap()
@@ -351,6 +349,11 @@ impl Records {
                 Ok(())
             })
             .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&self.furniture).unwrap()).unwrap();
+        assert_eq!(saved["pieces"][0]["owner"], json!(player));
+    }
+
+    pub(super) fn check_erased_world(&self) {
         let saved: Value = serde_json::from_slice(&fs::read(&self.furniture).unwrap()).unwrap();
         assert_eq!(saved["pieces"].as_array().unwrap().len(), 2);
         assert!(saved["pieces"][0]["owner"].is_null());
@@ -441,7 +444,10 @@ fn moderation(
                 uncertainty: Uncertainty::Medium,
                 sources: vec![0],
             },
-            sources: vec![],
+            sources: vec![assist::SourceRef {
+                kind: "report".into(),
+                reference: revision.to_string(),
+            }],
             provider: atoll_ai::ProviderKind::Local,
             model: "fixture".into(),
             case_revision: revision,

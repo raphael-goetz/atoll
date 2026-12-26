@@ -756,6 +756,7 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
             assert_eq!(pending.state, State::Running);
             assert_eq!(pending.progress, 99);
             assert!(host.auth.player_context(&f.game).is_err());
+            records.check_committed_store(&host, &f);
             host.registry
                 .run_maintenance(&host.store, Timestamp::now())
                 .unwrap();
@@ -770,7 +771,7 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
             .unwrap();
         assert_eq!(receipt["items"].as_array().unwrap().len(), 1);
         if let Some(previous) = download {
-            records.check_erased(&host, &f);
+            records.check_erased_world();
             assert!(host.auth.player_context(&f.game).is_err());
             assert!(
                 host.read(&staff, "privacy.download", json!(previous))
