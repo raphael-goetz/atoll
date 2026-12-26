@@ -2902,7 +2902,7 @@ async fn travel(
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = menu.clone();
-    change(staff, "menu.open", open).await?;
+    on_arrival(staff, "menu.open", open).await?;
     let (window, state, _) = page(bot).await?;
     // The proxy learns about a ready server a moment later than the staff API.
     let deadline = Instant::now() + WAIT;
