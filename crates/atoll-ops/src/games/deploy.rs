@@ -216,6 +216,7 @@ impl Mutation for Deploy {
                     content_release: None,
                     game: Some(now.candidate.component),
                     game_manifest: Some(pin(&guest)?),
+                    secrets: Vec::new(),
                     pack: None,
                     map: None,
                     world: WorldPolicy::ReadOnly,

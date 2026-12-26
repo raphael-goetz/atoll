@@ -214,6 +214,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         content_release: None,
         game: None,
         game_manifest: None,
+        secrets: Vec::new(),
         pack: None,
         map: None,
         world: WorldPolicy::ReadOnly,
