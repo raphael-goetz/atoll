@@ -63,7 +63,7 @@ impl Furniture {
                     item: model.shape.item?,
                     // The registry names the model file and no revision.
                     revision: 0,
-                    permission: None,
+                    permission: model.shape.permission.clone().flatten(),
                     shape: model.shape,
                     rig: model.rig,
                     java: model.java,

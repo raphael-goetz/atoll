@@ -146,7 +146,10 @@ item and the transform. The entry and the item come from the content registry
 that the map's dependencies pin, so a later release changes nothing in it.
 
 - **Build worlds.** `/build item <key>` gives a builder the item, and placing,
-  turning and removing work as above. A build world makes its records from the
+  turning and removing work as above. Build checks the furniture permission
+  stored in the pinned registry. Older packs without this field still show
+  existing pieces. Rebuild and pin a new pack to place more.
+  A build world makes its records from the
   placements when it opens, and
   [each save](../../crates/atoll-build/src/furniture.rs) writes them back
   together with the terrain. A placed model that is no possible piece, such as

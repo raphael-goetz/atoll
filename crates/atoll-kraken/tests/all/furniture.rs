@@ -66,6 +66,9 @@ fn drafts_report_the_field_that_a_server_could_not_place() -> TestResult {
     };
     refused("/permission", |p| p["permission"] = json!("bench"));
     refused("/shape/item", |p| p["shape"]["item"] = p["item"].clone());
+    refused("/shape/permission", |p| {
+        p["shape"]["permission"] = Value::Null
+    });
     refused("/shape/display/scale", |p| {
         p["shape"]["display"] = json!({"scale": 2})
     });
@@ -214,6 +217,10 @@ fn the_pack_gets_the_shape_and_the_item_but_not_what_a_click_opens() -> TestResu
         Ok(BuildOutput::default())
     })?;
     assert_eq!(entries.len(), 2, "{entries:?}");
+    let packed = entries.iter().find(|entry| entry.id == row.id).unwrap();
+    let shape = serde_json::to_value(&packed.definition)?;
+    assert_eq!(shape["data"]["permission"], "harbor:furniture.bench");
+    assert!(shape["data"].get("on_use").is_none());
     assert!(entries.iter().any(|entry| {
         entry.id == row.id
             && matches!(&entry.definition, Definition::Furniture(shape) if shape.item == Some(item.id))

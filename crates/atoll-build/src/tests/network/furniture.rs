@@ -23,9 +23,17 @@ fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
 }
 
 fn furnished_map(fixture: &Fixture, east: f32) -> Result<(MapId, Placement)> {
+    packed_map(fixture, east, Some(None))
+}
+
+fn packed_map(
+    fixture: &Fixture,
+    east: f32,
+    permission: Option<Option<&str>>,
+) -> Result<(MapId, Placement)> {
     let blobs = fixture.store.blobs();
     let model = blobs.put(MODEL)?;
-    let set: ContentSet = serde_json::from_value(json!({
+    let mut registry = json!({
         "assets": {"demo:stool.json": model},
         "entries": [
             {"id": content(1)?, "key": "demo:stool_item", "schema_version": 1, "definition": {
@@ -36,7 +44,11 @@ fn furnished_map(fixture: &Fixture, east: f32) -> Result<(MapId, Placement)> {
                     "model": {"path": "demo:stool.json", "hash": model},
                     "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [east, 1, 0.5]}]}}}
         ]
-    }))?;
+    });
+    if let Some(rule) = permission {
+        registry["entries"][1]["definition"]["data"]["permission"] = json!(rule);
+    }
+    let set: ContentSet = serde_json::from_value(registry)?;
     let pack = compile(&set, blobs, CompileOptions::new(Target::Java26_4_1))
         .map_err(|error| format!("{error:?}"))?;
     let registry = Some(blobs.put(&pack.registry)?);
@@ -161,6 +173,42 @@ async fn pieces(engine: &RunningEngine, count: usize) -> Result<Vec<FurnitureRec
         }
     });
     Ok(done.await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn holding_the_item_does_not_grant_the_furniture_permission() -> Result {
+    for (permission, message) in [
+        (
+            Some(Some("demo:furniture.stool")),
+            "You may not place this.",
+        ),
+        (None, "Update this map's pack"),
+    ] {
+        let fixture = Fixture::new()?;
+        let (map, _) = packed_map(&fixture, 0.5, permission)?;
+        let stage = Stage::on(fixture).await?;
+        let builder = stage.crowd.join("Creator", writer());
+        stage
+            .say(builder, "open Harbor", "You are in Harbor.")
+            .await?;
+        stage
+            .say(builder, "item demo:stool_item", "Use it on a block")
+            .await?;
+        let mut bot = stage.crowd.bot(builder);
+        let [x, y, z] = bot.position().map(|n| n.floor() as i32);
+        bot.use_item_on([x + 2, y - 1, z], 1).await?;
+        bot.wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(message)),
+            WAIT,
+        )
+        .await?;
+        let edit = stage.project(map)?.edit(writer()).await?;
+        assert!(edit.engine.placed_furniture().is_empty());
+        assert_eq!(edit.engine.loaded_block_state([x + 2, y, z]), Some(0));
+        drop(edit);
+        stage.close().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

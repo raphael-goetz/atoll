@@ -43,6 +43,12 @@ impl Furniture {
         actions: &ActionCatalog,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>, Problem> {
+        if self.shape.permission.is_some() {
+            return Err(Problem::new(
+                "/shape/permission",
+                "set the permission beside the shape",
+            ));
+        }
         if self.shape.item.is_some() {
             return Err(Problem::new(
                 "/shape/item",
