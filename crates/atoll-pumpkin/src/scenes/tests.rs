@@ -464,6 +464,19 @@ async fn a_remote_first_view_streams_terrain_without_taking_the_character_with_i
     assert!(!f.stop(SceneEnd::Reload));
     assert_eq!(f.player.watched_section.load().center, START);
     f.clean();
+
+    // A server teleport moves the body before the client acknowledges it.
+    // Releasing at that moment leaves the streaming center unchanged.
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    let ticket = || f.player.held_chunk_tickets.lock().unwrap().unwrap().2;
+    assert_eq!(ticket(), START);
+    let destination = pumpkin_util::math::vector3::Vector3::new(2049., 67., 1.);
+    f.player.request_teleport(destination, 0., 0.);
+    assert!(f.stop(SceneEnd::Stopped));
+    assert_eq!(f.player.position(), destination);
+    assert_eq!(f.player.watched_section.load().center, remote);
+    assert_eq!(ticket(), remote);
     Ok(())
 }
 
