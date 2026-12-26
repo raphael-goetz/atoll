@@ -74,13 +74,13 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
     ("atoll-node/src/content.rs", 1, "published content"),
+    ("atoll-node/src/game_reload.rs", 1, "verified game build"),
     ("atoll-node/src/live.rs", 1, "world"),
     ("atoll-node/src/local.rs", 4, "instance leases"),
     ("atoll-node/src/monitor.rs", 9, "instance leases"),
     ("atoll-node/src/monitor/limits.rs", 1, "resource limits"),
     ("atoll-node/src/monitor/logs.rs", 5, "diagnostics"),
     ("atoll-node/src/outbox.rs", 1, "world"),
-    ("atoll-node/src/reload.rs", 1, "game component and manifest"),
     ("atoll-node/src/world.rs", 5, "world"),
     ("atoll-observe/src/logging.rs", 2, "diagnostics"),
     ("atoll-ops/src/sealing.rs", 1, "sealing keys"),
@@ -138,7 +138,6 @@ const KINDS: &str = "
     agent.lock monitor.lock server.lock CURRENT checkpoints generations generation
     control profiles server proxy node engine edge instances instance
     players playerdata data world worlds dimensions DIM1 DIM-1 minecraft poi region
-    dev.json reload.json isolation_failed
     commands console last limits_failed stop locks lock status
     backup build blobs private-exports uploads objects staging
     cache catalog content games items kraken-cache-v1 journal
@@ -152,6 +151,8 @@ const KINDS: &str = "
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
     {name}.prom {name}.{extension} {name}-data .tmp-retired-{id}
     rollout-checkpoint rollout-checkpoint.json {prefix}{digest}
+    kraken-live-v1 reload.json game-reload.wasm game-reload.json dev.json isolation_failed
+    atoll-edit restored PENDING .backup-restore-incomplete
     atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
 ";
 
@@ -241,6 +242,19 @@ impl Found {
                 && !matches!(path, "or" | "%20" | "\\n" | "\\0")
                 && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
                 && name.bytes().any(|b| b.is_ascii_alphanumeric())
+            {
+                self.kinds.insert(name.to_owned());
+            }
+        }
+        // A folder without an extension is often a constant of its module.
+        for rest in compact.split("const").skip(1) {
+            if let Some((constant, rest)) = rest.split_once(":&str=\"")
+                && constant
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                && compact.contains(&format!(".join({constant})"))
+                && let Some((path, _)) = rest.split_once('"')
+                && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
             {
                 self.kinds.insert(name.to_owned());
             }
@@ -341,6 +355,8 @@ fn new_tables_files_and_writes_in_known_modules_are_detected() {
         publish(dir.join("other.unregistered"), &contacts)?;
         publish(dir.join("new_contacts"), &contacts)?;
         publish(dir.join(format!("{id}.contacts")), &contacts)?;
+        const FOLDER: &str = "contact-folder-v1";
+        fs::create_dir(dir.join(FOLDER))?;
     "#,
     );
     assert!(found.tables.contains("unregistered.contacts"));
@@ -348,5 +364,6 @@ fn new_tables_files_and_writes_in_known_modules_are_detected() {
     assert!(found.kinds.contains("other.unregistered"));
     assert!(found.kinds.contains("new_contacts"));
     assert!(found.kinds.contains("{id}.contacts"));
+    assert!(found.kinds.contains("contact-folder-v1"));
     assert_eq!(found.writers["atoll-server/src/network.rs"], 2);
 }

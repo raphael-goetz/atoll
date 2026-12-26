@@ -344,31 +344,78 @@ fn fleet(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
     all
 }
 
+/// Two ready servers follow dev, and a live update has started on the first.
+async fn half_switched(host: &Host) -> (Fixture, Vec<Value>, Value) {
+    let f = Fixture::with_replicas(host, json!({"players":20}), "lobby", 2).await;
+    let initial =
+        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+    let snapshot = f.node.poll(host).await;
+    let servers = snapshot["assignments"].as_array().unwrap().clone();
+    assert_eq!(servers.len(), 2);
+    for server in &servers {
+        for phase in ["preparing", "starting", "ready"] {
+            f.node.report(host, server, phase).await;
+        }
+    }
+    let snapshot = f.node.poll(host).await;
+    f.node
+        .client(host)
+        .change(control::NODE_HEARTBEAT, fleet(&f, &snapshot, initial))
+        .await;
+    host.operator()
+        .change(FOLLOW, follow(&f, Some("dev")))
+        .await;
+    publish(host, &f, "queued");
+    pass(host).await;
+    let begun = group(host, &f).await;
+    assert_eq!(begun["rollout"]["strategy"], "live");
+    (f, servers, begun)
+}
+
+/// An erasure cleans a world only after its server has stopped.
+#[tokio::test]
+async fn a_server_drained_for_an_erasure_ends_the_update_and_is_not_started_by_it() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, servers, begun) = half_switched(&host).await;
+    let slots = begun["rollout"]["slots"].as_array().unwrap();
+    let switching = slots.iter().find(|slot| !slot["new"].is_null()).unwrap();
+    let (drained, staying): (Vec<_>, Vec<_>) = servers
+        .iter()
+        .partition(|server| server["id"] == switching["old"]["instance"]);
+    let (drained, staying) = (drained[0], staying[0]);
+    let op = host.operator();
+    let mut drain = f.group.clone();
+    drain["instance_id"] = drained["id"].clone();
+    drain["generation"] = drained["generation"].clone();
+    op.change("instance.drain", drain).await;
+    let ended = op.change("group.rollout.advance", f.group.clone()).await;
+    assert_eq!(ended["rollout"]["status"], "rolling_back");
+    assert_eq!(ended["rollout"]["failure"]["gate"], "interrupted");
+    f.node.report(&host, drained, "stopped").await;
+    let ended = op.change("group.rollout.advance", f.group.clone()).await;
+    assert_eq!(ended["rollout"]["status"], "rolled_back");
+
+    // The next pass updates the server that still runs, and only that one.
+    pass(&host).await;
+    let again = group(&host, &f).await;
+    assert_eq!(again["rollout"]["strategy"], "live");
+    assert_eq!(again["rollout"]["status"], "running");
+    let slots = again["rollout"]["slots"].as_array().unwrap();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0]["old"]["instance"], staying["id"]);
+    let assigned = f.node.poll(&host).await;
+    assert!(assigned["assignments"].as_array().unwrap().iter().all(|a| {
+        a["id"] != drained["id"] || a["generation"] != drained["generation"] || a["intent"] != "run"
+    }));
+}
+
 #[tokio::test]
 async fn a_server_that_ends_before_its_turn_does_not_reject_the_release() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
-    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 2).await;
-    let initial =
-        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
-    let snapshot = f.node.poll(&host).await;
-    let servers = snapshot["assignments"].as_array().unwrap();
-    assert_eq!(servers.len(), 2);
-    for server in servers {
-        for phase in ["preparing", "starting", "ready"] {
-            f.node.report(&host, server, phase).await;
-        }
-    }
-    let node = f.node.client(&host);
-    let snapshot = f.node.poll(&host).await;
-    node.change(control::NODE_HEARTBEAT, fleet(&f, &snapshot, initial))
-        .await;
+    let (f, servers, begun) = half_switched(&host).await;
     let op = host.operator();
-    op.change(FOLLOW, follow(&f, Some("dev"))).await;
-    publish(&host, &f, "queued");
-    pass(&host).await;
-    let begun = group(&host, &f).await;
-    assert_eq!(begun["rollout"]["strategy"], "live");
     let slots = begun["rollout"]["slots"].as_array().unwrap();
     let waiting = slots.iter().find(|slot| slot["new"].is_null()).unwrap();
     let server = servers

@@ -274,6 +274,10 @@ pub fn private_entry(part: &str) -> bool {
     name.starts_with(".tmp")
         // Kept copies of a world from before an upgrade, and their digests.
         || name.starts_with("rollout-checkpoint")
+        // Release caches, and the updates and commands a node hands over.
+        || name.starts_with("kraken-cache-")
+        || name.starts_with("kraken-live-")
+        || name.starts_with("game-reload.")
         || matches!(
             name.as_str(),
             "players"
@@ -290,6 +294,8 @@ pub fn private_entry(part: &str) -> bool {
                 | "clicks"
                 | "live.json"
                 | "arena.json"
+                | "reload.json"
+                | "dev.json"
                 | "usercache.json"
                 | "ops.json"
                 | "whitelist.json"
@@ -501,6 +507,12 @@ fn privacy_rejects_player_folders_before_relay_and_filters_older_nodes() {
         "stats",
         "advancements",
         "PLAYERS. ",
+        "kraken-cache-v1",
+        "kraken-live-v1",
+        "reload.json",
+        "game-reload.wasm",
+        "game-reload.json",
+        "dev.json",
     ] {
         assert!(!public_entry(folder));
         for suffix in ["", "/data", "/profile.json"] {
