@@ -176,13 +176,19 @@ impl GamePlayers {
     }
 
     pub(super) fn expire(&self, player: &Player) {
-        let expired: Vec<_> = {
+        let (expired, cooldowns): (Vec<_>, _) = {
             let mut state = self.state();
             let Some(actor) = state.get_mut(player) else {
                 return;
             };
-            actor.condition.expired().collect()
+            (
+                actor.condition.expired().collect(),
+                actor
+                    .inventory
+                    .take_expired(player.tick_counter.load(Relaxed)),
+            )
         };
+        cooldowns.restore(player);
         for (kind, effect) in expired {
             effect.release(player, kind);
         }

@@ -7,8 +7,12 @@ use std::{
 };
 
 use atoll_types::play::MatchInput;
-use pumpkin_core::{entity::player::Player, world::player_policy::PlayerPolicy};
+use pumpkin_core::{
+    entity::player::{ItemCooldown, Player},
+    world::player_policy::PlayerPolicy,
+};
 use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_protocol::{VarInt, java::client::play::CItemCooldown};
 use pumpkin_util::{Hand, math::position::BlockPos};
 
 use super::{BACKLOG, GamePlayers};
@@ -21,21 +25,40 @@ struct Cooldown {
 }
 
 impl Cooldown {
+    fn matches(&self, current: &ItemCooldown) -> bool {
+        current.start_tick == self.start && current.duration == self.duration
+    }
+
+    fn expired(&self, now: i32) -> bool {
+        now.wrapping_sub(self.start) >= self.duration
+    }
+
     fn restore(self, player: &Player, group: String) {
-        let own = super::lock(&player.item_cooldowns)
-            .get(&group)
-            .is_some_and(|current| {
-                current.start_tick == self.start && current.duration == self.duration
-            });
-        if own {
-            let now = player.tick_counter.load(Relaxed);
-            let remaining = self
-                .previous_until
-                .map_or(0, |until| until.saturating_sub(now).max(0));
-            player.start_cooldown(group.clone(), remaining);
-            if remaining == 0 {
-                super::lock(&player.item_cooldowns).remove(&group);
-            }
+        let now = player.tick_counter.load(Relaxed);
+        let remaining = self
+            .previous_until
+            .map_or(0, |until| until.saturating_sub(now).max(0));
+        // Check and restore under the same engine lock as start_cooldown.
+        // Vanilla may have removed our expired entry during an item use.
+        let mut current = super::lock(&player.item_cooldowns);
+        match current.get(&group) {
+            Some(active) if !self.matches(active) => return,
+            None if !self.expired(now) || remaining == 0 => return,
+            _ => {}
+        }
+        if remaining > 0 {
+            current.insert(
+                group.clone(),
+                ItemCooldown {
+                    start_tick: now,
+                    duration: remaining,
+                },
+            );
+        } else {
+            current.remove(&group);
+        }
+        if remaining > 0 || !self.expired(now) {
+            player.try_send_client_packet(&CItemCooldown::new(group, VarInt(remaining)));
         }
     }
 }
@@ -81,6 +104,16 @@ impl Inventory {
             cooldown.restore(player, group);
         }
     }
+
+    pub(super) fn take_expired(&mut self, now: i32) -> Self {
+        Self {
+            cooldowns: self
+                .cooldowns
+                .extract_if(.., |_, entry| entry.expired(now))
+                .collect(),
+            ..Self::default()
+        }
+    }
 }
 
 impl GamePlayers {
@@ -109,6 +142,11 @@ impl GamePlayers {
             }
             return true;
         }
+        let saved = saved.filter(|entry| {
+            super::lock(&player.item_cooldowns)
+                .get(&group)
+                .is_some_and(|current| entry.matches(current))
+        });
         let previous_until = saved.map_or_else(
             || {
                 player
@@ -155,7 +193,7 @@ impl GamePlayers {
         let cooling = state
             .get(player)
             .and_then(|a| a.inventory.cooldowns.get(group))
-            .is_some_and(|cooldown| now.wrapping_sub(cooldown.start) < cooldown.duration);
+            .is_some_and(|cooldown| !cooldown.expired(now));
         if !state.inputs.active || state.inputs.ordinary.len() >= BACKLOG {
             return allowed && !cooling;
         }

@@ -7,6 +7,31 @@ use pumpkin_protocol::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_cooldown_returns_its_group_and_cleanup_preserves_a_later_owner() -> Result {
+    let f = Fixture::new().await?;
+    let mut a = f.bot(4.)?;
+    let player = a.id();
+    let set = |ticks| PlayerAction::Cooldown {
+        player,
+        item: "minecraft:stick".into(),
+        ticks,
+    };
+    a.player.start_cooldown("stick".into(), 100);
+    f.apply(set(5));
+    a.player.tick_counter.fetch_add(5, Relaxed);
+    assert!(!a.player.is_on_cooldown("stick"));
+    assert!(f.game.tick(&f.world, true).is_empty());
+    assert_eq!(a.player.get_item_cooldown("stick"), Some(95));
+    assert_eq!(a.read().await?.cooldowns, [100, 5, 95]);
+    f.apply(set(8));
+    a.player.start_cooldown("stick".into(), 40);
+    f.game.clear(&f.world, None);
+    assert_eq!(a.player.get_item_cooldown("stick"), Some(40));
+    assert_eq!(a.read().await?.cooldowns, [8, 40]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Result {
     let f = Fixture::new().await?;
     let mut a = f.bot(4.)?;
