@@ -1690,7 +1690,7 @@ impl Player {
 
     /// Loads the saved advancements. False if the file is there but cannot be
     /// read. Advancements of another game version are only set aside: they are
-    /// intact, and no save replaces them.
+    /// intact, no save replaces them, and nothing is awarded until they can be loaded.
     pub(crate) fn load_advancements(&self) -> bool {
         let mut advancements = self
             .advancements

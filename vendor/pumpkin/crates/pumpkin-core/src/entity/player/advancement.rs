@@ -476,6 +476,7 @@ impl PlayerAdvancement {
 
         // Don't replace data we couldn't read or understand.
         self.load_failed = true;
+        self.active_listeners.clear();
         let json = match read(&self.path) {
             Ok(json) => json,
             // A link to a missing file is a failed read: a save would replace the link.
@@ -626,7 +627,9 @@ impl PlayerAdvancement {
         criterion: &str,
     ) -> AdvancementAward {
         let mut result = AdvancementAward::default();
-        if !self.manager.enabled {
+        // Progress that is not loaded is not saved either. Its rewards would come again
+        // with every login.
+        if !self.manager.enabled || self.load_failed {
             return result;
         }
         let (granted, now_done) = {
@@ -890,7 +893,7 @@ mod tests {
         std::fs::write(&pa.path, &unreadable).unwrap();
 
         assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
-        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        assert!(!pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
         pa.save().await.unwrap();
 
         assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable.as_bytes());

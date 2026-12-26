@@ -291,6 +291,45 @@ async fn a_link_to_missing_advancements_is_not_replaced() -> Result {
     Ok(())
 }
 
+/// Nothing is saved over progress of another version, so a reward for it would
+/// come again with every login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn progress_of_another_version_gives_no_rewards() -> Result {
+    use pumpkin_data::Advancement;
+
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let player = join_saved(&engine).await?;
+    let id = player.player().gameprofile.id;
+    let award = |player: &pumpkin_core::entity::player::Player| {
+        player
+            .advancements
+            .lock()
+            .map(|mut own| {
+                own.award(Advancement::STORY_ROOT, "crafting_table")
+                    .awarded()
+            })
+            .map_err(|_| "advancements")
+    };
+    player.disconnect().await?;
+    let file = dir
+        .path()
+        .join(format!("world/players/advancements/{id}.json"));
+    // Another version can also have another shape.
+    let other = br#"{"DataVersion":1,"minecraft:story/root":7}"#;
+    std::fs::write(&file, other)?;
+    let player = join_saved(&engine).await?;
+    assert!(!award(player.player())?);
+    player.disconnect().await?;
+    assert_eq!(std::fs::read(&file)?, other);
+    std::fs::remove_file(&file)?;
+    let player = join_saved(&engine).await?;
+    assert!(award(player.player())?);
+    player.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
