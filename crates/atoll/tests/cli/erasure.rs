@@ -19,10 +19,10 @@ use atoll_ops::{
 };
 use atoll_store::{
     ReadTransaction, Storage, Store,
-    backup::{BackupOptions, REPLAY, RecoveryKey, Repository},
+    backup::{BackupOptions, REPLAY, RecoveryKey, Repository, checkpoint_digest},
 };
 use atoll_types::{
-    AccountId, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, Timestamp,
+    AccountId, CaseId, ErrorCode, InstanceId, NetworkId, NodeId, OperationId, PlayerId, Timestamp,
     chat::{
         CaseSnapshot, DeliveryRecord, Dispatch, Displayed, Evidence, MessageId, Outcome,
         Presentation, Representation,
@@ -202,6 +202,57 @@ struct Fixture {
     review: Timestamp,
 }
 
+const SURVIVAL: &str = "node/dev/instances";
+
+/// A stopped survival server with its last save and the copy that an upgrade
+/// keeps. Both hold the inventory of the player who will be erased.
+fn survival(data: &Path, network: NetworkId, player: PlayerId) -> Result<()> {
+    let files = data
+        .join(SURVIVAL)
+        .join(InstanceId::generate().to_string())
+        .join("data");
+    let control = files.join("world/.atoll");
+    let saves = control.join("checkpoints");
+    let save = saves.join("new");
+    let inventory = format!("players/data/{player}.dat");
+    for world in [&files.join("world"), &save] {
+        fs::create_dir_all(world.join("players/data"))?;
+        fs::write(world.join(&inventory), "items")?;
+        fs::write(world.join("level.dat"), "terrain")?;
+    }
+    let digest = checkpoint_digest(&save)?;
+    let save = saves.join(&digest);
+    fs::rename(saves.join("new"), &save)?;
+    fs::write(control.join("generation"), "1")?;
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = 1\ndigest = \"{digest}\"\n"),
+    )?;
+    let kept = files.join(format!("rollout-checkpoint/1-{digest}"));
+    fs::create_dir_all(kept.join("players/data"))?;
+    for file in [inventory.as_str(), "level.dat"] {
+        fs::copy(save.join(file), kept.join(file))?;
+    }
+    fs::write(
+        data.join("node/identity.json"),
+        serde_json::to_vec(&("local", network, NodeId::generate(), "dev"))?,
+    )?;
+    Ok(())
+}
+
+/// Files below a folder with this file name.
+fn named(dir: &Path, name: &str) -> Result<usize> {
+    let mut found = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        found += usize::from(entry.file_name() == name);
+        if entry.file_type()?.is_dir() {
+            found += named(&entry.path(), name)?;
+        }
+    }
+    Ok(found)
+}
+
 async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture> {
     let store = Store::open(data)?;
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
@@ -227,6 +278,7 @@ async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture
     };
     let network = NetworkId::generate();
     let (user, game, reference) = linked_player(&auth, &registry, &owner, network).await?;
+    survival(data, network, game.subject().player)?;
     let draft = Kraken::new(store.clone(), network)
         .create_draft("dev", "Draft", user.account_id)?
         .id;
@@ -371,6 +423,10 @@ async fn restore_enforces_later_erasures_before_the_first_request() -> Result<()
     let report = printed(&restore(&repo, &key, &f.before, &data).output()?);
     assert_eq!(report["erasures_staged"], 1);
     assert!(report["erasure_warning"].is_null());
+    // The live world, its last save and the copy kept by an upgrade.
+    let servers = data.join(SURVIVAL);
+    let inventory = format!("{}.dat", f.game.subject().player);
+    assert_eq!(named(&servers, &inventory)?, 3);
     let offline = root.path().join("detached");
     fs::rename(&repo, &offline)?;
     let (server, base) = start_host_with_studio(&data, false, false, None, 23517);
@@ -391,6 +447,9 @@ async fn restore_enforces_later_erasures_before_the_first_request() -> Result<()
         request(&f.owner).send().await?.status(),
         reqwest::StatusCode::OK
     );
+    // Nothing can open a restored world before the host answers.
+    assert_eq!(named(&servers, &inventory)?, 0);
+    assert_eq!(named(&servers, "level.dat")?, 3);
     drop(server);
     inspect(&data, &f).await?;
 
