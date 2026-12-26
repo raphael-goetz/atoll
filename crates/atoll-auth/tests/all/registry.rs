@@ -228,6 +228,169 @@ async fn audit_capabilities_are_independent_and_each_page_is_audited() {
 }
 
 #[tokio::test]
+async fn denied_exports_and_evidence_reads_leave_redacted_immutable_records_until_expiry() {
+    use atoll_moderation::cases;
+    use atoll_ops::{AuditEvent, AuditSink, WriteServices};
+    use atoll_store::{ReadTransaction, Storage, Table, WriteTx};
+    use atoll_types::{NetworkId, Timestamp, players::PlayerRef};
+    use std::time::Duration;
+
+    struct RejectRead;
+    impl AuditSink for RejectRead {
+        fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+            unreachable!()
+        }
+
+        fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+            atoll_auth::AuditLog.access(tx, row)?;
+            Err(ApiError::new(ErrorCode::Unavailable, "Interrupted audit"))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let secret = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &secret).unwrap();
+    let f = Fixture {
+        owner: staff(&auth, "owner", &secret, None),
+        auth,
+        registry: registry().unwrap(),
+        _dir: dir,
+    };
+    let network = NetworkId::generate();
+    let scope = Scope::Network(network);
+    let (id, password) = f.account("reviewer").await;
+    let mut role = json!({"account_id":id, "role":"moderator", "scope":scope});
+    f.change(&f.owner, "role.assign", role.clone())
+        .await
+        .unwrap();
+    let reviewer = staff(&f.auth, "reviewer", &password, Some(scope));
+    let marker = "protected conversation excerpt";
+    let subject = PlayerRef::generate();
+    let case = store
+        .write(|tx| {
+            Ok(cases::open(
+                tx,
+                network,
+                id,
+                subject,
+                "Synthetic report".into(),
+                &[marker.into()],
+                Timestamp::now(),
+            )?
+            .case_id)
+        })
+        .unwrap();
+    let evidence = "moderation.case.get";
+    let lookup = Call {
+        input: json!({"id":case}),
+        ..Call::default()
+    };
+    let read = reviewer.fresh();
+    let view = f
+        .registry
+        .dispatch(&read, evidence, lookup.clone())
+        .await
+        .unwrap();
+    assert!(view.to_string().contains(marker));
+
+    let failed = reviewer
+        .fresh()
+        .with_service(WriteServices::new(store.clone(), RejectRead));
+    let error = f
+        .registry
+        .dispatch(&failed, evidence, lookup.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(!json!(error).to_string().contains(marker));
+
+    let denied = reviewer.fresh();
+    let request = Call {
+        mode: Mode::Plan,
+        input: json!({"reference":subject, "reason":"subject_request"}),
+        plan_id: None,
+    };
+    let result = f
+        .registry
+        .dispatch(&denied, "privacy.export", request)
+        .await;
+    assert!(matches!(result, Err(error) if error.code == ErrorCode::Forbidden));
+    role["remove"] = json!(true);
+    f.change(&f.owner, "role.assign", role).await.unwrap();
+    let revoked = reviewer.fresh();
+    let result = f.registry.dispatch(&revoked, evidence, lookup).await;
+    assert!(matches!(result, Err(error) if error.code == ErrorCode::Forbidden));
+
+    let history = f
+        .read(
+            "audit.query",
+            json!({"actor":id, "scope":reviewer.principal.scope}),
+        )
+        .await;
+    let serialized = history.to_string();
+    for private in [marker, &subject.to_string(), &case.to_string()] {
+        assert!(!serialized.contains(private));
+    }
+    let rows: Page<AuditRow> = serde_json::from_value(history).unwrap();
+    assert!(
+        !rows
+            .items
+            .iter()
+            .any(|row| row.request_id == failed.request_id)
+    );
+    for (ctx, op, outcome) in [
+        (&read, evidence, Outcome::Success),
+        (&denied, "privacy.export", Outcome::Denied),
+        (&revoked, evidence, Outcome::Denied),
+    ] {
+        let row = rows
+            .items
+            .iter()
+            .find(|row| row.request_id == ctx.request_id)
+            .unwrap();
+        assert_eq!(row.actor, id.to_string());
+        assert_eq!(row.kind, PrincipalKind::Staff);
+        assert_eq!(row.operation, op);
+        assert_eq!(row.outcome, outcome);
+        assert_eq!(
+            row.metadata.reason,
+            (outcome == Outcome::Denied).then_some(ErrorCode::Forbidden)
+        );
+        if op == evidence {
+            assert_eq!(row.target, cases::audit_reference(case));
+        }
+    }
+    // The audit owner appends a fresh sequence even on revocation. No caller
+    // can rewrite a prior success or expose it after the policy deadline.
+    const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
+    let requests = [read.request_id, denied.request_id, revoked.request_id];
+    let records = || {
+        store
+            .read(|tx| {
+                let mut keys = Vec::new();
+                tx.visit(ROWS, |sequence, row| {
+                    if requests.contains(&row.value.request_id) {
+                        assert_eq!(row.version, 1);
+                        keys.push(sequence);
+                    }
+                    Ok(())
+                })?;
+                Ok(keys)
+            })
+            .unwrap()
+    };
+    assert_eq!(records().len(), 3);
+    let now = Timestamp::now();
+    let later = |days: u64| now.checked_add(Duration::from_secs(days * 86400)).unwrap();
+    f.registry.run_maintenance(&store, later(364)).unwrap();
+    assert_eq!(records().len(), 3);
+    f.registry.run_maintenance(&store, later(365)).unwrap();
+    assert!(records().is_empty());
+}
+
+#[tokio::test]
 async fn account_creation_requires_confirmation_and_reserves_the_canonical_handle() {
     let f = Fixture::new();
     let password = OperationId::generate().to_string();
