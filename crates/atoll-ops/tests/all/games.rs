@@ -17,7 +17,7 @@ use atoll_ops::{
     jobs::State,
 };
 use atoll_store::{BlobId, Storage, Store, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, PlanId, TokenId};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -236,6 +236,21 @@ impl Fixture {
             }),
         )
         .await;
+    }
+
+    /// Apply with the ID of a plan that does not exist.
+    async fn unplanned(&self, name: &str, input: Value) -> ApiError {
+        let apply = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(PlanId::generate()),
+        };
+        let result = self.ops.dispatch(&self.ctx.fresh(), name, apply).await;
+        result.expect_err(name)
+    }
+
+    fn stored(&self, id: BlobId) -> bool {
+        self.store.blobs().verify(id).is_ok()
     }
 
     async fn refused(&self, name: &str, input: Value) -> ApiError {
@@ -814,9 +829,35 @@ async fn a_plan_stores_nothing_and_an_apply_does() {
         let id: BlobId = id.as_str().unwrap().parse().unwrap();
         f.store.blobs().verify(id).is_ok()
     };
-    assert!(!stored(&manifest["component"]) && !stored(&manifest["world"]));
+    let missing = || !stored(&manifest["component"]) && !stored(&manifest["world"]);
+    assert!(missing());
+    // Nor does an apply without its plan.
+    let error = f.unplanned("game.scaffold", capture(json!({}))).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(missing());
     f.change("game.scaffold", capture(json!({}))).await;
     assert!(stored(&manifest["component"]) && stored(&manifest["world"]));
+}
+
+#[tokio::test]
+async fn a_refused_push_leaves_no_component_behind() {
+    let f = Fixture::new().await;
+    // Staff installs the schemas with the first game of a network.
+    f.change("game.scaffold", ring()).await;
+    let agent = f.agent();
+    agent
+        .confirmed(&f, "game.scaffold", capture(json!({})))
+        .await;
+    let bytes = b"component that nobody confirmed";
+    let digest = BlobId::digest(bytes);
+    let input = json!({"key": "hill", "upload": agent.upload(bytes).await, "digest": digest});
+    let error = agent.unplanned("game.build.push", input.clone()).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let error = agent.refused("game.build.push", input.clone()).await;
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(!f.stored(digest));
+    agent.confirmed(&f, "game.build.push", input).await;
+    assert!(f.stored(digest));
 }
 
 #[tokio::test]

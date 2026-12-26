@@ -11,7 +11,7 @@ use atoll_kraken::{
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
-use atoll_world::{Decision, MapRelease, MapStore, Prepared, ValidationProfile};
+use atoll_world::{Decision, MapRelease, MapStore, PortableWorld, Prepared, ValidationProfile};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,11 +117,14 @@ struct Written {
     manifest_digest: BlobId,
 }
 
-/// The world and the entries of a scaffold.
+/// The world and the entries of a scaffold. Nothing of it is stored before
+/// the plan and its approval were checked.
 struct Staged {
     values: Values,
-    world: Prepared,
+    world: PortableWorld,
     component: BlobId,
+    /// The template's component, unless the author's own is pinned.
+    ready: Option<Vec<u8>>,
     pushed: Option<Pushed>,
     generated: Generated,
 }
@@ -148,14 +151,8 @@ fn check_names(input: &ScaffoldInput) -> Vec<Issue> {
     issues
 }
 
-/// Generate the game. A plan writes its world to a directory that goes away
-/// again; only an apply keeps world and component in the installation.
-fn stage(
-    ctx: &Context,
-    input: &ScaffoldInput,
-    known: Option<&Record>,
-    keep: bool,
-) -> Result<Staged, ApiError> {
+/// Generate the game. Its world is written to a directory that goes away again.
+fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result<Staged, ApiError> {
     let mut issues = check_names(input);
     let values = match input.template.resolve(&input.values) {
         Ok(values) => values,
@@ -174,24 +171,17 @@ fn stage(
     }
     let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot prepare the world");
     let scratch = tempfile::tempdir().map_err(failed)?;
-    let store = if keep {
-        ctx.service::<WriteServices>()?.store.clone()
-    } else {
-        Store::open(scratch.path())?
-    };
     // A pushed build stays pinned. The form does not undo an author's work.
-    let (component, pushed) = match known {
-        Some(record) if record.pushed.is_some() => (record.component, record.pushed.clone()),
-        _ => (
-            store
-                .blobs()
-                .put(&lab(ctx)?.component(input.template)?)
-                .map_err(atoll_store::Error::from)?,
-            None,
-        ),
+    let (component, ready, pushed) = match known {
+        Some(record) if record.pushed.is_some() => (record.component, None, record.pushed.clone()),
+        _ => {
+            let bytes = lab(ctx)?.component(input.template)?;
+            (BlobId::digest(&bytes), Some(bytes), None)
+        }
     };
     let platform = input.template.world(&values);
-    let world = MapStore::new(store).stage_platform(&platform)?;
+    let maps = MapStore::new(Store::open(scratch.path())?);
+    let world = maps.portable(&maps.stage_platform(&platform)?)?;
     let generated = generate(&Source {
         template: input.template,
         key: &input.key,
@@ -214,6 +204,7 @@ fn stage(
         values,
         world,
         component,
+        ready,
         pushed,
         generated,
     })
@@ -251,7 +242,7 @@ fn staged(
     }
     let network = kraken::network(ctx)?;
     let known = records(tx, network)?.remove(&input.key);
-    Ok(Arc::new(stage(ctx, input, known.as_ref(), false)?))
+    Ok(Arc::new(stage(ctx, input, known.as_ref())?))
 }
 
 /// Who writes the entries, tied to the plan.
@@ -309,6 +300,17 @@ fn at_field(entry: &definition::Entry, values: &Values, error: ApiError) -> ApiE
         entry: Some(entry.key.to_string()),
         ..Issue::new(field.unwrap_or(path), error.message)
     }])
+}
+
+/// Store a component. Only for an apply that passed its checks: from then on
+/// a server template can name it.
+fn keep(ctx: &Context, component: &[u8]) -> Result<(), ApiError> {
+    ctx.service::<WriteServices>()?
+        .store
+        .blobs()
+        .put(component)
+        .map_err(atoll_store::Error::from)?;
+    Ok(())
 }
 
 /// Profile of the game's map as long as it has this world.
@@ -494,7 +496,7 @@ impl Mutation for Scaffold {
             .service::<WriteServices>()?
             .store
             .read(|tx| Ok(records(tx, network)?.remove(&input.key)))?;
-        let staged = Arc::new(stage(ctx, input, known.as_ref(), true)?);
+        let staged = Arc::new(stage(ctx, input, known.as_ref())?);
         Ok(ctx.clone().with_service(staged))
     }
 
@@ -596,7 +598,6 @@ impl Mutation for Scaffold {
         tx: &mut WriteTx,
     ) -> Result<Written, ApiError> {
         let network = kraken::network(ctx)?;
-        // Only a preparation keeps the blobs that the entries name.
         let staged = ctx.service::<Arc<Staged>>()?.clone();
         let cms = kraken::service(ctx)?;
         let who = attribution(ctx)?;
@@ -611,13 +612,17 @@ impl Mutation for Scaffold {
         }
         let known = records(tx, network)?.remove(&input.key);
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+        if let Some(bytes) = &staged.ready {
+            keep(ctx, bytes)?;
+        }
+        let world = maps.keep(tx, &staged.world)?;
         let release = publish_world(
             tx,
             &maps,
             ctx,
             known.as_ref(),
             &input.name,
-            &staged.world,
+            &world,
             &profile(ctx, staged.component, input.seed)?,
         )?;
         let written = write_entries(
@@ -788,6 +793,7 @@ struct Exam {
 
 /// A component that passed its checks, with what its author states about it.
 struct Checked {
+    bytes: Vec<u8>,
     before: Exam,
     after: Exam,
 }
@@ -796,7 +802,7 @@ struct Push;
 
 impl Push {
     /// Read the upload, check it and start it once. Nothing is stored.
-    fn check(ctx: &Context, input: &PushInput) -> Result<(Checked, Vec<u8>), ApiError> {
+    fn check(ctx: &Context, input: &PushInput) -> Result<Checked, ApiError> {
         let store = &ctx.service::<WriteServices>()?.store;
         let network = kraken::network(ctx)?;
         let known = store.read(|tx| Ok(record(tx, network, &input.key)?))?;
@@ -837,7 +843,9 @@ impl Push {
             settings: guest.settings,
             game: guest.game,
         };
-        let checked = Checked {
+        lab(ctx)?.check(&manifest, bytes.clone())?;
+        Ok(Checked {
+            bytes,
             before: Exam {
                 by: now.suite,
                 capabilities: guest.capabilities,
@@ -851,9 +859,7 @@ impl Push {
                     .clone()
                     .unwrap_or_else(|| known.template.scenario(&manifest.settings)),
             },
-        };
-        lab(ctx)?.check(&manifest, bytes.clone())?;
-        Ok((checked, bytes))
+        })
     }
 }
 
@@ -882,13 +888,9 @@ impl Mutation for Push {
     }
 
     fn prepare(&self, ctx: &Context, input: &PushInput) -> Result<Context, ApiError> {
-        let (checked, bytes) = Self::check(ctx, input)?;
-        ctx.service::<WriteServices>()?
-            .store
-            .blobs()
-            .put(&bytes)
-            .map_err(atoll_store::Error::from)?;
-        Ok(ctx.clone().with_service(Arc::new(checked)))
+        // The bytes wait here for the plan and its approval.
+        let checked = Arc::new(Self::check(ctx, input)?);
+        Ok(ctx.clone().with_service(checked))
     }
 
     fn preview(
@@ -899,7 +901,7 @@ impl Mutation for Push {
     ) -> Result<Preview, ApiError> {
         let checked = match ctx.service::<Arc<Checked>>() {
             Ok(checked) => checked.clone(),
-            Err(_) => Arc::new(Self::check(ctx, input)?.0),
+            Err(_) => Arc::new(Self::check(ctx, input)?),
         };
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
@@ -947,6 +949,7 @@ impl Mutation for Push {
         let cms = kraken::service(ctx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         uploads::consume(tx, &ctx.principal, input.upload)?;
+        keep(ctx, &ctx.service::<Arc<Checked>>()?.bytes)?;
         let pushed = Pushed {
             capabilities: input
                 .capabilities

@@ -276,6 +276,18 @@ mod tests {
             spawn: [0, 64, 0],
         };
         let revision = maps.stage_platform(&platform)?.id();
+        // An empty store takes the world inside the transaction that names it.
+        let store = atoll_store::Store::open(dir.path().join("other"))?;
+        let other = MapStore::new(store.clone());
+        let world = maps.portable(&maps.verify(revision)?)?;
+        let kept = store.write(|tx| {
+            other
+                .keep(tx, &world)
+                .and_then(|kept| kept.check(tx).map(|()| kept.id()))
+                .map_err(atoll_store::Error::from)
+        })?;
+        assert_eq!(kept, revision);
+        let maps = other;
         let objects = maps.arena_tree(revision)?.into_values().collect();
         let world = dir.path().join("world");
         let spawns = MapStore::restore_arena(revision, objects, &world)?;
