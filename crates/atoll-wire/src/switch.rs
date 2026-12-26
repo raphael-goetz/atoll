@@ -121,6 +121,27 @@ pub enum BackendPacket {
     Other,
 }
 
+/// Why this kick was sent, for a log. Only a translation key: free text can name
+/// a person or quote a ban.
+pub fn kick_key(packet: &[u8]) -> Option<String> {
+    let mut fields = packet;
+    let id = PacketId(read_varint(&mut fields).ok()?);
+    if id != cb::play::DISCONNECT && id != cb::config::DISCONNECT {
+        return None;
+    }
+    match fields
+        .get_component(&CURRENT_MC_VERSION)
+        .ok()?
+        .0
+        .content
+        .as_ref()
+    {
+        TextContent::Translate { translate, .. } => Some(translate.to_string()),
+        TextContent::Text { text } if text == "Server stopped" => Some(text.to_string()),
+        _ => None,
+    }
+}
+
 fn respawns(packet: &[u8]) -> bool {
     decode::<play::SClientCommand>(packet)
         .is_ok_and(|command| command.action_id.0 == play::SClientCommand::PERFORM_RESPAWN)
