@@ -120,13 +120,21 @@ fn verifier(secret: &str) -> [u8; 32] {
     blake3::derive_key("atoll credential verifier v1", secret.as_bytes())
 }
 
+fn random_bytes() -> Result<[u8; 32], ApiError> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random)
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Credential service unavailable"))?;
+    Ok(random)
+}
+
 // The bundled agent must run before there is an owner. Only an authenticator
 // explicitly initialized by the local launcher recognizes this machine key.
 // Normal delegated node credentials still use the staff-backed proof below.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(super) struct LocalNode {
     network: NetworkId,
     id: TokenId,
+    nonce: [u8; 32],
     verifier: [u8; 32],
 }
 
@@ -253,13 +261,10 @@ impl Credential {
     }
 
     fn issue(&mut self, tx: &mut WriteTx, expected: u64) -> Result<Issued, ApiError> {
-        let mut random = [0; 32];
-        getrandom::fill(&mut random)
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Credential service unavailable"))?;
         let token = format!(
             "{}{}",
             prefix(self.kind())?,
-            blake3::Hash::from_bytes(random).to_hex()
+            blake3::Hash::from_bytes(random_bytes()?).to_hex()
         );
         self.verifier = verifier(&token);
         tx.put(BY_HASH, &lookup(&token), &self.id, Some(0))?;
@@ -497,7 +502,8 @@ fn resolve(
 impl Authenticator {
     /// Bind one installation-owned agent to this authenticator and its clones.
     /// The host supplies a private, persistent, randomly generated key. Only
-    /// the returned non-secret token ID belongs in the node registration.
+    /// the stable token ID belongs in the node registration. Each launch of
+    /// the control process gives the bundled node a fresh bearer.
     pub fn bind_local_node(
         &self,
         network: NetworkId,
@@ -507,13 +513,27 @@ impl Authenticator {
         let digest = blake3::keyed_hash(key, &bytes);
         bytes[6..].copy_from_slice(&digest.as_bytes()[..10]);
         let id = TokenId::from_ulid(u128::from_be_bytes(bytes).into());
-        let token = format!("atl_node_{}", blake3::keyed_hash(key, &bytes).to_hex());
-        let binding = LocalNode {
+        let bearer = |nonce: &[u8; 32]| {
+            let mut hash = blake3::Hasher::new_keyed(key);
+            hash.update(b"atoll local node bearer v2");
+            hash.update(&bytes);
+            hash.update(nonce);
+            format!("atl_node_{}", hash.finalize().to_hex())
+        };
+        // Keep only the public nonce and verifier so repeated setup with
+        // the installation key works without retaining the bearer in proofs.
+        let nonce = random_bytes()?;
+        let binding = self.local_node.get_or_init(|| LocalNode {
             network,
             id,
-            verifier: verifier(&token),
-        };
-        if self.local_node.get_or_init(|| binding.clone()) != &binding {
+            nonce,
+            verifier: verifier(&bearer(&nonce)),
+        });
+        let token = bearer(&binding.nonce);
+        if binding.network != network
+            || binding.id != id
+            || !bool::from(binding.verifier.ct_eq(&verifier(&token)))
+        {
             return Err(crate::conflict("A different local node is already bound"));
         }
         Ok((id, token))
@@ -1080,6 +1100,9 @@ mod tests {
         let mut key = [0; 32];
         getrandom::fill(&mut key).unwrap();
         let (id, token) = auth.bind_local_node(network, &key).unwrap();
+        let (same_id, same_token) = auth.clone().bind_local_node(network, &key).unwrap();
+        assert_eq!(same_id, id);
+        assert!(same_token == token);
         assert!(!auth.owner_exists().unwrap());
         let mut principal = auth
             .clone()
@@ -1108,11 +1131,22 @@ mod tests {
         let standalone = Authenticator::new(store);
         assert!(
             standalone
-                .authenticate(&token, PrincipalKind::Node, scope)
+                .authenticate(&token, PrincipalKind::Node, scope.clone())
                 .is_err()
         );
-        let (restored, _) = standalone.bind_local_node(network, &key).unwrap();
+        let (restored, replacement) = standalone.bind_local_node(network, &key).unwrap();
         assert_eq!(restored, id);
+        assert!(
+            standalone
+                .authenticate(&token, PrincipalKind::Node, scope.clone())
+                .is_err()
+        );
+        assert!(
+            standalone
+                .authenticate(&replacement, PrincipalKind::Node, scope)
+                .unwrap()
+                .allows(NODE_ASSIGNMENTS)
+        );
     }
 
     #[test]
