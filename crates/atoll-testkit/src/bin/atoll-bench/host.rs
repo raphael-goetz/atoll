@@ -263,11 +263,15 @@ impl Control {
             .with_context(|| format!("the network has no template {name}"))
     }
 
+    async fn new_template(&self, name: &str) -> Result<Value> {
+        let named = json!({"network_id": self.network, "name": name});
+        Ok(self.change("template.create", named).await?["id"].take())
+    }
+
     /// Create a group with one server from a changed copy of the lobby's own
     /// template revision.
     async fn group(&self, name: &str, kind: &str, manifest: &Value) -> Result<Value> {
-        let named = json!({"network_id": self.network, "name": name});
-        let template = self.change("template.create", named).await?["id"].take();
+        let template = self.new_template(name).await?;
         self.change(
             "template.publish",
             json!({
@@ -275,6 +279,11 @@ impl Control {
             }),
         )
         .await?;
+        self.serve(name, kind, &template).await
+    }
+
+    /// Create a group with one server from the first revision of a template.
+    async fn serve(&self, name: &str, kind: &str, template: &Value) -> Result<Value> {
         let group = self
             .change(
                 "group.create",
@@ -307,8 +316,17 @@ impl Control {
         }
     }
 
-    /// Create a game from the capture template, test it and start its server.
-    async fn arena(&self, key: &str) -> Result<Value> {
+    async fn scale(&self, group: &Value, replicas: u32) -> Result<()> {
+        let input = json!({
+            "network_id": self.network, "group_id": group, "replicas": replicas,
+        });
+        self.change("group.scale", input).await?;
+        Ok(())
+    }
+
+    /// Create a game from the capture template, test it and start an arena
+    /// with it while `running` other servers run.
+    async fn arena(&self, key: &str, running: usize) -> Result<Value> {
         self.change(
             "game.scaffold",
             json!({
@@ -334,20 +352,35 @@ impl Control {
                 state => bail!("the test of {key} ended as {}", state.unwrap_or("nothing")),
             }
         }
+        // A deployment runs on the development profile, with creative players,
+        // mobs and weather. Players fight on the arena profile, so the same
+        // game and map are published for that and the other server stops.
         self.change("game.deploy", json!({"key": key})).await?;
-        let start = Instant::now();
-        loop {
-            let game = self.read("game.get", &json!({"key": key})).await?;
-            let servers = game["servers"].as_array().into_iter().flatten();
-            if servers.clone().any(|row| row["phase"] == "ready") {
-                return Ok(game["group_id"].clone());
-            }
-            ensure!(
-                !servers.clone().any(|row| row["phase"] == "failed") && start.elapsed() < PATIENCE,
-                "the server of {key} did not start"
-            );
-            sleep(Duration::from_secs(2)).await;
-        }
+        let game = self.read("game.get", &json!({"key": key})).await?;
+        self.scale(&game["group_id"], 0).await?;
+        self.settled(running).await?;
+        let deployed = self.template(&format!("game-{key}")).await?;
+        let first = json!({
+            "network_id": self.network, "template_id": deployed["id"], "revision": 1,
+        });
+        let deployed = self.read("map.template.get", &first).await?;
+        let mut manifest = deployed["template"]["manifest"].clone();
+        ensure!(manifest.is_object(), "the game {key} has no template");
+        manifest["distro"] = json!("arena");
+        let template = self.new_template(key).await?;
+        self.change(
+            "map.template.publish",
+            json!({
+                "template": {
+                    "network_id": self.network, "template_id": template, "manifest": manifest,
+                },
+                "sources": deployed["sources"], "roster": deployed["roster"],
+            }),
+        )
+        .await?;
+        let group = self.serve(key, "arena", &template).await?;
+        self.settled(running + 1).await?;
+        Ok(group)
     }
 }
 
@@ -573,11 +606,7 @@ impl Network {
     }
 
     async fn scale_bundled(&self, replicas: u32) -> Result<()> {
-        let input = json!({
-            "network_id": self.control.network, "group_id": self.bundled, "replicas": replicas,
-        });
-        self.control.change("group.scale", input).await?;
-        Ok(())
+        self.control.scale(&self.bundled, replicas).await
     }
 
     /// Start the servers of the scenario and send players to them by address.
@@ -598,7 +627,8 @@ impl Network {
         let mut names = Vec::new();
         for key in ARENAS {
             eprintln!("[bench] testing and starting {key}");
-            names.push((control.arena(key).await?, key));
+            let arena = control.arena(key, names.len()).await?;
+            names.push((arena, key));
         }
         let share = json!({"cpu_millis": 500, "memory_mib": 512});
         manifest["resources"] = json!({"steady": share, "startup": share});
