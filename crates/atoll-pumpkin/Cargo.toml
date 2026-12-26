@@ -42,7 +42,7 @@ pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-fe
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, features = ["disk"] }
 thiserror.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }

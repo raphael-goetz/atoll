@@ -212,6 +212,29 @@ async fn a_mob_returns_once_with_its_identity_health_and_home() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_beside_the_game_holds_the_mobs() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let player = join(&engine, "Hunter").await?;
+    let at = player.player().get_entity().pos.load();
+    let spawned = mobs.spawn(id(1), [at.x + 3., at.y, at.z], 45.)?;
+    let SaveOutcome::Saved { digest, .. } = engine.background_checkpoint().await.outcome? else {
+        return Err("nothing saved".into());
+    };
+    let checkpoint = dir.path().join("world/.atoll/checkpoints").join(digest);
+    let saved = store::load(&checkpoint.join(store::FILE))?;
+    assert_eq!(
+        saved.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [spawned.0]
+    );
+    player.disconnect().await?;
+    drop((player, mobs));
+    engine.shutdown().await?;
+    Ok(())
+}
+
 fn rule(biome: &str, min: u8, max: u8) -> Value {
     json!({"spawn_rules": [
         {"biome": biome, "min_light": min, "max_light": max, "weight": 1, "max_alive": 2}]})

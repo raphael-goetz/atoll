@@ -39,7 +39,7 @@ use std::{
     net::SocketAddr,
     path,
     sync::{Arc, Weak, atomic::AtomicU64},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use pumpkin_config::{PumpkinConfig, TelemetryConfig};
@@ -61,7 +61,7 @@ pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use chat::{ChatConfig, FORWARDED_REFUSAL};
-pub use checkpoint::SaveOutcome;
+pub use checkpoint::{BackgroundSave, SaveOutcome, Stalls};
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
@@ -105,6 +105,36 @@ pub enum EngineError {
     /// The save did not produce a verified checkpoint.
     #[error("world checkpoint failed: {0}")]
     Checkpoint(String),
+    /// Too much changed in the last seconds to copy it while the game waits.
+    #[error(
+        "world checkpoint given up: {bytes} bytes to copy between two ticks, {limit} bytes allowed"
+    )]
+    CheckpointTooLarge {
+        /// Bytes that were still to copy.
+        bytes: u64,
+        /// Most bytes one tick may wait for.
+        limit: u64,
+    },
+    /// Copying what changed in the last seconds kept the game waiting too long.
+    #[error(
+        "world checkpoint given up: {copied} of {bytes} bytes copied between two ticks within {budget:?}"
+    )]
+    CheckpointTooSlow {
+        /// Bytes copied until then.
+        copied: u64,
+        /// Bytes there were to copy.
+        bytes: u64,
+        /// Longest time one tick may wait for the copy.
+        budget: Duration,
+    },
+    /// A copy of the world could fill the disk the running world writes to.
+    #[error("no room for a world checkpoint: {needed} bytes needed, {available} bytes free")]
+    CheckpointSpace {
+        /// Size of the world with a reserve for what it writes meanwhile.
+        needed: u64,
+        /// Free bytes on its disk.
+        available: u64,
+    },
     /// The pre-tick checkpoint request was not accepted or completed.
     #[error(transparent)]
     Command(#[from] CommandError),
@@ -387,6 +417,123 @@ pub struct RunningEngine {
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }
 
+/// What Atoll keeps beside the engine's own files in a world folder.
+#[derive(Clone)]
+struct Records {
+    blocks: Arc<blocks::Slot>,
+    furniture: Arc<furniture::Slot>,
+    mobs: Arc<mobs::Slot>,
+}
+
+impl Records {
+    /// Save the world, its players and these records in one tick. `copy` runs
+    /// while nothing can write to the world folder.
+    fn save<T>(
+        &self,
+        server: &Server,
+        copy: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        // A piece and the player who pays for it belong to one save.
+        let furniture = self.furniture.hold();
+        server.runtime.block_on(server.checkpoint(|| {
+            self.blocks.save().map_err(|e| e.to_string())?;
+            if let Some(furniture) = &furniture {
+                furniture.save().map_err(|e| e.to_string())?;
+            }
+            self.mobs.save().map_err(|e| e.to_string())?;
+            copy()
+        }))
+    }
+}
+
+/// The steps of [`RunningEngine::background_checkpoint`]. The draft is deleted
+/// on a blocking thread whatever ends them.
+async fn save_beside(
+    background: Arc<storage::Background>,
+    limit: u64,
+    budget: Duration,
+    server: Arc<Server>,
+    records: Records,
+    commands: &CommandQueue,
+    stalls: &mut Stalls,
+) -> Result<SaveOutcome, EngineError> {
+    let source = Arc::clone(&background);
+    let draft = tokio::task::spawn_blocking(move || source.draft()).await??;
+    let flushed = flush(&server, commands, stalls).await;
+    if let Err(error) = flushed {
+        discard(draft).await;
+        return Err(error);
+    }
+    tokio::time::sleep(checkpoint::FLUSH_REST).await;
+    let source = Arc::clone(&background);
+    let mut draft = tokio::task::spawn_blocking(move || {
+        let mut draft = draft;
+        match source.refresh(&mut draft) {
+            Ok(()) => Ok(draft),
+            Err(error) => {
+                draft.remove();
+                Err(error)
+            }
+        }
+    })
+    .await??;
+    let live = Arc::clone(&background);
+    // The command hands the draft back in every case. Deleting it here would
+    // stop the game for as long as that takes.
+    let receipt = commands.try_enqueue(move |_| {
+        let started = Instant::now();
+        let mut copy = Duration::ZERO;
+        let mut bytes = 0;
+        // The save itself is done by then, so a checkpoint that is given up is
+        // not reported as a failed save.
+        let settled = records.save(&server, || {
+            let started = Instant::now();
+            let copied = live.settle(&mut draft, limit, budget);
+            copy = started.elapsed();
+            bytes = draft.copied;
+            Ok(copied)
+        });
+        let settled = settled.map_err(EngineError::Checkpoint).flatten();
+        (draft, settled, started.elapsed(), copy, bytes)
+    })?;
+    let (draft, settled, settle, copy, bytes) = receipt.wait().await?.1;
+    stalls.settle = settle;
+    stalls.copy = copy;
+    stalls.copied_bytes = bytes;
+    if let Err(error) = settled {
+        discard(draft).await;
+        return Err(error);
+    }
+    tokio::task::spawn_blocking(move || background.seal(draft)).await?
+}
+
+/// One tick that writes what the game holds in memory and copies nothing.
+async fn flush(
+    server: &Arc<Server>,
+    commands: &CommandQueue,
+    stalls: &mut Stalls,
+) -> Result<(), EngineError> {
+    let server = Arc::clone(server);
+    let receipt = commands.try_enqueue(move |_| {
+        let started = Instant::now();
+        let flushed = server.runtime.block_on(server.checkpoint(|| Ok(())));
+        (flushed, started.elapsed())
+    })?;
+    let (flushed, elapsed) = receipt.wait().await?.1;
+    stalls.flush = elapsed;
+    flushed.map_err(EngineError::Checkpoint)
+}
+
+/// Delete a draft on a blocking thread and wait for that.
+async fn discard(draft: checkpoint::Draft) {
+    if tokio::task::spawn_blocking(move || draft.remove())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the removal of a checkpoint copy did not finish");
+    }
+}
+
 impl RunningEngine {
     /// Actual Java listener address, including the OS-assigned port for port zero.
     pub fn local_addr(&self) -> SocketAddr {
@@ -432,29 +579,86 @@ impl RunningEngine {
             ));
         }
         let server = Arc::clone(&self.server);
-        let blocks = Arc::clone(&self.blocks);
-        let furniture = Arc::clone(&self.furniture);
-        let mobs = Arc::clone(&self.mobs);
+        let records = self.records();
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
             };
             writer.check()?;
-            // A piece and the player who pays for it belong to one save.
-            let records = furniture.hold();
-            server
-                .runtime
-                .block_on(server.checkpoint(|| {
-                    blocks.save().map_err(|e| e.to_string())?;
-                    if let Some(records) = &records {
-                        records.save().map_err(|e| e.to_string())?;
-                    }
-                    mobs.save().map_err(|e| e.to_string())?;
-                    storage.publish().map_err(|e| e.to_string())
-                }))
+            records
+                .save(&server, || storage.publish().map_err(|e| e.to_string()))
                 .map_err(EngineError::Checkpoint)
         })?;
         receipt.wait().await?.1
+    }
+
+    fn records(&self) -> Records {
+        Records {
+            blocks: Arc::clone(&self.blocks),
+            furniture: Arc::clone(&self.furniture),
+            mobs: Arc::clone(&self.mobs),
+        }
+    }
+
+    /// Whether this world has a published checkpoint, from this or an earlier
+    /// run.
+    pub fn has_checkpoint(&self) -> bool {
+        self.storage
+            .upgrade()
+            .is_some_and(|storage| storage.root.join(".atoll/CURRENT").is_file())
+    }
+
+    /// [`Self::checkpoint`] for a server that keeps playing. The world is
+    /// copied while it is live. One tick then only flushes, what that wrote is
+    /// copied again beside the game, and a later tick copies just the files
+    /// that changed in those few seconds. Verification follows after it.
+    /// Too much left to copy gives the checkpoint up with
+    /// [`EngineError::CheckpointTooLarge`], and a copy that takes too long with
+    /// [`EngineError::CheckpointTooSlow`]. A failed required write fails the
+    /// checkpoint. Each leaves the previous one current. A shutdown supersedes
+    /// a checkpoint in progress.
+    ///
+    /// The returned future does not borrow the engine.
+    pub fn background_checkpoint(
+        &self,
+    ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
+        self.background_checkpoint_within(checkpoint::SETTLE_LIMIT, checkpoint::SETTLE_BUDGET)
+    }
+
+    /// [`Self::background_checkpoint`] that copies at most `limit` bytes and for
+    /// about `budget` at most while the game waits. Tests pass small ones.
+    fn background_checkpoint_within(
+        &self,
+        limit: u64,
+        budget: Duration,
+    ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
+        let background = self
+            .storage
+            .upgrade()
+            .filter(|_| self.capabilities().chunk_saving)
+            .and_then(|storage| storage.background());
+        let server = Arc::clone(&self.server);
+        let records = self.records();
+        let commands = self.commands();
+        async move {
+            let mut stalls = Stalls::default();
+            let outcome = match background {
+                Some(background) => {
+                    save_beside(
+                        Arc::new(background),
+                        limit,
+                        budget,
+                        server,
+                        records,
+                        &commands,
+                        &mut stalls,
+                    )
+                    .await
+                }
+                None => Ok(SaveOutcome::Discarded),
+            };
+            BackgroundSave { outcome, stalls }
+        }
     }
 
     /// Load terrain according to the profile, or explicitly request generation.

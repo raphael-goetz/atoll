@@ -45,6 +45,7 @@ drain_grace_seconds = 0
 # directory = "instance/world" # Writable world or copy-on-write overlay
 # writer_generation = 1        # Omit to increment automatically on every start
 # convert = true               # One-time import into an empty writable directory
+# checkpoint_seconds = 900    # Save a writable world this often while it runs. 0 = only when it stops
 
 [server.workers]
 # simulation = 1
