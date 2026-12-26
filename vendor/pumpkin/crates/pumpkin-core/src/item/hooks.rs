@@ -68,6 +68,22 @@ pub trait ItemHook: Send + Sync {
     }
 }
 
+/// The result slot of a window that makes something, and how many slots
+/// belong to the window itself. Its inputs and result come before the
+/// player's slots. No window type means the player's own crafting grid.
+fn result_slot(window: Option<WindowType>) -> Option<(usize, usize)> {
+    match window {
+        None => Some((0, 5)),
+        Some(WindowType::Crafting) => Some((0, 10)),
+        Some(WindowType::Anvil | WindowType::Grindstone | WindowType::CartographyTable) => {
+            Some((2, 3))
+        }
+        Some(WindowType::Smithing | WindowType::Loom) => Some((3, 4)),
+        Some(WindowType::Stonecutter) => Some((1, 2)),
+        _ => None,
+    }
+}
+
 /// Validate actual inventory contents, never the client's predicted slot hashes.
 /// Run after all mutable event handlers while the screen is locked.
 pub(crate) fn allow_click(
@@ -79,9 +95,14 @@ pub(crate) fn allow_click(
     let b = screen.get_behaviour();
     let index = packet.slot as usize;
     let slot = b.slots.get(index);
+    let result = result_slot(screen.window_type());
     let mut refresh = |stack: &mut ItemStack| hook.refresh_owned(player, stack);
+    // A result is only an offer. Refreshing it would strip what the player is
+    // about to pay for.
     for candidate in b.slots.iter().enumerate().filter_map(|(i, slot)| {
-        (i == index || packet.mode == SlotActionType::PickupAll).then_some(slot)
+        ((i == index || packet.mode == SlotActionType::PickupAll)
+            && result.is_none_or(|(result, _)| i != result))
+        .then_some(slot)
     }) {
         let inv = candidate.get_inventory();
         if inv.update_stack(candidate.get_index(), &mut refresh) {
@@ -118,17 +139,17 @@ pub(crate) fn allow_click(
     }
     // Vanilla recipes only know the carrier. Never consume a reserved
     // ingredient or manufacture a host stack through their result slots.
-    let inputs = match screen.window_type() {
-        None => 4,
-        Some(WindowType::Crafting) => 9,
-        _ => 0,
-    };
-    if inputs > 0
-        && index == 0
+    // Collecting with a double click never takes from a result slot.
+    // A recipe also spends what a container holds. The other windows copy a
+    // container with its contents, so there only the stack itself counts.
+    let grid = matches!(screen.window_type(), None | Some(WindowType::Crafting));
+    let held = |stack: &ItemStack| hook.reserved(stack) || (grid && !hook.allow_creative(stack));
+    if let Some((result, own)) = result
+        && index == result
         && b.slots
             .iter()
-            .take(inputs + 1)
-            .any(|slot| !hook.allow_creative(&slot.get_cloned_stack()))
+            .take(own)
+            .any(|slot| held(&slot.get_cloned_stack()))
     {
         return false;
     }
