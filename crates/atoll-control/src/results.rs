@@ -6,10 +6,12 @@
 //! response or a crash never creates a second result. `game.results.list`
 //! reads them back.
 
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, PlayerId, Timestamp,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -112,6 +114,40 @@ impl GameRecord {
         format!("{instance}/{generation}/{game}/{digest}/{match_id}/{round}")
     }
 
+    /// Remove erased players from a stored or queued round. Both free-text
+    /// fields may name a player. Keep the key and everyone else's scores.
+    /// Returns whether the record changed. Invalid identities fail the pass.
+    pub fn redact_players(
+        &mut self,
+        player: impl Fn(PlayerId) -> bool,
+        winner: impl Fn(&str) -> bool,
+    ) -> Result<bool, ApiError> {
+        let mut removed = BTreeSet::new();
+        for id in self
+            .placements
+            .iter()
+            .map(|p| &p.player)
+            .chain(self.stats.iter().map(|s| &s.player))
+        {
+            // A UUID can occur in more than one accepted spelling. Check
+            // first, then edit so a malformed identity leaves the row intact.
+            if player(
+                id.parse()
+                    .map_err(|_| invalid("records", "Invalid player in a game result"))?,
+            ) {
+                removed.insert(id.clone());
+            }
+        }
+        if removed.is_empty() && !self.winner.as_deref().is_some_and(winner) {
+            return Ok(false);
+        }
+        self.placements.retain(|p| !removed.contains(&p.player));
+        self.stats.retain(|s| !removed.contains(&s.player));
+        self.winner = None;
+        self.summary.clear();
+        Ok(true)
+    }
+
     /// Instance and generation that sealed the record, if the key names them
     /// and agrees with the record's other fields.
     fn origin(&self) -> Option<(InstanceId, u64)> {
@@ -204,18 +240,29 @@ pub struct ResultsReceipt {
 }
 
 pub(crate) struct PendingResults {
+    store: Store,
     network: NetworkId,
     rows: Vec<StoredResult>,
 }
 
 impl PendingResults {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        // A node can still hold old outbox files. The erasure may have
+        // committed after preview, so read the queue on the same writer.
+        let pending = self.store.pending_file_erasures(tx)?;
         for row in &self.rows {
+            let mut row = Cow::Borrowed(row);
+            if pending.includes(self.network) {
+                row.to_mut().record.redact_players(
+                    |id| pending.player(self.network, id),
+                    |name| pending.winner(self.network, name),
+                )?;
+            }
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
             match tx.put(
                 RESULTS,
                 &(self.network, row.record.key.clone()),
-                row,
+                row.as_ref(),
                 Some(0),
             ) {
                 Ok(_) | Err(atoll_store::Error::Conflict { .. }) => {}
@@ -356,6 +403,7 @@ impl Change for ReportResults {
         let mut prepared = state.prepare(receipt, impact);
         prepared.observed = json!({"keys": keys});
         prepared.results = Some(Box::new(PendingResults {
+            store: store.clone(),
             network: self.network_id,
             rows,
         }));
@@ -531,12 +579,17 @@ pub mod privacy {
             player.parse::<PlayerId>().is_ok_and(|id| id == self.player)
         }
 
+        fn named(&self, winner: &str) -> bool {
+            self.names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(winner))
+        }
+
         fn won(&self, row: &StoredResult) -> bool {
-            row.record.winner.as_deref().is_some_and(|winner| {
-                self.names
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(winner))
-            })
+            row.record
+                .winner
+                .as_deref()
+                .is_some_and(|name| self.named(name))
         }
 
         fn played(&self, row: &StoredResult) -> bool {
@@ -590,18 +643,18 @@ pub mod privacy {
     /// repeated report cannot bring the record back.
     pub fn erase(tx: &mut WriteTx, who: &Subject<'_>) -> Result<(), ApiError> {
         let mut rows = Vec::new();
-        tx.visit(RESULTS, |key, row| {
-            if key.0 == who.network && who.played(&row.value) {
+        tx.visit(RESULTS, |key, mut row| {
+            if key.0 == who.network
+                && row
+                    .value
+                    .record
+                    .redact_players(|id| id == who.player, |name| who.named(name))?
+            {
                 rows.push((key, row));
             }
             Ok(())
         })?;
-        for (key, mut row) in rows {
-            let record = &mut row.value.record;
-            record.placements.retain(|p| !who.is(&p.player));
-            record.stats.retain(|s| !who.is(&s.player));
-            record.winner = None;
-            record.summary.clear();
+        for (key, row) in rows {
             tx.put(RESULTS, &key, &row.value, Some(row.version))?;
         }
         Ok(())
@@ -610,7 +663,135 @@ pub mod privacy {
 
 #[cfg(test)]
 mod tests {
+    use atoll_store::backup::{Erasure, FILE_ERASURES};
+
     use super::*;
+
+    #[test]
+    fn an_erasure_after_preview_also_covers_results_still_on_the_node() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let instance = InstanceId::generate();
+        let group = GroupId::generate();
+        let now = Timestamp::now();
+        let erased = PlayerId(uuid::Uuid::from_u128(0xabc));
+        let other = uuid::Uuid::from_u128(1).to_string();
+        let digest = "f".repeat(64);
+        let round = |round, winner: &str| StoredResult {
+            group_id: group,
+            instance_id: instance,
+            generation: 1,
+            recorded_at: now,
+            record: GameRecord {
+                key: GameRecord::key_of(instance, 1, "arena", &digest, 1, round),
+                match_id: 1,
+                game: "arena".into(),
+                version: "1".into(),
+                digest: digest.clone(),
+                round,
+                outcome: RoundEnd::Finished,
+                winner: Some(winner.into()),
+                summary: "Round summary".into(),
+                placements: vec![GamePlacement {
+                    player: other.clone(),
+                    rank: 2,
+                    score: 9,
+                }],
+                stats: vec![GameStat {
+                    player: other.clone(),
+                    stat: "points".into(),
+                    delta: 9,
+                }],
+            },
+        };
+        let mut played = round(1, "Team");
+        played.record.placements.push(GamePlacement {
+            player: erased.to_string().to_uppercase(),
+            rank: 1,
+            score: 12,
+        });
+        played.record.stats.push(GameStat {
+            player: erased.to_string(),
+            stat: "points".into(),
+            delta: 12,
+        });
+        let pending = PendingResults {
+            store: store.clone(),
+            network,
+            rows: vec![played, round(2, "fIXture"), round(3, "Team")],
+        };
+        let elsewhere = PendingResults {
+            store: store.clone(),
+            network: NetworkId::generate(),
+            rows: pending.rows.clone(),
+        };
+        let decision = Erasure::local_files(
+            &store.erasure_key()?,
+            network,
+            erased,
+            &["Fixture".to_owned()],
+            now,
+            now.checked_add(std::time::Duration::from_secs(86400))
+                .unwrap(),
+        )?;
+        // A broken selector must reject the whole report. Reading a fresh
+        // snapshot here would miss the queue entry on this writer.
+        let mut invalid = decision.clone();
+        invalid.replay = None;
+        assert!(
+            store
+                .write(|tx| {
+                    tx.put(FILE_ERASURES, "decision", &invalid, Some(0))?;
+                    pending.commit(tx)?;
+                    Ok(())
+                })
+                .is_err()
+        );
+        store.write(|tx| {
+            tx.put(FILE_ERASURES, "decision", &decision, Some(0))?;
+            Ok(())
+        })?;
+        store.write(|tx| {
+            pending.commit(tx)?;
+            elsewhere.commit(tx)?;
+            Ok(())
+        })?;
+        // Even a retry of the original report after local cleanup cannot
+        // replace the sanitized result under its immutable round key.
+        store.write(|tx| {
+            tx.delete(FILE_ERASURES, "decision", None)?;
+            pending.commit(tx)?;
+            Ok(())
+        })?;
+        store.read(|tx| {
+            let listed = |id| {
+                ListGameResults {
+                    network_id: id,
+                    group_id: None,
+                    game: None,
+                }
+                .query(tx, Boundary::Network(id))
+            };
+            let mut expected = vec![round(1, "Team"), round(2, "fIXture"), round(3, "Team")];
+            for row in &mut expected[..2] {
+                row.record.winner = None;
+                row.record.summary.clear();
+            }
+            assert_eq!(listed(network)?, expected);
+            assert_eq!(listed(elsewhere.network)?, elsewhere.rows);
+            let best = ListGameBests {
+                network_id: network,
+                game: "arena".into(),
+                stat: "points".into(),
+                order: BestOrder::Highest,
+            }
+            .query(tx, Boundary::Network(network))?;
+            assert_eq!(best.len(), 1);
+            assert_eq!((&best[0].player, best[0].value), (&other, 9));
+            Ok(())
+        })
+    }
 
     #[test]
     fn the_largest_record_fits_into_one_report() {
