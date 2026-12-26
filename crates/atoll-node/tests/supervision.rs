@@ -20,7 +20,7 @@ use atoll_client::Client;
 use atoll_control::{HealthSample, Instance, Phase};
 use atoll_node::{Agent, Error};
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction};
-use atoll_types::{ErrorCode, NetworkId, OperationId, Scope, Timestamp};
+use atoll_types::{ErrorCode, NetworkId, OperationId, ReleaseId, Scope, Timestamp};
 use atoll_world::MapId;
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -725,6 +725,7 @@ async fn acceptance(scenario: Scenario) -> Result {
         )
         .await?;
     }
+    dev_updates(&host, &store, &mut agent, network, runtime, configuration).await?;
     dev_faults(&host, &store, &mut agent, network, runtime, configuration).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
@@ -747,6 +748,170 @@ async fn acceptance(scenario: Scenario) -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+/// Publish one more message to the environment that the server follows.
+fn publish_release(store: &Store, network: NetworkId, name: &str) -> Result<ReleaseId> {
+    use atoll_kraken::{DraftEdit, Kraken, builtin};
+    let cms = Kraken::new(store.clone(), network);
+    let author = atoll_types::AccountId::generate();
+    let text = json!({
+        "locales":{"network_default":"en","required":[]}, "placeholders":{},
+        "text":{"translations":{},"packaged":name}
+    });
+    let row = cms.create(format!("hub:{name}").parse()?, builtin::MESSAGE, 1, text)?;
+    let draft = cms.create_draft("dev", name, author)?;
+    let edits = [DraftEdit::Pin(row.reference())];
+    let draft = cms.save_draft(draft.id, draft.edit_version, &edits)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    Ok(cms.publish(draft.id, candidate.digest, author)?.release)
+}
+
+// One server process gets a game build and a release: first one after the
+// other, then both in the same poll. Each must arrive whole.
+async fn dev_updates(
+    lobby: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    network: NetworkId,
+    runtime: BlobId,
+    configuration: BlobId,
+) -> Result {
+    use atoll_control::{Boundary, Change, DevAction, DevRequest};
+    let owner = &lobby.owner;
+    atoll_kraken::Kraken::new(store.clone(), network)
+        .register_builtins(&atoll_kraken::builtin::BindingCatalog::default())?;
+    let template = change(
+        owner,
+        "template.create",
+        json!({"network_id":network,"name":"trials"}),
+    )
+    .await?;
+    let publish = async |release: ReleaseId, game: Option<(BlobId, BlobId)>| -> Result<Value> {
+        let mut manifest = json!({
+            "runtime_digest":runtime,"configuration":configuration,"protocol":779,
+            "content_release":release,"distro":"dev","capacity":{"players":4},
+            "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}
+        });
+        if let Some((build, settings)) = game {
+            manifest["game"] = json!(build);
+            manifest["game_manifest"] = json!(settings);
+            manifest["capacity"]["matches"] = json!(1);
+        }
+        let input = json!({"network_id":network,"template_id":template["id"],"manifest":manifest});
+        Ok(change(owner, "template.publish", input).await?["revision"].clone())
+    };
+    let initial = publish_release(store, network, "first")?;
+    let mut serving = publish(initial, None).await?;
+    // The node may fetch a build that some revision of the template pins.
+    let mut builds = Vec::new();
+    for name in ["second build", "third build"] {
+        let pins = (
+            store.blobs().put(name.as_bytes())?,
+            store
+                .blobs()
+                .put(format!("settings of the {name}").as_bytes())?,
+        );
+        publish(initial, Some(pins)).await?;
+        builds.push(pins);
+    }
+    let group = change(
+        owner,
+        "group.create",
+        json!({
+            "network_id":network,"name":"trials","environment":"dev","kind":"dev",
+            "template_id":template["id"],"revision":serving,"follow":"dev"
+        }),
+    )
+    .await?;
+    let dev = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: lobby.root.clone(),
+    };
+    let ready = dev
+        .until(agent, |items| {
+            items.iter().any(|i| {
+                i.phase == Phase::Ready
+                    && i.runtime
+                        .as_ref()
+                        .is_some_and(|r| r.release == Some(initial))
+            })
+        })
+        .await?;
+    let a = ready[0].assignment.clone();
+    let pid = status(&dev.dir(&ready[0]))?["pid"].clone();
+    let try_build = |(build, manifest): (BlobId, BlobId)| {
+        let request = DevRequest {
+            network_id: network,
+            group_id: a.group_id,
+            instance_id: a.id,
+            generation: a.generation,
+            action: DevAction::Reload {
+                build,
+                manifest,
+                restart: None,
+            },
+        };
+        store.write(|tx| {
+            let prepared = request.preview(tx, store, Boundary::Installation, Timestamp::now())?;
+            Ok(prepared.commit(tx)?)
+        })
+    };
+    let roll = async |release: ReleaseId, serving: &mut Value| -> Result {
+        let next = publish(release, None).await?;
+        let mut input = dev.group.clone();
+        input["expected_revision"] = serving.clone();
+        input["revision"] = next.clone();
+        input["following"] = json!("dev");
+        input["settings"] = json!({
+            "canary":1,"batch":1,
+            "limits":{"max_startup_seconds":60,"max_tick_ns":10_000_000_000_u64,
+                "max_rss_bytes":64_u64 << 30,"min_tps_milli":1}
+        });
+        let group = change(owner, "group.rollout.begin", input).await?;
+        assert_eq!(group["rollout"]["strategy"], "live", "{group}");
+        *serving = next;
+        Ok(())
+    };
+    let settled = |release: ReleaseId, sequence: u64, build: BlobId| {
+        move |items: &[Instance]| {
+            items[0].runtime.as_ref().is_some_and(|r| {
+                r.release == Some(release)
+                    && r.dev.as_ref().is_some_and(|dev| {
+                        dev.sequence == sequence
+                            && dev.accepted
+                            && dev.build.as_deref() == Some(&build.to_string())
+                    })
+            })
+        }
+    };
+
+    try_build(builds[0])?;
+    dev.until(agent, settled(initial, 1, builds[0].0)).await?;
+    let second = publish_release(store, network, "second")?;
+    roll(second, &mut serving).await?;
+    dev.until(agent, settled(second, 1, builds[0].0)).await?;
+    let group = change(owner, "group.rollout.advance", dev.group.clone()).await?;
+    assert_eq!(group["rollout"]["status"], "completed", "{group}");
+
+    // Nothing polls between these two changes.
+    let third = publish_release(store, network, "third")?;
+    roll(third, &mut serving).await?;
+    try_build(builds[1])?;
+    let items = dev.until(agent, settled(third, 2, builds[1].0)).await?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].assignment.id, a.id);
+    assert_eq!(items[0].assignment.generation, a.generation);
+    assert_eq!(status(&dev.dir(&items[0]))?["pid"], pid);
+    let mut target = dev.group.clone();
+    target["instance_id"] = json!(a.id);
+    target["generation"] = json!(a.generation);
+    change(owner, "instance.drain", target).await?;
+    dev.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
     Ok(())
 }
 
