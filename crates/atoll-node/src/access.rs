@@ -566,6 +566,7 @@ mod tests {
     fn a_shorter_list_hides_the_old_tail_before_unlink() -> io::Result<()> {
         use atoll_ops::furniture_live::{FurniturePage, page_file};
         let dir = tempfile::tempdir()?;
+        let ws = &dir.path().canonicalize()?;
         let request = Request {
             id: 1,
             instance_id: InstanceId::generate(),
@@ -580,18 +581,15 @@ mod tests {
                 pages,
                 pieces: vec![],
             };
-            fs::write(
-                dir.path().join(page_file(index)),
-                serde_json::to_vec(&page)?,
-            )
+            fs::write(ws.join(page_file(index)), serde_json::to_vec(&page)?)
         };
         write(0, 2)?;
         write(1, 2)?;
-        assert!(list(dir.path(), "").is_ok_and(|listing| listing.entries.is_empty()));
-        assert!(read_report(dir.path(), &request, &page_file(1)).is_ok());
+        assert!(list(ws, "").is_ok_and(|listing| listing.entries.is_empty()));
+        assert!(read_report(ws, &request, &page_file(1)).is_ok());
         write(0, 1)?;
         assert_eq!(
-            read_report(dir.path(), &request, &page_file(1)),
+            read_report(ws, &request, &page_file(1)),
             Err(ErrorCode::NotFound)
         );
         Ok(())
@@ -738,7 +736,7 @@ mod tests {
     #[test]
     fn privacy_workspace_cannot_list_or_download_player_files() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let ws = dir.path();
+        let ws = &dir.path().canonicalize()?;
         for name in [
             "world/players/data/save.dat",
             "world/players/stats/profile.json",
