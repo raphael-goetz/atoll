@@ -91,6 +91,46 @@ fn store(data: &Path, file: &LiveFile) -> io::Result<()> {
     Ok(())
 }
 
+// A terminal instance might never have a next generation to clear its menu
+// spool. A delayed exit report must leave a successor's files alone.
+pub(crate) fn retire(data: &Path, key: (InstanceId, u64)) -> io::Result<()> {
+    let read = |path: &Path, max: u64| -> io::Result<Option<Vec<u8>>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => match fs::read(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                result => result.map(Some),
+            },
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if !data.try_exists()? || !fs::symlink_metadata(data)?.is_dir() {
+        return Ok(());
+    }
+    let path = data.join(LIVE_FILE);
+    if let Some(bytes) = read(&path, 2 * 1024 * 1024)?
+        && let Ok(file) = serde_json::from_slice::<LiveFile>(&bytes)
+        && (file.values.instance_id, file.values.generation) == key
+    {
+        remove(&path);
+    }
+    let dir = data.join(CLICKS_DIR);
+    if dir.try_exists()? && fs::symlink_metadata(&dir)?.is_dir() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(bytes) = read(&path, FILE_BYTES)?
+                && let Ok(click) = serde_json::from_slice::<MenuClick>(&bytes)
+                && (click.instance_id, click.generation) == key
+            {
+                remove(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Agent {
     /// The running servers with a content release. Others have no menus.
     fn menu_servers(&self) -> Vec<Server> {
@@ -203,5 +243,10 @@ mod tests {
         let found: Vec<_> = clicks(&server).iter().map(|(_, c)| c.sequence).collect();
         assert_eq!(found, [2, 12]);
         assert_eq!(fs::read_dir(&spool).unwrap().count(), 2);
+        let next = spool.join("next.json");
+        fs::write(&next, serde_json::to_vec(&click(21, 4)).unwrap()).unwrap();
+        retire(dir.path(), (server.instance, 3)).unwrap();
+        assert_eq!(fs::read_dir(&spool).unwrap().count(), 1);
+        assert!(next.is_file());
     }
 }

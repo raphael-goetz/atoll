@@ -27,6 +27,7 @@ mod rollout;
 mod routing;
 mod runtime;
 pub mod scaling;
+pub mod server_privacy;
 
 pub use access::*;
 pub use arena::*;

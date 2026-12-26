@@ -9,7 +9,7 @@ use std::{
 };
 
 use atoll_control::{Intent, Phase, Work};
-use atoll_types::InstanceId;
+use atoll_types::{InstanceId, Timestamp};
 use serde::Serialize;
 
 use crate::{
@@ -186,6 +186,12 @@ impl Processes {
     ) -> Result<(), Error> {
         let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
+        // A fenced erasure can arrive while a server is saving. Reconcile
+        // that final save before a replacement can load it.
+        let data = crate::artifacts::data_dir(&directory);
+        if !atoll_control::server_privacy::before_start(&data, Timestamp::now())? {
+            return Err(Error::Busy);
+        }
         self.prune(key)?;
         let launch = launch(work, executable, config);
         let record = directory.join("launch.json");
@@ -292,6 +298,7 @@ impl Processes {
             };
         }
         if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+            crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
             self.active.remove(&key);
         } else {
             self.request_stop(key, status.is_some())?;
@@ -380,6 +387,7 @@ impl Processes {
         for key in stale {
             let status = monitor::status(&self.path(key))?;
             if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+                crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
                 self.active.remove(&key);
             } else {
                 self.request_stop(key, status.is_some())?;

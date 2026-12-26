@@ -21,6 +21,7 @@ mod sanctions;
 mod support;
 mod uploads;
 mod webhooks;
+mod world;
 
 use std::collections::BTreeSet;
 
@@ -98,6 +99,7 @@ impl Default for Registry {
             atoll_ops::uploads::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
+            world::TABLES,
             atoll_store::edits::TABLES,
         ]
         .into_iter()

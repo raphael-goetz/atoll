@@ -87,7 +87,15 @@ impl Store {
 }
 
 /// Read-only embedded snapshot scoped to [`Storage::read`].
-pub struct Snapshot(redb::ReadTransaction);
+pub struct Snapshot(redb::ReadTransaction, Arc<Path>);
+
+impl Snapshot {
+    /// Canonical installation root for owners of files outside the database.
+    /// The transaction snapshots rows only. File owners handle concurrent writes.
+    pub fn data_dir(&self) -> &Path {
+        &self.1
+    }
+}
 
 /// Embedded write transaction scoped to [`Storage::write`].
 pub struct WriteTx {
@@ -105,7 +113,7 @@ impl Storage for Store {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Snapshot) -> Result<T>) -> Result<T> {
-        f(&Snapshot(self.db.begin_read()?))
+        f(&Snapshot(self.db.begin_read()?, self.data.clone()))
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {

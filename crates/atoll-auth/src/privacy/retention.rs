@@ -384,6 +384,7 @@ impl Registry {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
             files::collect(store)?;
+            super::world::collect(store, now)?;
         }
         Ok(())
     }
@@ -396,6 +397,10 @@ pub(super) fn outcome(
     erase: bool,
     job: JobId,
 ) -> Result<(), ApiError> {
+    if erase {
+        // Deliver committed filesystem work on the next maintenance pass.
+        tx.delete(NEXT, &(), None)?;
+    }
     let operation = match (erase, input.reason) {
         (true, Some(Reason::LegalObligation)) => "privacy.erased.legal_obligation",
         (true, Some(Reason::SubjectRequest)) => "privacy.erased.subject_request",
