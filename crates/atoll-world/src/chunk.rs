@@ -67,6 +67,20 @@ pub fn validate_nbt(nbt: &[u8]) -> Result<()> {
     nbt::root(nbt).map(drop)
 }
 
+// Never serialize the raw player compound. Books, custom items and other
+// nested tags can contain arbitrary text and references to other players.
+pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {
+    let data = nbt::root(bytes)?;
+    Ok(serde_json::json!({
+        "level": data.int("XpLevel")?,
+        "experience": data.int("XpTotal")?,
+        "score": data.int("Score")?,
+        "game_mode": data.int("playerGameType")?,
+        "inventory_stacks": data.list("Inventory", 10)?.len(),
+        "ender_chest_stacks": data.list("EnderItems", 10)?.len(),
+    }))
+}
+
 // Step 22 refuses native payloads requiring a data fix. Unlike historical
 // Anvil, an omitted version in a native record cannot inherit the level's.
 pub(crate) fn check_native_nbt(nbt: &[u8]) -> Result<()> {
