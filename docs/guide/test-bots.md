@@ -75,8 +75,10 @@ hide anything itself, so a `chat` line shows that the server sent it.
 | `NAME close` | Close the open window. |
 | `NAME hotbar 0-8` | Select a hotbar slot. |
 | `NAME use` | Use the held item, without a target block. |
-| `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob, first turn to it with `look`: the view decides which box is hit. |
-| `NAME interact ENTITY` | Use an NPC or hologram by its ID, see `npc` and `hologram`. Look at it first. |
+| `NAME use-on X Y Z` | Turn to the upper side of this block and use the held item on it. |
+| `NAME sneak on\|off` | Hold or release the sneak key. |
+| `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob or a piece of furniture, first turn to it with `look`: the view decides which box is hit. |
+| `NAME interact ENTITY` | Use an NPC, hologram or piece of furniture by its ID, see `npc`, `hologram` and `mob`. Look at it first. |
 | `NAME answer NUMBER` | Press a button of the open dialogue, counted from 0. |
 | `NAME respawn` | Leave the death screen. |
 | `NAME leave`, `NAME join` | Disconnect, or connect again to `--host`. |
@@ -119,14 +121,33 @@ Text is plain, without colors.
 | `camera` | The entity the bot looks through; `own` is true for itself. |
 | `ground` | The block just below the feet and its position; `block` is null for air. Printed after the server placed the bot, and when a walk or a change leads to another kind of block. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
-| `mob` | A custom mob, or another actor with hitboxes, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
-| `mob_gone` | It died, was removed or left view, with the same IDs. |
+| `mob` | A custom mob, or another actor with hitboxes such as a piece of furniture, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
+| `mob_gone` | It died, was removed, was turned or left view, with the same IDs. |
+| `seat` | The bot sat down on this entity (`taken`) or left it. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
 | `download` | An accepted pack that this bot did not have yet. A client keeps packs by ID and hash, also after it left. |
 | `sound` | A sound started, with its name, volume slider and position, or the entity it follows. With `stopped`, sounds of this name and slider ended; null means all. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
+
+## Place and use furniture
+
+`use-on` places a piece on a block, and the `mob` line names its boxes. The bot
+then still looks at the block below the piece, so the piece is in its view. A
+turned piece is a new `mob`.
+
+```sh
+echo 'Player1 use-on 3 63 0' >> commands.txt    # slot, mob
+echo 'Player1 interact 1042' >> commands.txt    # seat, if the piece has one
+echo 'Player1 sneak on' >> commands.txt         # stands up: seat
+echo 'Player1 interact 1042' >> commands.txt    # turns it: mob_gone, mob
+echo 'Player1 sneak off' >> commands.txt
+echo 'Player1 attack 1044' >> commands.txt      # removes it: mob_gone, slot
+```
+
+To turn a piece, the bot must sneak with an empty hand; select a free slot with
+`hotbar`. A refused click prints its reason as `system`.
 
 ## Check the floor
 
@@ -194,6 +215,6 @@ echo 'Player1 answer 1' >> commands.txt
 
 The tool does not print item cooldowns, what the server did with a use or a
 click, block changes away from the bot's feet, sidebars, or entities other
-than players, mobs, NPCs and holograms. It never downloads the pack, so it
+than players, mobs, furniture, NPCs and holograms. It never downloads the pack, so it
 cannot tell whether a model,
 texture or recording is right. Check those with a Minecraft client.
