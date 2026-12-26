@@ -2,7 +2,7 @@
 //! offer it, after receiving the same instruction again from the monitor.
 //! Preparation never has a queue handle and cannot change live state.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use atoll_control::{ReloadFailure, RuntimeReport};
@@ -31,22 +31,27 @@ struct Snapshot {
     sounds: Switch,
 }
 
-/// Everything here runs beside the ticker, including encoders and layout
-/// compilation. The previous projection remains the only visible one.
-async fn prepare(
-    request: Reload,
-    capabilities: BTreeSet<String>,
-    locale: String,
+#[derive(Clone)]
+struct Runtimes {
     hud: hud::Commands,
     sounds: Sounds,
     template: Option<TemplateId>,
     mobs: Option<atoll_pumpkin::mobs::Mobs>,
+}
+
+/// Everything here runs beside the ticker, including encoders and layout
+/// compilation. The previous projection remains the only visible one.
+async fn prepare(
+    request: Reload,
+    data: PathBuf,
+    capabilities: BTreeSet<String>,
+    locale: String,
+    runtimes: Runtimes,
 ) -> Result<Snapshot> {
     let source = request
         .source
         .as_ref()
         .map_err(|message| anyhow::anyhow!("{message}"))?;
-    let data = request.directory();
     let active = content::load(
         Some(content::Content::staged(request.instance, source)),
         &data,
@@ -60,6 +65,12 @@ async fn prepare(
         .await
         .context("The item build does not match the new release.")?;
     tokio::task::spawn_blocking(move || {
+        let Runtimes {
+            hud,
+            sounds,
+            template,
+            mobs,
+        } = runtimes;
         let staged = prepared.as_ref().map(items::Prepared::source);
         let bytes = staged.as_deref();
         let pinned = (active.view, active.release);
@@ -239,12 +250,15 @@ impl Driver {
                 request: request.clone(),
                 worker: tokio::spawn(prepare(
                     request.clone(),
+                    request.directory(),
                     report.capabilities.clone(),
                     self.locale.clone(),
-                    actors.hud.clone(),
-                    self.sounds.clone(),
-                    link.template(),
-                    engine.mobs(),
+                    Runtimes {
+                        hud: actors.hud.clone(),
+                        sounds: self.sounds.clone(),
+                        template: link.template(),
+                        mobs: engine.mobs(),
+                    },
                 )),
             });
             return Ok(());
@@ -292,3 +306,6 @@ impl Driver {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
