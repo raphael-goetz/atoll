@@ -3,7 +3,9 @@
 
 use std::borrow::Cow;
 
-use atoll_model::rig::{InterpolationWindow, ItemDisplay, Volume};
+use atoll_model::rig::{
+    DisplayOptions, DisplayTransform, InterpolationWindow, ItemDisplay, Volume,
+};
 use bytes::Bytes;
 use pumpkin_data::{
     data_component::DataComponent,
@@ -53,8 +55,7 @@ impl Entries {
             .ok()
     }
 
-    fn transform(&mut self, display: &ItemDisplay, window: InterpolationWindow) -> Option<()> {
-        let t = display.transform;
+    fn transform(&mut self, t: DisplayTransform, window: InterpolationWindow) -> Option<()> {
         // Resend the start delta even when unchanged, as vanilla does, so the
         // client restarts interpolation towards the new target.
         self.put(
@@ -96,7 +97,27 @@ fn stack(display: &ItemDisplay) -> ItemStack {
 
 /// Spawn plus the complete initial metadata, without interpolating from defaults.
 pub(crate) fn spawn(entity: i32, uuid: Uuid, display: &ItemDisplay) -> Option<[Bytes; 2]> {
-    let [x, y, z] = display.anchor;
+    spawn_stack(
+        entity,
+        uuid,
+        display.anchor,
+        display.transform,
+        display.options,
+        stack(display),
+        None,
+    )
+}
+
+/// Share one display format between baked rig parts and game-placed items.
+pub(crate) fn spawn_stack(
+    entity: i32,
+    uuid: Uuid,
+    [x, y, z]: [f64; 3],
+    transform: DisplayTransform,
+    options: DisplayOptions,
+    stack: ItemStack,
+    context: Option<i8>,
+) -> Option<[Bytes; 2]> {
     let spawn = encode(&CSpawnEntity::new(
         VarInt(entity),
         uuid,
@@ -109,17 +130,20 @@ pub(crate) fn spawn(entity: i32, uuid: Uuid, display: &ItemDisplay) -> Option<[B
         Vector3::new(0., 0., 0.),
     ))?;
     let mut entries = Entries(Vec::with_capacity(160));
-    entries.transform(display, InterpolationWindow::default())?;
-    entries.put(field::DATA_VIEW_RANGE_ID, display.options.view_range)?;
-    if let Some(light) = display.options.brightness {
+    entries.transform(transform, InterpolationWindow::default())?;
+    entries.put(field::DATA_VIEW_RANGE_ID, options.view_range)?;
+    if let Some(light) = options.brightness {
         // Vanilla LightTexture.pack: block light in bits 4..8, sky light in bits 20..24.
         let packed = (i32::from(light.block) << 4) | (i32::from(light.sky) << 20);
         entries.put(field::DATA_BRIGHTNESS_OVERRIDE_ID, VarInt(packed))?;
     }
     entries.put(
         field::DATA_ITEM_STACK_ID,
-        ItemStackSerializer(Cow::Owned(stack(display))),
+        ItemStackSerializer(Cow::Owned(stack)),
     )?;
+    if let Some(context) = context {
+        entries.put(field::DATA_ITEM_DISPLAY_ID, context)?;
+    }
     Some([spawn, entries.finish(entity)?])
 }
 
@@ -129,8 +153,16 @@ pub(crate) fn update(
     display: &ItemDisplay,
     window: InterpolationWindow,
 ) -> Option<Bytes> {
+    update_transform(entity, display.transform, window)
+}
+
+pub(crate) fn update_transform(
+    entity: i32,
+    transform: DisplayTransform,
+    window: InterpolationWindow,
+) -> Option<Bytes> {
     let mut entries = Entries(Vec::with_capacity(96));
-    entries.transform(display, window)?;
+    entries.transform(transform, window)?;
     entries.finish(entity)
 }
 
@@ -209,7 +241,6 @@ pub(crate) fn bundle() -> Option<Bytes> {
 mod tests {
     use std::sync::Arc;
 
-    use atoll_model::rig::{DisplayOptions, DisplayTransform};
     use atoll_wire::{PlayPacket, decode_play};
 
     use super::*;
@@ -258,6 +289,34 @@ mod tests {
                 entity_id: 9,
                 position: [1., 2., 3.],
             }
+        );
+    }
+
+    #[test]
+    fn plain_stacks_share_the_rig_transform_packet() {
+        let d = display();
+        let [_, initial] = spawn_stack(
+            7,
+            Uuid::new_v4(),
+            d.anchor,
+            d.transform,
+            d.options,
+            ItemStack::new(1, &Item::LANTERN),
+            Some(8),
+        )
+        .unwrap();
+        let PlayPacket::DisplayData { data, .. } = decode_play(&initial).unwrap() else {
+            panic!("expected display data");
+        };
+        assert_eq!(data.item.as_deref(), Some("minecraft:lantern"));
+        assert_eq!(data.item_transform, Some(8));
+        let window = InterpolationWindow {
+            duration: 59,
+            start_delta: 0,
+        };
+        assert_eq!(
+            update(7, &d, window),
+            update_transform(7, d.transform, window)
         );
     }
 
