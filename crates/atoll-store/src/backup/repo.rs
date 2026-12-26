@@ -1116,6 +1116,11 @@ impl Repository {
         let mut directories = Vec::new();
         let mut worlds = Vec::new();
         for entry in &body.entries {
+            // An older generation can carry a separate edge database with
+            // pre-erasure enforcement data. Rebuild it from the authority.
+            if source::edge_cache(&entry.path) {
+                continue;
+            }
             // Can be newer than the store snapshot, see the `source` module.
             if entry.kind == Kind::File
                 && (source::node_dir(&entry.path, "cursor.json")
@@ -1740,7 +1745,7 @@ mod tests {
     /// older version could have mixed two checkpoints. Every object, every
     /// digest and the seal stay valid.
     fn mix(repo: &Repository, id: &str, key: &RecoveryKey) -> TestResult {
-        let mut manifest = repo.read_manifest(id)?;
+        let manifest = repo.read_manifest(id)?;
         let mut body = repo.open_body(&manifest, key)?;
         let entry = body
             .entries
@@ -1748,6 +1753,11 @@ mod tests {
             .find(|entry| entry.path.ends_with("/level.dat"))
             .ok_or("no world file")?;
         entry.path = entry.path.replace("level.dat", "other.dat");
+        reseal(repo, manifest, body)
+    }
+
+    fn reseal(repo: &Repository, mut manifest: Manifest, body: Body) -> TestResult {
+        let id = &manifest.id;
         let data_key = keys::random_key()?;
         manifest.key = repo.recipient()?.wrap(&data_key)?;
         let plain = serde_json::to_vec(&body)?;
@@ -1757,6 +1767,48 @@ mod tests {
             &format!("{id}.json"),
             &serde_json::to_vec(&manifest)?,
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_edge_rebuilds_its_cache_even_when_an_old_backup_contains_one() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("control");
+        let store = Store::open(&data)?;
+        let edge = data.join("proxy/sanctions");
+        fs::create_dir_all(&edge)?;
+        fs::write(edge.join("atoll.redb"), b"stale edge")?;
+        fs::write(data.join("proxy/fixture"), b"legacy edge")?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
+        let id = store
+            .backup(
+                &repo,
+                &BackupOptions {
+                    dedup_key: Zeroizing::new([7; KEY_LEN]),
+                    max_bytes: None,
+                    created_at: None,
+                },
+            )?
+            .id;
+        let manifest = repo.read_manifest(&id)?;
+        let mut body = repo.open_body(&manifest, &key)?;
+        assert!(
+            !body
+                .entries
+                .iter()
+                .any(|entry| source::edge_cache(&entry.path))
+        );
+        let fixture = body
+            .entries
+            .iter_mut()
+            .find(|entry| entry.path == "proxy/fixture")
+            .ok_or("missing fixture")?;
+        fixture.path = "proxy/sanctions/atoll.redb".into();
+        reseal(&repo, manifest, body)?;
+        let target = dir.path().join("restored");
+        repo.restore(None, &key, &target)?;
+        assert!(!target.join("proxy/sanctions").exists());
         Ok(())
     }
 

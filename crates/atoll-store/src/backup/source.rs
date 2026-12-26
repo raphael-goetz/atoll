@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
+//! | `proxy/sanctions/` | The edge rebuilds this derived database from the restored authority. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
@@ -63,8 +64,13 @@ fn skipped_name(name: &str) -> bool {
     name.starts_with(".partial-") || name.starts_with(".tmp") || name.starts_with(".backup-")
 }
 
+pub(super) fn edge_cache(relative: &str) -> bool {
+    Path::new(relative).starts_with("proxy/sanctions")
+}
+
 fn skipped_path(relative: &str) -> bool {
-    matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
+    edge_cache(relative)
+        || matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
         || node_dir(relative, "cache")
 }
 
