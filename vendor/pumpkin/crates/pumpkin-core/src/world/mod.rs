@@ -11378,6 +11378,13 @@ mod tests {
                 .await
                 .is_some()
         );
+        // The last save has ended, and the next login gets its place.
+        previous
+            .player()
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let successor = spawn_player().await?;
         assert_eq!(
             previous.player().gameprofile.id,
