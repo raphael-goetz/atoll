@@ -154,6 +154,10 @@ UUID. It keeps unrelated fields and entity IDs. Unsupported or damaged
 regions, orphaned sidecars and chunks beyond the decoder's 16 MiB limit
 need operator review. Large worlds can exceed the runner's 30-second
 checkpoint lease. Check the job outcome before treating a scan as complete.
+This is logical erasure. It removes live records and reachable file entries.
+Unallocated database pages, unused region sectors and other free space can
+retain earlier bytes until reuse. Use storage encryption and the storage
+provider's media disposal controls for that risk.
 
 Revocation and the durable world request commit together. The job stays at
 99% if cleanup needs the writer lock. Drain the affected server so it saves
@@ -195,6 +199,11 @@ identities again during export and at publication. If a volume disappears
 after revocation, restore the original mount to finish cleanup. A copy made
 before the plan cannot be distinguished reliably from an original. Changing
 only the copy would leave the server's data untouched.
+
+An unavailable enrolled host delays its network's cleanup. Other networks
+can finish. A volume that cannot be assigned safely, such as a local node
+with a damaged identity file, can block the whole survey. Repair its
+identity and check the mounts before the next sweep.
 
 The control host cannot enumerate unmanaged standalone servers, offline
 world copies or third-party destinations. Their
@@ -399,7 +408,8 @@ Times are UTC. Ordinary records expire at the exact cutoff.
 Open **Data retention** in Studio at installation scope or read
 `privacy.retention.preview` with `{}`. Edit the returned policy object,
 then send the complete object under the `configure` key. Durations range from
-1 to 3650 days, with exports limited to 1–168 hours. The runner checks for
+1 to 3650 days. Only `private_messages` accepts zero. Exports use 1–168 hours.
+The runner checks for
 due work on startup and every minute. A durable deadline prevents duplicate
 sweeps. Enforcement commits owner changes, exception cleanup, audit and
 outbox together. File collection follows the commit. The tests advance the
