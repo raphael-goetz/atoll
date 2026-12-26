@@ -8,15 +8,17 @@ use pumpkin_core::server::Server;
 use crate::RunningEngine;
 
 // Pumpkin's has_client_loaded() also accepts an elapsed timeout. Only
-// the actual Java load acknowledgement can confirm this arrival.
+// the actual Java load acknowledgement can confirm this arrival. The first
+// one of the connection counts for good: a player who dies a moment later has
+// arrived all the same, and the proxy waits for exactly this proof.
 pub(super) fn loaded(server: &Server, player: PlayerId, connection: Option<u64>) -> bool {
     !server.stop_token.is_cancelled()
         && server.get_player_by_uuid(player.0).is_some_and(|p| {
-            p.client
-                .java()
-                .is_some_and(|java| connection.is_none_or(|id| id == java.id))
-                && !p.client.closed()
-                && p.client_loaded.load(Ordering::Relaxed)
+            !p.client.closed()
+                && p.client.java().is_some_and(|java| {
+                    connection.is_none_or(|id| id == java.id)
+                        && java.ever_loaded.load(Ordering::Relaxed)
+                })
         })
 }
 
