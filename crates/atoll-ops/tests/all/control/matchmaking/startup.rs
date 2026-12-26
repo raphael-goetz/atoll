@@ -112,3 +112,24 @@ async fn a_refused_start_returns_both_arrivals_in_their_original_order() {
     }
     assert_eq!(room.order(), before);
 }
+
+/// The proxy asks for the queue again at once. The match notices the failure up to a
+/// second later.
+#[tokio::test]
+async fn players_of_a_failed_handoff_can_wait_again_before_the_match_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let before = room.order();
+    let claims = room.collect().await;
+    room.arrive(&claims[0]);
+    for claim in claims.iter().rev() {
+        room.seats.release(claim).unwrap();
+        room.seats
+            .enqueue(claim.member, "play.example", &[])
+            .unwrap();
+    }
+    assert_eq!(room.order(), before);
+    room.advance();
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    assert_eq!(room.order(), before);
+}

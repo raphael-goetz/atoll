@@ -155,7 +155,10 @@ impl Book {
         let room = policy.room(host);
         let group = room.map(|r| r.group);
         let prior = self.entries.get(&member.player);
-        if prior.is_some_and(|t| t.room != group) || group.is_some() && self.matched(member.player)
+        // A player whose handoff failed asks again before the match has noticed. They keep
+        // their ticket until the round runs.
+        if prior.is_some_and(|t| t.room != group)
+            || prior.is_none() && group.is_some() && self.matched(member.player)
         {
             return Err(SeatError::Ineligible);
         }
