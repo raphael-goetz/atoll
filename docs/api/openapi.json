@@ -17653,6 +17653,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -17788,7 +17805,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -17825,6 +17847,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/SlotState",
@@ -17869,6 +17902,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -18995,6 +19048,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -19130,7 +19200,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -19167,6 +19242,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/SlotState",
@@ -19211,6 +19297,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -20133,6 +20239,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -20268,7 +20391,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -20305,6 +20433,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/SlotState",
@@ -20349,6 +20488,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -21231,6 +21390,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -21366,7 +21542,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -21403,6 +21584,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/SlotState",
@@ -21447,6 +21639,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -22329,6 +22541,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -22464,7 +22693,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -22501,6 +22735,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/SlotState",
@@ -22545,6 +22790,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -23411,6 +23676,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -23546,7 +23828,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -23583,6 +23870,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/SlotState",
@@ -23627,6 +23925,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -24608,6 +24926,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -24743,7 +25078,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -24780,6 +25120,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/SlotState",
@@ -24824,6 +25175,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -25579,6 +25950,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -25714,7 +26102,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -25751,6 +26144,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/SlotState",
@@ -25795,6 +26199,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -26661,6 +27085,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -26796,7 +27237,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -26833,6 +27279,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/SlotState",
@@ -26877,6 +27334,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -27869,6 +28346,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -28004,7 +28498,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -28041,6 +28540,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/SlotState",
@@ -28085,6 +28595,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -28269,11 +28799,11 @@
           }
         },
         "additionalProperties": false,
-        "description": "Restore the previous revision of a running rollout, or confirm the\ncheckpoint restore of a halted writer upgrade.",
+        "description": "Roll back a deployment. On a halted world rollout, restore the recorded\ncheckpoints and start the previous template. Later world changes are lost.",
         "properties": {
           "group_id": {
             "$ref": "#/components/schemas/group.rollout.rollback.Input/$defs/GroupId",
-            "description": "Group with a running or halted rollout."
+            "description": "Group with a running, halted or completed irreversible rollout."
           },
           "network_id": {
             "$ref": "#/components/schemas/group.rollout.rollback.Input/$defs/NetworkId",
@@ -28951,6 +29481,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -29086,7 +29633,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -29123,6 +29675,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/SlotState",
@@ -29167,6 +29730,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -30056,6 +30639,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -30191,7 +30791,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -30228,6 +30833,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/SlotState",
@@ -30272,6 +30888,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -31914,6 +32550,23 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "settings": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/RolloutSettings",
                 "description": "Settings supplied at the start."
@@ -32049,7 +32702,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -32086,6 +32744,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/SlotState",
@@ -32130,6 +32799,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -67944,6 +68633,11 @@
           "node_id": {
             "$ref": "#/components/schemas/node.assignments.Input/$defs/NodeId",
             "description": "Must be bound to the calling node credential."
+          },
+          "world_recovery": {
+            "default": false,
+            "description": "The agent understands and enforces checkpoint instructions before launch.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -68165,6 +68859,26 @@
               "matches",
               "exclusive_rounds",
               "custom"
+            ],
+            "type": "object"
+          },
+          "Checkpoint": {
+            "description": "Final checkpoint of an old writer generation.",
+            "properties": {
+              "digest": {
+                "description": "BLAKE3 digest of the checkpoint manifest.",
+                "type": "string"
+              },
+              "generation": {
+                "description": "World writer generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "generation",
+              "digest"
             ],
             "type": "object"
           },
@@ -68613,6 +69327,17 @@
               "template_id": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/TemplateId",
                 "description": "Template chosen at assignment time."
+              },
+              "world_change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/WorldChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Mandatory world verification or restore, bound to this assignment."
               }
             },
             "required": [
@@ -68631,6 +69356,50 @@
               "observed_at"
             ],
             "type": "object"
+          },
+          "WorldChange": {
+            "description": "Work the owning node must finish before launching this exact generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Check the stopped world against the previous writer's final save.",
+                "properties": {
+                  "verify": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "verify"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Also keep a separate copy that survives normal checkpoint rotation.",
+                "properties": {
+                  "preserve": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "preserve"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Replace the world with this verified checkpoint before starting.",
+                "properties": {
+                  "restore": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "restore"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "WorldPolicy": {
             "description": "World writes allowed by a template.",
@@ -99925,7 +100694,7 @@
     },
     "/v1/operations/group.rollout.rollback": {
       "post": {
-        "description": "Restore the previous revision of a running rollout or confirm a halted writer restore",
+        "description": "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template",
         "operationId": "group.rollout.rollback",
         "parameters": [
           {
@@ -100048,7 +100817,7 @@
             "session": []
           }
         ],
-        "summary": "Restore the previous revision of a running rollout or confirm a halted writer restore",
+        "summary": "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template",
         "x-capability": "network.write",
         "x-idempotent": false,
         "x-risk": "write",
