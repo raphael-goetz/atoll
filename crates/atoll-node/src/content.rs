@@ -195,6 +195,9 @@ async fn provision_into(
         return Ok(None);
     };
     fs::create_dir_all(&data)?;
+    if let Err(error) = take_back(&data) {
+        warn!(%error, "content that was set aside is lost, fetching it again");
+    }
     let a = &work.assignment;
     let mut fetcher = Fetcher {
         control,
@@ -251,9 +254,27 @@ async fn provision_into(
     // cache so the server cannot restore a different slot. Fill it next to
     // the one that works, which stays until the new one is complete.
     let next_dir = staging(&data)?;
-    let mut client = provisioned.open(&next_dir).await?;
+    let filled = match fill(&mut fetcher, &provisioned, bundle.snapshot, &next_dir).await {
+        Ok(()) => install(&next_dir, &data, &provisioned),
+        Err(error) => Err(error),
+    };
+    // A failed attempt must not keep a second copy on the disk either.
+    if let Err(error) = clear(&next_dir) {
+        warn!(%error, "staged content not removed");
+    }
+    filled.map(|()| Some(provisioned))
+}
+
+/// Fetch, verify and compile a complete release in an empty directory.
+async fn fill(
+    fetcher: &mut Fetcher<'_>,
+    provisioned: &Provisioned,
+    snapshot: serde_json::Value,
+    next_dir: &Path,
+) -> Result<(), ContentError> {
+    let mut client = provisioned.open(next_dir).await?;
     let mut next: Option<ServerMessage> = Some(
-        serde_json::from_value(bundle.snapshot)
+        serde_json::from_value(snapshot)
             .map_err(|_| ContentError::Rejected("invalid snapshot frame".into()))?,
     );
     let mut staged = false;
@@ -283,11 +304,9 @@ async fn provision_into(
     }
     drop(client);
     if let Some(items) = &provisioned.items {
-        store_items(&mut fetcher, &next_dir, items).await?;
+        store_items(fetcher, next_dir, items).await?;
     }
-    install(&next_dir, &data, provisioned.items.is_some())?;
-    record(&data, &provisioned)?;
-    Ok(Some(provisioned))
+    Ok(())
 }
 
 /// Remove a directory, or the link or file that a server left in its place.
@@ -316,17 +335,65 @@ fn staging(data: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Move a complete release into place. The pin goes first and the caller
-/// writes the new one last, so an interruption leaves no pin.
-fn install(staged: &Path, data: &Path, items: bool) -> io::Result<()> {
-    clear(&data.join(PIN_FILE))?;
-    clear(&data.join(CACHE_DIR))?;
-    fs::rename(staged.join(CACHE_DIR), data.join(CACHE_DIR))?;
-    if items {
-        clear(&data.join("items"))?;
-        fs::rename(staged.join("items"), data.join("items"))?;
+/// Everything that belongs to one local release. The pin comes first when a
+/// release goes away and last when one arrives, so a pin always has its files.
+const PARTS: [&str; 3] = [PIN_FILE, CACHE_DIR, "items"];
+
+fn is_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|entry| entry.is_dir())
+}
+
+/// Where the working release waits while the next one takes its place.
+fn previous(data: &Path) -> PathBuf {
+    data.join(LIVE_CACHE).join("previous")
+}
+
+/// Move one part, if it exists, and replace what is in its new place.
+fn shift(name: &str, from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(from.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entry => entry?,
+    };
+    clear(&to.join(name))?;
+    fs::rename(from.join(name), to.join(name))
+}
+
+fn set_aside(data: &Path) -> io::Result<()> {
+    let old = previous(data);
+    clear(&old)?;
+    fs::create_dir_all(&old)?;
+    PARTS.iter().try_for_each(|name| shift(name, data, &old))
+}
+
+/// Undo [set_aside] if no new pin was written since, also after a crash.
+fn take_back(data: &Path) -> io::Result<()> {
+    let old = previous(data);
+    // The server can write here. Never follow a link it left.
+    if !is_dir(&data.join(LIVE_CACHE)) {
+        return Ok(());
     }
-    clear(staged)
+    if is_dir(&old) && !data.join(PIN_FILE).is_file() && old.join(PIN_FILE).is_file() {
+        let mut parts = PARTS.iter().rev();
+        parts.try_for_each(|name| shift(name, &old, data))?;
+    }
+    clear(&old)
+}
+
+/// Move a complete release into place and keep the earlier one until the new
+/// pin is written.
+fn install(staged: &Path, data: &Path, provisioned: &Provisioned) -> Result<(), ContentError> {
+    let place = || -> Result<(), ContentError> {
+        set_aside(data)?;
+        fs::rename(staged.join(CACHE_DIR), data.join(CACHE_DIR))?;
+        shift("items", staged, data)?;
+        record(data, provisioned)
+    };
+    let placed = place();
+    // With the new pin in place this only removes the earlier release.
+    if let Err(error) = take_back(data) {
+        warn!(%error, "earlier content not restored or removed");
+    }
+    placed
 }
 
 /// Stage a separate, complete cache. Do not touch the startup pin or any
@@ -517,6 +584,8 @@ mod tests {
                     matches!(result, Err(ContentError::Rejected(message)) if message == "artifact digest mismatch")
                 );
                 work.manifest.content_release = Some(first);
+                let live = data_dir(&directory).join(LIVE_CACHE);
+                assert!(!live.join("staging").exists() && !live.join("previous").exists());
                 let offline = provision(&control, network, &work, &directory).await?;
                 assert_eq!(offline.unwrap().release, first);
             } else {
@@ -524,6 +593,84 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn local(release: ReleaseId) -> Provisioned {
+        Provisioned {
+            release,
+            consumer: "server".into(),
+            environment: "dev".into(),
+            capabilities: BTreeSet::new(),
+            projection: BlobId::digest(b"projection"),
+            items: None,
+        }
+    }
+
+    /// A cache and items with one marked file each.
+    fn fill_with(directory: &Path, mark: &str) {
+        for part in [CACHE_DIR, "items"] {
+            fs::create_dir_all(directory.join(part)).unwrap();
+            fs::write(directory.join(part).join("mark"), mark).unwrap();
+        }
+    }
+
+    fn assert_release(data: &Path, release: ReleaseId, mark: &str) {
+        let pin: Provisioned =
+            serde_json::from_slice(&fs::read(data.join(PIN_FILE)).unwrap()).unwrap();
+        assert_eq!(pin.release, release);
+        for part in [CACHE_DIR, "items"] {
+            let found = fs::read_to_string(data.join(part).join("mark")).unwrap();
+            assert_eq!(found, mark, "{part}");
+        }
+        assert!(!previous(data).exists());
+    }
+
+    #[test]
+    fn a_crash_at_any_step_of_an_installation_leaves_a_complete_release() {
+        let [old, new] = [(); 2].map(|()| ReleaseId::generate());
+        // Steps done before the crash: parts moved away, then parts moved in.
+        for step in 0..=6 {
+            let root = tempfile::tempdir().unwrap();
+            let data = root.path();
+            fill_with(data, "old");
+            record(data, &local(old)).unwrap();
+            let staged = staging(data).unwrap();
+            fill_with(&staged, "new");
+            let aside = previous(data);
+            fs::create_dir_all(&aside).unwrap();
+            for part in PARTS.iter().take(step) {
+                shift(part, data, &aside).unwrap();
+            }
+            for part in [CACHE_DIR, "items"].iter().take(step.saturating_sub(3)) {
+                shift(part, &staged, data).unwrap();
+            }
+            if step == 6 {
+                record(data, &local(new)).unwrap();
+            }
+            take_back(data).unwrap();
+            let (release, mark) = if step == 6 {
+                (new, "new")
+            } else {
+                (old, "old")
+            };
+            assert_release(data, release, mark);
+        }
+    }
+
+    #[test]
+    fn a_failure_in_the_last_step_keeps_the_earlier_release() {
+        let [old, new] = [(); 2].map(|()| ReleaseId::generate());
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        fill_with(data, "old");
+        record(data, &local(old)).unwrap();
+        // The staged cache is gone, so it cannot be moved.
+        let staged = staging(data).unwrap();
+        assert!(install(&staged, data, &local(new)).is_err());
+        assert_release(data, old, "old");
+        fill_with(&staged, "new");
+        install(&staged, data, &local(new)).unwrap();
+        assert_release(data, new, "new");
     }
 
     #[test]
