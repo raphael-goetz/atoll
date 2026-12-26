@@ -6,8 +6,8 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot,
+    CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos, CUpdateEntityPosRot,
+    CUpdateEntityRot,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
@@ -204,7 +204,10 @@ impl Player {
         // P140: movement from the client must not drive the body while
         // the host controls the view. Server teleports remain authoritative.
         if self.is_out_of_level()
-            || self.private_camera.load().is_some_and(|id| self.camera_target_id.load() == Some(id))
+            || self
+                .private_camera
+                .load()
+                .is_some_and(|id| self.camera_target_id.load() == Some(id))
         {
             return ClientMoveOutcome::Ignored;
         }

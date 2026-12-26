@@ -3251,7 +3251,10 @@ impl Player {
 
     /// Keep this guard until the title update is queued.
     pub fn take_title(&self) -> std::sync::MutexGuard<'_, Option<Uuid>> {
-        let mut owner = self.title_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut owner = self
+            .title_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *owner = None;
         owner
     }
@@ -3992,7 +3995,10 @@ impl Player {
             }
         }
 
-        let player_chunk = self.view_center.load().unwrap_or_else(|| self.get_entity().chunk_pos.load());
+        let player_chunk = self
+            .view_center
+            .load()
+            .unwrap_or_else(|| self.get_entity().chunk_pos.load());
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
@@ -4780,7 +4786,10 @@ impl Player {
     /// Attach to a display already paired by the host. A spectator already
     /// following another target keeps it. The host owns the display lifetime.
     pub fn attach_private_camera(&self, id: i32) -> bool {
-        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(java) = self.client.java() else {
             return false;
         };
@@ -4804,9 +4813,15 @@ impl Player {
     /// Return the camera only if the host still owns it. A later spectator
     /// command or game mode change takes precedence.
     pub fn release_private_camera(&self, id: i32) {
-        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.private_camera.load() == Some(id) {
-            if self.camera_target_id.compare_exchange(Some(id), None).is_ok()
+            if self
+                .camera_target_id
+                .compare_exchange(Some(id), None)
+                .is_ok()
                 && self.client.java().is_some_and(|java| {
                     !java.is_closed()
                         && java.connection_state.load() == pumpkin_protocol::ConnectionState::Play
@@ -4821,14 +4836,25 @@ impl Player {
     /// Sets the player's camera target entity ID.
     /// If `target_id` matches the player's own entity ID, resets the camera back to the player.
     pub fn set_camera_entity_id(&self, target_id: i32) {
-        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.camera_target_id.store((target_id != self.entity_id()).then_some(target_id));
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.camera_target_id
+            .store((target_id != self.entity_id()).then_some(target_id));
         self.try_send_client_packet(&CSetCamera::new(target_id.into()));
     }
 
     fn reset_camera_if(&self, expected: i32) {
-        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.camera_target_id.compare_exchange(Some(expected), None).is_ok() {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .camera_target_id
+            .compare_exchange(Some(expected), None)
+            .is_ok()
+        {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
         }
     }
@@ -7593,7 +7619,9 @@ impl Player {
             crate::enchantment::EnchantmentHelper::run_location_changed_effects(&**self);
         }
 
-        if gamemode != GameMode::Spectator && let Some(id) = self.camera_target_id.load() {
+        if gamemode != GameMode::Spectator
+            && let Some(id) = self.camera_target_id.load()
+        {
             self.reset_camera_if(id);
         }
 
