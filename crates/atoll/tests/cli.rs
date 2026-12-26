@@ -208,7 +208,7 @@ fn start_server(data: &std::path::Path, tls: bool) -> (Server, String) {
 }
 
 fn start_host(data: &std::path::Path, tls: bool, mcp: bool) -> (Server, String) {
-    start_host_with_studio(data, tls, mcp, None)
+    start_host_with_studio(data, tls, mcp, None, 0)
 }
 
 fn start_host_with_studio(
@@ -216,6 +216,7 @@ fn start_host_with_studio(
     tls: bool,
     mcp: bool,
     studio: Option<&std::path::Path>,
+    port: u16,
 ) -> (Server, String) {
     use std::{
         io::{BufRead, BufReader},
@@ -228,7 +229,7 @@ fn start_host_with_studio(
             "api",
             "serve",
             "--listen",
-            &format!("{local}:0"),
+            &format!("{local}:{port}"),
             "--json",
             "--data-dir",
         ])
@@ -351,7 +352,7 @@ async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy(
     };
     let scope = json!({"namespace":"build"});
     let (_, _, agent) = issue(data.path(), "agent", scope.clone()).await;
-    let (_server, base) = start_host_with_studio(data.path(), false, true, dir);
+    let (_server, base) = start_host_with_studio(data.path(), false, true, dir, 0);
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))
@@ -692,6 +693,8 @@ async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
 #[cfg(unix)]
 #[path = "cli/clients.rs"]
 mod clients;
+#[path = "cli/erasure.rs"]
+mod erasure;
 #[path = "cli/uploads.rs"]
 mod uploads;
 

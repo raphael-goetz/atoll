@@ -1,0 +1,409 @@
+//! Lose the entire source installation between an approved erasure and recovery.
+
+use std::{fs, path::Path, process::Command, time::Duration};
+
+use anyhow::Result;
+use atoll_auth::{
+    Authenticator, Issued, Scope,
+    players::{PlayerSession, Subject},
+    privacy::Retention,
+};
+use atoll_kraken::{DraftId, DraftStatus, Kraken};
+use atoll_moderation::cases::{self, Edit, Filing, Reporter, Resolution};
+use atoll_ops::{
+    Call, Context, Mode, Plan, PrincipalKind, Registry,
+    jobs::{Job, JobRef, State},
+    moderation_staff::StaffAccounts,
+    privacy::{ExceptionId, Grounds},
+    social::PlayerReferences,
+};
+use atoll_store::{
+    ReadTransaction, Storage, Store,
+    backup::{BackupOptions, REPLAY, RecoveryKey, Repository},
+};
+use atoll_types::{
+    AccountId, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, Timestamp,
+    chat::{
+        CaseSnapshot, DeliveryRecord, Dispatch, Displayed, Evidence, MessageId, Outcome,
+        Presentation, Representation,
+    },
+    players::{Destination, PlayerRef, Profile},
+};
+use serde_json::{Value, json};
+
+use super::{command, printed, refused, start_host_with_studio};
+
+async fn change(registry: &Registry, actor: &Context, op: &str, input: Value) -> Result<Value> {
+    let request = Call {
+        input,
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        registry
+            .dispatch(&actor.fresh(), op, request.clone())
+            .await?,
+    )?;
+    let approved = actor.fresh().with_approval(&plan, &actor.principal);
+    let apply = Call {
+        mode: Mode::Apply,
+        plan_id: Some(plan.plan_id),
+        ..request
+    };
+    Ok(registry.dispatch(&approved, op, apply).await?)
+}
+
+fn staff(auth: &Authenticator, owner: &Issued, network: Option<NetworkId>) -> Result<Context> {
+    let principal = auth.authenticate(
+        &owner.token,
+        PrincipalKind::Staff,
+        network.map(Scope::Network),
+    )?;
+    Ok(auth.context(principal))
+}
+
+async fn lookup(registry: &Registry, staff: &Context) -> Result<Value, atoll_types::ApiError> {
+    let request = Call {
+        input: json!({"name":"Fixture"}),
+        ..Call::default()
+    };
+    registry
+        .dispatch(&staff.fresh(), "player.lookup", request)
+        .await
+}
+
+async fn linked_player(
+    auth: &Authenticator,
+    registry: &Registry,
+    owner: &Issued,
+    network: NetworkId,
+) -> Result<(Issued, PlayerSession, PlayerRef)> {
+    let password = OperationId::generate().to_string();
+    let admin = staff(auth, owner, None)?;
+    let input = json!({"handle":"sample", "display_name":"Sample", "password":password});
+    let id = change(registry, &admin, "account.create", input).await?;
+    change(
+        registry,
+        &admin,
+        "role.assign",
+        json!({"account_id":id, "role":"viewer"}),
+    )
+    .await?;
+    let user = auth.login("sample", &password, "fixture")?;
+    let game = auth.player_login(
+        Subject {
+            network,
+            player: PlayerId(uuid::Uuid::from_u128(1)),
+        },
+        Profile {
+            name: "Fixture".into(),
+            skin: None,
+        },
+        Destination {
+            proxy: InstanceId::generate(),
+            backend: InstanceId::generate(),
+            world: "lobby".into(),
+        },
+    )?;
+    let operator = staff(auth, owner, Some(network))?;
+    let reference: PlayerRef = serde_json::from_value(lookup(registry, &operator).await?)?;
+    let proof = auth.verify_external(network, "atoll", &user.token)?;
+    let challenge = change(
+        registry,
+        &operator.fresh().with_service(proof),
+        "player.link.start",
+        json!({"reference":reference, "provider":"atoll"}),
+    )
+    .await?;
+    let code = challenge["confirmation"].as_str().unwrap();
+    change(
+        registry,
+        &operator
+            .fresh()
+            .with_service(game.link_decision(code, true)),
+        "player.link.confirm",
+        json!({"reference":reference, "confirmation":code, "accept":true}),
+    )
+    .await?;
+    Ok((user, game, reference))
+}
+
+fn report(subject: PlayerRef, at: Timestamp) -> Result<Filing> {
+    let statement = CaseId::generate();
+    let reporter = PlayerRef::generate();
+    let evidence = Evidence {
+        dispatch: Dispatch {
+            record: DeliveryRecord {
+                id: MessageId::generate(),
+                at,
+                sender: subject,
+                channel: "public".into(),
+                configuration_revision: 0,
+                filter: "default".into(),
+                filter_revision: 1,
+                outcomes: vec![Outcome::Attempted, Outcome::Delivered],
+                delivered: 1,
+            },
+            displayed: vec![Displayed {
+                display: Representation {
+                    text: "fixture evidence".into(),
+                    presentation: Presentation::Unsigned,
+                },
+                recipients: vec![reporter],
+            }],
+        },
+        held_text: None,
+    };
+    let sealed = serde_json::to_vec(&(statement, at, &evidence))?;
+    Ok(Filing {
+        statement,
+        reporter: Reporter::Player(reporter),
+        subject,
+        reason: "Review".into(),
+        evidence: vec![CaseSnapshot {
+            case_id: statement,
+            frozen_at: at,
+            evidence,
+            digest: blake3::hash(&sealed).to_hex().to_string(),
+        }],
+        at,
+    })
+}
+
+fn closed_case(
+    store: &Store,
+    network: NetworkId,
+    owner: AccountId,
+    subject: PlayerRef,
+) -> Result<CaseId> {
+    let now = Timestamp::now();
+    let filing = report(subject, now)?;
+    Ok(store.write(|tx| {
+        let id = cases::report(tx, network, filing)?.case_id;
+        let revision = cases::get(tx, network, id)?.revision;
+        let claimed = cases::edit(tx, network, id, revision, owner, Edit::Claim, now)?;
+        let resolution = Edit::Resolve(Resolution::NoAction, "Reviewed".into());
+        cases::edit(tx, network, id, claimed.revision, owner, resolution, now)?;
+        Ok(id)
+    })?)
+}
+
+struct Fixture {
+    before: String,
+    after: String,
+    owner: Issued,
+    user: Issued,
+    game: PlayerSession,
+    reference: PlayerRef,
+    draft: DraftId,
+    retained: CaseId,
+    removed: CaseId,
+    hold: ExceptionId,
+    review: Timestamp,
+}
+
+async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture> {
+    let store = Store::open(data)?;
+    store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    let auth = Authenticator::new(store.clone());
+    let registry = atoll_auth::registry()?;
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password)?;
+    let owner = auth.login("owner", &password, "fixture")?;
+    let key = RecoveryKey::generate()?;
+    fs::write(key_file, key.encode().as_bytes())?;
+    change(
+        &registry,
+        &staff(&auth, &owner, None)?,
+        "backup.configure",
+        json!({"repository": repository, "recipient": key.recipient().to_string()}),
+    )
+    .await?;
+    let repo = Repository::open(repository)?;
+    let options = BackupOptions {
+        dedup_key: zeroize::Zeroizing::new([7; 32]),
+        max_bytes: None,
+        created_at: None,
+    };
+    let network = NetworkId::generate();
+    let (user, game, reference) = linked_player(&auth, &registry, &owner, network).await?;
+    let draft = Kraken::new(store.clone(), network)
+        .create_draft("dev", "Draft", user.account_id)?
+        .id;
+    let retained = closed_case(&store, network, owner.account_id, reference)?;
+    let removed = closed_case(&store, network, owner.account_id, reference)?;
+    auth.authenticate(&user.token, PrincipalKind::Staff, None)?;
+    auth.player_context(&game)?;
+    let before = store.backup(&repo, &options)?.id;
+
+    // The generation predates both the legal hold and the erasure it limits.
+    let review = Timestamp::now()
+        .checked_add(Duration::from_secs(3 * 86400))
+        .unwrap();
+    let hold = store.write(|tx| {
+        Ok(Retention::current(tx)?.protect(
+            tx,
+            "cases",
+            &(network, retained),
+            Grounds::LegalObligation,
+            review,
+            None,
+        )?)
+    })?;
+    let operator = staff(&auth, &owner, Some(network))?;
+    let request = json!({"reference": reference, "reason":"subject_request"});
+    let job: JobRef =
+        serde_json::from_value(change(&registry, &operator, "privacy.erase", request).await?)?;
+    loop {
+        let call = Call {
+            input: json!(job),
+            ..Call::default()
+        };
+        let status: Job = serde_json::from_value(
+            registry
+                .dispatch(&operator.fresh(), "job.get", call)
+                .await?,
+        )?;
+        if status.state == State::Committed {
+            break;
+        }
+        assert!(
+            matches!(status.state, State::Queued | State::Running),
+            "{status:?}"
+        );
+        assert!(registry.run_job_step(&store, |owner| auth.job_context(owner))?);
+    }
+    // A loss right after the job commits must be recoverable, too.
+    assert_eq!(repo.verify_erasures(&before, &key)?, 1);
+    let after = store.backup(&repo, &options)?.id;
+    Ok(Fixture {
+        before,
+        after,
+        owner,
+        user,
+        game,
+        reference,
+        draft,
+        retained,
+        removed,
+        hold,
+        review,
+    })
+}
+
+async fn inspect(data: &Path, f: &Fixture) -> Result<()> {
+    let store = Store::open(data)?;
+    let auth = Authenticator::new(store.clone());
+    let network = f.game.subject().network;
+    let registry = atoll_auth::registry()?;
+    let operator = staff(&auth, &f.owner, Some(network))?;
+    assert!(auth.player_context(&f.game).is_err());
+    assert!(
+        auth.authenticate(&f.user.token, PrincipalKind::Staff, None)
+            .is_err()
+    );
+    assert!(StaffAccounts::names(&auth, f.user.account_id)?.is_none());
+    assert!(PlayerReferences::names(&auth, network, f.reference)?.is_none());
+    assert_eq!(
+        lookup(&registry, &operator).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    store.read(|tx| {
+        assert!(tx.scan(REPLAY)?.is_empty());
+        assert!(!atoll_kraken::privacy::discover(tx, f.user.account_id)?);
+        let case = cases::get(tx, network, f.retained)?;
+        assert_eq!(case.evidence.len(), 1);
+        assert!(case.intact(&case.evidence[0]));
+        assert_eq!(
+            case.evidence[0].evidence.dispatch.displayed[0].display.text,
+            "fixture evidence"
+        );
+        assert!(cases::get(tx, network, f.removed).is_err());
+        Ok(())
+    })?;
+    assert_eq!(
+        Kraken::new(store, network).draft(f.draft)?.status,
+        DraftStatus::Discarded
+    );
+    let admin = staff(&auth, &f.owner, None)?;
+    let report = registry
+        .dispatch(&admin, "privacy.retention.preview", Call::default())
+        .await?;
+    let hold = report["protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hold| hold["id"] == json!(f.hold))
+        .unwrap();
+    assert_eq!(hold["source"], "cases");
+    assert_eq!(hold["reason"], "legal_obligation");
+    assert_eq!(hold["review_at"], json!(f.review));
+    Ok(())
+}
+
+fn restore(repo: &Path, key: &Path, generation: &str, target: &Path) -> Command {
+    let mut cli = command();
+    cli.args(["restore", "--json", "--repository"])
+        .arg(repo)
+        .arg("--recovery-key")
+        .arg(key)
+        .args(["--generation", generation])
+        .arg("--target")
+        .arg(target);
+    cli
+}
+
+#[tokio::test]
+async fn restore_enforces_later_erasures_before_the_first_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let data = root.path().join("control");
+    let repo = root.path().join("repository");
+    let key = root.path().join("recovery");
+    let f = seed(&data, &repo, &key).await?;
+    fs::remove_dir_all(&data)?;
+
+    let newer = root.path().join("newer");
+    let report = printed(&restore(&repo, &key, &f.after, &newer).output()?);
+    assert_eq!(report["erasures_staged"], 0);
+    assert!(report["erasure_warning"].is_null());
+    inspect(&newer, &f).await?;
+
+    let report = printed(&restore(&repo, &key, &f.before, &data).output()?);
+    assert_eq!(report["erasures_staged"], 1);
+    assert!(report["erasure_warning"].is_null());
+    let offline = root.path().join("detached");
+    fs::rename(&repo, &offline)?;
+    let (server, base) = start_host_with_studio(&data, false, false, None, 23517);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let request = |issued: &Issued| {
+        client
+            .get(format!("{base}/v1/operations"))
+            .header("cookie", format!("atoll_session={}", issued.token))
+    };
+    assert_eq!(
+        request(&f.user).send().await?.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&f.owner).send().await?.status(),
+        reqwest::StatusCode::OK
+    );
+    drop(server);
+    inspect(&data, &f).await?;
+
+    fs::remove_file(offline.join("erasures.json"))?;
+    let target = root.path().join("missing");
+    let mut cli = restore(&offline, &key, &f.before, &target);
+    let error = refused(&cli.output()?, 6);
+    assert!(error.message.contains("--allow-missing-erasures"));
+    let report = printed(&cli.arg("--allow-missing-erasures").output()?);
+    assert!(
+        report["erasure_warning"]
+            .as_str()
+            .is_some_and(|warning| !warning.is_empty())
+    );
+    Ok(())
+}
