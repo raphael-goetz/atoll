@@ -75,6 +75,78 @@ async fn the_final_score_closes_just_its_own_slot_while_both_players_are_connect
     assert_eq!(room.command().await["sequence"], 4);
 }
 
+/// Two rounds share one arena. The result of one says nothing about the other.
+#[tokio::test]
+async fn a_final_score_leaves_the_other_match_of_the_arena_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_seats(&dir, "arena", Some(b"component"), 4).await;
+    let (a, record) = room.start_game().await;
+    let others = ["Third", "Fourth"].map(|name| room.host.login(room.f.network, name));
+    let keys = others.map(|p| {
+        let key = room.seats.enqueue(p, "play.example", &[]).unwrap();
+        (key, true)
+    });
+    room.seats.queue_positions(&keys).unwrap();
+    room.advance();
+    assert_eq!(
+        room.command().await["action"]["create"]["revision"],
+        1,
+        "{:?}",
+        room.seats.inspect_queues()
+    );
+    let report = |sequence: u64, state: &'static str| {
+        let slot = |id: u32, state: &str| json!({"id":id,"map":"empty","revision":1,"state":state,"resets":0,"players":0});
+        room.report_matches(
+            Some(json!({"sequence":sequence,"match_id":8})),
+            json!([slot(7, "running"), slot(8, state)]),
+        )
+    };
+    report(4, "ready").await;
+    room.advance();
+    assert_eq!(room.command().await["action"]["game"]["match_id"], 8);
+    report(5, "ready").await;
+    room.advance();
+    let phases = || {
+        let mut phases: Vec<_> = room
+            .seats
+            .inspect_queues()
+            .unwrap()
+            .matches
+            .iter()
+            .map(|m| (m.slot, m.phase))
+            .collect();
+        phases.sort_by_key(|(slot, _)| *slot);
+        phases
+    };
+    assert_eq!(
+        phases(),
+        [
+            (Some(7), MatchPhase::Running),
+            (Some(8), MatchPhase::Transferring)
+        ]
+    );
+    room.f
+        .node
+        .client(&room.host)
+        .change(
+            control::NODE_RESULTS,
+            json!({
+                "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+                "generation":a["generation"], "records":[record]
+            }),
+        )
+        .await;
+    room.advance();
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    assert_eq!(
+        phases(),
+        [
+            (Some(7), MatchPhase::Closing),
+            (Some(8), MatchPhase::Transferring)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn refused_start_does_not_authorize_a_score() {
     let dir = tempfile::tempdir().unwrap();

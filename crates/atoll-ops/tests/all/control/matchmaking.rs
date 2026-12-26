@@ -32,6 +32,11 @@ impl Room {
 
     /// `game` is a component the group's template pins.
     async fn with_kind(dir: &TempDir, kind: &str, game: Option<&[u8]>) -> Self {
+        Self::with_seats(dir, kind, game, 2).await
+    }
+
+    /// Every match takes two players. `seats` is the limit of the whole server.
+    async fn with_seats(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32) -> Self {
         let host = Host::open(dir);
         let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
         let unit = if kind == "arena" {
@@ -41,7 +46,7 @@ impl Room {
         };
         let f = Fixture::with_game(
             &host,
-            json!({"players":2,(unit):if kind=="arena" {2} else {1}}),
+            json!({"players":seats,(unit):if kind=="arena" {2} else {1}}),
             kind,
             0,
             game,
@@ -147,14 +152,6 @@ impl Room {
             .await;
     }
     async fn report_ack(&self, ack: Option<Value>, state: Option<&str>, map: &str) {
-        let f = &self.f;
-        let snapshot = f.node.poll(&self.host).await;
-        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
-        let runtime = &mut heartbeat["instances"][0]["runtime"];
-        runtime["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(atoll_control::ARENA_CAPABILITY));
         let matches: Vec<_> = state
             .into_iter()
             .map(|state| {
@@ -163,6 +160,17 @@ impl Room {
                 })
             })
             .collect();
+        self.report_matches(ack, json!(matches)).await;
+    }
+    async fn report_matches(&self, ack: Option<Value>, matches: Value) {
+        let f = &self.f;
+        let snapshot = f.node.poll(&self.host).await;
+        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+        let runtime = &mut heartbeat["instances"][0]["runtime"];
+        runtime["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(atoll_control::ARENA_CAPABILITY));
         runtime["arena"] = json!({"capacity":2,"matches":matches,"last_command":ack});
         f.node
             .client(&self.host)
