@@ -730,6 +730,62 @@ async fn a_registry_change_waits_for_a_heartbeat_and_reuses_the_applied_pack() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packless_release_can_gain_lose_and_reoffer_the_first_pack_in_play() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let plain = ReleaseId::generate();
+        let packed = publish_base(&store, true)?;
+        let view =
+            |revision, release| Snapshot::new(revision, vec![backend("lobby", server, release)]);
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, plain)],
+            Default::default(),
+            WAIT,
+            |proxy, config| {
+                config.packless = Some(Arc::new(move |release| release == plain));
+                proxy
+            },
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, script("Artist", vec![])).await?;
+        chat_echo(&mut bot, "plain").await?;
+        assert!(server.pack_gate(PlayerId(bot.uuid())).is_none());
+        directory.replace(view(2, packed)?)?;
+        let first = push(&mut bot, true).await?;
+        bot.respond_pack(first.uuid, Status::Loaded).await?;
+        let applied = gate(server, &bot, |g| g.base_usable(packed)).await?;
+
+        directory.replace(view(3, plain)?)?;
+        pop(&mut bot, true, first.uuid).await?;
+        let held = gate(server, &bot, |g| g.active().is_none()).await?;
+        assert_eq!(held.session, applied.session);
+        directory.replace(view(4, packed)?)?;
+        let again = push(&mut bot, true).await?;
+        assert_eq!(first.sha1, again.sha1);
+        assert_ne!(first.uuid, again.uuid);
+        bot.respond_pack(first.uuid, Status::Loaded).await?;
+        chat_echo(&mut bot, "old reply").await?;
+        assert!(
+            server
+                .pack_gate(PlayerId(bot.uuid()))
+                .is_some_and(|g| !g.base_usable(packed))
+        );
+        bot.respond_pack(again.uuid, Status::Loaded).await?;
+        let resumed = gate(server, &bot, |g| g.base_usable(packed)).await?;
+        assert_eq!(resumed.session, applied.session);
+        chat_echo(&mut bot, "resumed").await?;
+        assert_eq!(events.activations(bot.uuid(), packed), 1);
+        assert!(events.all().iter().any(|e| e.change == Change::Resume));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;
