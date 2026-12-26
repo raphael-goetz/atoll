@@ -140,6 +140,10 @@ impl Retention {
         Ok(limits)
     }
 
+    pub(super) fn is_replay(&self) -> bool {
+        self.tracking.as_ref().is_some_and(|t| t.replay)
+    }
+
     pub(super) fn account_only(&self) -> bool {
         self.tracking.as_ref().is_some_and(|t| t.account_only)
     }

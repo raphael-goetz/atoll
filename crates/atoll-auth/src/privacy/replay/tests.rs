@@ -326,7 +326,7 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
 }
 
 #[test]
-fn an_account_that_predates_the_player_is_erased_without_borrowing_another_profile() {
+fn a_demoted_owner_predating_the_player_is_erased_but_the_bootstrap_owner_is_protected() {
     let root = tempfile::tempdir().unwrap();
     let source = Store::open(root.path().join("source")).unwrap();
     let network = NetworkId::generate();
@@ -339,7 +339,10 @@ fn an_account_that_predates_the_player_is_erased_without_borrowing_another_profi
         state: AccountState::Active,
         created_at: Timestamp::now(),
         last_login: None,
-        assignments: vec![],
+        assignments: vec![crate::Assignment {
+            role: "owner".into(),
+            scope: None,
+        }],
     };
     source
         .write(|tx| {
@@ -352,9 +355,29 @@ fn an_account_that_predates_the_player_is_erased_without_borrowing_another_profi
         .create_draft("dev", "Draft", id)
         .unwrap();
     let restored = snapshot(&source, &root);
+    source
+        .write(|tx| {
+            assert!(accounts::privacy::erasable(tx, id).is_err());
+            let mut demoted = account.clone();
+            demoted.assignments.clear();
+            tx.put(accounts::ACCOUNTS, &id, &demoted, None)?;
+            Ok(())
+        })
+        .unwrap();
     let (mut who, _) = login(&source, network, 1, "Fixture");
     who.account = Some(id);
     stage(&source, &restored, who, Timestamp::now());
+    const BOOTSTRAP: Table<(), AccountId> = Table::new("auth.bootstrap", 1);
+    restored
+        .write(|tx| tx.put(BOOTSTRAP, &(), &id, None))
+        .unwrap();
+    assert!(Registry::default().replay(&restored).is_err());
+    restored
+        .write(|tx| {
+            assert!(tx.get(accounts::ACCOUNTS, &id)?.is_some());
+            tx.delete(BOOTSTRAP, &(), None)
+        })
+        .unwrap();
     let replayed = Registry::default().replay(&restored).unwrap();
     assert_eq!(replayed, 1);
     assert!(

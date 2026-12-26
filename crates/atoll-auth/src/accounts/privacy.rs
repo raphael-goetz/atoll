@@ -52,8 +52,16 @@ pub(crate) fn erasable(tx: &impl ReadTransaction, id: AccountId) -> Result<(), A
     Ok(())
 }
 
-pub(crate) fn erase(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
-    erasable(tx, id)?;
+pub(crate) fn erase(tx: &mut WriteTx, id: AccountId, replay: bool) -> Result<(), ApiError> {
+    if replay {
+        // The signed approval postdates this snapshot's role assignments.
+        // The immutable bootstrap identity is never eligible for erasure.
+        if tx.get(OWNER, &())?.is_some_and(|row| row.value == id) {
+            return Err(forbidden());
+        }
+    } else {
+        erasable(tx, id)?;
+    }
     Sessions.erase(tx, id)?;
     crate::players::privacy::erase_account_challenges(tx, id)?;
     tx.delete(PASSWORDS, &id, None)?;

@@ -106,9 +106,9 @@ pub(super) fn builtins() -> Vec<Source> {
                 )?;
                 Ok(account)
             },
-            erase: |tx, who, _, _| {
+            erase: |tx, who, limits, _| {
                 if let Some(id) = who.account {
-                    accounts::privacy::erase(tx, id)?;
+                    accounts::privacy::erase(tx, id, limits.is_replay())?;
                 }
                 Ok(())
             },
