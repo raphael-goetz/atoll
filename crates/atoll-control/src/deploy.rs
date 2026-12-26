@@ -208,7 +208,12 @@ fn group_mut(s: &mut Snapshot, id: GroupId) -> Result<&mut Group, ApiError> {
 impl Change for BeginCanary {
     type Output = Group;
 
-    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+    fn secret_grants(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<String>, ApiError> {
+        scope.network(self.network_id)?;
         crate::repository::revision_grants(tx, self.network_id, self.group_id, self.revision)
     }
 
@@ -344,10 +349,15 @@ pub struct FinishCanary<const PROMOTE: bool> {
 impl<const PROMOTE: bool> Change for FinishCanary<PROMOTE> {
     type Output = Group;
 
-    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+    fn secret_grants(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<String>, ApiError> {
         if !PROMOTE {
             return Ok(Vec::new());
         }
+        scope.network(self.network_id)?;
         let state = Snapshot::load(tx, self.network_id)?;
         let group = state.desired.group(self.group_id)?;
         let canary = group

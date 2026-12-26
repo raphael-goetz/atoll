@@ -423,6 +423,36 @@ async fn only_protected_secret_replacements_need_production_confirmation() {
     }
 }
 
+/// Whoever manages one network learns nothing about another one from the grants
+/// that a change there would need.
+#[tokio::test]
+async fn a_refusal_in_another_network_does_not_tell_whether_a_template_has_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let mut revision = f.template.clone();
+    revision["manifest"]["secrets"] = json!(["database"]);
+    manager(&host).change("template.publish", revision).await;
+
+    let mut principal = Principal::new("neighbour", ["network.read", "network.write"])
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+    principal.scope = format!("network:{}", NetworkId::generate());
+    let neighbour = host.client(principal);
+    let refused = async |network: NetworkId| {
+        let group = json!({
+            "network_id":network, "name":"scores", "environment":"dev", "kind":"lobby",
+            "template_id":f.template["template_id"], "revision":2,
+            "policy":{"fixed":{"replicas":1}}
+        });
+        let error = neighbour.preview("group.create", group).await.unwrap_err();
+        let guidance = error.guidance().map(str::to_owned);
+        (error.code, error.message, guidance)
+    };
+    let known = refused(f.network).await;
+    assert_eq!(known.0, ErrorCode::Forbidden);
+    assert_eq!(known, refused(NetworkId::generate()).await);
+}
+
 #[tokio::test]
 async fn secret_values_are_bounded_in_bytes_and_preserve_interior_whitespace() {
     let dir = tempfile::tempdir().unwrap();
