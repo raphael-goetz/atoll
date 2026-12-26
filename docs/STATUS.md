@@ -1,9 +1,28 @@
 # Project status
 
-_Last updated 25 December 2026, late evening. It describes `main`; work on open branches is not included._
+_Last updated 26 December 2026, at night. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 26 December
+
+- **Tern drafts mobs, checks drafts and can be cancelled (96)**. In the Draft mode of
+  [Tern](architecture/ai.md#tern-the-studio-assistant) the kind Mob asks for a released rigged model
+  and, if wanted, for the items the mob may drop. An answer of the model is checked with the rules of
+  `kraken.draft.add` before anything is planned, and a refused answer goes back to the model with the
+  field that was wrong. The new Verify mode builds the resource pack of a draft as a test and runs
+  the checks of a review request. It asks no model, costs nothing and changes nothing. While a
+  request runs, Studio shows its step and a Cancel button, and a cancelled request stages nothing.
+  Checked in a browser on a network started with `atoll up`, against a scripted local endpoint: with
+  two rigs and none chosen the request was refused before the endpoint was asked; a mob on a chosen
+  rig was drafted, staged and verified without a finding; a second mob with a bone that the rig lacks
+  got one finding at `/hitboxes/0/bone`; a request that waited for the endpoint was cancelled. An
+  answer with an unknown field was refused and its correction accepted. The first mob was published,
+  reached a lobby after 9 seconds, was spawned with `mob.spawn` and seen by a bot player. The
+  endpoint received the key of the chosen rig and nothing else of it, and no account, network or
+  file name. No test used a real provider or a real key.
+  [Limits](#other-limits-and-follow-ups).
 
 ## Landed on 25 December
 
@@ -201,8 +220,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   Tern answered a question, proposed one change that was applied after its review, and drafted an item
   that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
   before any model is asked while the menu schema is missing, the content explorer has a button that
-  installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
-  stays open. No test used a real provider or a real key.
+  installs it, and the staged menu opens in the entry editor. Mob drafts were not built then; they
+  landed on 26 December. No test used a real provider or a real key.
 - **Discord links and webhook addresses (88 part)**. The supporter and moderator roles lost the grant
   to confirm a Discord link. Since 25 December
   [no grant confirms one](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
@@ -484,7 +503,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 | Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
 | Games | | 94 scaffolder |
-| AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -607,6 +625,20 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Tern (96): a mob in a draft has no 3D picture. The staged entry opens in the entry editor with
+  every field, and the Models page lists the mob once it is published. Only Verify mode or
+  `pack.check` names a bone or clip that the model lacks, or drops above the stack limit; review and
+  publication do not look for them. Verify counts an entry that was released after the draft was
+  opened as one problem and says that a review request accepts it. A cancelled request without a
+  usage report stays charged at its reservation. Everyone with `assistant.use` spends the one budget
+  of the network; there is no limit per person. A restart of the control process ends running
+  requests, and a reload of the page loses the conversation. The drawer offers the first 50 released
+  items as drops. Nobody has tried Tern with a real provider. These requirements name step 96 and
+  are not built, and no open step carries them: AI-030 in part (a mob draft pins the chosen model
+  and items, but nothing searches approved assets), AI-031 (a model generated from a brief), AI-036
+  (editing a proposal in the panel) and AI-046. AI-034, AI-035, AI-042, AI-043, AI-044 and AI-045
+  are not built either; steps 50, 94, 99 and 100 name them too. The
+  [assistant page](architecture/ai.md#not-built-yet) lists them.
 - Live support (87): players have no web session yet, so a banned player cannot reach support. That
   is the web part of MD-041, and no open step carries it. There is no limit for a whole network, and
   the inbox reads every stored conversation after each change. Staff cannot shut one player out of
@@ -617,9 +649,9 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Model and mob editor (73): only published mobs can be chosen, not those in a draft. Group,
   instance, generation and release are typed by hand, from `instance.list`. The table shows the newest
   published revision of a mob, which a server on an older release may not run. CI does not run
-  `cargo xtask wasm-traces` yet; run it by hand before a change to the sampler is merged. What
-  [Tern](architecture/ai.md#tern-the-studio-assistant) adds to these editors (drafting a mob, a model
-  generated from a brief) belongs to step 96 and is open.
+  `cargo xtask wasm-traces` yet; run it by hand before a change to the sampler is merged.
+  [Tern](architecture/ai.md#tern-the-studio-assistant) drafts a mob on a released rig (96). It does
+  not generate a model from a brief (AI-031), so a person brings the `.bbmodel` file.
 - Content editor (72): a model in the game's JSON format with another parent than the eight full
   cubes (stairs, `item/generated`, a model of your own library) is not drawn, though it can be
   published; tints, `display` and animated textures are not shown. Nobody has compared the preview
