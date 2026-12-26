@@ -7,6 +7,20 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **A way back after an upgrade that changes a world (97, part)**. When a new server version rewrites a
+  world so that the old version cannot read it, the node keeps the world's last checkpoint from before.
+  `group.rollout.rollback` stops the new server, puts that world back and starts the old version from it,
+  after a staff member confirmed it: what happened since the upgrade is lost, and the plan says so. The
+  same program is not started on that world again. If a server dies in its final save, its last sound
+  checkpoint can be brought back the same way. An older Atoll opens the data folder again where every
+  [store migration](guide/upgrades.md#store-versions-and-migrations) in between allows it, and refuses it
+  otherwise. After a restore of the whole installation the servers that ran come back by themselves, the
+  lobby first. In the test, a survival server was killed and its data deleted; 18 seconds after the
+  restore began, a bot found its block, its chest, its inventory and its furniture again, and 3.8 seconds
+  of play were missing. The systemd services now create a backup folder that they may write to; nobody
+  has installed them on a host yet. Checked by tests only.
+  [How to go back](guide/upgrades.md#go-back-after-a-world-upgrade).
+  [Limits](#other-limits-and-follow-ups).
 - **Backups that hold up (97, part)**. Two reviews had found ways to lose a backup and ways to get one
   that does not restore. A backup now lists its files after the database snapshot, and it is published
   only when every world has a finished checkpoint and every asset, map preview and key file that the
@@ -648,23 +662,13 @@ the problem.
   - The hourly clean-up reads the whole repository, also when there is nothing to delete.
 - **A server that is killed while it saves can lose or double an item.** It writes the player's file first
   and the chest's region after it. An item that a player holds on the cursor is missing in a checkpoint.
-- **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
-  time of the backup usually become `failed`, and nothing replaces a failed generation by itself: look
-  for them with `instance.list` and run `group.reconcile` once for each such group, as the
-  [upgrade guide](guide/upgrades.md#restore) shows. Logs of servers that had ended are not in the
-  restored folder; the backup keeps them. A node on another host is not part of a backup and refuses a
-  control plane that went back behind what it saw. On the test network of 25 December the second
-  group's server stayed `failed` until `group.reconcile` and was ready 6 seconds after it; a restore
-  within 30 seconds of the backup brought both groups back by themselves. A network with a persistent
-  world has not been restored that way. An installation that an earlier version restored and that
-  does not start:
+- **What a restore does not bring back (97).** Logs of servers that had ended are not in the restored
+  folder; the backup keeps them. A node on another host is not part of a backup and refuses a control
+  plane that went back behind what it saw, and its worlds need a backup of their own. An installation that
+  an earlier version restored and that does not start:
   [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
-- **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
-  only to Atoll's own state folder. Add the repository with `ReadWritePaths=` in a drop-in file.
-- **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
-  that the older binary refuses. No migration exists yet, so nothing is affected today.
 
 ### Found by the first stock client
 
@@ -726,6 +730,12 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Way back after an upgrade (97): it ends when the next rollout of that group starts, also when a published
+  release starts it; the plan of that rollout says so. The kept world holds the players' data of that day,
+  and a privacy erasure does not reach it. A plan to go back names the revisions, worlds and hosts, and
+  not the port and the environment, and Tern's panel leaves some of these details out. The audit does not
+  connect a confirmation with what the node did afterwards. Checking a large server program again can hold
+  up other changes for a moment.
 - Scenes (48): a play or a stop that still waits for its server also reaches a player who left and came
   back meanwhile. If 32 console lines wait for one server, further ones are lost, a stop included. The
   plan names the scene by its ID and does not say that it replaces a running one. The camera waits for the
