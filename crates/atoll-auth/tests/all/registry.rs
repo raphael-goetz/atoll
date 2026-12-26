@@ -925,6 +925,7 @@ async fn audit_failure_after_staging_an_account_rolls_back_both_and_allows_retry
     auth.bootstrap("owner", "Owner", &secret).unwrap();
     let owner = staff(&auth, "owner", &secret, None);
     let f = Fixture {
+        store: store.clone(),
         auth,
         registry: registry().unwrap(),
         owner,
