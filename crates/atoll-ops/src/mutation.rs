@@ -667,9 +667,14 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         let prepared = op.prepare(ctx, &input)?;
         return services.apply(op, &prepared, input, plan_id, request);
     }
-    let preview = services
-        .store
-        .read(|snapshot| Ok(inspect(op, ctx, &input, snapshot)?))?;
+    let preview = services.store.read(|snapshot| {
+        // A preview can resolve protected inputs even when no review will
+        // be stored. Check its secondary grants before calling the operation.
+        for grant in O::review_rules(ctx, &input, snapshot)?.related_grants {
+            ctx.principal.authorize(&grant, None)?;
+        }
+        Ok(inspect(op, ctx, &input, snapshot)?)
+    })?;
     if call.mode == Mode::DryRun {
         return encode(preview.impact);
     }

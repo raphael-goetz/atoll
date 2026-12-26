@@ -238,6 +238,7 @@ impl Scenario {
                 template_id: self.template_id,
                 revision,
                 policy: Some(Policy::Fixed { replicas }),
+                dev_idle_seconds: None,
                 placement: None,
                 capacity: None,
                 follow: None,
@@ -246,6 +247,21 @@ impl Scenario {
         .unwrap()
         .id
     }
+}
+
+#[test]
+fn dev_map_requires_a_match_slot_before_publication() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "dev".into();
+    assert_eq!(
+        apply(&s.store, LOCAL, template).unwrap_err().field_paths(),
+        ["manifest.capacity.matches"]
+    );
+    let mut valid = s.template(MapSelector::Release(s.original));
+    valid.template.manifest.distro = "dev".into();
+    valid.template.manifest.capacity.matches = 1;
+    assert_eq!(apply(&s.store, LOCAL, valid).unwrap().template.revision, 1);
 }
 
 #[test]

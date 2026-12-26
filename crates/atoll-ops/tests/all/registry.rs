@@ -43,6 +43,10 @@ impl<const LIVE: bool> Operation for Resize<LIVE> {
 }
 
 impl<const LIVE: bool> Mutation for Resize<LIVE> {
+    fn related_grants(_: &ScaleInput, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(vec!["system.read".into()])
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -222,6 +226,29 @@ async fn authorization_precedes_input_validation_and_handler_invocation() {
     assert_eq!(error.details["path"], "replicas");
     assert_eq!(error.details["trace_id"], json!(f.ctx.request_id));
     assert!(!json!(error).to_string().contains("private-marker"));
+    assert_eq!(
+        f.ctx
+            .service::<Arc<AtomicUsize>>()
+            .unwrap()
+            .load(Ordering::SeqCst),
+        0
+    );
+    f.assert_unchanged();
+}
+
+#[tokio::test]
+async fn dev_previews_require_related_grants_before_resolving_inputs() {
+    let f = Fixture::new();
+    let mut limited = f.ctx.fresh();
+    limited.principal = Principal::new("operator", [Scale::CAPABILITY]);
+    for mode in [Mode::DryRun, Mode::Plan] {
+        let error = f
+            .registry
+            .dispatch(&limited, Scale::NAME, call(mode))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
     assert_eq!(
         f.ctx
             .service::<Arc<AtomicUsize>>()

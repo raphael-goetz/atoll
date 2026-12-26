@@ -238,6 +238,32 @@ async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_game_ends_only_the_scenes_in_its_own_world() -> Result {
+    let f = Fixture::new().await?;
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    let owner = f.start()?;
+    while f.step(owner, 1) {}
+    assert!(f.player.camera_target_id.load().is_some());
+    assert_eq!(*f.player.title_owner.lock().unwrap(), Some(owner));
+    let end = |world| {
+        f.runtime
+            .state()
+            .end_in(&f.runtime, world, SceneEnd::Reload)
+    };
+    assert_eq!(end(Uuid::new_v4()), 0);
+    assert!(f.player.camera_target_id.load().is_some());
+    assert_eq!(end(f.player.world().uuid), 1);
+    f.clean();
+    // The scenes of the release remain for the new guest.
+    f.start()?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_airborne_scene_viewer_is_still_connected_after_one_hundred_ticks() -> Result {
     let f = Fixture::new().await?;
     let data = serde_json::from_value(json!({

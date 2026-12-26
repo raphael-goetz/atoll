@@ -15,7 +15,8 @@ A group has one policy. Omit `policy` on `group.create` to use these defaults.
 | Workload | Default |
 | --- | --- |
 | Lobby, proxy, limbo, survival | One fixed replica |
-| Build, development | Zero warm replicas and a ceiling of one |
+| Build | Zero warm replicas and a ceiling of one |
+| Development | One fixed replica that expires after 30 minutes idle |
 | Game, arena | Zero warm replicas and a ceiling of eight |
 
 The bundled proxy and limbo live in the control process independently of game
@@ -73,6 +74,28 @@ respect the idle protections below. The writes require `network.scale`, a
 reviewed plan and the existing production approval where applicable.
 `group.reconcile` requests an immediate operator pass. The same operations
 are available over REST, the CLI and MCP.
+
+## Development sessions
+
+Use the `dev` template in the `dev` environment with production disabled.
+`group.create` accepts `dev_idle_seconds` from 1 to 86400. The default is
+1800. To change it, send the new timeout and the group's policy to
+`group.scaling.set`. Use a fixed count or a ready buffer with zero warm
+replicas. Counter rules and warm pools could reopen expired sessions, so
+development groups refuse them.
+
+Each replica has its own timer. A spectator, a player, or a reservation
+keeps the session open. An empty test match may keep ticking after the last
+player leaves. It can expire too. A gap in health reports restarts the timer.
+When the timer expires, the controller requests a graceful drain and lowers
+the fixed count and any active manual target in the same transaction. The
+node frees the port and process budget after exit. The usual checkpoint
+rules apply to writable worlds.
+
+`group.get` and `group.list` show the timeout and current policy.
+`group.scaling.plan` reports pending drains and counts idle expirations in
+`events.dev_expirations`. To start another session with the default policy,
+use `group.scale` with `replicas` set to 1.
 
 ## Demand handoff
 

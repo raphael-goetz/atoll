@@ -68,6 +68,32 @@ fn invalid(result: Result<Value, ApiError>) {
 }
 
 #[tokio::test]
+async fn dev_results_with_a_released_name_are_listed_but_never_ranked() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::with_game(
+        &host,
+        json!({"players":8,"matches":2}),
+        "dev",
+        1,
+        Some(game),
+    )
+    .await;
+    let snapshot = f.node.poll(&host).await;
+    let assignment = &snapshot["assignments"][0];
+    f.submit(&host, assignment, vec![sealed(assignment, game, 1)])
+        .await
+        .unwrap();
+    assert_eq!(f.stored(&host).await[0]["development"], true);
+    let input = json!({"network_id":f.network, "game":"ring", "stat":"best_ticks"});
+    assert_eq!(
+        analyst(&host).read("game.results.best", input).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn every_replica_and_generation_keeps_its_first_round() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

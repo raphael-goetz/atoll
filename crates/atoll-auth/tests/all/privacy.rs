@@ -1265,6 +1265,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
     let instance_id = InstanceId::generate();
     let digest = "ab".repeat(32);
     StoredResult {
+        development: false,
         group_id: GroupId::generate(),
         instance_id,
         generation: 1,

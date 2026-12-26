@@ -14,10 +14,12 @@ mod live;
 mod local;
 mod monitor;
 mod outbox;
+mod reload;
 mod runtime;
 mod transfer;
 mod world;
 
+pub use reload::read_game_reload;
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{
@@ -49,7 +51,18 @@ pub use monitor::MONITOR_LOST;
 use monitor::Survivor;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
-use outbox::Outbox;
+
+// A dev assignment can point at an earlier lifetime's files until transfer
+// has checked the workspace. Do not relay, remove or publish anything there
+// before the monitor has started.
+fn relay_enabled(work: &Work) -> bool {
+    work.assignment.intent == Intent::Run
+        && (work.manifest.distro != "dev"
+            || matches!(
+                work.phase,
+                Phase::Starting | Phase::Ready | Phase::Allocated
+            ))
+}
 
 /// Versioned template pin for the server entry point bundled with `atoll up`.
 /// Publish these bytes as the runtime artifact only for a local node. This
@@ -180,6 +193,32 @@ impl Error {
     }
 }
 
+// Send a prompt heartbeat on a command receipt or a completed capture, without
+// submitting a new heartbeat for every intermediate profiling sample.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReadyState {
+    players: u32,
+    arena: Option<u64>,
+    dev: Option<(u64, bool)>,
+}
+
+impl From<&atoll_control::RuntimeReport> for ReadyState {
+    fn from(report: &atoll_control::RuntimeReport) -> Self {
+        Self {
+            players: report.metrics.players,
+            arena: report
+                .arena
+                .as_ref()
+                .and_then(|a| a.last_command)
+                .map(|a| a.sequence),
+            dev: report
+                .dev
+                .as_ref()
+                .map(|d| (d.sequence, d.profile.as_ref().is_some_and(|p| p.active))),
+        }
+    }
+}
+
 /// One instance of the reconciliation loop. Dropping it leaves children running.
 pub struct Agent {
     config: Config,
@@ -189,7 +228,8 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
+    last_ready: HashMap<(InstanceId, u64), ReadyState>,
+    reloads: reload::Stager,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     /// Local assignments still waiting for their first successful recovery.
@@ -281,6 +321,7 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
+            reloads: reload::Stager::default(),
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
@@ -421,6 +462,7 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
+        self.reloads.retain(&snapshot.assignments);
         // A lost Ready response is settled by the next authenticated poll.
         // Control removes the restore instruction in that same transaction.
         self.restores.retain(|&(id, generation), _| {
@@ -502,25 +544,13 @@ impl Agent {
         Ok(())
     }
 
-    /// Submit sealed game rounds from each running arena's `data/results`,
+    /// Submit sealed game rounds from each local instance's `data/results`,
     /// one bounded report per instance and tick, and delete each file once
     /// control stored it. A record refused as invalid moves to `data/refused`.
     /// After any other error the files stay for the next tick; the remaining
     /// instances still report. Returns the first such error.
     pub async fn results(&mut self) -> Result<(), ApiError> {
-        let Some(snapshot) = &self.snapshot else {
-            return Ok(());
-        };
-        let outboxes: Vec<_> = snapshot
-            .assignments
-            .iter()
-            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.game.is_some())
-            .map(|w| Outbox {
-                instance: w.assignment.id,
-                generation: w.assignment.generation,
-                dir: artifacts::data_dir(&self.processes.directory(w)).join("results"),
-            })
-            .collect();
+        let outboxes = self.processes.result_outboxes();
         let (network_id, node_id) = (self.config.network_id, self.config.node_id);
         outbox::drain(&outboxes, |instance_id, generation, records| {
             let client = self.client.clone();
@@ -552,7 +582,7 @@ impl Agent {
         let running: Vec<_> = snapshot
             .assignments
             .iter()
-            .filter(|w| w.assignment.intent == Intent::Run)
+            .filter(|w| relay_enabled(w))
             .map(|w| {
                 (
                     w.assignment.id,
@@ -662,7 +692,9 @@ impl Agent {
         let sample = self
             .inventory
             .collect(&self.config, &self.processes, snapshot)?;
-        let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &sample).await?;
+        for page in sample.clone().requests()? {
+            let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &page).await?;
+        }
         self.last_ready = sample
             .instances
             .iter()
@@ -670,15 +702,7 @@ impl Agent {
             .filter_map(|s| {
                 Some((
                     (s.instance_id, s.generation),
-                    (
-                        s.runtime.as_ref()?.metrics.players,
-                        s.runtime
-                            .as_ref()?
-                            .arena
-                            .as_ref()
-                            .and_then(|r| r.last_command)
-                            .map(|ack| ack.sequence),
-                    ),
+                    ReadyState::from(s.runtime.as_ref()?),
                 ))
             })
             .collect();
@@ -705,6 +729,15 @@ impl Agent {
         for w in &snapshot.assignments {
             let a = &w.assignment;
             if a.node_id != node.id
+                || (w.manifest.distro == "dev"
+                    && w.environment != "dev"
+                    && (a.intent == Intent::Run || w.dev_command.is_some()))
+                || w.dev_command.is_some_and(|command| {
+                    w.manifest.distro != "dev"
+                        || command.instance_id != a.id
+                        || command.generation != a.generation
+                        || command.sequence == 0
+                })
                 || w.arena_command.is_some_and(|command| {
                     command.instance_id != a.id
                         || command.generation != a.generation
@@ -869,19 +902,33 @@ impl Agent {
             let ready = status.ready
                 && runtime.is_some_and(RuntimePhase::accepting)
                 && status.runtime.as_ref().and_then(|report| report.map) == work.manifest.map;
-            let ack = status
+            let current = status
                 .runtime
                 .as_ref()
-                .and_then(|r| r.arena.as_ref())
-                .and_then(|arena| arena.last_command)
-                .map(|ack| ack.sequence);
-            if ready
+                .filter(|_| ready)
+                .map(ReadyState::from);
+            if let Some(state) = current
                 && let Some(command) = work.arena_command
-                && ack.unwrap_or_default() < command.sequence
+                && state.arena.unwrap_or_default() < command.sequence
             {
                 let path = self.processes.directory(work).join(runtime::ARENA_FILE);
                 if runtime::arena_command(&path) != Some(command) {
                     local::publish(&path, &command)?;
+                }
+            }
+            if let Some((sequence, _)) = current.and_then(|state| state.dev)
+                && let Some(command) = work.dev_command
+                && sequence.checked_add(1) == Some(command.sequence)
+            {
+                let directory = self.processes.directory(work);
+                let path = directory.join(runtime::DEV_FILE);
+                if runtime::dev_command(&path) != Some(command)
+                    && self
+                        .reloads
+                        .ready(&self.client, self.config.network_id, work, &directory)
+                        .await
+                {
+                    publish_dev(&path, &command);
                 }
             }
             return match (work.phase, runtime) {
@@ -907,15 +954,7 @@ impl Agent {
                 }
                 // Two consecutive samples can both be serving yet have
                 // different occupancy. Don't wait for the periodic heartbeat.
-                _ => {
-                    let players = status
-                        .runtime
-                        .as_ref()
-                        .filter(|_| ready)
-                        .map(|r| r.metrics.players);
-                    Ok(players.map(|n| (n, ack))
-                        != self.last_ready.get(&(a.id, a.generation)).copied())
-                }
+                _ => Ok(current != self.last_ready.get(&(a.id, a.generation)).copied()),
             };
         }
         if work.phase != Phase::Preparing {
@@ -1076,6 +1115,16 @@ impl Agent {
     }
 }
 
+// A failed publication leaves this sequence outstanding. The next poll
+// retries it, including when a sync failed after the atomic rename.
+fn publish_dev(path: &std::path::Path, command: &atoll_control::DevCommand) {
+    if let Err(error) = local::publish(path, command) {
+        warn!(instance = %command.instance_id, generation = command.generation,
+            sequence = command.sequence, reason = ?error.kind(),
+            "Development command delivery failed, retrying on the next poll");
+    }
+}
+
 async fn commit<T: DeserializeOwned>(
     client: &Client,
     name: &str,
@@ -1088,6 +1137,28 @@ async fn commit<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_delivery_retries_without_blocking_a_sibling() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let broken = root.path().join("broken");
+        fs::create_dir(&broken)?;
+        let other = root.path().join("other");
+        let command = atoll_control::DevCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            action: atoll_control::DevAction::Stop,
+        };
+        publish_dev(&broken, &command);
+        assert_eq!(runtime::dev_command(&broken), None);
+        publish_dev(&other, &command);
+        assert_eq!(runtime::dev_command(&other), Some(command));
+        fs::remove_dir(&broken)?;
+        publish_dev(&broken, &command);
+        assert_eq!(runtime::dev_command(&broken), Some(command));
+        Ok(())
+    }
 
     #[test]
     fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {

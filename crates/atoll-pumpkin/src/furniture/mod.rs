@@ -322,6 +322,14 @@ impl BlockWriteGuard for Guards {
 pub(crate) struct Slot(OnceLock<Arc<FurnitureRuntime>>);
 
 impl Slot {
+    pub(crate) fn debug_cells(&self, mut visit: impl FnMut([i32; 3])) {
+        if let Some(runtime) = self.0.get() {
+            for &cell in lock(&runtime.state).cells.keys() {
+                visit(cell);
+            }
+        }
+    }
+
     /// Keep every change out until the guard is dropped. No-op without
     /// furniture.
     pub(crate) fn hold(&self) -> Option<Held<'_>> {

@@ -292,9 +292,13 @@ impl Round<'_> {
             && let (Some(build), Some(match_id)) = (lease.game, lease.view.slot)
         {
             if lease.game_sequence.is_none() {
+                let action = if instance.group_kind == Some(crate::GroupKind::Dev) {
+                    ArenaAction::DefaultGame { match_id }
+                } else {
+                    ArenaAction::Game { match_id, build }
+                };
                 if current.is_some_and(|m| m.state == "ready")
-                    && let Some(seq) =
-                        self.submit(tx, instance, ArenaAction::Game { match_id, build })?
+                    && let Some(seq) = self.submit(tx, instance, action)?
                 {
                     lease.sequence = Some(seq);
                     lease.game_sequence = Some(seq);

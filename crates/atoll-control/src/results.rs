@@ -204,6 +204,9 @@ impl GameRecord {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoredResult {
+    /// Played on a development server and excluded from released game bests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub development: bool,
     /// Group of the arena that played the round.
     pub group_id: GroupId,
     /// Arena replica.
@@ -392,6 +395,8 @@ impl Change for ReportResults {
                 continue;
             }
             rows.push(StoredResult {
+                development: state.desired.group(assignment.group_id)?.kind
+                    == crate::GroupKind::Dev,
                 group_id: assignment.group_id,
                 instance_id: self.instance_id,
                 generation,
@@ -515,6 +520,7 @@ impl Query for ListGameBests {
             let row = row.value;
             // An aborted round holds partial totals, which would win `lowest`.
             if network != self.network_id
+                || row.development
                 || row.record.game != self.game
                 || row.record.outcome != RoundEnd::Finished
             {
@@ -895,6 +901,7 @@ mod tests {
         let instance_id = InstanceId::generate();
         let digest = "f".repeat(64);
         StoredResult {
+            development: false,
             group_id: GroupId::generate(),
             instance_id,
             generation: 1,

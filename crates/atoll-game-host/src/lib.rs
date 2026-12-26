@@ -319,6 +319,28 @@ pub struct GameHost {
     secrets: Option<Arc<dyn SecretSource>>,
 }
 
+/// A compiled, trial-started component. Staging needs no lock on a running
+/// match. Dropping this value leaves the active build unchanged.
+pub struct StagedBuild<'a> {
+    host: &'a GameHost,
+    build: Arc<GameBuild>,
+}
+
+impl StagedBuild<'_> {
+    /// Activate for new matches. If requested, first restart the named match's
+    /// guest on the candidate and replay its roster. Any failure leaves both
+    /// the running guest and the default for new matches unchanged.
+    pub fn activate(
+        self,
+        running: Option<&mut GameMatch>,
+    ) -> Result<(Arc<GameBuild>, Option<Arc<GameBuild>>), BuildError> {
+        if let Some(game) = running {
+            game.restart(&self.host.builds, &self.build)?;
+        }
+        Ok(self.host.publish(self.build))
+    }
+}
+
 /// End a match that waits. A waiting callback uses no fuel, so it would hold
 /// the server for as long as it likes. The clocks of a match move with ticks,
 /// so nothing it could wait for happens during a callback.
@@ -461,6 +483,42 @@ impl GameHost {
         let build = self.load(manifest, bytes)?;
         GameMatch::trial(&build, &self.policy.budget, self.secrets.clone())
             .map_err(BuildError::Trial)?;
+        Ok(self.publish(build))
+    }
+
+    /// Validate a development replacement with a join, a tick and a complete
+    /// round. Neither its effects nor its results reach a real match. The
+    /// probe reads the same granted credentials as a match on this server.
+    pub fn stage_reload(
+        &self,
+        mut manifest: GameManifest,
+        bytes: &[u8],
+    ) -> Result<StagedBuild<'_>, BuildError> {
+        // A development reload only changes an existing match on explicit
+        // request, regardless of the component's usual rollout policy.
+        manifest.reload = ReloadPolicy::NextMatch;
+        let build = self.load(manifest, bytes)?;
+        let mut probe = GameMatch::start(
+            0,
+            0,
+            Arc::clone(&build),
+            Arc::default(),
+            self.policy.budget,
+            None,
+            self.secrets.clone(),
+        )
+        .map_err(|error| BuildError::Trial(error.to_string()))?;
+        probe.player_joined(Uuid::from_u128(1), "Trial");
+        probe.start_round();
+        probe.tick();
+        probe.end_round(RoundOutcome::Finished);
+        if let MatchStatus::Ended(reason) = probe.status() {
+            return Err(BuildError::Trial(reason.to_string()));
+        }
+        Ok(StagedBuild { host: self, build })
+    }
+
+    fn publish(&self, build: Arc<GameBuild>) -> (Arc<GameBuild>, Option<Arc<GameBuild>>) {
         let previous = self
             .builds
             .0
@@ -483,7 +541,7 @@ impl GameHost {
             digest = %build.digest(),
             "game build activated"
         );
-        Ok((build, previous))
+        (build, previous)
     }
 
     /// The active build of a game.

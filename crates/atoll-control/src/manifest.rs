@@ -216,7 +216,18 @@ impl GroupKind {
                 matches!(self, Self::Build | Self::Survival | Self::Dev)
             }
             "mob_ai" | "natural_spawning" => matches!(self, Self::Survival | Self::Dev),
-            "hot_reload" => self == Self::Dev,
+            "hot_reload"
+            | crate::DEV_CAPABILITY
+            | "java"
+            | "velocity"
+            | "commands"
+            | "player_data"
+            | "items"
+            | "block_ticks"
+            | "fluids"
+            | "dynamic_light"
+            | "daylight_cycle"
+            | "weather_cycle" => self == Self::Dev,
             _ => false,
         }
     }
@@ -255,7 +266,8 @@ impl Manifest {
         self.pins().map(|(_, pin)| pin)
     }
 
-    pub(crate) fn check_profile(&self) -> Result<GroupKind, ApiError> {
+    /// Validate the fully resolved runtime profile without fetching artifacts.
+    pub fn check_profile(&self) -> Result<GroupKind, ApiError> {
         let distro = GroupKind::for_distro(&self.distro)?;
         if self.protocol != JAVA_PROTOCOL {
             return Err(ManifestError::ProtocolMismatch.at("manifest.protocol"));
@@ -273,6 +285,28 @@ impl Manifest {
         };
         if !compatible {
             return Err(ManifestError::WorldPolicy.at("manifest.world"));
+        }
+        if distro == GroupKind::Dev {
+            if self.capacity.matches > u32::from(crate::MAX_ARENA_MATCHES)
+                || ((self.game.is_some() || self.map.is_some()) && self.capacity.matches == 0)
+            {
+                return Err(invalid(
+                    "manifest.capacity.matches",
+                    "Reserve 1 to 32 slots for development matches",
+                ));
+            }
+            if self.capacity.matches > 0 && self.world == WorldPolicy::Writable {
+                return Err(invalid(
+                    "manifest.world",
+                    "Development matches need a disposable world",
+                ));
+            }
+            if self.game.is_some() && self.game_manifest.is_none() {
+                return Err(invalid(
+                    "manifest.game_manifest",
+                    "Pin a manifest for the development game",
+                ));
+            }
         }
         if self.game.is_some() && !distro.supports("games") {
             return Err(ManifestError::MissingCapability.at("manifest.game"));
@@ -345,7 +379,7 @@ impl Manifest {
                 })?;
             let target = &release.compatibility.target;
             registry = release.artifacts.get("registry").copied();
-            if target != "default" && target != &self.distro {
+            if target != "default" && target != &self.distro && distro != GroupKind::Dev {
                 return Err(ManifestError::ReleaseTarget.at("manifest.content_release"));
             }
             distro.check_capabilities(
@@ -458,6 +492,29 @@ mod tests {
     }
 
     #[test]
+    fn development_supports_persistent_worlds_or_isolated_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        template
+            .required_capabilities
+            .insert(crate::DEV_CAPABILITY.into());
+        assert!(template.check_profile().is_err());
+        template.distro = "dev".into();
+        template.world = WorldPolicy::Writable;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Dev);
+        template.game = Some(BlobId::digest(b"game"));
+        template.game_manifest = Some(BlobId::digest(b"manifest"));
+        assert!(template.check_profile().is_err());
+        template.capacity.matches = 1;
+        assert!(template.check_profile().is_err());
+        template.world = WorldPolicy::CopyOnWrite;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Dev);
+        template.capacity.matches = 33;
+        assert!(template.check_profile().is_err());
+    }
+
+    #[test]
     fn templates_hold_only_bounded_unique_secret_names() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -550,6 +607,10 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
         let cms = Kraken::new(store.clone(), network);
+        let mut dev = cms.environment("dev").unwrap();
+        dev.settings.target = "lobby".into();
+        cms.configure_environment("dev", dev.settings_version, dev.settings)
+            .unwrap();
         cms.register_schema(Schema::new("menu", 1, json!({"type": "string"})))
             .unwrap();
         let menu = cms
@@ -573,7 +634,10 @@ mod tests {
                         ("pack".into(), pack),
                         ("registry".into(), registry),
                     ]),
-                    ..BuildOutput::default()
+                    compatibility: atoll_kraken::Compatibility {
+                        target: "lobby".into(),
+                        ..Default::default()
+                    },
                 })
             })
             .unwrap();
@@ -593,6 +657,29 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.details["reason"], "missing_release");
         manifest.validate(&store, network).unwrap();
+        // A sandbox can consume the same targeted release, but still needs
+        // its dependencies and a runtime able to supply the requested features.
+        let mut sandbox = manifest.clone();
+        sandbox.distro = "arena".into();
+        assert_eq!(
+            sandbox.validate(&store, network).unwrap_err().details["reason"],
+            "release_target"
+        );
+        sandbox.distro = "dev".into();
+        sandbox.world = WorldPolicy::Writable;
+        sandbox.required_capabilities = ["java", "commands", "player_data", "velocity"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        sandbox.validate(&store, network).unwrap();
+        sandbox.required_capabilities.insert("unknown".into());
+        assert!(sandbox.validate(&store, network).is_err());
+        sandbox.required_capabilities.clear();
+        sandbox.pack = None;
+        assert_eq!(
+            sandbox.validate(&store, network).unwrap_err().field_paths(),
+            ["manifest.pack"]
+        );
         // Simulate an incomplete artifact cache by removing only the registry.
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());

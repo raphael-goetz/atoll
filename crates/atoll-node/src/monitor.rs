@@ -8,6 +8,8 @@
 //! to the recorded PID and process start time.
 
 mod console;
+#[cfg(target_os = "linux")]
+mod isolation;
 mod limits;
 mod logs;
 
@@ -351,16 +353,19 @@ impl Launch {
         lease: Option<&File>,
         input: io::PipeReader,
     ) -> io::Result<Child> {
-        let mut command = if self.cgroup_root.is_some() {
-            let mut helper = Command::new(std::env::current_exe()?);
-            helper
-                .env_clear()
-                .args(["node", "exec-server", "--directory"])
-                .arg(directory);
-            helper
-        } else {
-            self.server(directory)
-        };
+        let development = self.requirements.as_ref().is_some_and(|r| r.development);
+        let mut command =
+            if self.cgroup_root.is_some() || (cfg!(target_os = "linux") && development) {
+                let mut helper = Command::new(std::env::current_exe()?);
+                helper
+                    .env_clear()
+                    .env("TOKIO_WORKER_THREADS", "1")
+                    .args(["node", "exec-server", "--directory"])
+                    .arg(directory);
+                helper
+            } else {
+                self.server(directory)
+            };
         command
             .stdin(input)
             .stdout(Stdio::piped())
@@ -383,19 +388,34 @@ pub(crate) fn spawn(command: &mut Command, lease: Option<&File>) -> io::Result<C
     command.spawn()
 }
 
-/// Internal Linux helper. Join the prepared cgroup before replacing this
-/// process with the server, without running a pre-exec callback after fork.
+/// Internal Linux helper. Apply the configured resource and filesystem
+/// restrictions before exec without running a pre-exec callback after fork.
 pub fn exec_server(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     if cfg!(target_os = "linux") {
         use std::os::unix::process::CommandExt;
 
         let launch = Launch::read(directory)?;
-        if let Err(error) = launch.join() {
+        let development = launch.requirements.as_ref().is_some_and(|r| r.development);
+        if !development && launch.cgroup_root.is_none() {
+            return Err(io::Error::other("missing server restrictions"));
+        }
+        if launch.cgroup_root.is_some()
+            && let Err(error) = launch.join()
+        {
             File::create_new(directory.join("limits_failed"))?;
             return Err(error);
         }
-        return Err(launch.server(directory).exec());
+        let mut command = launch.server(directory);
+        #[cfg(target_os = "linux")]
+        if development {
+            command.env("TMPDIR", directory);
+            if let Err(error) = isolation::confine(directory, &launch) {
+                File::create_new(directory.join("isolation_failed"))?;
+                return Err(error);
+            }
+        }
+        return Err(command.exec());
     }
     Err(io::Error::other("cgroup v2 requires Linux"))
 }
@@ -521,6 +541,8 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     let reason = if directory.join("limits_failed").exists() {
         state.limits_enforced = false;
         "limits_failed"
+    } else if directory.join("isolation_failed").exists() {
+        "isolation_failed"
     } else {
         result.unwrap_or("monitor_error")
     };
@@ -596,6 +618,7 @@ impl Watch<'_> {
         let mut requested = false;
         let mut last_line = None;
         link.arena_file = Some(self.directory.join(crate::runtime::ARENA_FILE));
+        link.dev_file = Some(self.directory.join(crate::runtime::DEV_FILE));
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
@@ -639,6 +662,7 @@ impl Watch<'_> {
                         old.phase != report.phase
                             || old.metrics.players != report.metrics.players
                             || old.arena != report.arena
+                            || old.dev != report.dev
                     });
                     if report.phase == RuntimePhase::Draining {
                         // A direct host signal can also initiate drain. Allow

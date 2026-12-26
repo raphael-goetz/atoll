@@ -431,6 +431,82 @@ async fn a_retiring_lobby_waits_for_confirmed_seats_before_starting_the_drain_cl
 }
 
 #[tokio::test]
+async fn a_server_missing_from_an_interrupted_inventory_is_not_lost() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 2).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let before = f.node.poll(&host).await;
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+    let node = f.node.client(&host);
+    let page = |batch: OperationId, index: usize| {
+        let mut snapshot = before.clone();
+        snapshot["assignments"] = json!([before["assignments"][index]]);
+        json!({"batch":batch, "offset":index, "more":index == 0,
+            "sample":f.node.ready_heartbeat(&snapshot)})
+    };
+    // The node dies after the first page. The other server is only unknown.
+    let interrupted = OperationId::generate();
+    node.change(control::NODE_HEARTBEAT, page(interrupted, 0))
+        .await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        before["assignments"]
+    );
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+    // After its restart it begins again and cannot finish the old attempt.
+    let batch = OperationId::generate();
+    node.change(control::NODE_HEARTBEAT, page(batch, 0)).await;
+    let error = node
+        .preview(control::NODE_HEARTBEAT, page(interrupted, 1))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    node.change(control::NODE_HEARTBEAT, page(batch, 1)).await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        before["assignments"]
+    );
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+}
+
+#[tokio::test]
+async fn dev_rollout_retires_an_empty_running_round_at_the_idle_limit() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20,"matches":1}), "dev", 1).await;
+    let op = host.operator();
+    let mut policy = f.group.clone();
+    policy["policy"] = json!({"fixed":{"replicas":1}});
+    policy["dev_idle_seconds"] = json!(10);
+    op.change("group.scaling.set", policy).await;
+    serve(&host, &f.node, &f.group, 100_000, Some("running")).await;
+    let to = publish(&host, &f.template, b"dev2").await;
+    op.change(BEGIN, begin(&f.group, 1, to, settings(1, 1)))
+        .await;
+    serve(&host, &f.node, &f.group, 100_000, Some("running")).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    let pending = |at| {
+        host.store
+            .read(|tx| {
+                let steps = atoll_control::pending_rollouts(tx, &host.store, at).unwrap();
+                let count = steps.len();
+                for step in steps.into_values() {
+                    step.unwrap();
+                }
+                Ok(count)
+            })
+            .unwrap()
+    };
+    let now = Timestamp::now();
+    assert_eq!(pending(now), 0);
+    assert_eq!(
+        pending(now.checked_add(std::time::Duration::from_secs(10)).unwrap()),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_active_match_finishes_on_the_previous_revision() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
