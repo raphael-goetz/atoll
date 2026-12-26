@@ -231,21 +231,21 @@ impl WriteServices {
         }
     }
 
-    pub(crate) async fn audit_access(
-        &self,
+    pub(crate) fn access_row(
         ctx: &Context,
-        op: &Descriptor,
+        operation: &'static str,
+        risk: Risk,
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
-    ) -> Result<(), ApiError> {
+    ) -> AuditRow {
         let (plan_id, digest) = plan.unzip();
-        let mut row = AuditRow {
+        AuditRow {
             actor: ctx.principal.id.clone(),
             kind: ctx.principal.kind(),
             delegation: ctx.principal.credential().map(|id| id.to_string()),
-            operation: op.name.into(),
-            target: target.unwrap_or_else(|| op.name.into()),
+            operation: operation.into(),
+            target: target.unwrap_or_else(|| operation.into()),
             scope: ctx.principal.scope.clone(),
             request_id: ctx.request_id,
             timestamp: Timestamp::now(),
@@ -257,14 +257,25 @@ impl WriteServices {
                 Some(_) => Outcome::Failed,
             },
             metadata: AuditMetadata {
-                risk: Some(op.risk),
+                risk: Some(risk),
                 reason,
                 plan_id,
                 digest,
                 request: ctx.audit_request.clone(),
                 ..Default::default()
             },
-        };
+        }
+    }
+
+    pub(crate) async fn audit_access(
+        &self,
+        ctx: &Context,
+        op: &Descriptor,
+        target: Option<String>,
+        reason: Option<ErrorCode>,
+        plan: Option<(PlanId, String)>,
+    ) -> Result<(), ApiError> {
+        let mut row = Self::access_row(ctx, op.name, op.risk, target, reason, plan);
         let store = self.store.clone();
         let audit = self.audit.clone();
         let principal = ctx.principal.clone();

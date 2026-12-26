@@ -25,6 +25,8 @@ pub const NODE_HEARTBEAT: &str = "node.heartbeat";
 pub const NODE_ENROLL: &str = "node.enroll";
 /// Fetch an assignment's verified direct artifact pin.
 pub const NODE_ARTIFACT: &str = "node.artifact";
+/// Fetch only the named credentials of a preparing generation.
+pub const NODE_SECRETS: &str = "node.secrets";
 
 /// Submit sealed game round records of an assignment, protected by the reporting grant.
 pub const NODE_RESULTS: &str = "node.results";
@@ -228,6 +230,14 @@ where
 {
     const REPORTED: &'static [&'static str] = I::REPORTED;
 
+    fn related_grants(input: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(if input.grants_secrets() {
+            vec!["secrets.manage".into()]
+        } else {
+            Vec::new()
+        })
+    }
+
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
         let value = crate::encode(input)?;
         // The runtime shares this queue with typed grants. Reserve their
@@ -266,6 +276,9 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        if input.grants_secrets() {
+            ctx.principal.authorize("secrets.manage", None)?;
+        }
         let prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,
@@ -276,7 +289,7 @@ where
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
-        if input.component() {
+        if input.component() || input.grants_secrets() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
         if I::PERSON {
@@ -295,7 +308,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if I::PERSON || input.component() {
+        if I::PERSON || input.component() || input.grants_secrets() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx
@@ -331,6 +344,7 @@ macro_rules! contracts {
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
+            registry.register_read_hidden(crate::secrets::Bootstrap, None)?;
             registry.register_read(ArenaMap)?;
             crate::follow::register(registry)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*

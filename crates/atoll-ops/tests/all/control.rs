@@ -23,6 +23,8 @@ mod results;
 mod rollout;
 #[path = "control/scaling.rs"]
 mod scaling;
+#[path = "control/secrets.rs"]
+mod secrets;
 
 use atoll_auth::{Authenticator, players::Subject};
 use atoll_control::{
