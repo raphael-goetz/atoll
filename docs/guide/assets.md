@@ -30,8 +30,9 @@ path, or tick **Replace an existing file at this path** (`--replace` on the
 command line). Replacing a Blockbench project also replaces its embedded
 textures. Content that already uses the old file keeps it until you choose the
 file again. A picture that a model names by its path is different: a published
-release keeps the old one, and the next release takes the new one. The review
-request lists such files.
+release keeps the old one, and the next release that changes an item, a block
+or another entry of the resource pack takes the new one. The checks of a draft,
+the review request and the publication list such files.
 
 ## In Studio
 
