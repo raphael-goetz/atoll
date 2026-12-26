@@ -3,7 +3,7 @@
 
 use atoll_control::{DevReport, RuntimeReport};
 use atoll_types::ErrorCode;
-use atoll_wire::hud::HudPacket;
+use atoll_wire::{hud::HudPacket, player::PlayerPacket};
 
 use super::*;
 
@@ -278,6 +278,18 @@ async fn allocate(
     Ok(id)
 }
 
+/// The mode in the first login that this client received.
+async fn login_mode(host: &mut Host, bot: &mut Bot) -> Result<i32> {
+    let login = packet(host, bot, |event| {
+        matches!(event, BotEvent::Player(PlayerPacket::Login { .. }))
+    })
+    .await?;
+    let BotEvent::Player(PlayerPacket::Login { game_mode, .. }) = login else {
+        bail!("missing play login");
+    };
+    Ok(game_mode)
+}
+
 async fn play(
     host: &mut Host,
     assignment: &Assignment,
@@ -288,7 +300,10 @@ async fn play(
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, assignment.port));
     let mut players = Vec::new();
     for name in names {
-        players.push(Bot::connect(address, BotOptions::named(name)).await?);
+        let mut bot = Bot::connect(address, BotOptions::named(name)).await?;
+        let mode = login_mode(host, &mut bot).await?;
+        ensure!(mode == 0, "{name} plays a match in mode {mode}");
+        players.push(bot);
     }
     wait_for_runtime(host, |runtime| {
         runtime
@@ -319,6 +334,10 @@ pub(super) async fn session() -> Result<()> {
     println!(
         "dev: warm group.create request to bot join took {:?}",
         started.elapsed()
+    );
+    ensure!(
+        login_mode(&mut host, &mut viewer).await? == 1,
+        "the overworld of a development server is a creative sandbox"
     );
     let mut other = Bot::connect(address, BotOptions::named("Bystander")).await?;
     let target = host.target(&assignment);

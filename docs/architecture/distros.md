@@ -166,10 +166,26 @@ Publish a revision with `world` set to `writable` for persistent terrain and
 player saves. For matches choose a disposable world and set
 `capacity.matches` to 1–32. This enables the [arena interfaces](#hosting-arena-matches)
 on Dev. A game needs both a component and its manifest. Each match opens a
-private world from the assigned map or empty terrain. The
-[game host](game-host.md) validates replacements before switching new matches.
-Only a deliberate request to restart a particular round changes that round's
-guest. Active build overrides end with this process generation.
+private world from the assigned map or empty terrain.
+
+A match plays by the arena's rules on every profile. Its participants arrive in
+Survival, also after a reconnect. A spectator seat stays a spectator, and an
+operator's `/gamemode` holds until that player's next login. The match world
+has no automatic mob spawning, spawner blocks, raids, weather, daylight cycle
+or random block ticks. Mobs that the game spawns still appear. The server's own
+overworld keeps the creative mode and the cycles of Dev.
+
+Some differences from Arena remain, because they are fixed per server.
+Redstone, scheduled block ticks and flowing fluids run on Dev, so a lamp
+switches, sand falls and water spreads where Arena leaves them still. Vanilla
+mobs that a game spawns have AI on Dev and stand still on Arena. Dark places
+are dark, while Arena is fully bright. The built-in commands work on Dev only.
+Neither profile saves players of a server with match slots. Test a game that
+depends on one of these on an `arena` server before you publish it.
+
+The [game host](game-host.md) validates replacements before switching new
+matches. Only a deliberate request to restart a particular round changes that
+round's guest. Active build overrides end with this process generation.
 
 Dev accepts Kraken releases targeted at other distros. Pin and capability
 checks still apply, including map, game and resource pack requirements.
@@ -355,9 +371,9 @@ the slot and forgets the placements.
 The host places a player with `place_player` before the player connects.
 A placed player enters that match. While it resets, the login is refused
 before configuration so the player can retry. Unplaced players wait in the
-empty primary world. Chat, tab list entries and join and leave messages only
-reach players in the same world. Players respawn at the spawn of their own
-match. Entity tracking, sounds and block updates are already per world. A
+primary world, which is empty on Arena. Chat, tab list entries and join and
+leave messages only reach players in the same world. Players respawn at the
+spawn of their own match. Entity tracking, sounds and block updates are already per world. A
 match host sends a message through the command queue with
 `TickContext::broadcast_to_match`, and only that match receives it.
 `TickContext::broadcast` stays an instance notice for every player, for
