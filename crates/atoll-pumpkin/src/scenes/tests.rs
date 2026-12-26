@@ -238,6 +238,48 @@ async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_airborne_scene_viewer_is_still_connected_after_one_hundred_ticks() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 120, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[0,1,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    f.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:air".parse()?, data))].into(),
+        ..Default::default()
+    })?));
+    f.player.set_gamemode(GameMode::Survival);
+    f.player.set_allow_flight(false);
+    f.server
+        .management_hub
+        .settings
+        .allow_flight
+        .store(false, Relaxed);
+    let java = f.player.client.java().ok_or("missing client")?;
+    java.client_is_floating.store(true, Relaxed);
+    java.above_ground_tick_count.store(60, Relaxed);
+    f.start()?;
+    f.runtime.tick(&f.server);
+    assert!(f.player.camera_target_id.load().is_some());
+    assert!(!java.client_is_floating.load(Relaxed));
+    assert_eq!(java.above_ground_tick_count.load(Relaxed), 0);
+    // A movement update already in flight may race attachment.
+    java.client_is_floating.store(true, Relaxed);
+    for _ in 0..100 {
+        f.player.tick(&f.server);
+        f.runtime.tick(&f.server);
+    }
+    assert!(connected(&f.player));
+    assert!(f.player.camera_target_id.load().is_some());
+    assert!(!java.client_is_floating.load(Relaxed));
+    assert_eq!(java.above_ground_tick_count.load(Relaxed), 0);
+    assert!(f.stop(SceneEnd::Skipped));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacement_and_lost_target_discard_only_the_original_owner() -> Result {
     let f = Fixture::new().await?;
     f.player

@@ -3819,6 +3819,10 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
+            // Movement packets cannot report landing while the host owns the view.
+            if self.private_camera.load().is_some() {
+                client.reset_flying_ticks();
+            }
             if client.client_is_floating.load(Ordering::Relaxed)
                 && !allow_flight
                 && !may_fly
@@ -4807,6 +4811,7 @@ impl Player {
             self.private_camera.store(None);
             return false;
         }
+        java.reset_flying_ticks();
         true
     }
 
