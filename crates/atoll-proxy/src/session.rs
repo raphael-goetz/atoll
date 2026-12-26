@@ -65,6 +65,24 @@ struct Play<'a> {
     // Set for good with the first world. The login limit ends there.
     arrived: watch::Sender<bool>,
     waiting: Option<Waiting<'a>>,
+    // What the proxy does for this player, for the log.
+    step: Step,
+    started: Instant,
+}
+
+/// Where a session stands. The log names it when the proxy ends a connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step {
+    /// The client loads the resources and the registries of a world.
+    Configuring,
+    /// The player stands in the world and the server has not reported it yet.
+    AwaitingServer,
+    /// The server has the player and the control plane writes down the seat.
+    ConfirmingSeat,
+    /// The player plays, or waits in the waiting room.
+    Playing,
+    /// The client leaves one world for another.
+    Leaving,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -136,6 +154,8 @@ impl<'a> Session<'a> {
                 entered: false,
                 arrived: watch::Sender::new(false),
                 waiting: None,
+                step: Step::Configuring,
+                started: Instant::now(),
             },
             profile,
             host,
@@ -607,6 +627,7 @@ impl<'a> Session<'a> {
         }
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
+        self.play.step = Step::Leaving;
         tokio::select! {
             biased;
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
@@ -773,6 +794,7 @@ impl<'a> Session<'a> {
                 }
             };
             if self.play.client.link.playing() {
+                self.play.step = Step::Leaving;
                 self.play
                     .client
                     .leave_play(None, &self.play.target.gate)
@@ -841,7 +863,20 @@ impl Play<'_> {
             ProxyError::Wire(WireError::Invalid(reason)) => Some(*reason),
             _ => None,
         };
-        tracing::warn!(%error, cause, "Proxy ends a player's connection");
+        let server = self
+            .target
+            .server
+            .as_ref()
+            .map(|server| server.assignment.backend.replica.as_str());
+        tracing::warn!(
+            %error,
+            cause,
+            step = ?self.step,
+            server,
+            waiting = self.waiting.is_some(),
+            connected_ms = self.started.elapsed().as_millis(),
+            "Proxy ends a player's connection"
+        );
         // A revoked admission has no text for the player. Only the log has it.
         if matches!(error, ProxyError::Denied) {
             return;
@@ -916,6 +951,7 @@ impl Play<'_> {
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
+        self.step = Step::Configuring;
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
@@ -939,10 +975,12 @@ impl Play<'_> {
             // and the runtime's authenticated proof for the same arrival.
             let mut proof = server.proof.take();
             if let Some(pending) = &mut proof {
+                self.step = Step::AwaitingServer;
                 self.relay_until(pending.arrived(), Relay::Loading)
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
             }
+            self.step = Step::ConfirmingSeat;
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
@@ -954,7 +992,16 @@ impl Play<'_> {
                     Err(SeatError::Ineligible) if Instant::now() < deadline => {
                         sleep(RECHECK).await;
                     }
-                    result => break result.map_err(|_| ProxyError::Backend)?,
+                    result => {
+                        break result.map_err(|reason| {
+                            tracing::warn!(
+                                ?reason,
+                                server = server.assignment.backend.replica,
+                                "A player's seat could not be confirmed"
+                            );
+                            ProxyError::Backend
+                        })?;
+                    }
                 }
             }
             let server = self.target.server.as_mut().ok_or(ProxyError::Backend)?;
@@ -963,6 +1010,7 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
+        self.step = Step::Playing;
         Ok(())
     }
 
