@@ -75,8 +75,10 @@ impl View<'_> {
     }
 
     fn draw(&mut self, model: &Model) {
-        let [nx, _, nz] = self.camera.near;
         for part in &model.cubes {
+            let near = self.camera.near;
+            let [nx, ny, nz] = part.turn.map_or(near, |turn| turn.vector(near, true));
+            let world = |face: [V; 3]| part.turn.map_or(face, |turn| face.map(|p| turn.point(p)));
             let [x, y, z] = part.from;
             let [a, b, c] = part.to;
             let side = if nx > 0. {
@@ -89,12 +91,17 @@ impl View<'_> {
             } else {
                 [[a, b, z], [x, b, z], [a, y, z]]
             };
-            let top = [[x, b, z], [a, b, z], [x, b, c]];
+            let cap = if ny > 0. {
+                [[x, b, z], [a, b, z], [x, b, c]]
+            } else {
+                [[x, y, c], [a, y, c], [x, y, z]]
+            };
             let glow = f64::from(part.light) / 15.;
             let ambient = if self.night { 0.12 } else { 1. };
-            self.face(side, part.tile, (0.64_f64 * ambient).max(glow));
-            self.face(front, part.tile, (0.91_f64 * ambient).max(glow));
-            self.face(top, part.tile, ambient.max(glow));
+            self.face(world(side), part.tile, (0.64_f64 * ambient).max(glow));
+            self.face(world(front), part.tile, (0.91_f64 * ambient).max(glow));
+            let brightness = if ny > 0. { ambient } else { ambient * 0.52 };
+            self.face(world(cap), part.tile, brightness.max(glow));
         }
     }
 }

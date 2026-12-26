@@ -1,5 +1,5 @@
 use super::*;
-use atoll_model::{TextureSource, import_bbmodel};
+use atoll_model::{Resolution, TextureSource, import_bbmodel, import_java_model};
 use atoll_pack::assets::{
     AssetMetadata, AssetPipeline, DeclaredKind, GlyphGrid, Limits, TexturePurpose,
 };
@@ -22,21 +22,36 @@ fn embedded_shroud_imports_and_matches_the_equipped_geometry() -> Result<()> {
         .iter()
         .flat_map(|b| &b.cubes)
         .collect::<Vec<_>>();
-    let java: serde_json::Value = serde_json::from_slice(&files["models/ghost.json"])?;
-    let elements = java["elements"]
-        .as_array()
-        .context("missing ghost geometry")?;
-    assert_eq!(cubes.len(), elements.len());
-    for (cube, element) in cubes.iter().zip(elements) {
-        assert_eq!(element["from"], serde_json::json!(cube.from));
-        assert_eq!(element["to"], serde_json::json!(cube.to));
-        assert!(
-            cube.from
-                .iter()
-                .chain(&cube.to)
-                .all(|p| (-16.0..=32.).contains(p))
-        );
+    let bytes = &files["models/ghost.json"];
+    let imported = import_java_model(bytes, &BTreeMap::new(), |sprite| {
+        assert_eq!(sprite, "ghost_house:item/shroud");
+        let hash = blake3::hash(&files["textures/item/shroud.png"]);
+        Some((
+            hash.to_hex().as_str().parse().ok()?,
+            Resolution {
+                width: 128,
+                height: 128,
+            },
+        ))
+    })?;
+    assert!(
+        imported.report.diagnostics.is_empty(),
+        "{}",
+        imported.report
+    );
+    let root = &imported.model.bones[0];
+    assert_eq!(cubes.len(), root.cubes.len());
+    for (cube, element) in cubes.iter().zip(&root.cubes) {
+        let centre = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| p[i] - root.pivot[i]) };
+        assert_eq!(element.from, centre(cube.from));
+        assert_eq!(element.to, centre(cube.to));
+        assert_eq!(element.origin, centre(cube.origin));
+        assert_eq!(element.rotation, cube.rotation);
+        for (dir, face) in &cube.faces {
+            assert_eq!(element.faces[dir].uv, face.uv.map(|n| n / 8.));
+        }
     }
+    let java: serde_json::Value = serde_json::from_slice(bytes)?;
     let scale: [f64; 3] = serde_json::from_value(java["display"]["head"]["scale"].clone())?;
     assert!(scale.iter().all(|s| (0.0..=4.).contains(s)));
     Ok(())
