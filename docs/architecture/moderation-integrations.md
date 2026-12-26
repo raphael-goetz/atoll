@@ -386,9 +386,9 @@ Later reads use the buckets, current group totals and the open-case index.
   retries end. A successful audited `economy.adjust` change with a plan ID
   counts once. Atoll has no built-in ledger that issues these changes.
 - A filter publication counts once if an explicit allow rule's text was
-  previously restricted and is now allowed. Removing rules alone does not
-  count. This check can miss exceptions that affect only other matching
-  texts. Old publications have no timestamps and closed queue tickets were
+  previously restricted and is now allowed. Removing an earlier restriction
+  can expose a retained allow rule and count as an override. This check can
+  miss exceptions that affect only other matching texts. Old publications have no timestamps and closed queue tickets were
   not archived, so those two histories begin at installation.
 
 ### Timing accuracy
