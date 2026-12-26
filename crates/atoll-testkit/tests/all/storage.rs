@@ -342,22 +342,23 @@ async fn a_login_that_waits_for_the_last_save_hears_that_the_server_stops() -> R
     );
     bot.disconnect().await?;
     let address = server.local_addr();
-    let waiting = timeout(WAIT, async {
+    let refused = timeout(WAIT * 2, async {
         loop {
             let mut login = tokio::spawn(Bot::connect(address, BotOptions::named("Builder")));
             // An early answer: the server has not noticed yet that the player left.
             if timeout(Duration::from_secs(1), &mut login).await.is_err() {
-                return login;
+                server.request_stop();
+                return login.await;
             }
         }
     })
-    .await?;
-    server.request_stop();
-    let refused = timeout(WAIT, waiting).await??;
+    .await;
+    // Let the save go on, also when the login was wrong. It fails and is tried again.
     let released = root.path().join("released");
     fs::rename(&new, &released)?;
-    tokio::task::spawn_blocking(move || fs::read(released)).await??;
+    let _reader = fs::File::options().read(true).write(true).open(released)?;
     server.wait().await?;
+    let refused = refused??;
     let Err(BotError::Disconnected(reason)) = refused else {
         return Err("the login must be refused".into());
     };
