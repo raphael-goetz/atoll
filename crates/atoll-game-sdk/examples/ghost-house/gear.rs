@@ -127,8 +127,8 @@ impl Gear {
         Self::put(ctx, s, &loadout)
     }
 
-    // One callback can place at most four full inventories with their locks
-    // and instructions. Do this over the first four ticks of hiding.
+    // The setup callback spreads inventories, locks and instructions across
+    // the first few ticks. A returning player gets everything at once.
     pub(super) fn enter(&self, ctx: &Ctx, s: &mut Seat, phase: Phase) {
         let slots: &[u8] = if s.ghost {
             &[0, 1, 2, 3, 4]

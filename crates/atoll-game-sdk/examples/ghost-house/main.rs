@@ -69,6 +69,10 @@ fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
     }
 }
 
+// A tick and subsequent joins share the host's 128 item calls. Reserve
+// 110 for a full return before selection (15 * 7 haunted + 5 ghost).
+const SETUP_BATCH: usize = 2;
+
 fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) -> bool {
     let mut count = 0;
     for i in 0..r.seats.len() {
@@ -84,7 +88,7 @@ fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) -> bool {
             combat::conceal(ctx, r, i);
         }
         count += 1;
-        if count == 4 {
+        if count == SETUP_BATCH {
             break;
         }
     }
@@ -270,7 +274,9 @@ impl Game for House {
             return;
         }
         r.expire(now);
-        if now - r.started <= 4 && setup(ctx, r, &self.gear) {
+        if now - r.started <= r.seats.len().div_ceil(SETUP_BATCH) as u64
+            && setup(ctx, r, &self.gear)
+        {
             return;
         }
         observe(ctx, r, &self.gear);

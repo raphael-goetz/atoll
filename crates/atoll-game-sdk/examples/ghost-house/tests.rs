@@ -52,7 +52,7 @@ fn state(g: &Game) -> &Round {
     g.game().round.as_ref().unwrap()
 }
 
-fn with_options(count: u32, options: &[(&str, &str)]) -> Game {
+fn just_started(count: u32, options: &[(&str, &str)]) -> Game {
     let mut g = Game::create(info(options)).unwrap();
     for id in 1..=count {
         g.player_joined(Player {
@@ -69,6 +69,11 @@ fn with_options(count: u32, options: &[(&str, &str)]) -> Game {
             g.mock().positions.insert(id, p);
         }
     }
+    g
+}
+
+fn with_options(count: u32, options: &[(&str, &str)]) -> Game {
+    let mut g = just_started(count, options);
     for tick in 1..=10 {
         g.tick(tick);
         assert!(g.mock().take().len() <= 64);
@@ -526,6 +531,31 @@ fn returning_does_not_refill_the_quiver() {
         );
         g.tick(now);
     }
+}
+
+#[test]
+fn joining_callbacks_share_the_setup_ticks_item_limit() {
+    let mut g = just_started(16, &[("ghosts", "1"), ("keys", "carried")]);
+    g.tick(1);
+    g.mock().take();
+    g.tick(2);
+    let roster = state(&g).seats.clone();
+    for seat in &roster {
+        g.player_left(seat.id);
+    }
+    for seat in roster {
+        g.player_joined(Player {
+            id: seat.id + 100,
+            name: seat.name,
+        });
+    }
+    let locks = g
+        .mock()
+        .take()
+        .iter()
+        .filter(|a| matches!(a, Action::LockSlot(..)))
+        .count();
+    assert!((110..=128).contains(&locks));
 }
 
 #[test]
