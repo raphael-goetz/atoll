@@ -81,16 +81,54 @@ disappears, so staff use the audited job ID for follow-up. The job result,
 structured reason, exception records and backup-expiry schedule commit
 with the deletion. A failed commit leaves the previous state intact.
 
-The `privacy.backup.expire` outbox event contains the job ID, erasure instant
-and deadline. The live `privacy.backup_expiry` table holds a digest of the
-random player reference for matching older snapshots. The backup scheduler
-([crates/atoll-ops/src/backups.rs](../../crates/atoll-ops/src/backups.rs))
-reads this table and deletes every backup generation taken before the
-erasure one day before the deadline, even if retention would keep it, and
-then collects the objects no surviving generation references. Copies the
-operator made outside the repository must be expired by hand. Replay deletion
-decisions from the current authority before serving a restored snapshot:
-restoring an older generation also restores its outdated privacy state.
+### Erasures across a restore
+
+The [backup repository](../../crates/atoll-store/src/backup/erasures.rs)
+keeps `erasures.json` outside the generations. Each entry is sealed for the
+same recovery recipient as the backups. It holds a job ID, decision time,
+deadline, rules, owner inventory, and the retention decisions used by the
+owners, including their grounds and review dates. The selectors for the
+network's player, directory reference and linked account are keyed digests.
+There is no name, login credential or copy of the evidence in the list.
+The installation key lives in `.backup-erasures.key` and in each encrypted
+generation body. It authenticates the list and its repository identity.
+
+The repository lock covers generation creation and the final erasure
+transaction. An erasure records exactly which generations exist, so a clock
+change cannot exempt an older copy or select a newer one. Even with scheduled
+backups disabled, the configured repository must be writable. A failed
+prepare aborts erasure. After a crash the original store can reconcile
+`erasures.pending` against its committed deadline on the next scheduler run.
+Every backup refreshes the list. An offline restore cannot guess the outcome
+of a pending transaction. See [Restore](../guide/upgrades.md#restore) for
+recovery and the limits of an explicit override.
+
+Restore stages the matching decisions in `backup.replay`. Before opening
+listeners, the host [runs the checked registry](../../crates/atoll-auth/src/privacy/replay.rs)
+in decision order. It matches the player and account independently, even if
+the restored account predates the link. Owners apply the recorded policy and
+exceptions to records that exist in the snapshot. Later changes to a hold
+are outside this decision. Review the restored queue against any subsequent
+releases or renewals. Kraken removes attribution through its privacy owner.
+Immutable content and release links keep their original digests.
+
+Local node files can be newer than the store. Replay checks them even when
+the player is absent from the directory. It clears matching player saves,
+furniture ownership and queued results, and publishes a new checkpoint before
+retiring the old one. A live erasure queues keyed selectors for the next
+offline start. In the meantime new backups filter the checkpoint and node files
+as they are read. Remote nodes and files outside the installation need separate
+cleanup. The offline pass is safe to repeat. Each database deletion commits
+with its audit record, deadline and removal from the replay queue. An
+interruption leaves the remaining work and final retention sweep due at startup.
+
+The `privacy.backup.expire` outbox event carries only the job ID, erasure
+instant and deadline. The [scheduler](../../crates/atoll-ops/src/backups.rs)
+reads `privacy.backup_expiry` and prunes the covered generations ahead of the
+deadline even when normal retention would keep them. It collects unreferenced
+objects and retires list entries once no covered generation remains. A
+different repository cannot confirm expiry for the original one. Check
+`backup.status` for unmet deadlines and expire operator-held copies by hand.
 
 ## Social relationships and presence
 
@@ -124,8 +162,8 @@ Known gaps:
   and keeps that name after an erasure. A reused name also matches the other
   player's win: an export lists that round, and an erasure clears its winner
   and summary. Sealing the winner's ID with the result would close this.
-- A round that is still on a node at the time of the erasure arrives later with
-  the player in it.
+- A node may deliver an older round after erasure, before offline cleanup
+  runs. The local backup filter cannot retract a result already sent.
 - Results have no retention period: they stay until erased.
 
 ## Sanctions and enforcement
@@ -231,7 +269,7 @@ and threshold with an unassigned authorizer. Undated legacy discards and
 guard decisions lose attribution on the first sweep.
 
 An offline `HistoryArchive` is a copy held by its custodian. Current exports
-reflect completed sweeps and erasures. For a backup taken before either,
+reflect completed sweeps and erasures. For a standalone archive taken before either,
 use `Kraken::import_history_with_privacy` with the erased account IDs from
 the current erasure authority and the current audit cutoff. It verifies
 the original archive, then installs and sanitizes records in one transaction

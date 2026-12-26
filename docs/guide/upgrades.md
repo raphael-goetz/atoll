@@ -67,6 +67,7 @@ the backup is complete.
    | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
    | Backup manifests cannot be read | Repair the named files in `generations/` or remove them. Until then those generations cannot be restored, are not deleted even after a privacy erasure, and no space is freed |
    | The repository holds no generation that can be read | Nothing can be restored. Run `backup.create` |
+   | Privacy erasure deadline not confirmed | Reconnect the original repository, repair unreadable manifests and check the next cleanup. A replacement disk cannot confirm deletion on the old one |
    | Every generation that can be read is from before a privacy erasure | They are deleted within days. Make sure that a new backup succeeds |
 
 | Operation | Grant | Built-in roles | Effect |
@@ -154,17 +155,25 @@ when there is no room depends on what ran out:
 
 The newest generation is never deleted to make room.
 
-A privacy erasure records a backup deadline. Every generation taken before
-the erasure is deleted one day before that deadline, even if retention would
-keep it. If that would leave no readable generation and backups are enabled,
-Atoll takes a new backup first. While that fails, the last ones stay until
+An approved privacy erasure needs the configured repository even when
+backups are disabled. Keep it mounted and writable. Atoll records the
+generations present at erasure and schedules their deletion one day before
+the deadline, even if retention would keep them. If that would leave no
+readable generation and backups are enabled, Atoll takes a new backup first. While that fails, the last ones stay until
 about two hours before the deadline. Then they are deleted, and nothing can be
 restored until a backup succeeds.
 
 ## Restore
 
-Restore needs no running service. Stop Atoll, then restore into an empty or
-new directory:
+Stop Atoll and its local node and servers. Use the complete repository with
+its **latest** `erasures.json`, even when you choose an older generation.
+Keep this file current on every recovery copy. A valid old copy of the list
+can pass authentication and omit newer deletions. An offline restore cannot
+detect that rollback. A repository you replaced no longer receives new
+decisions. Reconcile those decisions and expire its generations by hand.
+
+Restore into an empty or new directory, then start the same or a newer
+version of Atoll that supports erasure replay.
 
 ```sh
 atoll restore --repository /srv/atoll-backups \
@@ -178,20 +187,49 @@ The report names manifests that cannot be read under `unreadable`; one of them
 may be newer. `--generation <id>` picks another generation (see
 `backup.list`), and one with an unreadable manifest is refused by name.
 `--verify-only` decrypts and checks a generation without writing anything.
-Restore refuses a non-empty target, a missing or wrong recovery key, and any
-object or file whose digest does not match; it names each problem and leaves
+Its `erasures_to_replay` count shows how many decisions apply. Restore
+refuses a non-empty target, a missing or wrong recovery key, and any
+object or file whose digest does not match. It names each problem and leaves
 the target empty again. The one exception is `node/dev/cursor.json`: restore
 leaves this file out without checking it, while `--verify-only` still names a
 damaged one. Every persistent world is rebuilt from its
 checkpoint.
+
+The restore report gives the number of decisions staged in `erasures_staged`.
+Before anyone can sign in, Atoll applies them to the restored records and
+local node files. The repository can be offline during this step. If an
+owner cannot finish, startup stops and reports the owner and progress.
+Repair the problem and restart with the **same target**. Committed decisions
+stay complete. If the restore command itself was interrupted, restore again
+into a new empty directory. Keep the old target private. Never remove the
+incomplete-restore marker to force startup.
+
+**If the list cannot be verified**, restore and verification stop. This
+includes generations made before erasure replay was available. Find the
+latest intact repository first. If `erasures.pending` is present and the
+original host survives, let its backup scheduler reconcile the interruption
+before retrying. Do not remove the file by hand.
+
+Only if you accept that erased data may return, add
+`--allow-missing-erasures`. The report includes `erasure_warning` when Atoll
+uses this override. It still stages decisions it can verify from the last
+published list. Keep the installation isolated until you have reconciled
+missing decisions and checked retained evidence. An override restore cannot
+update or prune its source repository. Restore again with a verified list
+or configure a new repository and handle the old deadlines manually.
+
+Check `backup.status` after recovery. The restored settings still name the
+original repository path. If it moved, point `backup.configure` at its new
+location. Check `privacy.retention.preview` for exceptions and compare them
+with any reviews made after the erasure.
 
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's
 records of its servers follow the control plane: every ended generation goes,
 with its logs, except those that the control plane lists as started. The copy
 in the backup stays. Worlds and other files in the `data` folder of a server
-stay as the backup read them and can be newer. A node on another host is not
-part of the backup. It keeps what it saw last and refuses a control plane that
+can be newer too. Erasure replay also checks these files. A node on another
+host is not part of the backup. It keeps what it saw last and refuses a control plane that
 went back behind that.
 
 A restored network starts without running servers. `atoll up` starts the lobby
@@ -208,10 +246,8 @@ atoll ops call group.reconcile --plan \
 
 Apply each plan.
 
-If an earlier version starts the restored folder first, it leaves the file
-`node/dev/restored` in place. The first start of a newer version then removes
-the old generations as described above, and starts no server until those that
-still run have ended.
+Never open the restored directory with a version that predates erasure
+replay. It can allow sign-in before the staged decisions run.
 
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
@@ -224,9 +260,10 @@ goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
 that generation. The automated
 restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
 in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,
-restores it, starts it and compares accounts, audit history, blobs and world
-checkpoints, and prints the measured time against the provisional 30 minute
-recovery time.
+restores it and starts it. It compares accounts, audit history, blobs and
+world checkpoints. It also checks two Kraken releases, schemas and mutation
+history against the verified source archive, then reports elapsed time
+against the provisional 30 minute recovery time.
 
 ## Upgrade
 
