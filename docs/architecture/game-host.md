@@ -100,7 +100,9 @@ in call order. `MatchGames::step`, repeated by `MatchGames::spawn`:
 
 1. submits one command to the pre-tick queue. At the next tick boundary it
    applies the effects of the previous step, using `TickContext` actions that
-   only reach the named match's world, and reads each match's players,
+   only reach the world that produced them, and reads each match's players.
+   The roster and its effects carry the completed reset count. A reset
+   discards stale batches, even when the match number stays the same.
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then `tick` and the due timers in due-tick and
    insertion order, and keeps the effects for the next step.

@@ -93,6 +93,42 @@ async fn a_bot_in_an_arena_match_sees_its_guest_and_survives_a_spinning_sibling(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_edits_follow_the_world_that_produced_them() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    games.host().activate(
+        manifest("fixture").with_capability(Capability::Blocks),
+        &fs::read(guests.first)?,
+    )?;
+    let template = MatchTemplate {
+        map: "duel".into(),
+        map_id: None,
+        revision: 1,
+        snapshot: None,
+    };
+    let reset = server.create_match(template.clone()).await?.id;
+    let sibling = server.create_match(template).await?.id;
+    let pos = [3, -61, 3];
+    for id in [reset, sibling] {
+        assert_eq!(server.match_block(id, pos).await?, 0);
+        games.attach(id, 1, "fixture")?;
+        games.start_round(id);
+        games.signal(id, "block", "");
+    }
+    let commands = server.commands();
+    games.step(&commands).await?;
+    server.reset_match(reset).await?;
+    let report = games.step(&commands).await?.ok_or("no games")?;
+    assert_eq!(server.match_block(sibling, pos).await?, 1);
+    assert_eq!(server.match_block(reset, pos).await?, 0);
+    assert_eq!(report.dropped, 2, "both the edit and its announcement");
+    server.shutdown().await?;
+    Ok(())
+}
+
 fn capture_manifest() -> GameManifest {
     [
         Capability::Messages,

@@ -212,6 +212,17 @@ impl SecretSource for ServerSecrets {
     }
 }
 
+struct Roster {
+    generation: u64,
+    players: Vec<MatchPlayer>,
+}
+
+struct Pending {
+    id: MatchId,
+    generation: u64,
+    effects: Vec<Effect>,
+}
+
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
@@ -222,7 +233,7 @@ pub struct MatchGames {
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
-    pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
+    pending: Mutex<Vec<Pending>>,
     // Guest handles of the players in `matches`. Lock `matches` first.
     handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
     figures: OnceLock<FigureSwitch>,
@@ -235,7 +246,7 @@ pub struct StepReport {
     pub ticked: usize,
     /// Effects of the previous step applied to the engine.
     pub applied: usize,
-    /// Effects whose target was no longer in the match.
+    /// Effects whose world or target was no longer in the match.
     pub dropped: usize,
 }
 
@@ -564,7 +575,7 @@ impl MatchGames {
         self.with(id, |game| game.status().clone())
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<(MatchId, Vec<Effect>)>> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<Pending>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -584,11 +595,21 @@ impl MatchGames {
             .try_enqueue(move |ctx| {
                 // Taken here, so a full queue leaves them for the next step.
                 let effects = std::mem::take(&mut *games.pending());
-                let queued: usize = effects.iter().map(|(_, effects)| effects.len()).sum();
+                let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
                 let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|id| Some((id, ctx.match_players(id)?)))
+                    .filter_map(|id| {
+                        let (generation, world) = ctx.pin_match(id)?;
+                        let players = world.match_players(id)?;
+                        Some((
+                            id,
+                            Roster {
+                                generation,
+                                players,
+                            },
+                        ))
+                    })
                     .collect::<HashMap<_, _>>();
                 (queued, applied, rosters)
             })?
@@ -609,10 +630,7 @@ impl MatchGames {
         }))
     }
 
-    fn run(
-        &self,
-        rosters: &HashMap<MatchId, Vec<MatchPlayer>>,
-    ) -> (usize, Vec<(MatchId, Vec<Effect>)>) {
+    fn run(&self, rosters: &HashMap<MatchId, Roster>) -> (usize, Vec<Pending>) {
         let mut matches = self.lock();
         let mut ticked = 0;
         let mut effects = Vec::new();
@@ -620,7 +638,10 @@ impl MatchGames {
             if game.status() != &MatchStatus::Running {
                 continue;
             }
-            let present = rosters.get(id).map(Vec::as_slice).unwrap_or_default();
+            let Some(roster) = rosters.get(id) else {
+                continue;
+            };
+            let present = &roster.players;
             let uuids: BTreeSet<_> = present.iter().map(|player| player.uuid).collect();
             for gone in game
                 .players()
@@ -647,7 +668,14 @@ impl MatchGames {
             if let MatchStatus::Ended(reason) = game.status() {
                 warn!(match_id = id.0, %reason, "match game stopped");
             }
-            effects.push((*id, game.take_effects()));
+            let queued = game.take_effects();
+            if !queued.is_empty() {
+                effects.push(Pending {
+                    id: *id,
+                    generation: roster.generation,
+                    effects: queued,
+                });
+            }
         }
         (ticked, effects)
     }
@@ -747,13 +775,20 @@ async fn deliver_scene_events(
 
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
-fn apply(
-    ctx: &TickContext<'_>,
-    effects: Vec<(MatchId, Vec<Effect>)>,
-    figures: Option<&FigureSwitch>,
-) -> usize {
+fn apply(ctx: &TickContext<'_>, effects: Vec<Pending>, figures: Option<&FigureSwitch>) -> usize {
     let mut applied = 0;
-    for (id, effects) in effects {
+    for Pending {
+        id,
+        generation,
+        effects,
+    } in effects
+    {
+        let Some((current, ctx)) = ctx.pin_match(id) else {
+            continue;
+        };
+        if current != generation {
+            continue;
+        }
         for effect in effects {
             let done = match effect {
                 Effect::Broadcast { text } => {
@@ -856,9 +891,13 @@ mod tests {
             name: "Viewer".into(),
             position: [0.; 3],
         };
+        let roster = |players| Roster {
+            generation: 0,
+            players,
+        };
         games.run(&HashMap::from([(
             here,
-            vec![member(viewer), member(departing)],
+            roster(vec![member(viewer), member(departing)]),
         )]));
 
         let game: Game = serde_json::from_value(json!({
@@ -907,8 +946,8 @@ mod tests {
         // A transfer after enqueue must neither deliver to the old match
         // nor redirect a queued signal to the player's new match.
         games.run(&HashMap::from([
-            (here, vec![member(viewer)]),
-            (there, vec![member(departing)]),
+            (here, roster(vec![member(viewer)])),
+            (there, roster(vec![member(departing)])),
         ]));
         deliver_scene_events(Arc::downgrade(&games), declared, receive, |event| {
             event.resets == 1

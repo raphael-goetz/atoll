@@ -373,9 +373,13 @@ impl Arena {
     }
 
     pub(crate) fn world(&self, id: MatchId) -> Result<Arc<World>, ArenaError> {
+        self.world_generation(id).map(|(_, world)| world)
+    }
+
+    pub(crate) fn world_generation(&self, id: MatchId) -> Result<(u64, Arc<World>), ArenaError> {
         lock(&self.matches)
             .get(&id)
-            .map(|entry| Arc::clone(&entry.world))
+            .map(|entry| (entry.resets, Arc::clone(&entry.world)))
             .ok_or(ArenaError::UnknownMatch)
     }
 
