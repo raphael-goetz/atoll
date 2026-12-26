@@ -77,7 +77,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ✅ |
 | 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 |✅ |
 | 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ✅ |
-| 48 | Scenes and cinematics | Cancellable timelines for camera paths, actors, sounds, particles and UI with per-player cleanup | 44, 47 | ⬜ |
+| 48 | Scenes and cinematics | Cancellable timelines for camera paths, actors, sounds, particles and UI with per-player cleanup | 44, 47 | ✅ |
 | 49 | NPCs and holograms | Text displays, skins, dialogues, click actions bound to operations and game events | 43 | ✅ |
 | 50 | Content hot reload | Edit, release and see it live without restart; benchmark of 100 animated 12-bone actors seen by 50 bots | 46–49 | ⬜ |
 
