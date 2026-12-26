@@ -51,6 +51,8 @@ pub struct ServerDelivery {
     pub active: Option<ReleaseId>,
     /// Failed activation and its public reason.
     pub rejected: Option<(ReleaseId, String)>,
+    /// Publication that could not reach the server, with the public cause.
+    pub blocked: Option<(ReleaseId, String)>,
     /// Description of this supervised deployment.
     pub server: ServerDeployment,
 }
@@ -83,6 +85,9 @@ pub struct Delivery {
     active_release: Option<ReleaseId>,
     rejected: Option<u64>,
     reason: Option<String>,
+    /// The controller could not deliver this generation to the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     server: Option<ServerDeployment>,
 }
@@ -110,7 +115,7 @@ fn deployments(
     };
     let mut rows = BTreeMap::new();
     for server in &cms.servers {
-        let Some(desired) = generation(server.desired)? else {
+        let Some(mut desired) = generation(server.desired)? else {
             continue;
         };
         let active = server.active.map(&mut generation).transpose()?.flatten();
@@ -120,6 +125,15 @@ fn deployments(
             .map(|(id, _)| generation(*id))
             .transpose()?
             .flatten();
+        let mut blocked_reason = None;
+        if let Some((id, message)) = &server.blocked
+            && let Some(target) = generation(*id)?
+        {
+            desired = target;
+            if rejected != Some(target) {
+                blocked_reason = Some(message.clone());
+            }
+        }
         let consumer = server.instance.to_string();
         // A confirmed activation proves both earlier phases. Never infer
         // either of them merely from a successful node.content request.
@@ -138,6 +152,7 @@ fn deployments(
                     .as_ref()
                     .filter(|_| rejected.is_some())
                     .map(|(_, reason)| reason.clone()),
+                blocked_reason,
                 server: Some(server.server.clone()),
             },
         );
@@ -201,6 +216,7 @@ impl Query for ListConsumers {
                 active_release,
                 rejected: state.rejected.map(|ack| ack.generation),
                 reason,
+                blocked_reason: None,
                 server: None,
             });
         }
@@ -630,6 +646,7 @@ mod tests {
             desired: release.release,
             active: Some(release.release),
             rejected: Some((ReleaseId::generate(), "Previous attempt failed.".into())),
+            blocked: None,
             server: ServerDeployment {
                 group: "hub".into(),
                 generation: 1,

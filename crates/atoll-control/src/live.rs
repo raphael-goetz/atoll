@@ -193,19 +193,33 @@ pub fn server_delivery(
         let a = &instance.assignment;
         let group = state.desired.group(a.group_id)?;
         let instruction = crate::rollout::reload::instruction(&state.desired, a)?;
+        let blocked = group
+            .content
+            .as_ref()
+            .and_then(|policy| policy.blocked.as_ref())
+            .and_then(|block| {
+                block
+                    .release
+                    .map(|release| (release, block.message.clone()))
+            });
         let Some(desired) = state
             .desired
             .manifest(a.template_id, instruction.revision)?
             .content_release
+            .or_else(|| blocked.as_ref().map(|(release, _)| *release))
         else {
             continue;
         };
-        let rollout = group.rollout.as_ref();
+        let status = state.desired.reload_status(group)?;
+        // A preflight failure has no rollout of its own. Don't attribute the
+        // preceding deployment's decision to this publication.
+        let rollout = group.rollout.as_ref().filter(|_| {
+            blocked
+                .as_ref()
+                .is_none_or(|(id, _)| status.as_ref().is_some_and(|status| status.release == *id))
+        });
         let live = rollout.is_some_and(|r| r.strategy == crate::Strategy::Live);
-        let rejected = match (
-            rollout.and_then(|r| r.failure),
-            state.desired.reload_status(group)?,
-        ) {
+        let rejected = match (rollout.and_then(|r| r.failure), status) {
             (Some(failure), Some(status))
                 if live
                     && !matches!(
@@ -223,6 +237,7 @@ pub fn server_delivery(
         servers.push(ServerDelivery {
             instance: a.id,
             desired,
+            blocked,
             active: instance
                 .runtime
                 .as_ref()

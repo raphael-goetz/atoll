@@ -19,12 +19,15 @@ struct Consumer {
     active_release: Option<String>,
     rejected: Option<u64>,
     reason: Option<String>,
+    blocked_reason: Option<String>,
     server: Option<Server>,
 }
 
 impl Consumer {
     fn status(&self) -> (Status, &'static str) {
-        if self.active == Some(self.desired) {
+        if self.blocked_reason.is_some() {
+            (Status::Failed, "Blocked")
+        } else if self.active == Some(self.desired) {
             (Status::Healthy, "Active")
         } else if self.rejected == Some(self.desired) {
             (Status::Failed, "Rejected")
@@ -70,6 +73,9 @@ impl Consumer {
                 }
                 if let Some(release) = &self.active_release {
                     p { class: "ui-field-help", "Runs content release " code { "{release}" } }
+                }
+                if let Some(reason) = &self.blocked_reason {
+                    p { class: "ui-field-error", "Delivery blocked · {reason}" }
                 }
                 if let Some(rejected) = self.rejected {
                     p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
@@ -197,6 +203,7 @@ mod tests {
                 active_release: Some("rel-twelve".into()),
                 rejected: Some(13),
                 reason: Some("Missing <binding>".into()),
+                blocked_reason: None,
                 server: None,
             }
             .row()
@@ -246,6 +253,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_build_shows_why_the_server_still_runs_the_old_generation() {
+        let mut dom = VirtualDom::new(|| {
+            let consumer: Consumer = serde_json::from_value(json!({
+                "consumer":"world-1", "active":7, "desired":8, "active_release":"previous",
+                "blocked_reason":"The item model is missing.",
+                "server":{"group":"survival", "generation":3, "live":false}
+            }))
+            .unwrap();
+            consumer.row()
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        for label in ["Blocked", "The item model is missing.", "previous"] {
+            assert!(html.contains(label), "{html}");
+        }
+        assert!(!html.contains("Last rejection"));
+    }
+
+    #[test]
     fn activation_counts_each_consumer_against_its_own_target() {
         let html = dioxus::ssr::render_element(activation(&[
             Consumer {
@@ -257,6 +283,7 @@ mod tests {
                 staged: Some(13),
                 rejected: None,
                 reason: None,
+                blocked_reason: None,
                 server: None,
             },
             Consumer {
@@ -268,6 +295,7 @@ mod tests {
                 staged: Some(14),
                 rejected: None,
                 reason: None,
+                blocked_reason: None,
                 server: None,
             },
         ]));

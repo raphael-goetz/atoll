@@ -293,6 +293,53 @@ async fn only_the_acknowledged_candidate_is_gated_and_missing_evidence_cannot_pa
 }
 
 #[tokio::test]
+async fn a_failed_pack_build_is_visible_before_any_server_gets_an_instruction() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, initial) = ready(&host).await;
+    let cms = Kraken::new(host.store.clone(), f.network);
+    cms.register_builtins(&BindingCatalog::default()).unwrap();
+    let row = cms
+        .create(
+            "hub:ticket".parse().unwrap(),
+            atoll_kraken::builtin::ITEM,
+            1,
+            json!({
+                "material":"minecraft:paper", "display_name":[{"text":"Ticket"}],
+                "model":{"path":"hub:missing.json", "hash":"1".repeat(64)}
+            }),
+        )
+        .unwrap();
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Ticket", author).unwrap();
+    let draft = cms
+        .save_draft(
+            draft.id,
+            draft.edit_version,
+            &[DraftEdit::Pin(row.reference())],
+        )
+        .unwrap();
+    let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+    assert_eq!(problems(&host).await.len(), 1);
+    let group = group(&host, &f).await;
+    assert_eq!(
+        group["content"]["blocked"]["release"],
+        json!(release.release)
+    );
+    assert!(group["rollout"].is_null());
+    let delivery = consumers(&host, &f, "dev").await;
+    assert_eq!(delivery[0]["active_release"], json!(initial));
+    assert_eq!(delivery[0]["desired"], 2);
+    assert_eq!(
+        delivery[0]["blocked_reason"],
+        group["content"]["blocked"]["message"]
+    );
+    assert!(delivery[0]["rejected"].is_null());
+    assert_pin(&host, &f, initial).await;
+}
+
+#[tokio::test]
 async fn an_unrecognized_change_uses_replacement_even_on_a_capable_server() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
