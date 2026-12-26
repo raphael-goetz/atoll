@@ -23,6 +23,7 @@ use super::{
     operations::{GameRef, attribution, current, open_draft},
     record, save,
     template::refuse,
+    trial::Report,
 };
 use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
@@ -81,11 +82,14 @@ fn now(
         .map_err(|issues| refuse(&issues))
 }
 
+/// Whether a test started the build that the game has. A component from
+/// somewhere else starts too, so that alone is not enough.
+fn starts(report: &Report) -> bool {
+    report.reached(Level::Build) && report.reached(Level::Startup)
+}
+
 fn started(known: &Record, now: &Definition) -> Result<(), ApiError> {
-    if known
-        .report(now.digest)
-        .is_some_and(|report| report.reached(Level::Startup))
-    {
+    if known.report(now.digest).is_some_and(starts) {
         return Ok(());
     }
     Err(conflict("The newest test did not start exactly this build")
@@ -604,6 +608,29 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_component_from_elsewhere_that_starts_is_not_deployed() {
+        let report = |build: bool, startup: bool| -> Report {
+            let level =
+                |level, passed: bool| json!({"level": level, "passed": passed, "detail": ""});
+            serde_json::from_value(json!({
+                "id": atoll_types::OperationId::generate(),
+                "suite": "template",
+                "candidate": null,
+                "digest": BlobId::digest(&[1]),
+                "levels": [level("build", build), level("startup", startup)],
+                "problems": [],
+                "limit": null,
+                "finished_at": Timestamp::now(),
+                "timeline": BlobId::digest(&[2]),
+            }))
+            .unwrap()
+        };
+        assert!(starts(&report(true, true)));
+        assert!(!starts(&report(false, true)));
+        assert!(!starts(&report(true, false)));
+    }
 
     #[test]
     fn the_build_before_follows_what_the_group_serves() {
