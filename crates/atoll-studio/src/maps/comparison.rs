@@ -180,6 +180,11 @@ fn Summary(data: Rc<PageDiff>, on_locate: EventHandler<(String, [i32; 3])>) -> E
         if data.metadata { p { "Map or world metadata changed." } }
         if data.pack { p { "Pack or registry changed." } }
         if !marks.is_empty() { p {class:"ui-pane-meta","{format_number(marks.len())} navigation targets" } }
+        if data.next.is_some() {
+            p { if data.chunks.is_empty() { "No changed chunk on this page. " } "More chunks follow on the next page." }
+        } else if data.chunks.is_empty() {
+            p { "No changed chunk on this page." }
+        }
         for item in data.chunks.iter().filter(|c|c.entities || c.metadata || c.before!=c.after ||
             matches!(c.before.as_str(),"unsupported"|"corrupt")) {
             div { class:"ui-stack",
@@ -237,6 +242,23 @@ mod tests {
         ] {
             assert!(summary.contains(text), "{summary}");
         }
+        assert!(!summary.contains("next page"), "{summary}");
+        let page: PageDiff = serde_json::from_value(json!({
+            "base":"older","target":"newer","metadata":false,"pack":false,
+            "chunks":[],"next":{"region":0,"slot":256}
+        }))
+        .unwrap();
+        let summary = dioxus::ssr::render_element(rsx! {
+            SummaryFixture { page: Rc::new(page) }
+        });
+        assert!(
+            summary.contains("No changed chunk on this page. "),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("More chunks follow on the next page."),
+            "{summary}"
+        );
         let camera = Camera {
             target: [1.5, 0.5, 0.5],
             distance: 16.,
