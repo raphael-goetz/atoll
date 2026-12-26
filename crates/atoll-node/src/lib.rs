@@ -800,7 +800,7 @@ impl Agent {
                         .ready(&self.client, self.config.network_id, work, &directory)
                         .await
                 {
-                    local::publish(&path, &command)?;
+                    publish_dev(&path, &command);
                 }
             }
             return match (work.phase, runtime) {
@@ -930,6 +930,16 @@ impl Agent {
     }
 }
 
+// A failed publication leaves this sequence outstanding. The next poll
+// retries it, including when a sync failed after the atomic rename.
+fn publish_dev(path: &std::path::Path, command: &atoll_control::DevCommand) {
+    if let Err(error) = local::publish(path, command) {
+        warn!(instance = %command.instance_id, generation = command.generation,
+            sequence = command.sequence, reason = ?error.kind(),
+            "Development command delivery failed, retrying on the next poll");
+    }
+}
+
 async fn commit<T: DeserializeOwned>(
     client: &Client,
     name: &str,
@@ -942,6 +952,28 @@ async fn commit<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_delivery_retries_without_blocking_a_sibling() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let broken = root.path().join("broken");
+        fs::create_dir(&broken)?;
+        let other = root.path().join("other");
+        let command = atoll_control::DevCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            action: atoll_control::DevAction::Stop,
+        };
+        publish_dev(&broken, &command);
+        assert_eq!(runtime::dev_command(&broken), None);
+        publish_dev(&other, &command);
+        assert_eq!(runtime::dev_command(&other), Some(command));
+        fs::remove_dir(&broken)?;
+        publish_dev(&broken, &command);
+        assert_eq!(runtime::dev_command(&broken), Some(command));
+        Ok(())
+    }
 
     #[test]
     fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
