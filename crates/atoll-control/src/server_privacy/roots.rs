@@ -14,7 +14,7 @@ use atoll_types::{InstanceId, NetworkId, NodeId};
 use atoll_world::player_files;
 use serde::{Deserialize, Serialize};
 
-use super::{Erasure, exists, invalid, read};
+use super::{Erasure, PENDING, exists, invalid, read};
 use crate::repository::DESIRED;
 
 const DETACHED: &str = "privacy-nodes";
@@ -30,7 +30,7 @@ pub struct Binding {
 
 #[derive(Default)]
 pub(super) struct Group {
-    pub roots: Vec<PathBuf>,
+    pub roots: BTreeMap<PathBuf, BlobId>,
     enrolled: BTreeMap<NodeId, Option<String>>,
     attached: BTreeMap<NodeId, BlobId>,
     detached: usize,
@@ -183,6 +183,8 @@ fn generations(
             }
             if exists(&generation.join("world"), true)?
                 || exists(&generation.join("console"), true)?
+                || exists(&generation.join(PENDING), true)?
+                || player_files::has_scratch(&generation).map_err(|_| invalid())?
                 || player_files::has_live_reports(&generation).map_err(|_| invalid())?
             {
                 result.push(generation);
@@ -249,9 +251,6 @@ impl Inventory {
                 }
             }
         }
-        for group in inventory.groups.values_mut() {
-            group.roots.sort_unstable();
-        }
         Ok(inventory)
     }
 
@@ -266,6 +265,7 @@ impl Inventory {
             return Ok(());
         }
         let group = self.groups.entry(network).or_default();
+        let mut paths = Vec::new();
         let mut hash = blake3::Hasher::new();
         hash.update(&bytes);
         hash.update(&[u8::from(mounted.is_some())]);
@@ -314,14 +314,14 @@ impl Inventory {
                     {
                         let instance = entry.path().join("instance");
                         if exists(&instance, true)? {
-                            group.roots.push(instance);
+                            paths.push(instance);
                         }
                     }
                 }
             }
         }
         if exists(&dir, true)? && exists(&assigned, true)? {
-            group.roots.extend(generations(
+            paths.extend(generations(
                 &assigned,
                 mounted.is_some(),
                 &mut self.leases,
@@ -332,6 +332,9 @@ impl Inventory {
         if group.attached.insert(node, fingerprint).is_some() {
             return Err(invalid());
         }
+        group
+            .roots
+            .extend(paths.into_iter().map(|root| (root, fingerprint)));
         Ok(())
     }
 
@@ -345,16 +348,30 @@ impl Inventory {
         self.groups.values().all(Group::complete)
     }
 
-    pub fn verify(&self, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
-        for (_, job) in jobs {
-            let bound = self.binding(job.network)?;
-            if job.binding.is_some_and(|binding| binding != bound)
-                || !self.groups.contains_key(&job.network)
-            {
-                return Err(invalid());
-            }
+    pub fn pins(&self, network: NetworkId) -> Vec<BlobId> {
+        self.groups
+            .get(&network)
+            .into_iter()
+            .flat_map(|group| group.attached.values().copied())
+            .collect()
+    }
+
+    /// The plan and publication bind the exact inventory. From that point,
+    /// newly enrolled hosts cannot invalidate an already committed deletion.
+    /// Every host that existed at publication must still be accounted for.
+    pub fn covers(&self, job: &Erasure) -> bool {
+        let Some(group) = self.groups.get(&job.network) else {
+            return false;
+        };
+        if job.hosts.is_empty() {
+            return !group.attached.is_empty()
+                && group
+                    .binding()
+                    .is_ok_and(|current| job.binding.is_none_or(|old| current == old));
         }
-        Ok(())
+        job.hosts
+            .iter()
+            .all(|pin| group.attached.values().any(|mounted| pin == mounted))
     }
 }
 

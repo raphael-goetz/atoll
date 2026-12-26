@@ -45,6 +45,8 @@ pub struct Erasure {
     #[serde(default)]
     binding: Option<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hosts: Vec<BlobId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     arguments: Vec<BlobId>,
 }
 
@@ -56,6 +58,7 @@ impl Erasure {
             who: Selector::new(network, player),
             staged: false,
             binding: None,
+            hosts: Vec::new(),
             arguments: Vec::new(),
         }
     }
@@ -65,6 +68,7 @@ impl Erasure {
     pub fn bind(&mut self, tx: &WriteTx) -> io::Result<bool> {
         let inventory = Inventory::open(tx, tx.data_dir(), Some(self.network))?;
         self.binding = Some(inventory.binding(self.network)?);
+        self.hosts = inventory.pins(self.network);
         Ok(inventory
             .groups
             .get(&self.network)
@@ -357,7 +361,7 @@ pub fn inspect(
             names: who.names,
         };
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
-        for root in &group.roots {
+        for root in group.roots.keys() {
             let (found, rows) =
                 player_files::inspect(root, selector, limits.now, export).map_err(|_| invalid())?;
             scan.found |= found;
@@ -380,7 +384,7 @@ pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
     let inventory = Inventory::open(tx, tx.data_dir(), None)?;
     for (&network, group) in &inventory.groups {
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
-        for root in &group.roots {
+        for root in group.roots.keys() {
             scan.partials(root, limits.now, false)?;
             scan.commands(root, limits.now, None, None)?;
             scan.expired += player_files::expired_lists(root, limits.now).map_err(|_| invalid())?;
@@ -399,7 +403,7 @@ fn held_bans(
 ) -> io::Result<HashMap<BlobId, Option<Timestamp>>> {
     let mut active = HashMap::new();
     for (&network, group) in &inventory.groups {
-        for root in &group.roots {
+        for root in group.roots.keys() {
             active.extend(player_files::held_bans(root, network, now).map_err(|_| invalid())?);
         }
     }
@@ -418,18 +422,26 @@ fn stage(
         let fences = store
             .read(|tx| Fences::load(tx, network))
             .map_err(|_| invalid())?;
-        let erasing = jobs.iter().any(|(_, job)| job.network == network);
-        let jobs: Vec<_> = jobs
-            .iter()
-            .filter(|(_, job)| job.network == network && !job.staged)
-            .collect();
-        let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
-        let mut scan = Scan::default();
-        for root in &group.roots {
+        for (root, host) in &group.roots {
+            // Records on a newly enrolled host postdate the request. Do not
+            // erase a returning player's progress on an unrelated volume.
+            let assigned = |job: &Erasure| {
+                job.network == network && (job.hosts.is_empty() || job.hosts.contains(host))
+            };
+            let erasing = jobs.iter().any(|(_, job)| assigned(job));
+            let jobs: Vec<_> = jobs
+                .iter()
+                .filter(|(_, job)| assigned(job) && !job.staged)
+                .collect();
+            let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
+            let mut scan = Scan::default();
             scan.partials(root, limits.now, true)?;
             scan.commands(root, limits.now, None, Some(&requests))?;
             scan.buffers(root, limits, None, Some(&requests))?;
             scan.rounds(root, limits, network, &fences, None, true)?;
+            if erasing && scan.blocked {
+                return Err(invalid());
+            }
             if jobs.is_empty()
                 || (!exists(&root.join("world"), true)?
                     && !exists(&root.join("data"), true)?
@@ -453,9 +465,6 @@ fn stage(
                 }
             }
         }
-        if erasing && scan.blocked {
-            return Err(invalid());
-        }
     }
     Ok(())
 }
@@ -470,7 +479,7 @@ fn collect(
 ) -> io::Result<HashSet<BlobId>> {
     let mut pending = HashSet::new();
     for group in inventory.groups.values() {
-        for root in &group.roots {
+        for root in group.roots.keys() {
             let dir = root.join(PENDING);
             if !exists(&dir, true)? {
                 player_files::clean(root, &[], now).map_err(|_| invalid())?;
@@ -501,35 +510,53 @@ pub struct Delivery {
     inventory: Inventory,
     /// Requests still waiting for a writer to drain.
     pub pending: HashSet<BlobId>,
+    /// Requests not delivered because their original storage is unavailable.
+    pub deferred: HashSet<BlobId>,
     /// Native restrictions that still require review.
     pub active: HashMap<BlobId, Option<Timestamp>>,
 }
 
 impl Delivery {
-    /// An absent host may still own a native ban, even if it is not mounted.
-    pub fn complete(&self) -> bool {
-        self.inventory.complete()
-    }
-
-    /// Check only installation metadata in the acknowledgment transaction.
-    pub fn verify(&self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
-        Inventory::open(tx, tx.data_dir(), None)?.verify(jobs)
+    /// Recheck delivered jobs against the original hosts. A false result
+    /// means there may also be restrictions on a currently absent volume.
+    pub fn verify(&self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<bool> {
+        let current = Inventory::open(tx, tx.data_dir(), None)?;
+        if jobs
+            .iter()
+            .any(|(id, job)| !self.deferred.contains(id) && !current.covers(job))
+        {
+            return Err(invalid());
+        }
+        Ok(self.deferred.is_empty() && self.inventory.complete() && current.complete())
     }
 }
 
 /// Collect eligible files outside the store writer. Missing installations
 /// block acknowledgments for committed erasures, even after a restart.
 pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::Result<Delivery> {
-    let inventory = store
+    let mut inventory = store
         .read(|tx| Ok(Inventory::open(tx, store.data_dir(), None)?))
         .map_err(|_| invalid())?;
-    inventory.verify(jobs)?;
+    // A disconnected volume must not prevent unrelated networks from
+    // finishing their own requests. Never mark a skipped row as staged.
+    let blocked: HashSet<_> = jobs
+        .iter()
+        .filter_map(|(_, job)| (!inventory.covers(job)).then_some(job.network))
+        .collect();
+    let deferred = jobs
+        .iter()
+        .filter_map(|(id, job)| blocked.contains(&job.network).then_some(*id))
+        .collect();
+    inventory
+        .groups
+        .retain(|network, _| !blocked.contains(network));
     stage(&inventory, store, limits, jobs)?;
     let pending = collect(&inventory, limits.now, jobs)?;
     let active = held_bans(&inventory, limits.now)?;
     Ok(Delivery {
         inventory,
         pending,
+        deferred,
         active,
     })
 }

@@ -106,13 +106,12 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
     let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
     let delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
     store.write(|tx| {
-        delivery.verify(tx, &jobs).map_err(inaccessible)?;
-        Retention::load(tx, now)?.reconcile_world_holds(
-            tx,
-            &delivery.active,
-            delivery.complete(),
-        )?;
+        let complete = delivery.verify(tx, &jobs).map_err(inaccessible)?;
+        Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, complete)?;
         for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
+            if delivery.deferred.contains(&id) {
+                continue;
+            }
             if !delivery.pending.contains(&id) {
                 world_erased(tx, key, version)?;
             } else if request.mark_staged() {
@@ -121,6 +120,12 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         }
         Ok(())
     })?;
+    if !delivery.deferred.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::Unavailable,
+            "A node volume is missing or changed.",
+        ));
+    }
     Ok(())
 }
 

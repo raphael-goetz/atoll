@@ -140,18 +140,18 @@ fn projection_and_delivery_are_bound_to_the_original_world_across_restart() -> T
     let store = Store::open(data.path())?;
     let jobs = [(receipt, serde_json::from_slice(&bytes)?)];
     fs::rename(&root, &original)?;
-    assert!(deliver(&store, limits, &jobs).is_err());
+    assert!(deliver(&store, limits, &jobs)?.deferred.contains(&receipt));
     // A copy with identical metadata and directory names is not the reviewed volume.
     mount(&root, network, node)?;
     fs::create_dir_all(&stats)?;
     let copy = stats.join(format!("{PLAYER}.json"));
     fs::write(&copy, serde_json::to_vec(&saved)?)?;
-    assert!(deliver(&store, limits, &jobs).is_err());
+    assert!(deliver(&store, limits, &jobs)?.deferred.contains(&receipt));
     assert!(copy.exists());
     fs::rename(&root, data.path().join("copy"))?;
     fs::rename(&original, &root)?;
     let delivery = deliver(&store, limits, &jobs)?;
-    assert!(delivery.pending.is_empty());
+    assert!(delivery.pending.is_empty() && delivery.deferred.is_empty());
     assert!(!stats.join(format!("{PLAYER}.json")).exists());
     assert!(stats.join(format!("{PEER}.json")).exists());
     assert!(File::open(root.join("agent.lock"))?.try_lock().is_err());
@@ -164,5 +164,71 @@ fn projection_and_delivery_are_bound_to_the_original_world_across_restart() -> T
     fs::write(&copy, serde_json::to_vec(&saved)?)?;
     assert!(deliver(&store, limits, &jobs)?.pending.is_empty());
     assert!(copy.exists());
+    Ok(())
+}
+
+#[test]
+fn post_commit_enrollment_and_unrelated_missing_hosts_do_not_strand_erasures() -> Test {
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let mut jobs = Vec::new();
+    let mut saves = Vec::new();
+    let later_host = NodeId::generate();
+    for index in 0..2 {
+        let network = NetworkId::generate();
+        let node = NodeId::generate();
+        enroll(&store, network, node, false)?;
+        let root = data.path().join(DETACHED).join(node.to_string());
+        mount(&root, network, node)?;
+        let stats = root.join(format!(
+            "dev/instances/{}/data/world/stats",
+            InstanceId::generate()
+        ));
+        fs::create_dir_all(&stats)?;
+        let file = stats.join(format!("{PLAYER}.json"));
+        fs::write(&file, br#"{"stats":{}}"#)?;
+        saves.push((root, file));
+        let mut job = Erasure::new(network, PLAYER.parse()?);
+        assert!(store.write(|tx| Ok(job.bind(tx)?))?);
+        jobs.push((BlobId::digest(&[index]), job));
+        if index == 1 {
+            store.write(|tx| {
+                let mut row = tx.get(DESIRED, &network)?.unwrap();
+                let mut later = row.value.nodes.get(&node).unwrap().clone();
+                later.id = later_host;
+                later.credential_id = TokenId::generate();
+                row.value.nodes.insert(later.id, later);
+                tx.put(DESIRED, &network, &row.value, Some(row.version))
+                    .map(drop)
+            })?;
+        }
+    }
+    let missing = data.path().join("missing");
+    fs::rename(&saves[0].0, &missing)?;
+    let now = Timestamp::now();
+    let limits = Limits {
+        now,
+        results_after: now,
+    };
+    let delivery = deliver(&store, limits, &jobs)?;
+    assert!(delivery.deferred.contains(&jobs[0].0));
+    assert!(!delivery.deferred.contains(&jobs[1].0));
+    assert!(!saves[1].1.exists());
+    assert!(!store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
+    fs::rename(&missing, &saves[0].0)?;
+    assert!(saves[0].1.exists());
+    let root = data.path().join(DETACHED).join(later_host.to_string());
+    mount(&root, jobs[1].1.network, later_host)?;
+    let dir = root.join(format!(
+        "dev/instances/{}/data/world/stats",
+        InstanceId::generate()
+    ));
+    fs::create_dir_all(&dir)?;
+    let new_save = dir.join(format!("{PLAYER}.json"));
+    fs::write(&new_save, br#"{"stats":{}}"#)?;
+    let delivery = deliver(&store, limits, &jobs)?;
+    assert!(delivery.deferred.is_empty() && delivery.pending.is_empty());
+    assert!(new_save.exists());
+    assert!(!saves[0].1.exists());
     Ok(())
 }
