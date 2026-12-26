@@ -98,7 +98,7 @@ stopped, so make room before you go on.
 | `/build undo`, `/build redo` | Takes back your last edit, or repeats it. Add the number of an older one. |
 | `/build history` | Lists your last ten edits and their numbers. |
 | `/build save` | Saves the project now, for everybody in it. |
-| `/build item mynetwork:bench` | Gives you an item of the content that the map's dependencies pin. Use one that places [furniture](../architecture/furniture.md) on a block. A use while you sneak with an empty hand turns the piece, a hit removes it. A piece reaches at most 8 blocks from its origin, one builder can place 500 and a map holds 2,000. It does not work for builders whom a closed region keeps from building by hand. |
+| `/build item mynetwork:bench` | Gives you an item of the content that the map's dependencies pin. Use one that places [furniture](../architecture/furniture.md) on a block. A use while you sneak with an empty hand turns the piece, a hit removes it. A piece reaches at most 8 blocks from its origin, one builder can place 500 until the map is opened again, because a map does not keep who placed a piece, and a map holds 2,000. It does not work for builders whom a closed region keeps from building by hand. |
 | `/build cancel` | Stops a running edit and takes back what it wrote, or drops one that waits. |
 | `/build confirm` | Writes an edit that waits. |
 

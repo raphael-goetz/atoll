@@ -45,6 +45,7 @@ The preview and the pack take these model files:
 |---|---|---|
 | Item | Preview and pack | Preview and pack |
 | Block | Preview only | Preview and pack |
+| Furniture | Preview and pack | Preview and pack |
 
 The pack compiler refuses a `.bbmodel` as the model of a block, and the editor
 warns about it. Export the Java block model from Blockbench and bind that.
@@ -121,7 +122,8 @@ with the other pack schemas (`kraken.schema.install_packs`). See
 
 Until step 38, Studio registered a version 1 of this schema by hand, with the
 shape alone. The built-in type is version 2. Entries of version 1 stay
-readable, but they cannot be released. Create them again with an item.
+readable and can be released, but nobody can place them, and they cannot be
+edited: rename the old entry, then create a new one with an item.
 
 ## Models and mobs
 
