@@ -99,6 +99,13 @@ impl MatchData {
             .find(|(_, member)| member.uuid == uuid)
             .map(|(handle, _)| *handle)
     }
+
+    /// Forget what the current round counted. A restart seals it elsewhere.
+    pub(crate) fn discard_round(&mut self) {
+        self.round_stats.clear();
+        self.result = None;
+        self.result_at = None;
+    }
 }
 
 /// Data of one store: one instance of one build serving one match.
@@ -770,6 +777,25 @@ mod tests {
             state.data.result.unwrap().winner_player,
             Some(Uuid::from_u128(2))
         );
+    }
+
+    #[test]
+    fn a_restarted_round_keeps_nothing_of_the_discarded_one() {
+        let mut state = state(1);
+        assert!(stats::Host::add_stat(&mut state, 1, "hits".into(), 5).is_ok());
+        let result = results::RoundResult {
+            winner: Some("P1".into()),
+            summary: String::new(),
+            placements: Vec::new(),
+        };
+        assert!(results::Host::commit(&mut state, result).is_ok());
+        assert!(state.data.result_at.is_some());
+        state.data.discard_round();
+        assert!(state.data.round_stats.is_empty());
+        assert!(state.data.result.is_none());
+        // Its time would date the next round before that round began.
+        assert!(state.data.result_at.is_none());
+        assert_eq!(state.data.roster.len(), 1);
     }
 
     #[test]

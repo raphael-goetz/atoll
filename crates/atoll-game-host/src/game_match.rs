@@ -589,8 +589,7 @@ impl GameMatch {
         let restart = data.round_active;
         data.round_active = false;
         if restart {
-            data.round_stats.clear();
-            data.result = None;
+            data.discard_round();
         }
         let roster: Vec<_> = data
             .roster
