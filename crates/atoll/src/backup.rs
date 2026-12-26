@@ -131,7 +131,7 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
     };
     let repository = Repository::open(path("repository")?).map_err(failed)?;
     if args.get_flag("list") {
-        let inventory = repository.inventory().map_err(failed)?;
+        let inventory = repository.catalogue().map_err(failed)?;
         return Ok(json!({
             "generations": inventory.summaries().collect::<Vec<_>>(),
             "unreadable": inventory.unreadable(),

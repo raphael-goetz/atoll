@@ -479,7 +479,7 @@ impl ReadOperation for Status {
                 let inspection = target.as_ref()
                     .ok_or(BackupError::NotARepository)
                     .and_then(|target| target.open(config))
-                    .and_then(|repo| Ok((repo.inventory()?, repo.usage()?)));
+                    .and_then(|repo| Ok((repo.catalogue()?, repo.usage()?)));
                 match inspection {
                     Ok((list, usage)) => {
                         inventory = Some(list);
@@ -578,7 +578,7 @@ impl ReadOperation for List {
         blocking(move || {
             let inventory = target
                 .open(&config)
-                .and_then(|repo| repo.inventory())
+                .and_then(|repo| repo.catalogue())
                 .map_err(|e| backup_error(&e))?;
             let mut listed: Vec<_> = inventory
                 .unreadable()
@@ -1224,7 +1224,10 @@ fn prune_planned(
     planned: &BTreeSet<String>,
     now: u64,
 ) -> Result<(), ApiError> {
-    let result = attempt(repo, |repo| repo.remove(planned, &config.retention));
+    let expiry = store.read(|tx| expire_before(tx, now))?;
+    let result = attempt(repo, |repo| {
+        repo.remove_expiring(planned, &config.retention, expiry)
+    });
     let _lease = current_result(repo, &result)?;
     record(store, target, now, &result, |s| {
         s.prune_requested = false;

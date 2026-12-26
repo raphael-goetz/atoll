@@ -842,8 +842,21 @@ impl Repository {
         self.inventory_locked()
     }
 
+    /// A quick listing for display, without hashing the entire repository.
+    /// Use inventory for retention planning.
+    pub fn catalogue(&self) -> Result<Inventory, BackupError> {
+        let _lease = self.read_lock()?;
+        self.listed(self.complete()?)
+    }
+
     fn inventory_locked(&self) -> Result<Inventory, BackupError> {
-        let (manifests, unreadable) = self.complete()?;
+        self.listed(self.verified()?)
+    }
+
+    fn listed(
+        &self,
+        (manifests, unreadable): (Vec<Manifest>, Vec<String>),
+    ) -> Result<Inventory, BackupError> {
         let dir = self.manifests()?;
         let generations = manifests
             .into_iter()
@@ -862,19 +875,37 @@ impl Repository {
         })
     }
 
-    /// Delete exactly these generations, as far as they still exist, then the
-    /// objects no other generation references.
+    /// Remove approved generations that are still outside retention.
     pub fn remove(
         &self,
         ids: &BTreeSet<String>,
         policy: &Retention,
     ) -> Result<PruneReport, BackupError> {
+        self.remove_expiring(ids, policy, None)
+    }
+
+    /// Recheck the approved deletion against today's intact survivors. A
+    /// damaged slot winner can make its predecessor necessary again.
+    pub fn remove_expiring(
+        &self,
+        ids: &BTreeSet<String>,
+        policy: &Retention,
+        expiry: Option<Expiry>,
+    ) -> Result<PruneReport, BackupError> {
         self.delete(policy, |manifests| {
-            manifests
+            let mut keep: BTreeSet<_> = manifests
                 .iter()
                 .map(|m| m.id.as_str())
                 .filter(|id| !ids.contains(*id))
-                .collect()
+                .collect();
+            // An empty selection must still trigger the last-copy refusal.
+            if !keep.is_empty() {
+                let pairs = manifests
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
+                keep.extend(kept(pairs, policy, expiry, None));
+            }
+            keep
         })
     }
 
@@ -894,14 +925,9 @@ impl Repository {
         pinned: &BTreeMap<String, u64>,
         select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
     ) -> Result<PruneReport, BackupError> {
-        let (manifests, unreadable) = self.complete()?;
+        let (manifests, unreadable) = self.verified()?;
         let keep = select(&manifests);
-        if keep.len() < manifests.len()
-            && !manifests
-                .iter()
-                .rev()
-                .any(|m| keep.contains(m.id.as_str()) && self.verified_survivor(m))
-        {
+        if !manifests.is_empty() && keep.is_empty() {
             return Err(BackupError::NoReplacement);
         }
         let mut report = PruneReport {
