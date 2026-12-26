@@ -228,9 +228,60 @@ struct Scan {
     found: bool,
     rows: Vec<Value>,
     expired: usize,
+    blocked: bool,
 }
 
 impl Scan {
+    // A publisher may be between writing its private file and renaming it.
+    // A failed writer leaves no durable receipt, so an abandoned partial is
+    // neither a delivery nor a source of exportable data.
+    fn partials(&mut self, root: &Path, now: Timestamp, purge: bool) -> io::Result<()> {
+        let now = SystemTime::try_from(now.into_jiff()).map_err(|_| invalid())?;
+        for dir in [
+            root.to_owned(),
+            root.join(CLICKS_DIR),
+            root.join("results"),
+            root.join("refused"),
+        ] {
+            if !exists(&dir, true)? {
+                continue;
+            }
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir()
+                    || !(entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(player_files::temporary_name)
+                        || (dir.ends_with("results")
+                            && path.extension().is_some_and(|s| s == "partial")))
+                {
+                    continue;
+                }
+                if !exists(&path, false)? {
+                    continue;
+                }
+                let info = match fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    result => result?,
+                };
+                if now
+                    .duration_since(info.modified()?)
+                    .is_ok_and(|age| age >= Duration::from_secs(60))
+                {
+                    self.expired += 1;
+                    if purge {
+                        remove(&path)?;
+                    }
+                } else {
+                    self.blocked = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn buffers(
         &mut self,
         root: &Path,
@@ -340,7 +391,9 @@ impl Scan {
                 }
                 let Some(mut record) = record else {
                     // A malformed refused payload cannot be safely attributed
-                    // to a specific player. Expire it by its file timestamp.
+                    // to a specific player. Expire it by its file timestamp,
+                    // but do not claim a complete scan or erasure before then.
+                    self.blocked |= !due;
                     continue;
                 };
                 if let Some(who) = subject {
@@ -391,6 +444,9 @@ pub fn inspect(
             scan.rounds(&root, limits, network, &fences, Some(&player), false)?;
         }
     }
+    if scan.blocked {
+        return Err(invalid());
+    }
     Ok((scan.found, scan.rows))
 }
 
@@ -401,6 +457,7 @@ pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
     if let Some((network, roots)) = instances(tx.data_dir())? {
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
         for root in roots {
+            scan.partials(&root, limits.now, false)?;
             scan.commands(&root, limits.now, None, None)?;
             scan.expired +=
                 player_files::expired_lists(&root, limits.now).map_err(|_| invalid())?;
@@ -433,16 +490,19 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
         let fences = store
             .read(|tx| Fences::load(tx, network))
             .map_err(|_| invalid())?;
+        let erasing = !jobs.is_empty();
         let jobs: Vec<_> = jobs.iter().filter(|(_, job)| !job.staged).collect();
         let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
+        let mut scan = Scan::default();
         for root in roots {
-            let mut scan = Scan::default();
+            scan.partials(&root, limits.now, true)?;
             scan.commands(&root, limits.now, None, Some(&requests))?;
             scan.buffers(&root, limits, None, Some(&requests))?;
             scan.rounds(&root, limits, network, &fences, None, true)?;
             if jobs.is_empty()
                 || (!exists(&root.join("world"), true)?
                     && !exists(&root.join("data"), true)?
+                    && !player_files::has_scratch(&root).map_err(|_| invalid())?
                     && !player_files::has_live_reports(&root).map_err(|_| invalid())?)
             {
                 continue;
@@ -453,6 +513,7 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
                 #[cfg(unix)]
                 File::open(&root)?.sync_all()?;
             }
+            let _guard = journal_lock(&dir)?;
             for (id, job) in &jobs {
                 let path = dir.join(format!("{id}.json"));
                 if !exists(&path, false)? {
@@ -460,6 +521,9 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
                         .map_err(|_| invalid())?;
                 }
             }
+        }
+        if erasing && scan.blocked {
+            return Err(invalid());
         }
     } else if !jobs.is_empty() {
         return Err(invalid());
@@ -514,6 +578,17 @@ fn journal_lock(dir: &Path) -> io::Result<File> {
         .write(true)
         .open(path)?;
     file.lock()?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(player_files::temporary_name)
+            && exists(&entry.path(), false)?
+        {
+            remove(&entry.path())?;
+        }
+    }
     Ok(file)
 }
 

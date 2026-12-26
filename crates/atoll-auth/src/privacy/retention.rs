@@ -432,7 +432,16 @@ impl Registry {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
             files::collect(store)?;
-            super::world::collect(store, now)?;
+            if let Err(error) = world::collect(store, now) {
+                if error.code != atoll_types::ErrorCode::Unavailable {
+                    return Err(error);
+                }
+                // A damaged or disconnected private volume must not stop
+                // the control host. No request is acknowledged on error.
+                tracing::warn!(
+                    "World cleanup deferred. Check node storage and private game reports."
+                );
+            }
         }
         Ok(())
     }

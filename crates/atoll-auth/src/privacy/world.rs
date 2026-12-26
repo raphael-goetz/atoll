@@ -5,7 +5,7 @@
 use atoll_control::server_privacy::{self as files, Erasure, Limits};
 use atoll_ops::privacy::{WORLD_ERASURES as PENDING, world_erased};
 use atoll_store::{BlobId, ReadTransaction, Snapshot, Storage, Store, WriteTransaction};
-use atoll_types::{ApiError, Timestamp};
+use atoll_types::{ApiError, ErrorCode, Timestamp};
 use serde_json::Value;
 
 use super::{Retention, Source, Target, console::subject, handlers::project_rows, unavailable};
@@ -93,9 +93,10 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         keys.push((job, row.version));
         jobs.push((BlobId::digest(job.to_string().as_bytes()), row.value));
     }
-    files::stage(store, policy, &jobs).map_err(|_| unavailable())?;
-    let pending = files::collect(store.data_dir(), now, &jobs).map_err(|_| unavailable())?;
-    let active = files::held_bans(store.data_dir(), now).map_err(|_| unavailable())?;
+    let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
+    files::stage(store, policy, &jobs).map_err(inaccessible)?;
+    let pending = files::collect(store.data_dir(), now, &jobs).map_err(inaccessible)?;
+    let active = files::held_bans(store.data_dir(), now).map_err(inaccessible)?;
     store.write(|tx| {
         Retention::load(tx, now)?.reconcile_world_holds(tx, &active)?;
         for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
@@ -256,6 +257,61 @@ mod tests {
         fs::write(&bans, b"[]")?;
         collect(&store, next)?;
         assert!(store.read(|tx| Ok(registry.report(tx, next)?.protected.is_empty()))?);
+        Ok(())
+    }
+
+    #[test]
+    fn damaged_reports_block_privacy_only_until_their_expiry_and_partials_never_export()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path();
+        let store = Store::open(data)?;
+        let network = NetworkId::generate();
+        let who = target(network);
+        let id = InstanceId::generate();
+        let root = data.join(format!("node/dev/instances/{id}/data"));
+        let results = root.join("results");
+        fs::create_dir_all(&results)?;
+        fs::write(
+            data.join("node/identity.json"),
+            serde_json::to_vec(&("local", network, NodeId::generate(), "dev"))?,
+        )?;
+        let raw = results.join("round.json");
+        let pending = results.join("round.partial");
+        let temporary = results.join(".tmpAbc345");
+        let now = Timestamp::now();
+        for path in [&pending, &temporary] {
+            fs::write(path, PLAYER)?;
+        }
+        store.read(|tx| {
+            assert!((source().export)(tx, who, &Retention::load(tx, now)?)?.is_none());
+            Ok(())
+        })?;
+        let job = JobId::generate();
+        store.write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            (source().erase)(tx, who, &limits, job)?;
+            Ok(())
+        })?;
+        // A corrupt report can arrive after discovery and publication.
+        fs::write(&raw, b"{")?;
+        let next = now.checked_add(Duration::from_secs(120)).unwrap();
+        assert!(collect(&store, next).is_err());
+        assert!(!pending.exists() && !temporary.exists());
+        assert!(raw.exists());
+        store.read(|tx| {
+            assert!(tx.get(PENDING, &job)?.is_some());
+            assert!((source().discover)(tx, who).is_err());
+            Ok(())
+        })?;
+        let expired = store.read(|tx| Ok(limits(&Retention::load(tx, next)?)?.results_after))?;
+        fs::File::options()
+            .write(true)
+            .open(&raw)?
+            .set_modified(std::time::SystemTime::try_from(expired.into_jiff())?)?;
+        collect(&store, next)?;
+        assert!(!raw.exists());
+        assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
         Ok(())
     }
 
