@@ -399,6 +399,50 @@ async fn an_interrupted_removal_returns_the_piece_or_the_item() -> Result {
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_checkpoint_between_the_steps_of_a_change_holds_the_piece_or_the_item() -> Result {
+    let stands = || outcome(1, 1, &[SPOT, EAST]);
+    let gone = || outcome(0, 2, &[]);
+    for (kind, step, expected) in [
+        (Kind::Place, Step::World, gone()),
+        (Kind::Place, Step::Paid, stands()),
+        (Kind::Remove, Step::World, stands()),
+        (Kind::Remove, Step::Paid, gone()),
+    ] {
+        let live = tempfile::tempdir()?;
+        let world = Fixture::start(live.path()).await?;
+        give(&world.engine, &world.owner, 2)?;
+        let place = matches!(kind, Kind::Place);
+        if !place {
+            world.place().await??;
+        }
+        *lock(&runtime(&world.engine)?.stop_at) = Some(step);
+        let result = if place {
+            world.place().await?.map(|_| ())
+        } else {
+            world.change(FurnitureRuntime::remove).await?
+        };
+        assert_eq!(result, Err(Refusal::Gone), "{kind:?} ran past {step:?}");
+        // A process that was killed earlier left half a player file.
+        let half = player_file(live.path(), &world.owner).with_extension("dat.new");
+        fs::write(&half, b"half a player")?;
+        let left = restored(&world.engine, live.path()).await?;
+        assert!(!half.exists());
+        assert!(
+            !player_file(left.path(), &world.owner)
+                .with_extension("dat.new")
+                .exists()
+        );
+        assert_eq!(
+            restart(left.path()).await?,
+            expected,
+            "{kind:?} at {step:?}"
+        );
+        world.engine.shutdown().await?;
+    }
+    Ok(())
+}
+
 /// The records list freed cells until the terrain without their barriers is
 /// saved. A checkpoint saves that terrain, so its records need no list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
