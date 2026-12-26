@@ -172,3 +172,18 @@ impl Metrics {
         tracing::debug!(reason, %error, "Proxy connection refused or closed");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stats_file_ends_with_the_time_of_writing() {
+        let text = stats(&Registry::default());
+        let last = text.lines().last().unwrap();
+        let (name, seconds) = last.split_once(' ').unwrap();
+        assert_eq!(name, "atoll_stats_written_seconds");
+        assert!(seconds.parse::<f64>().unwrap() > 1e9);
+        assert!(text.ends_with('\n') && text.contains("atoll_wire_"));
+    }
+}
