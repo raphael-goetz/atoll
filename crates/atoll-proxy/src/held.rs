@@ -19,7 +19,7 @@ const BYTES: usize = 1 << 20;
 /// A full queue leaves the rest in the socket.
 #[derive(Default)]
 pub(super) struct Held {
-    packets: VecDeque<(Option<i32>, Vec<u8>)>,
+    packets: VecDeque<(Hold, Vec<u8>)>,
     bytes: usize,
 }
 
@@ -38,22 +38,40 @@ impl Held {
 
     /// Keep a packet for later. Gives back the one that cannot wait.
     pub(super) fn hold(&mut self, packet: Vec<u8>) -> Option<Vec<u8>> {
-        let kind = match ClientState::hold(&packet) {
+        let kind = ClientState::hold(&packet);
+        let replaced = match kind {
             Hold::Pass => return Some(packet),
             Hold::Drop => return None,
-            Hold::Latest(kind) => {
-                // Only the newest one says where the player is now.
-                if let Some(at) = self.packets.iter().rposition(|(k, _)| *k == Some(kind))
-                    && let Some((_, old)) = self.packets.remove(at)
-                {
-                    self.bytes -= old.len();
-                }
-                Some(kind)
-            }
+            Hold::Latest(_) => self.packets.iter().rposition(|(k, _)| *k == kind),
+            Hold::Move(..) => self.previous_step(kind),
             Hold::Keep => None,
         };
+        if let Some((_, old)) = replaced.and_then(|at| self.packets.remove(at)) {
+            self.bytes -= old.len();
+        }
         self.bytes += packet.len();
         self.packets.push_back((kind, packet));
+        None
+    }
+
+    /// The step that this one continues. An action in between was meant for the
+    /// place where the player stood then. A change between ground and air ends a
+    /// fall, which would otherwise go on for the whole way down.
+    fn previous_step(&self, step: Hold) -> Option<usize> {
+        let Hold::Move(_, ground) = step else {
+            return None;
+        };
+        for (at, (kind, _)) in self.packets.iter().enumerate().rev() {
+            match kind {
+                Hold::Latest(_) => {}
+                Hold::Move(_, end) if *end == ground => {
+                    if *kind == step {
+                        return Some(at);
+                    }
+                }
+                _ => return None,
+            }
+        }
         None
     }
 
@@ -108,6 +126,8 @@ mod tests {
         assert_eq!(
             sent,
             [
+                serverbound::move_player([300.0, 0.0, 0.0], true)?,
+                serverbound::look(300.0, 0.0, true)?,
                 serverbound::chat("hello")?,
                 serverbound::move_player([599.0, 0.0, 0.0], true)?,
                 serverbound::look(599.0, 0.0, true)?,
@@ -115,6 +135,34 @@ mod tests {
             ]
         );
         assert_eq!(held.bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_descent_keeps_every_landing_and_a_hit_keeps_its_place() -> Result<(), WireError> {
+        let step = |y: f64, ground| serverbound::move_player([0.0, y, 0.0], ground);
+        let mut held = Held::default();
+        for stair in 0..10_u8 {
+            let y = 70.0 - f64::from(stair);
+            held.hold(step(y, true)?);
+            held.hold(step(y, true)?);
+            held.hold(step(y - 0.3, false)?);
+            held.hold(step(y - 0.8, false)?);
+        }
+        held.hold(step(60.0, true)?);
+        held.hold(serverbound::attack(7)?);
+        held.hold(step(60.0, true)?);
+        let mut expected = Vec::new();
+        for stair in 0..10_u8 {
+            let y = 70.0 - f64::from(stair);
+            expected.push(step(y, true)?);
+            expected.push(step(y - 0.8, false)?);
+        }
+        expected.push(step(60.0, true)?);
+        expected.push(serverbound::attack(7)?);
+        expected.push(step(60.0, true)?);
+        let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
+        assert_eq!(sent, expected);
         Ok(())
     }
 

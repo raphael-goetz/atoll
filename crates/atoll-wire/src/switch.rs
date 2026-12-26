@@ -310,6 +310,9 @@ pub enum Hold {
     Drop,
     /// Only the newest packet with this number matters.
     Latest(i32),
+    /// A step of the player, by packet number and whether it ends on the
+    /// ground. Only the newest one of an unbroken way matters.
+    Move(i32, bool),
     /// As long as necessary, in order.
     Keep,
 }
@@ -388,11 +391,12 @@ impl ClientState {
                 | sb::play::MOVE_PLAYER_POS_ROT
                 | sb::play::MOVE_PLAYER_ROT
                 | sb::play::MOVE_PLAYER_STATUS_ONLY
-                | sb::play::MOVE_VEHICLE
-                | sb::play::PADDLE_BOAT
-                | sb::play::PLAYER_INPUT
-                | sb::play::SWING),
-            ) => Hold::Latest(id.0),
+                | sb::play::MOVE_VEHICLE),
+                // All of them end with the flags. The lowest bit is the ground.
+            ) => Hold::Move(id.0, packet.last().is_some_and(|flags| flags & 1 != 0)),
+            Ok(id @ (sb::play::PADDLE_BOAT | sb::play::PLAYER_INPUT | sb::play::SWING)) => {
+                Hold::Latest(id.0)
+            }
             _ => Hold::Keep,
         }
     }
@@ -622,6 +626,15 @@ mod tests {
         let tick = serverbound::client_tick_end()?;
         assert_eq!(ClientState::hold(&tick), Hold::Drop);
         assert_eq!(ClientState::hold(&serverbound::attack(1)?), Hold::Keep);
+        for ground in [true, false] {
+            for step in [
+                serverbound::move_player([1.0; 3], ground)?,
+                serverbound::look(1.0, 1.0, ground)?,
+                serverbound::move_look([1.0; 3], 1.0, 1.0, ground)?,
+            ] {
+                assert!(matches!(ClientState::hold(&step), Hold::Move(_, end) if end == ground));
+            }
+        }
         for reply in [
             serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
             serverbound::chunk_batch_received()?,
