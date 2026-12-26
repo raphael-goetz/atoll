@@ -12,8 +12,7 @@ use atoll_pumpkin::{BackgroundSave, EngineError, RunningEngine, SaveOutcome};
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::{info, warn};
 
-/// A world that has never been checkpointed gets its first one this soon.
-/// Until then a backup can only copy its live files.
+/// Start the first attempt early. Backups need a published checkpoint.
 const FIRST: Duration = Duration::from_secs(60);
 
 /// Checkpoints given up in a row before that is reported as a failure.
@@ -42,6 +41,11 @@ impl Checkpoints {
             running: None,
             given_up: 0,
         }
+    }
+
+    /// A managed server announces the save before it starts a flush.
+    pub(crate) fn active_or_due(&self) -> bool {
+        self.running.is_some() || (self.interval.is_some() && Instant::now() >= self.due)
     }
 
     /// Start a due checkpoint or report a finished one. Never waits for the
