@@ -224,11 +224,18 @@ impl Records {
     pub(super) fn check_archive(&self, bytes: &[u8], sources: &[Value]) {
         let (data, guide) = unpack(bytes);
         let sections = data["sections"].as_object().unwrap();
+        // Insights counts sessions without a player key. It has no entry of
+        // this person that an archive could contain.
+        let sources = sources
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .filter(|name| *name != "insights");
+        let mut expected = 0;
         for name in sources {
-            let name = name.as_str().unwrap();
             assert!(sections.contains_key(name), "no archive data for {name}");
+            expected += 1;
         }
-        assert_eq!(sections.len(), sources.len(), "unregistered archive data");
+        assert_eq!(sections.len(), expected, "unregistered archive data");
         let text = data.to_string();
         for marker in self.private.iter().map(String::as_str).chain([
             "hidden-",
