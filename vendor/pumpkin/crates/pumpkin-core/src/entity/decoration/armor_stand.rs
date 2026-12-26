@@ -370,7 +370,7 @@ impl EntityBase for ArmorStandEntity {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         let entity = self.get_entity();
-        if entity.is_removed() {
+        if entity.is_removed() || super::player_damage_blocked(entity, cause) {
             return false;
         }
 

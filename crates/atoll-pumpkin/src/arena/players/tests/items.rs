@@ -7,6 +7,101 @@ use pumpkin_protocol::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frames_cannot_take_a_locked_hand_or_be_emptied_in_a_protected_match() -> Result {
+    use pumpkin_core::entity::{Entity, EntityBase, decoration::item_frame::ItemFrameEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::server::play::{ActionType, SAttack, SInteract};
+
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let rules = &f.game.presentation.get().ok_or("no presentation")?.rules;
+    for (hand, slot, kind) in [
+        (0, 0, &EntityType::ITEM_FRAME),
+        (1, 40, &EntityType::GLOW_ITEM_FRAME),
+    ] {
+        let frame = Arc::new(ItemFrameEntity::new(Entity::new(
+            f.world.clone(),
+            Vector3::new(5., 66., 4.),
+            kind,
+        )));
+        let entity_id = VarInt(frame.get_entity().entity_id);
+        f.world.spawn_entity_non_save(frame.clone());
+        bot.player
+            .inventory
+            .set_stack(usize::from(slot), ItemStack::new(1, &Item::STICK));
+        let lock_hand = |locked| {
+            f.apply(PlayerAction::Lock {
+                player: bot.id(),
+                slot,
+                locked,
+            })
+        };
+        let insert = || {
+            bot.input(
+                &f.server,
+                server::INTERACT,
+                SInteract {
+                    entity_id,
+                    r#type: VarInt(ActionType::InteractAt as i32),
+                    target_position: Some(Vector3::default()),
+                    hand: Some(VarInt(hand)),
+                    sneaking: false,
+                },
+            )
+        };
+        lock_hand(true);
+        insert()?;
+        assert!(frame.get_item().is_empty());
+        assert_eq!(
+            bot.player.inventory.get_stack(usize::from(slot)).item,
+            &Item::STICK
+        );
+        lock_hand(false);
+        rules.placing.store(false, Relaxed);
+        insert()?;
+        assert!(frame.get_item().is_empty());
+        rules.placing.store(true, Relaxed);
+        insert()?;
+        assert_eq!(frame.get_item().item, &Item::STICK);
+        assert!(bot.player.inventory.get_stack(usize::from(slot)).is_empty());
+        rules.breaking.store(false, Relaxed);
+        bot.input(&f.server, server::ATTACK, SAttack { entity_id })?;
+        assert_eq!(frame.get_item().item, &Item::STICK);
+        rules.breaking.store(true, Relaxed);
+        bot.input(&f.server, server::ATTACK, SAttack { entity_id })?;
+        assert!(frame.get_item().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_placement_rule_covers_boats_and_decorations_but_allows_tools() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let rules = &f.game.presentation.get().ok_or("no presentation")?.rules;
+    let use_item = |item: &'static Item, at| {
+        f.game
+            .use_item(&bot.player, Hand::Right, &ItemStack::new(1, item), at, 1)
+    };
+    for item in [
+        &Item::ITEM_FRAME,
+        &Item::GLOW_ITEM_FRAME,
+        &Item::PAINTING,
+        &Item::ARMOR_STAND,
+        &Item::OAK_BOAT,
+        &Item::BAMBOO_CHEST_RAFT,
+    ] {
+        rules.placing.store(false, Relaxed);
+        assert!(!use_item(item, Some(BlockPos::new(4, 64, 4))));
+        assert!(!use_item(item, None));
+        assert!(use_item(&Item::STICK, None));
+        rules.placing.store(true, Relaxed);
+        assert!(use_item(item, None));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn down_closes_the_container_and_revive_corrects_the_predicted_hotbar_slot() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;

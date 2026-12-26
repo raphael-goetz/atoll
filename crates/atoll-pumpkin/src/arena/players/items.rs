@@ -11,7 +11,11 @@ use pumpkin_core::{
     entity::player::{ItemCooldown, Player},
     world::player_policy::PlayerPolicy,
 };
-use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    item::Item,
+    item_stack::ItemStack,
+    tag::{self, Taggable},
+};
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_protocol::{
     VarInt,
@@ -191,8 +195,18 @@ impl GamePlayers {
             40
         };
         let material = stack.item.registry_key;
-        // Buckets can modify terrain even through an air-use packet.
-        let allowed = !material.ends_with("bucket") || (self.may_place() && self.may_break());
+        // Boats and buckets can change the world even through an air-use packet.
+        let placed_entity = stack.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+            || [
+                Item::ARMOR_STAND.id,
+                Item::ITEM_FRAME.id,
+                Item::GLOW_ITEM_FRAME.id,
+                Item::PAINTING.id,
+            ]
+            .contains(&stack.item.id);
+        let allowed = (!material.ends_with("bucket") || (self.may_place() && self.may_break()))
+            && (!placed_entity
+                || (self.may_place() && self.locked_slots(player) & (1 << slot) == 0));
         let now = player.tick_counter.load(Relaxed);
         let mut state = self.state();
         let id = player.gameprofile.id;

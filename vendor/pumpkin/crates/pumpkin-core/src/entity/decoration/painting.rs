@@ -328,6 +328,7 @@ impl EntityBase for PaintingEntity {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause)
+            || super::player_damage_blocked(&self.entity, cause)
             || super::mob_damage_blocked(&self.entity, cause)
         {
             return false;
