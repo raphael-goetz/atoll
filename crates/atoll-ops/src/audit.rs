@@ -13,6 +13,17 @@ const MAX_ITEMS: usize = 8;
 const MAX_DEPTH: usize = 8;
 const MAX_BYTES: usize = 2048;
 
+/// Redacted target of the resources in a plan or denied access. The privacy
+/// owner uses the same encoding when locating events about a known subject.
+pub fn resource_target(resources: &[String]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for resource in resources {
+        hash.update(&(resource.len() as u64).to_le_bytes());
+        hash.update(resource.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
 /// Redacted shape of the arguments of one call, recorded by agent surfaces.
 /// Published field names, numbers, booleans, closed-vocabulary strings and
 /// typed infrastructure references remain. Free text, credentials, personal references

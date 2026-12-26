@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
     Risk,
-    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome, resource_target},
     encode, plans,
 };
 
@@ -78,16 +78,6 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
-/// Audit reference of the resources a mutation touches, without their names.
-fn hashed(resources: &[String]) -> String {
-    let mut hash = blake3::Hasher::new();
-    for resource in resources {
-        hash.update(&(resource.len() as u64).to_le_bytes());
-        hash.update(resource.as_bytes());
-    }
-    hash.finalize().to_hex().to_string()
-}
-
 /// Correlate refusals with calls for the same player without recording the
 /// reference itself. Invalid references and self requests have no target.
 pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
@@ -101,7 +91,7 @@ pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
         .as_str()?
         .parse::<PlayerRef>()
         .ok()?;
-    Some(hashed(&[player.to_string()]))
+    Some(resource_target(&[player.to_string()]))
 }
 
 /// A mutation with a side-effect-free preview and a short transactional commit.
@@ -177,7 +167,7 @@ pub trait Mutation: Operation {
         if impact.resources.is_empty() {
             return Self::NAME.into();
         }
-        hashed(&impact.resources)
+        resource_target(&impact.resources)
     }
 
     /// Inspect every dependency of the change, including policy and revisions.
