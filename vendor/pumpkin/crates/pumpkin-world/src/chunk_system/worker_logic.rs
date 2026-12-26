@@ -23,6 +23,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
+#[cfg(feature = "dynamic-light")]
+mod stored_light;
+
 pub enum RecvChunk {
     IO(Chunk),
     MissingCustomBiome(Box<str>),
@@ -142,8 +145,27 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
         return RecvChunk::Refused("Stored chunk requires terrain generation".into());
     }
     let pos = ChunkPos::new(chunk.x, chunk.z);
+    #[cfg(feature = "dynamic-light")]
+    let rim = if level.keep_changes
+        && level.capabilities.dynamic_light
+        && level.lighting_config == pumpkin_config::lighting::LightingEngineConfig::Default
+        && !stored_light::complete(&chunk)
+    {
+        match stored_light::neighbours(level, pos).await {
+            Ok(rim) => Some(rim),
+            Err(error) => return RecvChunk::Refused(error),
+        }
+    } else {
+        None
+    };
     let worker_level = level.clone();
-    let work = move || process_loaded_chunk(chunk, &worker_level);
+    let work = move || {
+        #[cfg(feature = "dynamic-light")]
+        if let Some(rim) = rim {
+            stored_light::initialize(&worker_level, &chunk, rim);
+        }
+        process_loaded_chunk(chunk, &worker_level)
+    };
     match run_cpu(&level.executors, work).await {
         Ok(processed) => RecvChunk::IO(processed),
         Err(err)
