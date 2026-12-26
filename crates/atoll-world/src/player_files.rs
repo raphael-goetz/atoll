@@ -4,11 +4,13 @@
 
 mod checkpoints;
 mod entities;
+mod kept;
 mod lists;
 mod reports;
 mod temporary;
 
 pub use entities::RegionCursor;
+pub use kept::{KEPT, KEPT_STAGING, KEPT_SUFFIX, cleaned_digest, has_kept};
 pub use lists::{expired_lists, held_bans};
 pub use reports::{has_live_reports, live_report};
 pub use temporary::{has_scratch, temporary_name};
@@ -370,7 +372,10 @@ pub fn inspect(
     if !export && !found {
         // The archive uses the canonical save. A stale report cannot add
         // another person's details, or an owner the world no longer has.
-        found = reports::mentions(instance, who)? || has_scratch(instance)?;
+        // The copy from before an upgrade is no live record either.
+        found = reports::mentions(instance, who)?
+            || has_scratch(instance)?
+            || checkpoints::discover_kept(instance, who)?;
     }
     Ok((found, rows))
 }
@@ -440,10 +445,11 @@ fn clean_inner(instance: &Path, pending: &[Selector], now: Option<Timestamp>) ->
         };
         for &who in pending {
             world(&root, who, Action::Erase, &mut Vec::new())?;
-            checkpoints::erase(&root, who)?;
+            checkpoints::erase(instance, who)?;
         }
     }
     for &who in pending {
+        checkpoints::erase_kept(instance, who)?;
         lists::scan(instance, Some(who), now, Action::Erase, &mut Vec::new())?;
     }
     Ok(true)

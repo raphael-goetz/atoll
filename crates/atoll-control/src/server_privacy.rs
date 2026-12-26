@@ -569,7 +569,8 @@ fn stage(
             || (!exists(&root.join("world"), true)?
                 && !exists(&root.join("data"), true)?
                 && !player_files::has_scratch(root).map_err(|_| invalid())?
-                && !player_files::has_live_reports(root).map_err(|_| invalid())?)
+                && !player_files::has_live_reports(root).map_err(|_| invalid())?
+                && !player_files::has_kept(root).map_err(|_| invalid())?)
         {
             continue;
         }

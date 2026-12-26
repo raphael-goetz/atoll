@@ -31,7 +31,7 @@ const OTHER: &str = "
     control.map_bindings control.menu_operations control.networks control.observed
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events
-    control.seat_edge_seen control.seat_losses control.seat_receipt_cursor
+    control.seat_edge_seen control.secret_versions control.seat_losses control.seat_receipt_cursor
     control.seat_receipt_log control.seat_receipts control.transitions up.followed_lobbies
 
     assets.index
@@ -80,6 +80,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-node/src/monitor/limits.rs", 1, "resource limits"),
     ("atoll-node/src/monitor/logs.rs", 5, "diagnostics"),
     ("atoll-node/src/outbox.rs", 1, "world"),
+    ("atoll-node/src/world.rs", 5, "world"),
     ("atoll-observe/src/logging.rs", 2, "diagnostics"),
     ("atoll-ops/src/sealing.rs", 1, "sealing keys"),
     ("atoll-proxy/src/main.rs", 2, "proxy configuration"),
@@ -147,7 +148,8 @@ const KINDS: &str = "
     arena.json space.json new.toml unifont.hex
     base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
-    {name}.prom {name}.{extension} {name}-data .tmp-retired-{name}
+    {name}.prom {name}.{extension} {name}-data .tmp-retired-{id}
+    rollout-checkpoint rollout-checkpoint.json {prefix}{digest}
     atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
 ";
 

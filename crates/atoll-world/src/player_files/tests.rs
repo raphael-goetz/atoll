@@ -427,3 +427,86 @@ fn abandoned_disposable_saves_and_private_staging_wait_for_the_writer() -> Resul
     assert!(unrelated.exists());
     Ok(())
 }
+
+fn mentions(dir: &Path, text: &str) -> Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let found = entry.file_name().to_string_lossy().contains(text)
+            || if entry.file_type()?.is_dir() {
+                mentions(&entry.path(), text)?
+            } else {
+                String::from_utf8_lossy(&fs::read(entry.path())?).contains(text)
+            };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[test]
+fn the_copy_kept_by_an_upgrade_is_cleaned_and_found_under_its_old_digest() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let instance = temp.path();
+    let saves = instance.join(KEPT);
+    let copy = saves.join("new");
+    fs::create_dir_all(copy.join("players/data"))?;
+    fs::write(copy.join(format!("players/data/{ONE}.dat")), b"items")?;
+    fs::write(copy.join("level.dat"), b"terrain")?;
+    furniture_file(&copy)?;
+    let first = tree::saved_digest(&copy)?;
+    let old = saves.join(format!("7-{first}"));
+    fs::rename(copy, &old)?;
+    let staging = instance.join(format!("{KEPT_STAGING}0123456789abcdef"));
+    fs::create_dir(&staging)?;
+    fs::write(staging.join("partial"), ONE)?;
+    let network = NetworkId::generate();
+    let who = Selector::new(network, ONE.parse().unwrap());
+    let now = Timestamp::now();
+    assert!(has_kept(instance)?);
+    assert!(inspect(instance, who, now, false)?.0);
+    // The archive holds the live world only.
+    assert!(inspect(instance, who, now, true)?.1.is_empty());
+    assert!(clean(instance, &[], now)?);
+    assert!(old.exists() && staging.exists());
+
+    let digest = |name: &str| -> Result<Option<String>> {
+        Ok(cleaned_digest(instance, name.parse().unwrap())?.map(|id| id.to_string()))
+    };
+    let writer = File::create(instance.join(".atoll.lock"))?;
+    writer.lock()?;
+    assert!(!clean(instance, &[who], now)?);
+    assert!(old.exists());
+    drop(writer);
+    assert!(clean(instance, &[who], now)?);
+    assert!(!mentions(instance, ONE)?);
+    assert!(!inspect(instance, who, now, false)?.0);
+    let second = digest(&first)?.unwrap();
+    let cleaned = saves.join(format!("7-{second}"));
+    assert_eq!(tree::saved_digest(&cleaned)?, second);
+    assert_eq!(fs::read(cleaned.join("level.dat"))?, b"terrain");
+
+    // The process stopped after it recorded the new name, but before the
+    // copy with that name was complete.
+    let other = Selector::new(network, TWO.parse().unwrap());
+    kept::rename(
+        instance,
+        second.parse().unwrap(),
+        BlobId::digest(b"planned"),
+    )?;
+    fs::create_dir(saves.join(".tmpAbc345"))?;
+    assert!(clean(instance, &[other], now)?);
+    assert!(!mentions(instance, TWO)?);
+    // The rollout still asks for the digest it recorded.
+    let third = digest(&first)?.unwrap();
+    assert_eq!(digest(&second)?.as_ref(), Some(&third));
+    let cleaned = saves.join(format!("7-{third}"));
+    assert_eq!(tree::saved_digest(&cleaned)?, third);
+    assert_eq!(fs::read_dir(&saves)?.count(), 1);
+
+    // Nobody can restore a damaged copy. It must not hold up an erasure.
+    fs::write(cleaned.join("level.dat"), b"damaged")?;
+    assert!(clean(instance, &[who], now)?);
+    assert_eq!(fs::read_dir(&saves)?.count(), 0);
+    Ok(())
+}
