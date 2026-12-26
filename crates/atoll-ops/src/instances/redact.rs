@@ -4,6 +4,7 @@
 //! It masks values of credential-like keys (`password=…`, `"token": "…"`,
 //! `rcon.password = …`), bearer credentials, long opaque tokens, e-mail
 //! addresses, IP addresses, chat lines, player UUIDs and account references.
+//! A content digest in the field `digest=` stays readable.
 //! Over-masking an operator log is preferred to disclosing a secret.
 
 use atoll_types::{
@@ -115,6 +116,17 @@ fn opaque(word: &str) -> bool {
         && core.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
+// Operators compare the digest that a server logs for a checkpoint or a game
+// build with the files. It names content, unlike a bare or renamed hex value.
+fn content_digest(word: &str) -> bool {
+    word.strip_prefix("digest=").is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 // Split `key=value` or `"key":"value"` at the first separator after the key.
 fn assignment(word: &str) -> Option<(&str, &str)> {
     let at = word.find(['=', ':'])?;
@@ -223,7 +235,7 @@ pub fn redact(text: &str) -> (String, bool) {
             Some("[redacted]".to_owned())
         } else if let Some(masked) = mask_uuids(word) {
             Some(masked)
-        } else if opaque(word) {
+        } else if opaque(word) && !content_digest(word) {
             Some("[token]".to_owned())
         } else {
             None
@@ -308,6 +320,24 @@ mod tests {
             redact("secret=\"several words\"\nnext"),
             ("secret=[redacted]\nnext".into(), true)
         );
+    }
+
+    #[test]
+    fn a_logged_content_digest_stays_readable() {
+        let hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let line = format!("INFO world checkpoint published digest={hex} elapsed_ms=12");
+        assert_eq!(redact(&line), (line.clone(), false));
+        // Only the exact field with an exact digest is exempt.
+        for word in [
+            format!("key={hex}"),
+            format!("digest={hex}0"),
+            format!("digest={}", hex.to_uppercase()),
+            format!("digest={}", &hex[1..]),
+        ] {
+            assert_eq!(redact(&word), ("[token]".into(), true), "{word}");
+        }
+        let (masked, _) = redact(&format!("player=203.0.113.7 digest={hex} token={hex}"));
+        assert_eq!(masked, format!("[ip] digest={hex} token=[redacted]"));
     }
 
     #[test]
