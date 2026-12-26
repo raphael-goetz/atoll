@@ -418,6 +418,7 @@ async fn supervise(
     }
     crate::ready(engine)?;
     tokio::pin!(signal);
+    let mut checkpoints = crate::checkpoints::Checkpoints::new(engine);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     while !link.draining() {
@@ -429,6 +430,7 @@ async fn supervise(
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
                 sample(engine, link, report, console, actors).await?;
+                checkpoints.poll(engine).await;
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
