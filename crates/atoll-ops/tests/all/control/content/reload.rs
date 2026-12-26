@@ -399,6 +399,13 @@ async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() 
         .await;
     let op = host.operator();
     let reversing = op.change("group.rollout.rollback", f.group.clone()).await;
+    let refused = async || {
+        op.preview("group.rollout.rollback", f.group.clone())
+            .await
+            .unwrap_err()
+            .message
+    };
+    assert!(refused().await.contains("instance.drain"));
     let rollout = &reversing["rollout"];
     let start: Timestamp = serde_json::from_value(rollout["switching_since"].clone()).unwrap();
     let budget = rollout["settings"]["limits"]["max_startup_seconds"]
@@ -425,6 +432,7 @@ async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() 
     assert_eq!(failed.status, RolloutStatus::RestoreFailed);
     assert_eq!(failed.slots[0].state, SlotState::Draining);
     assert!(failed.reason.unwrap().contains("group.reconcile"));
+    assert!(refused().await.contains("group.reconcile"));
     op.preview("group.scale", f.scale(1)).await.unwrap();
     op.change("group.reconcile", f.group.clone()).await;
     let pending = f.node.poll(&host).await;

@@ -1874,6 +1874,16 @@ impl Change for RollbackRollout {
                     "Begin another rollout to the previous revision instead. If that pins another content release, the group stops following its Kraken environment",
                 ));
             }
+            Some(r) if r.strategy == Strategy::Live && r.status == RolloutStatus::RollingBack => {
+                return Err(conflict(
+                    "The servers are already returning to the previous release. One that cannot apply it is drained after max_startup_seconds. Plan instance.drain for it to end this sooner",
+                ));
+            }
+            Some(r) if r.strategy == Strategy::Live && r.status == RolloutStatus::RestoreFailed => {
+                return Err(conflict(
+                    "This rollback has ended. Servers that could not apply the previous release are draining. Plan group.reconcile after they exit",
+                ));
+            }
             _ => return Err(conflict("No running rollout for this group")),
         }
         let output = s.desired.group(self.group_id)?.clone();
