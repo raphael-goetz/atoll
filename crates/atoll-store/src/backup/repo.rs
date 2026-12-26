@@ -929,6 +929,21 @@ impl Repository {
         if !exists {
             create_private_dir(target)?;
         }
+        // Two callers can both see an empty target before reading the
+        // manifest. Only the writer holding this lease may clean up on
+        // failure. Recheck after locking in case the other already finished.
+        #[cfg(unix)]
+        let _target_lease = {
+            let directory = File::open(target)?;
+            match directory.try_lock() {
+                Ok(()) => directory,
+                Err(fs::TryLockError::WouldBlock) => return Err(BackupError::TargetBusy),
+                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        };
+        if fs::read_dir(target)?.next().is_some() {
+            return Err(BackupError::TargetNotEmpty);
+        }
         let result = self.restore_into(&manifest, &body, target);
         match result {
             Ok(mut report) => {

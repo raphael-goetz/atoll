@@ -108,6 +108,9 @@ pub enum BackupError {
     /// Restore needs an empty or absent target directory.
     #[error("the restore target must be an empty directory")]
     TargetNotEmpty,
+    /// Two restores may read a repository, but cannot share a target.
+    #[error("another restore is using this directory")]
+    TargetBusy,
     /// A filesystem operation failed, including a full disk.
     #[error("backup I/O failed: {0}")]
     Io(#[from] io::Error),

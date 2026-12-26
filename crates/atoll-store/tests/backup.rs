@@ -157,6 +157,47 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
 }
 
 #[test]
+#[cfg(unix)]
+fn concurrent_restores_never_clear_another_callers_target() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let saved = store.backup(&repo, &options(1_000))?;
+    let target = tempfile::tempdir()?;
+    let lease = fs::File::open(target.path())?;
+    lease.try_lock()?;
+    assert!(matches!(
+        repo.restore(Some(&saved.id), &key, target.path()),
+        Err(BackupError::TargetBusy)
+    ));
+    assert!(fs::read_dir(target.path())?.next().is_none());
+    drop(lease);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let restore = || {
+            start.wait();
+            repo.restore(Some(&saved.id), &key, target.path())
+        };
+        let other = scope.spawn(restore);
+        let results = [restore(), other.join().unwrap()];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results.iter().any(|r| matches!(
+            r,
+            Err(BackupError::TargetBusy | BackupError::TargetNotEmpty)
+        )));
+    });
+    let world = target.path().join("node/dev/instances/ins_survival/world");
+    assert_eq!(fs::read(world.join("level.dat"))?, b"saved level");
+    assert_eq!(
+        Store::open(target.path())?.read(|tx| tx.scan(ROWS))?,
+        store.read(|tx| tx.scan(ROWS))?
+    );
+    Ok(())
+}
+
+#[test]
 fn a_retained_rollout_checkpoint_keeps_every_file_across_restore() -> TestResult {
     let data = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
