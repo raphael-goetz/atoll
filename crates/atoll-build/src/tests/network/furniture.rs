@@ -102,7 +102,7 @@ async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
     stage
         .say(builder, "item demo:stool_item", "Use it on a block")
         .await?;
-    let mut bot = stage.crowd.bot(builder);
+    let bot = stage.crowd.bot(builder);
     let [x, y, z] = bot.position().map(|n| n.floor() as i32);
     let cell = [x + 2, y, z];
     bot.use_item_on([x + 2, y - 1, z], 1).await?;
