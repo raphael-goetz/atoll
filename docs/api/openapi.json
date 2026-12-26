@@ -7152,7 +7152,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7185,7 +7185,7 @@
           },
           "interval_minutes": {
             "default": 15,
-            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -7235,7 +7235,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7269,7 +7269,7 @@
           },
           "interval_minutes": {
             "default": 15,
-            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -7338,12 +7338,27 @@
                 "type": "integer"
               },
               "id": {
-                "description": "Sortable generation identifier.",
+                "description": "Stable generation identifier.",
                 "type": "string"
               },
               "objects": {
-                "description": "Distinct objects the generation references; zero if unknown.",
+                "description": "Distinct objects the generation references, zero if unknown.",
                 "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_checkpoint": {
+                "description": "Oldest captured world checkpoint in Unix seconds, if available.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "description": "Publication sequence, zero for legacy or unreadable generations.",
+                "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -7364,6 +7379,8 @@
             "required": [
               "id",
               "created_at",
+              "sequence",
+              "oldest_checkpoint",
               "objects",
               "stored_bytes"
             ],
@@ -7412,7 +7429,7 @@
               },
               "interval_minutes": {
                 "default": 15,
-                "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+                "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -7475,12 +7492,29 @@
                 "type": "integer"
               },
               "id": {
-                "description": "Sortable generation identifier.",
+                "description": "Generation identifier.",
                 "type": "string"
               },
               "objects": {
                 "description": "Distinct objects the generation references.",
                 "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_checkpoint": {
+                "default": null,
+                "description": "Oldest captured world checkpoint publication in Unix seconds, if known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "default": 0,
+                "description": "Publication order. Legacy generations have sequence zero.",
+                "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -7494,6 +7528,8 @@
             "required": [
               "id",
               "created_at",
+              "sequence",
+              "oldest_checkpoint",
               "objects",
               "stored_bytes"
             ],
@@ -7566,7 +7602,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7648,6 +7684,26 @@
           "pending": {
             "type": "boolean"
           },
+          "repository_id": {
+            "description": "Public identity pinned to this installation, once configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings_revision": {
+            "description": "Revision of the settings bound to this repository.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "suspended": {
+            "description": "Writing, pruning and erasure expiry wait for reattachment after restore.",
+            "type": "boolean"
+          },
           "unsatisfied": {
             "description": "Empty when the policy is met.",
             "items": {
@@ -7658,12 +7714,15 @@
         },
         "required": [
           "config",
+          "repository_id",
+          "settings_revision",
           "generations",
           "bytes_held",
           "last_success",
           "last_failure",
           "last_prune",
           "pending",
+          "suspended",
           "unsatisfied"
         ],
         "title": "StatusOutput",
@@ -93310,7 +93369,7 @@
     },
     "/v1/operations/backup.configure": {
       "post": {
-        "description": "This can delete backups: when the new retention does not keep every existing generation, the plan names each one it deletes and applying it needs the production approval (ops.production), like backup.prune. Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled.",
+        "description": "This can delete backups. Setting or changing the destination or recipient, reducing retention or the limit, deleting generations and reattaching after restore need staff confirmation with ops.production. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient. Retention runs even when creation is disabled.",
         "operationId": "backup.configure",
         "parameters": [
           {
@@ -93443,7 +93502,7 @@
     },
     "/v1/operations/backup.create": {
       "post": {
-        "description": "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.",
+        "description": "Requests a backup on the next scheduler pass while backups are enabled. A settings change cancels pending requests. Follow the result with backup.status.",
         "operationId": "backup.create",
         "parameters": [
           {
@@ -93573,7 +93632,7 @@
     },
     "/v1/operations/backup.list": {
       "post": {
-        "description": "Reads only the repository manifests' public parts; no key is needed. A generation whose manifest cannot be read is listed with that file name in `unreadable`; it cannot be restored.",
+        "description": "Lists readable generations in publication order. Damaged manifests and incomplete generations appear first with their manifest name in `unreadable`. Use backup.verify to check object contents.",
         "operationId": "backup.list",
         "parameters": [
           {
