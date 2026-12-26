@@ -1,5 +1,6 @@
 //! Single-host ownership and durable publication of complete world snapshots.
 
+mod pending;
 mod stamp;
 
 use std::{
@@ -433,6 +434,11 @@ impl Writer {
             .or_else(|| previous.checked_add(1))
             .filter(|value| *value > previous)
             .ok_or(EngineError::StaleWriter)?;
+        // The last full copy may have taken all remaining space, even the
+        // block needed to publish our generation. The world lease is held.
+        if let Err(error) = pending::recover(&control) {
+            tracing::warn!(%error, "could not reclaim an unfinished world checkpoint");
+        }
         atomic_write(&control, "generation", &generation.to_string())?;
         sync_directory(root)?;
         // Only a server that died can have left these. It costs space, not
@@ -496,6 +502,7 @@ impl Writer {
     /// Copy the world as it is now, ahead of the tick boundary. Refused when
     /// the disk has no room for the copy beside the running world.
     pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
+        pending::before_copy(self)?;
         check_space(size(&self.root)?, available(&self.root))?;
         let mut draft = Draft {
             staging: Staging::new(&self.checkpoints()?)?,
@@ -584,6 +591,7 @@ impl Writer {
     }
 
     pub(crate) fn publish(&self) -> Result<SaveOutcome, EngineError> {
+        pending::before_copy(self)?;
         let staging = TempDir::new_in(self.checkpoints()?)?;
         let number = self.number();
         let before = digest(&self.root)?;
@@ -610,18 +618,22 @@ impl Writer {
             return Err(superseded().into());
         }
         let checkpoints = self.checkpoints()?;
+        // A previous attempt in this process may have failed after renaming.
+        pending::recover(&self.control)?;
         let hash = content.to_hex().to_string();
         let target = checkpoints.join(&hash);
         if target.is_symlink() {
             return Err(EngineError::InvalidConfig("linked checkpoint"));
         }
-        if target.try_exists()? {
+        let reused = target.try_exists()?;
+        if reused {
             if digest(&target)? != content {
                 return Err(EngineError::Checkpoint(
                     "stored checkpoint is corrupt".into(),
                 ));
             }
         } else {
+            pending::begin(&self.control, &hash)?;
             fs::rename(staging, &target)?;
         }
         sync_directory(&checkpoints)?;
@@ -631,6 +643,9 @@ impl Writer {
         let manifest = format!("generation = {generation}\ndigest = \"{hash}\"\n");
         atomic_write(&self.control, "CURRENT", &manifest)?;
         *published = number;
+        if !reused && let Err(error) = pending::clear(&self.control) {
+            tracing::warn!(%error, "could not clear the pending world checkpoint");
+        }
         if let Some(previous) = previous.as_deref().and_then(named)
             && previous != hash
         {
