@@ -1136,9 +1136,17 @@ impl Play<'_> {
                 // The mode of this address does not take the player, for example
                 // because its queue is full or because the authority still has
                 // them in a match whose server has just ended. A lobby may.
-                Err(SeatError::Ineligible | SeatError::Full) if !lobby => {
+                Err(error @ (SeatError::Ineligible | SeatError::Full)) if !lobby => {
                     tracing::warn!("A queue refused a player, who now waits for a lobby");
                     lobby = true;
+                    if error == SeatError::Full {
+                        let line = if self.german() {
+                            "Dieser Modus ist voll oder startet gerade. Du wartest auf eine Lobby."
+                        } else {
+                            "This mode is full or about to start. You are waiting for a lobby."
+                        };
+                        self.client.link.send(limbo::status(line)?).await?;
+                    }
                 }
                 Err(SeatError::Full) => {
                     let reason = if self.german() {

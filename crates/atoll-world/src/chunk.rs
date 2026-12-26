@@ -6,7 +6,10 @@ pub(crate) mod links;
 mod nbt;
 pub mod schematic;
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use nbt::{Compound, Tag};
 use serde::{Deserialize, Serialize};
@@ -75,7 +78,21 @@ const IDENTITY: &[u8] = b"atoll:";
 /// it has none. A server turns every stack with such an identity into the real
 /// item, so only a world that our own servers saved may bring them along.
 pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
-    nbt::without(nbt, named, IDENTITY)
+    nbt::without(nbt, named, nbt::MAX_TAGS, IDENTITY)
+}
+
+/// Tags in one chunk of a world that anybody may have made.
+pub(crate) const UPLOAD_TAGS: usize = nbt::MAX_TAGS;
+/// Tags in one chunk of a world that our own servers saved.
+pub(crate) const SAVED_TAGS: usize = nbt::MAX_CHUNK_TAGS;
+
+/// The same for a chunk of a region file, which may hold up to `tags`.
+pub(crate) fn chunk_without_identities(
+    nbt: &[u8],
+    named: bool,
+    tags: usize,
+) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, tags, IDENTITY)
 }
 
 // Never serialize the raw player compound. Books, custom items and other
@@ -113,7 +130,7 @@ pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {
 // Step 22 refuses native payloads requiring a data fix. Unlike historical
 // Anvil, an omitted version in a native record cannot inherit the level's.
 pub(crate) fn check_native_nbt(nbt: &[u8]) -> Result<()> {
-    let root = nbt::document(nbt, nbt.starts_with(&[10, 0, 0]))?;
+    let root = nbt::chunk(nbt, nbt.starts_with(&[10, 0, 0]))?;
     if root.int("DataVersion")? != Some(crate::DATA_VERSION) {
         return Err(invalid("DataVersion", "native record requires conversion"));
     }
@@ -133,6 +150,72 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
     check_version(id)?;
     let name = version.map(|v| v.text("Name")).transpose()?.flatten();
     Ok((id, name.map(str::to_owned)))
+}
+
+/// Before Minecraft 26, `level.dat` held the generator of each dimension. The
+/// engine reads it from a file of its own and takes a normal world without one.
+/// Returns the document of that file, or `None` if the level names no generator.
+pub(crate) fn generator_settings(level: &[u8], version: i32) -> Result<Option<Vec<u8>>> {
+    let root = nbt::root(level)?;
+    let data = root.child("Data")?.unwrap_or(&root);
+    let Some(Tag::Compound(settings)) = data.get("WorldGenSettings") else {
+        return Ok(None);
+    };
+    let named =
+        matches!(settings.get("dimensions"), Some(Tag::Compound(all)) if !all.fields.is_empty());
+    if !named || !matches!(settings.get("seed"), Some(Tag::Integral(_))) {
+        return Ok(None);
+    }
+    let mut out = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
+    out.extend(version.to_be_bytes());
+    out.extend(b"\x0a\0\x04data");
+    // The span ends with the end tag of the compound.
+    out.extend(&level[settings.span.clone()]);
+    out.push(0);
+    Ok(Some(out))
+}
+
+const VOID: &str = "minecraft:the_void";
+
+/// Dimensions that the generator settings of a world leave without any block.
+/// Settings in another form name none, so nothing is taken for void by mistake.
+pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
+    fn is_void(dimension: &Tag<'_>) -> bool {
+        let Ok(Some(generator)) = dimension
+            .compound("dimensions")
+            .and_then(|dimension| dimension.child("generator"))
+        else {
+            return false;
+        };
+        if !matches!(generator.text("type"), Ok(Some("minecraft:flat"))) {
+            return false;
+        }
+        match generator.get("settings") {
+            Some(Tag::Text(preset)) => *preset == VOID.as_bytes(),
+            Some(Tag::Compound(settings)) => {
+                matches!(settings.text("biome"), Ok(Some(VOID)))
+                    && settings.list("layers", 10).is_ok_and(|layers| {
+                        layers.iter().all(|layer| {
+                            layer.compound("layers").is_ok_and(|layer| {
+                                matches!(layer.text("block"), Ok(Some("minecraft:air")))
+                            })
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+    let root = nbt::root(settings)?;
+    let data = root.child("data")?.unwrap_or(&root);
+    let Some(dimensions) = data.child("dimensions")? else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(dimensions
+        .fields
+        .iter()
+        .filter(|(_, field)| is_void(&field.value))
+        .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
+        .collect())
 }
 
 /// Independent Anvil indexes at the same chunk coordinates.
@@ -183,6 +266,16 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    /// Whether a void world has the same biome everywhere in this chunk.
+    pub(crate) fn has_void_biomes(&self) -> bool {
+        self.sections.values().all(|section| {
+            [&section.biomes, &section.noise_biomes]
+                .into_iter()
+                .flatten()
+                .all(|biomes| biomes.entries.iter().all(|biome| biome == VOID))
+        })
+    }
+
     /// Original compound payloads of block entities, entities or points of interest.
     /// Each slice starts at its first named tag and includes the end tag.
     pub fn records(&self) -> impl Iterator<Item = &[u8]> {
@@ -266,7 +359,18 @@ impl Chunk {
     /// Decode one expanded payload at its expected region location. A mixed-version
     /// save can contain chunks older than its level metadata.
     pub fn decode(nbt: Vec<u8>, x: i32, z: i32, world_version: i32, kind: ChunkKind) -> Self {
-        match decode(nbt, [x, z], world_version, kind) {
+        Self::decode_within(nbt, [x, z], world_version, kind, SAVED_TAGS)
+    }
+
+    /// Decode a chunk that may hold at most `tags`.
+    pub(crate) fn decode_within(
+        nbt: Vec<u8>,
+        position: [i32; 2],
+        world_version: i32,
+        kind: ChunkKind,
+        tags: usize,
+    ) -> Self {
+        match decode(nbt, position, world_version, kind, tags) {
             Ok(data) => {
                 let occupied = !data.records.is_empty()
                     || data
@@ -300,11 +404,13 @@ fn decode(
     position: [i32; 2],
     world_version: i32,
     kind: ChunkKind,
+    tags: usize,
 ) -> Result<ChunkData> {
     check_version(world_version)?;
-    let root = nbt::document(
+    let root = nbt::bounded(
         &nbt,
         kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]),
+        tags,
     )?;
     let data_version = root.int("DataVersion")?.unwrap_or(world_version);
     check_version(data_version)?;

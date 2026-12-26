@@ -69,6 +69,8 @@ exact team capacities, spawn ownership, roles, objective kinds and typed
 fields. A player start needs a distinct block, a supported solid floor and
 explicit air clearance. The conservative surface list excludes partial,
 unknown and hazardous blocks until engine collision data is available.
+Floor names must exist in the pinned engine's block list, including names
+in accepted families such as planks and wool.
 Generator-only worlds need a materialized save before review.
 
 ## Review and publish

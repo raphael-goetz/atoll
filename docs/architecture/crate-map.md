@@ -25,7 +25,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |
-| `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata | GPL | no | no |
+| `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata. Its build script reads the block list in `vendor/pumpkin/assets` as data, without a dependency on the engine | GPL | no | no |
 | `atoll-build` | lib | Creative project sessions, bulk edits with undo, builder commands and permissions, physics profiles and saved checkpoints. `atoll up` hosts them | GPL | via `atoll-pumpkin` | no |
 | `atoll-mapgen` | lib | Block-model meshing with resource-pack textures, hires and lowres LOD tiles, thumbnails | GPL | no | no |
 | `atoll-mapview` | lib | 3D map renderer for Studio (wgpu on WebGPU with WebGL2 fallback) | GPL | no | yes |

@@ -1,6 +1,7 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
+mod daylight;
 mod light;
 
 use std::{collections::BTreeMap, io::Write};
@@ -16,6 +17,7 @@ use crate::{
     invalid,
     metadata::valid_dimension,
 };
+use daylight::ChunkLight;
 
 const DIMENSION: &str = "minecraft:overworld";
 const PREFIX: &str = "dimensions/minecraft/overworld";
@@ -70,6 +72,13 @@ fn string(out: &mut Vec<u8>, name: &str, value: &str) {
     text(out, value);
 }
 
+fn gzip(nbt: &[u8]) -> Result<Vec<u8>> {
+    // No time stamp in the header: equal input gives equal bytes.
+    let mut file = GzBuilder::new().write(Vec::new(), Compression::default());
+    file.write_all(nbt)?;
+    Ok(file.finish()?)
+}
+
 /// `level.dat` with the pinned versions and a fixed spawn.
 fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     let mut nbt = b"\x0a\0\0".to_vec();
@@ -89,10 +98,41 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     int(&mut nbt, "Id", DATA_VERSION);
     string(&mut nbt, "Name", GAME_VERSION);
     nbt.extend([0, 0, 0]);
-    // No time stamp in the header: equal input gives equal bytes.
-    let mut file = GzBuilder::new().write(Vec::new(), Compression::default());
-    file.write_all(&nbt)?;
-    Ok(file.finish()?)
+    gzip(&nbt)
+}
+
+/// Generator settings of an empty world, in the form that Java writes for a
+/// flat world. Without them the engine grows a normal landscape around the
+/// stored chunks as soon as somebody looks past them.
+fn void_settings() -> Result<Vec<u8>> {
+    let mut nbt = b"\x0a\0\0".to_vec();
+    int(&mut nbt, "DataVersion", DATA_VERSION);
+    named(&mut nbt, 10, "data");
+    named(&mut nbt, 4, "seed");
+    nbt.extend([0; 8]);
+    for flag in ["generate_structures", "bonus_chest"] {
+        named(&mut nbt, 1, flag);
+        nbt.push(0);
+    }
+    named(&mut nbt, 10, "dimensions");
+    named(&mut nbt, 10, DIMENSION);
+    string(&mut nbt, "type", DIMENSION);
+    named(&mut nbt, 10, "generator");
+    string(&mut nbt, "type", "minecraft:flat");
+    named(&mut nbt, 10, "settings");
+    string(&mut nbt, "biome", "minecraft:the_void");
+    for flag in ["features", "lakes"] {
+        named(&mut nbt, 1, flag);
+        nbt.push(0);
+    }
+    named(&mut nbt, 9, "layers");
+    nbt.extend([10, 0, 0, 0, 1]);
+    string(&mut nbt, "block", "minecraft:air");
+    int(&mut nbt, "height", 1);
+    // The layer, the settings, the generator, the dimension, all dimensions,
+    // the data and the root.
+    nbt.extend([0; 7]);
+    gzip(&nbt)
 }
 
 /// Check the syntax before writing NBT. Registry lookup belongs to the engine.
@@ -133,18 +173,12 @@ pub(crate) fn parse_state(literal: &str) -> Option<BlockState> {
 /// Indices in the platform's state table, with zero reserved for air.
 type Section = Box<[u8; 4096]>;
 
-fn section(
-    out: &mut Vec<u8>,
-    y: i32,
-    blocks: &[u8],
-    states: &[BlockState],
-    light: Option<&[u8; 2048]>,
-) {
+fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState], light: &ChunkLight) {
     named(out, 1, "Y");
     out.extend((y as i8).to_be_bytes());
     named(out, 10, "block_states");
     // Keep air first and number the remaining states in first-use order,
-    // so old four-bit platforms retain their exact bytes and revision IDs.
+    // so the four-bit block encoding stays stable for small palettes.
     let mut palette = vec![0u8];
     let mut local = [0u8; 256];
     for &id in blocks {
@@ -183,10 +217,12 @@ fn section(
         }
     }
     out.push(0);
-    if let Some(levels) = light {
-        named(out, 7, "BlockLight");
-        out.extend(2048_i32.to_be_bytes());
-        out.extend(levels);
+    for (name, arrays) in [("BlockLight", &light.block), ("SkyLight", &light.sky)] {
+        if let Some(levels) = arrays.get(&y) {
+            named(out, 7, name);
+            out.extend((levels.len() as u32).to_be_bytes());
+            out.extend(levels.iter());
+        }
     }
     out.push(0);
 }
@@ -196,7 +232,7 @@ fn chunk(
     z: i32,
     sections: Option<&BTreeMap<i32, Section>>,
     states: &[BlockState],
-    light: Option<&light::ChunkLight>,
+    light: &ChunkLight,
 ) -> Vec<u8> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
@@ -204,6 +240,9 @@ fn chunk(
     int(&mut nbt, "zPos", z);
     int(&mut nbt, "yPos", -4);
     string(&mut nbt, "Status", "minecraft:full");
+    // The engine then keeps the light below instead of computing its own.
+    named(&mut nbt, 1, "isLightOn");
+    nbt.push(1);
     let mut all: BTreeMap<i32, Option<&Section>> = sections
         .into_iter()
         .flatten()
@@ -212,10 +251,8 @@ fn chunk(
     // Players stand in the section above the highest block.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
-    if let Some(light) = light {
-        for &y in light.keys() {
-            all.entry(y).or_insert(None);
-        }
+    for &y in light.block.keys().chain(light.sky.keys()) {
+        all.entry(y).or_insert(None);
     }
     named(&mut nbt, 9, "sections");
     nbt.push(10);
@@ -226,7 +263,7 @@ fn chunk(
             y,
             blocks.map_or(&[][..], |v| v.as_slice()),
             states,
-            light.and_then(|m| m.get(&y)).map(Box::as_ref),
+            light,
         );
     }
     nbt.push(0);
@@ -237,7 +274,7 @@ impl MapStore {
     /// Stage a native world made of `platform.blocks`. Built areas are limited
     /// to 16 × 16 chunks and 255 distinct non-air states. A state may have
     /// up to 16 properties and its complete literal must fit in 256 bytes.
-    /// Includes initial block light for candles, lanterns and redstone lamps.
+    /// Includes sky and block light for the authored states.
     pub fn stage_platform(&self, platform: &Platform) -> Result<Prepared> {
         let mut low = [i32::MAX; 2];
         let mut high = [i32::MIN; 2];
@@ -300,10 +337,17 @@ impl MapStore {
             }
         }
         let lights = light::bake(&chunks, &states);
+        let open = ChunkLight::open();
         let mut regions: BTreeMap<[i32; 2], RegionIndex> = BTreeMap::new();
         for x in low[0] - MARGIN..=high[0] + MARGIN {
             for z in low[1] - MARGIN..=high[1] + MARGIN {
-                let nbt = chunk(x, z, chunks.get(&[x, z]), &states, lights.get(&[x, z]));
+                let nbt = chunk(
+                    x,
+                    z,
+                    chunks.get(&[x, z]),
+                    &states,
+                    lights.get(&[x, z]).unwrap_or(&open),
+                );
                 let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
                 frame.extend(xxh64(&nbt, 0).to_be_bytes());
                 frame.extend(
@@ -346,6 +390,10 @@ impl MapStore {
             "level.dat".into(),
             self.store.blobs().put(&level(platform.spawn)?)?,
         );
+        manifest.files.insert(
+            crate::tree::GENERATOR_SETTINGS.into(),
+            self.store.blobs().put(&void_settings()?)?,
+        );
         self.finish(manifest)
     }
 }
@@ -366,7 +414,7 @@ mod tests {
             blocks[at] = 1;
         }
         let mut bytes = Vec::new();
-        section(&mut bytes, 3, &blocks, &states, None);
+        section(&mut bytes, 3, &blocks, &states, &ChunkLight::default());
         let mut expected = b"\x01\0\x01Y\x03\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x02\
             \x08\0\x04Name\0\x0dminecraft:air\0\x08\0\x04Name\0\x0fminecraft:stone\0\
             \x0c\0\x04data\0\0\x01\0"
@@ -398,7 +446,13 @@ mod tests {
             // Reverse the order to exercise the local palette remapping.
             let blocks = Box::new(std::array::from_fn(|i| (count - 1 - i % count) as u8));
             let sections = BTreeMap::from([(0, blocks)]);
-            let bytes = chunk(0, 0, Some(&sections), &states[..count], None);
+            let bytes = chunk(
+                0,
+                0,
+                Some(&sections),
+                &states[..count],
+                &ChunkLight::default(),
+            );
             let data = Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Terrain).into_data()?;
             let palette = data.sections[&0].blocks.as_ref().ok_or("no blocks")?;
             assert_eq!(palette.entries.len(), count);

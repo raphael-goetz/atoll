@@ -44,6 +44,8 @@ pub struct ArenaMap {
     pub revision: BlobId,
     /// Published entry points, in block coordinates.
     pub spawns: Vec<[i32; 3]>,
+    /// Named points from the same revision, including private game markers.
+    pub markers: BTreeMap<String, atoll_world::Marker>,
     /// Models placed in the map, by their permanent name.
     pub placements: BTreeMap<String, Placement>,
     /// Protected volumes from the same verified revision as the terrain.
@@ -93,6 +95,7 @@ impl ArenaMap {
             id,
             revision,
             spawns,
+            markers: metadata.markers,
             placements: metadata.placements,
             regions: metadata.regions,
         })
@@ -106,7 +109,79 @@ impl ArenaMap {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+
+    #[test]
+    fn a_private_match_keeps_the_authored_markers() -> Result<(), Box<dyn std::error::Error>> {
+        use atoll_store::{Storage, Store};
+        use atoll_world::{Cuboid, MapMetadata, Marker, Platform, Position, Spawn};
+
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path().join("store"))?;
+        let maps = MapStore::new(store.clone());
+        let mut metadata = MapMetadata::default();
+        let position = Position {
+            dimension: "minecraft:overworld".into(),
+            xyz: [0.5, 64.0, 0.5],
+        };
+        metadata.spawns.insert(
+            "start".into(),
+            Spawn {
+                position: position.clone(),
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "start".into(),
+                team: None,
+            },
+        );
+        metadata.markers.insert(
+            "door".into(),
+            Marker {
+                position,
+                label: "Door".into(),
+                public: false,
+            },
+        );
+        let platform = Platform {
+            metadata,
+            spawn: [0, 64, 0],
+            blocks: vec![Cuboid {
+                min: [0, 63, 0],
+                max: [0, 63, 0],
+                block: "minecraft:stone",
+            }],
+        };
+        let id = maps.stage_platform(&platform)?.id();
+        let world = maps.manifest(id)?;
+        let mut objects = vec![id, world.metadata];
+        objects.extend(world.files.into_values());
+        for region in world.regions.into_values() {
+            objects.push(region);
+            objects.extend(
+                maps.index(region)?
+                    .slots
+                    .into_values()
+                    .map(|chunk| chunk.blob),
+            );
+        }
+        let mut seen = HashSet::new();
+        objects.retain(|object| seen.insert(*object));
+        let encoded = objects
+            .into_iter()
+            .map(|object| {
+                store
+                    .blobs()
+                    .get(object)
+                    .map(|bytes| STANDARD.encode(bytes))
+            })
+            .collect::<Result<_, _>>()?;
+        stage(root.path(), encoded)?;
+        let arena = ArenaMap::load(root.path(), id, None)?;
+        assert_eq!(arena.markers, platform.metadata.markers);
+        Ok(())
+    }
 
     #[test]
     fn refuses_oversized_and_unverified_staging() -> Result<(), Box<dyn std::error::Error>> {

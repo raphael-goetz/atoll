@@ -71,9 +71,9 @@ pub use dev::DebugRegion;
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
-    import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
-    turn_state,
+    EditWriteError, SliceReport, UnknownBlock, block_name, block_of_state, canonical_entity,
+    export_display, import_display, same_block, same_display, state_from_name, state_name,
+    state_with, states_with, turn_state,
 };
 pub use figures::{
     Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
@@ -89,7 +89,7 @@ pub use packs::PackGate;
 pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds, game_sound};
-pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
+pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};
 pub use tick::{
     CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics,
     game_block_state, game_kit_item, game_passable,
@@ -224,6 +224,11 @@ impl Engine {
         if build.is_some() {
             // Admission and interaction privileges come from the project.
             basic.spawn_protection = 0;
+            // A hosted project always starts from a fresh private copy. Its
+            // checkpoint needs the Java terrain document for review and play.
+            if config.storage.writer_generation.is_some() {
+                advanced.world.chunk = storage::build_format();
+            }
         }
         let trusted_proxies = if let Some(forwarding) = config.forwarding {
             let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
@@ -239,6 +244,7 @@ impl Engine {
         let root = path::absolute(&config.data_dir)?;
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
+        let format = advanced.world.chunk.clone();
         let lobby = config.lobby;
         let seed = basic.seed;
         let storage = Arc::new(
@@ -246,7 +252,7 @@ impl Engine {
                 if let Some(policy) = lobby {
                     storage_config.open_static(&root, policy.spawn, seed)
                 } else {
-                    storage_config.open(&root)
+                    storage_config.open_with_format(&root, &format)
                 }
             })
             .await??,

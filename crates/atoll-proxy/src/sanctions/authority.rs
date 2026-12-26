@@ -776,6 +776,18 @@ impl Host {
             }
             Request::Disconnect { player, epoch } => {
                 let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+                // A player can leave before the proxy has the answer to their
+                // last transfer. It then knows the epoch before that.
+                let last = self
+                    .moved
+                    .lock()
+                    .map_err(|_| UNAVAILABLE)?
+                    .get(&player)
+                    .copied();
+                let epoch = match last {
+                    Some((before, after)) if before == epoch => after,
+                    _ => epoch,
+                };
                 let session = owner(sessions.get(&player), proxy, epoch)?;
                 if !principal.allows(READ) {
                     return Err(StatusCode::FORBIDDEN);
@@ -1104,8 +1116,11 @@ mod tests {
             addresses: addresses.clone(),
         };
         report(proxy, transfer(initial)).unwrap();
+        let before = current();
+        report(proxy, transfer(before)).unwrap();
         let moved = current();
-        assert_ne!(initial, moved);
+        assert_ne!(initial, before);
+        assert_ne!(before, moved);
         for (edge, epoch) in [(InstanceId::generate(), moved), (proxy, initial)] {
             for request in [
                 transfer(epoch),
@@ -1120,14 +1135,21 @@ mod tests {
                 assert_eq!(current(), moved);
             }
         }
-        report(
-            proxy,
-            Request::Disconnect {
-                player,
-                epoch: moved,
-            },
-        )
-        .unwrap();
+        // The answer to the last transfer may not have reached the proxy.
+        let leave = |edge| {
+            report(
+                edge,
+                Request::Disconnect {
+                    player,
+                    epoch: before,
+                },
+            )
+        };
+        assert!(matches!(
+            leave(InstanceId::generate()),
+            Err(StatusCode::CONFLICT)
+        ));
+        leave(proxy).unwrap();
         assert!(host.sessions.lock().unwrap().is_empty());
     }
 }

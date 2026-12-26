@@ -234,7 +234,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(
             Command::new("import-world")
                 .about("Upload a world ZIP to a running host and import it as a new map")
-                .arg(arg!(<file> "ZIP with level.dat at its root or one folder deep").value_parser(clap::value_parser!(std::path::PathBuf)))
+                .arg(arg!(<file> "World ZIP or, with --from-build, a stopped session's world folder").value_parser(clap::value_parser!(std::path::PathBuf)))
+                .arg(arg!(--"from-build" "Prepare a private copy of a retained Build world before upload"))
                 .arg(arg!(--name <NAME> "Name of the new map").required(true))
                 .arg(arg!(--category <NAME> "Optional map browser category")),
         );
@@ -360,11 +361,27 @@ async fn execute(
                 let name = args
                     .get_one::<String>("name")
                     .ok_or_else(|| invalid("Add --name for the new map"))?;
+                let archive = if args.get_flag("from-build") {
+                    let world = file.clone();
+                    Some(tokio::task::spawn_blocking(move || atoll_build::recovery_archive(&world))
+                        .await
+                        .map_err(|_| invalid("Could not prepare the Build world"))?
+                        .map_err(|error| match error {
+                            atoll_build::Error::Recovery => invalid("This world contains an unfinished edit. Keep the files and use the last saved revision"),
+                            atoll_build::Error::Engine(atoll_pumpkin::EngineError::AlreadyRunning) => invalid("Stop the Build session before importing its world"),
+                            _ => invalid("Could not copy the Build world. Check the folder, its files and free space"),
+                        })?)
+                } else {
+                    None
+                };
                 remote
                     .import_world(
-                        file,
+                        archive
+                            .as_ref()
+                            .map_or(file.as_path(), |archive| archive.path()),
                         name,
                         args.get_one::<String>("category").map(String::as_str),
+                        archive.is_some(),
                     )
                     .await
             };
@@ -439,6 +456,29 @@ fn invalid(message: &str) -> ApiError {
 mod tests {
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_retained_build_world_uses_the_normal_map_import() {
+        let registry = atoll_auth::registry().unwrap();
+        let args = super::command(&registry, &super::Context::local())
+            .try_get_matches_from([
+                "atoll",
+                "ops",
+                "import-world",
+                "--from-build",
+                "build/session/instance/world",
+                "--name",
+                "Recovered",
+            ])
+            .unwrap();
+        let command = args
+            .subcommand_matches("ops")
+            .unwrap()
+            .subcommand_matches("import-world")
+            .unwrap();
+        assert!(command.get_flag("from-build"));
+        assert_eq!(command.get_one::<String>("name").unwrap(), "Recovered");
+    }
 
     #[test]
     fn reads_nested_json_from_a_file() {

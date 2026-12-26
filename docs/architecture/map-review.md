@@ -18,17 +18,22 @@ and its protected regions. The server verifies each pin against catalog
 ancestry and limits traversal to 256 ancestors. A missing or unrelated
 digest cannot select a blob in another map.
 
-A page reads at most 64 changed region pairs and decodes at most 16 changed
-slot pairs. Pass `next` as `cursor` with the same pins until it is null,
+A page reads at most 64 changed region pairs. It lists at most 16 changed
+chunks and compares at most 256 whose stored bytes differ: the first save in
+Build stores every chunk again, and most of them have no change to list. Pass `next` as `cursor` with the same pins until it is null,
 including on empty pages. Sum block counts across pages. Flags for metadata
 and pack or registry changes cover the whole revision pair. A page reports
 at most 32 positions per category per chunk, in section Y, Y, Z, X order.
 Counts include all changed blocks in the page.
 
+Regions match by dimension, channel and coordinates. Moving an overworld
+from the root to its dimension folder leaves its blocks unchanged.
 Identical region and chunk payloads bypass decoding. Palette indices and
 slot timestamps have no gameplay identity. The comparison uses block names
-and properties and treats Java air variants as unoccupied. Empty and absent
-chunks retain distinct coverage. Corrupt and unsupported data produces a
+and properties and treats Java air variants as unoccupied. A property that
+one side leaves out counts as its default. A chunk that goes from absent to
+empty or back is not listed, because the engine stores the surroundings that a
+builder looked at and the empty entity lists of the chunks it unloads. Corrupt and unsupported data produces a
 diagnostic and no inferred additions or removals. The entity flag compares
 the multiset of raw NBT record payloads, including block entities. Changing
 tag order inside a record may set the flag. The metadata flag covers the

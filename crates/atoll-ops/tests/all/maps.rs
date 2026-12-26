@@ -438,6 +438,82 @@ async fn import_consumes_only_this_scopes_upload_with_audit_and_receipt() {
 }
 
 #[tokio::test]
+async fn a_restricted_import_is_visible_only_to_the_person_who_made_it() {
+    let f = &Fixture::new();
+    let (mut input, _) = f.upload(0);
+    input["restricted"] = json!(true);
+    let plan = f
+        .registry
+        .dispatch(
+            &f.ctx.fresh(),
+            "map.import",
+            Call {
+                input: input.clone(),
+                mode: Mode::Plan,
+                plan_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+    let warning = plan.impact.warnings.join(" ");
+    for missing in [
+        "Access rules",
+        "protected regions",
+        "starts",
+        "objectives",
+        "markers",
+        "undo history",
+        "you may not share it",
+        "maps.release",
+    ] {
+        assert!(warning.contains(missing), "{missing}: {warning}");
+    }
+    let mut admin = f.ctx.fresh();
+    admin.principal = Principal::new("builder", ["maps.read", "maps.write", "maps.release"]);
+    let call = Call {
+        input: input.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = f.registry.dispatch(&admin, "map.import", call).await;
+    let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
+    let warning = plan.impact.warnings.join(" ");
+    assert!(warning.contains("until you share it"), "{warning}");
+    let call = Call {
+        input,
+        mode: Mode::Apply,
+        plan_id: Some(plan.plan_id),
+    };
+    let receipt = f
+        .registry
+        .dispatch(&f.ctx.fresh(), "map.import", call)
+        .await
+        .unwrap();
+    let done = f
+        .finish(&f.ctx, serde_json::from_value(receipt).unwrap())
+        .await;
+    assert_eq!(done.state, State::Committed);
+    let mut other = f.ctx.fresh();
+    other.principal.id = "colleague".into();
+    let list = |ctx: Context| async move {
+        let maps = f.dispatch(&ctx, "map.list", json!({})).await.unwrap();
+        maps.as_array().unwrap().clone()
+    };
+    let mine = list(f.ctx.fresh()).await;
+    assert_eq!(mine[0]["name"], "Uploaded");
+    assert!(list(other).await.is_empty());
+    // The person can work on the map and, with the grant, share it.
+    let map: MapId = serde_json::from_value(mine[0]["id"].clone()).unwrap();
+    let maps = MapStore::new(f.store.clone());
+    for action in [MapAction::Edit, MapAction::Release, MapAction::Admin] {
+        f.store
+            .read(|tx| Ok(maps.authorize_branch(tx, "local", map, "main", "builder", action)?))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancellation_and_failed_publication_preserve_the_scoped_upload() {
     let f = Fixture::new();
     let (input, _) = f.upload(0);

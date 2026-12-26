@@ -52,6 +52,11 @@ doors and one block east for south-facing doors. Each has an upper half.
    timestamp, compression and external flag. Repacking the same sectors does
    not change chunk IDs. A new compression stream can change an ID even when
    its decoded NBT is identical.
+   Before Minecraft 26 the level named the generator of each dimension. The
+   importer copies those settings to `data/minecraft/world_gen_settings.dat`,
+   where the engine reads them, so a void or flat world keeps its surroundings
+   when somebody opens it in Build. Generated platforms store a void generator
+   and complete sky and block light in every chunk, which the engine keeps.
 3. The manifest pins parent addresses, game and data versions, dimension paths,
    region indexes, original level and auxiliary NBT files, authored metadata,
    pack, compiled registry and required capabilities. Empty pack and registry
@@ -110,8 +115,9 @@ revisioned edits, validation profiles, review, channel rollback and readiness.
   and extracted world, paths up to 32 components and 1,024 UTF-8 bytes.
   Duplicate, overlapping, escaping, encrypted and linked entries fail intake.
   Directory intake rejects symlinks, special files and Unix hard links.
-- One expanded document up to 16 MiB, 64 levels and 262,144 tags. Total
-  expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
+- One expanded document up to 16 MiB, 64 levels and 262,144 tags. A
+  chunk may hold 2,097,152 tags, about 500 chests of filled shulker boxes.
+  Total expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
   reserializer. The borrowed parser checks collection counts before allocating
   and retains raw spans for block entities, entities and schematic patches.
 - Modern section-based Anvil data versions 2844 through 5141. Legacy root,
@@ -124,8 +130,8 @@ revisioned edits, validation profiles, review, channel rollback and readiness.
   deflate backend for ZIP, gzip and zlib. Raw records need no decoder.
   `lz4_flex` (MIT) decodes checked Java LZ4Block payloads. `xxhash-rust`
   (BSL-1.0) checks the Java XXH32 and native XXH64 checksums. `zrip-decode`
-  (MIT) verifies bounded Zstandard frames in native saves. The encoder is
-  test-only. All these packages were already in the workspace lockfile.
+  (MIT) verifies bounded Zstandard frames in native saves. The `zrip` encoder
+  writes frames for authored platforms and Build revisions.
 - Only world NBT and region data are released. Player files, session locks,
   server configuration, executable datapacks and arbitrary extra files are
   excluded. Content dependencies must be supplied through the pinned bundle.
@@ -172,12 +178,14 @@ absent slots. A zero-byte POI overlay file masks a deleted region. World
 metadata in the frozen save is authoritative. A failed or discarded engine
 save supplies no eligible receipt. Never ingest the mutable working tree.
 
-Native PUMP v1 frames are accepted only from verified saves. The store checks
-the header, sector allocation, expanded size, checksum and PCHK v4 version
-and coordinates. Native terrain stays opaque and restores natively. Anvil
-consumers receive `Unsupported` for it, so required terrain validation fails
-closed until a native projection is available. The engine adapter owns
-conversion and full decoding of native terrain.
+Hosted Build projects write Anvil in their private working directory.
+For a complete verified writable checkpoint, the store keeps the Java NBT
+of each terrain and entity chunk in a PUMP v1 frame, as on authored platforms.
+Validation, comparison, preview and the arena read those same documents.
+The branch retains its gameplay metadata, including markers.
+Ordinary imports still reject native files. Older PCHK revisions can still
+be restored byte for byte. Open one in Build and save it to make a readable
+child revision. The original remains opaque to preview and comparison.
 
 ## Reclamation
 

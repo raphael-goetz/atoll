@@ -1613,6 +1613,12 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
         kind.transform(0.),
     );
     from_map.map = vec![piece.ok_or("no piece")?];
+    // A piece without a model and a second one with the same ID are left out.
+    let mut missing = from_map.map[0].clone();
+    missing.id = Uuid::new_v4();
+    missing.definition = ContentId::generate();
+    from_map.map.push(missing);
+    from_map.map.push(from_map.map[0].clone());
     engine.show_map_furniture(from_map);
     let template = crate::MatchTemplate {
         map: "duel".into(),

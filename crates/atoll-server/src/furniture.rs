@@ -1,6 +1,9 @@
 //! Install the furniture of the pinned content release before play.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use atoll_kraken::{
@@ -23,7 +26,6 @@ use atoll_pumpkin::{
 use atoll_types::{ContentId, InstanceId, PlayerId, ReleaseId};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 /// Uses that wait for the menu runtime. More are dropped.
 const MAX_USES: usize = 256;
@@ -44,6 +46,12 @@ pub(crate) fn install(
     map: Option<&ArenaMap>,
 ) -> Result<Option<mpsc::Receiver<FurnitureUse>>> {
     let Some(active) = active else {
+        for name in map.iter().flat_map(|map| map.placements.keys()) {
+            warn!(
+                name,
+                "a model placed in the map cannot be shown: this server runs without a content release"
+            );
+        }
         if map.is_none() && engine.has_furniture_records() {
             engine
                 .install_furniture(FurnitureContent::default(), Arc::new(|_| {}))
@@ -113,32 +121,43 @@ pub(crate) fn load(
     })
 }
 
-/// The pieces of an assigned map. A map pins the release that its arena runs,
-/// so each model is the one that was placed. Everything else is left out.
+/// The pieces of an assigned map. A new release has only pieces that can be
+/// shown. In an older one some may be left out, which must not keep the match
+/// from starting. The log names each of them.
 fn pieces(
     kinds: &BTreeMap<ContentId, FurnitureDefinition>,
     map: &ArenaMap,
 ) -> Vec<FurnitureRecord> {
-    let mut pieces = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut pieces = Vec::with_capacity(map.placements.len());
     for (name, placement) in &map.placements {
-        let piece = kinds
-            .get(&placement.asset)
-            .filter(|kind| {
-                placement.position.dimension == "minecraft:overworld"
-                    && kind.shape.model.hash.to_string() == placement.revision.to_string()
-            })
-            .and_then(|kind| {
-                kind.from_map(
-                    // Shown pieces need no name of their own.
-                    Uuid::new_v4(),
+        let mut piece = || -> Result<FurnitureRecord, &'static str> {
+            let kind = kinds
+                .get(&placement.asset)
+                .ok_or("the release has no such furniture")?;
+            if placement.position.dimension != "minecraft:overworld" {
+                return Err("it is not in the overworld");
+            }
+            if kind.shape.model.hash.to_string() != placement.revision.to_string() {
+                return Err("the release has another model for it");
+            }
+            let id = atoll_world::placement_id(name);
+            let piece = kind
+                .from_map(
+                    id,
                     placement.asset,
                     placement.position.xyz,
                     placement.transform,
                 )
-            });
-        match piece {
-            Some(piece) => pieces.push(piece),
-            None => warn!(name, "a model placed in the map cannot be shown"),
+                .ok_or("it is tilted or off its place")?;
+            if !ids.insert(id) {
+                return Err("another piece has the same identity");
+            }
+            Ok(piece)
+        };
+        match piece() {
+            Ok(piece) => pieces.push(piece),
+            Err(reason) => warn!(name, reason, "a model placed in the map cannot be shown"),
         }
     }
     pieces
@@ -213,7 +232,8 @@ pub(crate) fn pages(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, path::Path, time::Duration};
+    use std::{path::Path, time::Duration};
+    use uuid::Uuid;
 
     use atoll_kraken::{
         DraftEdit, Kraken, Schema,
@@ -226,7 +246,7 @@ mod tests {
     use atoll_ops::furniture_live::page_file;
     use atoll_pack::compiler::{CompileOptions, Target, compile, release_registries};
     use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
-    use atoll_store::{Storage, Store};
+    use atoll_store::{BlobId, Storage, Store};
     use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange};
     use atoll_types::{AccountId, NetworkId};
     use atoll_wire::menus::WindowPacket;
@@ -325,6 +345,100 @@ mod tests {
             item: item.id,
             kind: stool.id,
         })
+    }
+
+    #[tokio::test]
+    async fn a_map_piece_keeps_its_id_item_and_transform_in_each_match() -> Result<()> {
+        use atoll_world::{Generator, MapStore, Placement, Position, Spawn};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let root = tempfile::tempdir()?;
+        let pinned = publish(root.path()).await?;
+        let kinds = load(&pinned.active, Some(&pinned.registry))?.kinds;
+        let kind = kinds.get(&pinned.kind).context("missing stool")?;
+        let id = Uuid::new_v4();
+        let piece = Placement {
+            asset: pinned.kind,
+            item: pinned.item,
+            revision: kind.shape.model.hash.to_string().parse()?,
+            position: Position {
+                dimension: "minecraft:overworld".into(),
+                xyz: [0.5, 65., 1.5],
+            },
+            transform: kind.transform(90.),
+        };
+        let store = Store::open(root.path().join("arena"))?;
+        let maps = MapStore::new(store.clone());
+        let base = maps.stage_new(Generator::Void)?;
+        let mut manifest = maps.manifest(base.id())?;
+        let mut metadata = maps.metadata(base.id())?;
+        metadata.spawns.insert(
+            "start".into(),
+            Spawn {
+                position: Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [4.5, 65., 1.5],
+                },
+                yaw: 0.,
+                pitch: 0.,
+                purpose: "player".into(),
+                team: None,
+            },
+        );
+        metadata.placements.insert(id.to_string(), piece.clone());
+        let metadata = serde_json::to_vec(&metadata)?;
+        let level = b"level".to_vec();
+        manifest.metadata = store.blobs().put(&metadata)?;
+        manifest
+            .files
+            .insert("level.dat".into(), store.blobs().put(&level)?);
+        let manifest = serde_json::to_vec(&manifest)?;
+        let revision = store.blobs().put(&manifest)?;
+        let objects = [manifest, metadata, level].map(|bytes| STANDARD.encode(bytes));
+        std::fs::write(
+            root.path().join("arena-map.json"),
+            serde_json::to_vec(&objects)?,
+        )?;
+        let mut map = ArenaMap::load(root.path(), revision, None)?;
+        for _ in 0..2 {
+            let records = pieces(&kinds, &map);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].id, id);
+            assert_eq!(records[0].item, piece.item);
+            assert_eq!(records[0].origin(), piece.position.xyz);
+            assert_eq!(
+                kinds[&piece.asset].transform(records[0].turn),
+                piece.transform
+            );
+        }
+        // A named placement has the same ID as in Build, too.
+        map.placements.clear();
+        map.placements.insert("seat".into(), piece.clone());
+        assert_eq!(
+            pieces(&kinds, &map)[0].id,
+            atoll_world::placement_id("seat")
+        );
+        // What a match cannot show is left out, and the rest still appears.
+        let mut tilted = piece.clone();
+        tilted.transform = [[1., 0., 0., 0.], [0., 0., -1., 0.], [0., 1., 0., 0.]];
+        let mut nether = piece.clone();
+        nether.position.dimension = "minecraft:the_nether".into();
+        let mut gone = piece.clone();
+        gone.asset = ContentId::generate();
+        let mut changed = piece;
+        changed.revision = BlobId::digest(b"another model");
+        for (name, wrong) in [
+            ("a tilted one", tilted),
+            ("a far one", nether),
+            ("a removed kind", gone),
+            ("a changed kind", changed),
+        ] {
+            map.placements.insert(name.into(), wrong);
+        }
+        let shown = pieces(&kinds, &map);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, atoll_world::placement_id("seat"));
+        Ok(())
     }
 
     async fn engine_at(root: &Path) -> Result<RunningEngine> {

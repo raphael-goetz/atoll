@@ -61,10 +61,12 @@ fn stored_textures_and_left_out_files_are_listed_by_path() {
     );
     let left_out = dioxus::ssr::render_element(rsx! {
         LeftOut { findings: json!([{"code":"skipped_workspace_data","path":"harbor/.atoll"},
-            {"code":"skipped_system_file","path":"__MACOSX"}]) }
+            {"code":"skipped_system_file","path":"__MACOSX"},
+            {"code":"skipped_empty_region","path":"region/r.1.0.mca"}]) }
     });
     assert!(left_out.contains("harbor/.atoll"), "{left_out}");
     assert!(left_out.contains("added by an operating system"));
+    assert!(left_out.contains("it is missing in this copy"));
     // Nothing to report renders nothing.
     let empty = dioxus::ssr::render_element(rsx! { LeftOut { findings: json!([]) } });
     assert!(!empty.contains("Left out"), "{empty}");

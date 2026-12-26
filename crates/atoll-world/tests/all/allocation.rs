@@ -1,17 +1,22 @@
 //! Reviewed variants, per-generation restoration and collection barriers.
 #![cfg(test)]
 
-#[path = "../support/arena.rs"]
+#[path = "../support/managed.rs"]
 mod fixture;
 
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    time::Duration,
+};
 
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::InstanceId;
 use atoll_world::{
-    ChannelChange, Decision, Generator, InstancePin, MapId, MapMetadata, MapRelease, MapRuntime,
-    MapSelector, MapSource, MapStore, MemoryRuntime, Prepared, PrivateWorld, ReleaseRuntime,
-    ResolvedMap, Result, Retention, Roster, Spawn, Team, ValidationProfile, WorldError,
+    ChannelChange, Cuboid, Decision, Generator, InstancePin, MapId, MapMetadata, MapRelease,
+    MapRuntime, MapSelector, MapSource, MapStore, MemoryRuntime, Platform, Prepared, PrivateWorld,
+    ReleaseRuntime, ResolvedMap, Result, Retention, Roster, Spawn, Team, ValidationProfile,
+    WorldError,
 };
 
 struct TestWorld {
@@ -24,10 +29,19 @@ struct TestWorld {
 
 impl TestWorld {
     fn new() -> Self {
+        Self::with(fixture::arena)
+    }
+
+    /// A world that a managed server can take.
+    fn managed() -> Self {
+        Self::with(fixture::managed)
+    }
+
+    fn with(base: fn(&Store) -> (Prepared, ValidationProfile)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(root.path()).unwrap();
         let maps = MapStore::new(store.clone());
-        let (base, profile) = fixture::arena(&store);
+        let (base, profile) = base(&store);
         Self {
             store,
             maps,
@@ -98,16 +112,70 @@ impl TestWorld {
             .unwrap()
     }
 
-    fn resolve(&self, sources: &[MapSource], roster: &Roster) -> Result<ResolvedMap> {
-        let runtime = ReleaseRuntime {
+    /// Publish a smaller arena with a floor of its own beside the base.
+    fn deploy_smaller(&mut self) -> MapRelease {
+        let mut metadata = self.maps.metadata(self.base.id()).unwrap();
+        metadata.players.max -= 1;
+        let platform = Platform {
+            metadata: metadata.clone(),
+            spawn: [2, 64, 2],
+            blocks: vec![Cuboid {
+                min: [0, 63, 0],
+                max: [15, 63, 15],
+                block: "minecraft:dirt",
+            }],
+        };
+        self.base = self.maps.stage_platform(&platform).unwrap();
+        self.deploy(&metadata, None)
+    }
+
+    fn runtime(&self) -> ReleaseRuntime {
+        ReleaseRuntime {
             runtime_digest: self.profile.runtime_digest,
             game: None,
             pack: None,
             registry: None,
-        };
+        }
+    }
+
+    fn resolve(&self, sources: &[MapSource], roster: &Roster) -> Result<ResolvedMap> {
+        let runtime = self.runtime();
         self.store
             .read(|tx| Ok(self.maps.resolve_map(tx, "test", sources, roster, runtime)))
             .unwrap()
+    }
+
+    /// The selection for a managed server.
+    fn resolve_arena(&self, sources: &[MapSource], roster: &Roster) -> Result<ResolvedMap> {
+        let runtime = self.runtime();
+        self.store
+            .read(|tx| {
+                Ok(self
+                    .maps
+                    .resolve_arena(tx, "test", sources, roster, runtime))
+            })
+            .unwrap()
+    }
+
+    fn damage(&self, blob: BlobId) {
+        let id = blob.to_string();
+        let file = self.root.path().join("blobs").join(&id[..2]).join(&id[2..]);
+        fs::write(file, b"damaged").unwrap();
+    }
+
+    fn chunks(&self, release: &MapRelease) -> HashSet<BlobId> {
+        let manifest = self.maps.manifest(release.candidate.revision).unwrap();
+        let regions = manifest.regions.values();
+        regions
+            .flat_map(|id| self.maps.index(*id).unwrap().slots.into_values())
+            .map(|slot| slot.blob)
+            .collect()
+    }
+
+    /// Damage a chunk that only the first release has.
+    fn damage_chunk(&self, release: &MapRelease, other: &MapRelease) {
+        let chunks = self.chunks(release);
+        self.damage(*chunks.difference(&self.chunks(other)).next().unwrap());
     }
 
     fn pin(&self, selection: &ResolvedMap) -> InstanceId {
@@ -195,6 +263,55 @@ fn variant_selection_uses_roster_team_layout_capabilities_and_stable_ties() {
         matches!(world.resolve(&sources, &pair), Err(WorldError::Invalid { path, .. }) if path == "roster")
     );
     assert!(world.resolve(&sources, &roster(5)).is_err());
+}
+
+#[test]
+fn a_damaged_variant_does_not_keep_another_one_from_starting() {
+    let mut world = TestWorld::managed();
+    let metadata = world.maps.metadata(world.base.id()).unwrap();
+    let large = world.deploy(&metadata, None);
+    let small = world.deploy_smaller();
+    let sources = [channel(&large), channel(&small)];
+    let players = roster(metadata.players.min.max(1));
+    world.damage_chunk(&small, &large);
+    // Without a look at the chunks the smaller one would be the choice.
+    assert_eq!(world.resolve(&sources, &players).unwrap().release, small.id);
+    let chosen = world.resolve_arena(&sources, &players).unwrap();
+    assert_eq!(chosen.release, large.id);
+    // The control plane takes the refusal of the last one as "cannot start now".
+    let manifest = world.maps.manifest(large.candidate.revision).unwrap();
+    world.damage(manifest.metadata);
+    let error = atoll_types::ApiError::from(world.resolve_arena(&sources, &players).unwrap_err());
+    assert_eq!(error.code, atoll_types::ErrorCode::InvalidInput);
+    assert!(
+        error
+            .message
+            .contains("Map \"Arena\" cannot start from channel \"live\""),
+        "{error}"
+    );
+}
+
+/// A start does not read a revision again that was deliverable before. If its
+/// files are damaged since, one delivery fails and the next start knows.
+#[test]
+fn a_failed_delivery_makes_the_next_start_choose_another_variant() {
+    let mut world = TestWorld::managed();
+    let metadata = world.maps.metadata(world.base.id()).unwrap();
+    let large = world.deploy(&metadata, None);
+    let small = world.deploy_smaller();
+    let sources = [channel(&large), channel(&small)];
+    let players = roster(metadata.players.min.max(1));
+    let choose = || world.resolve_arena(&sources, &players).unwrap();
+    let first = choose();
+    assert_eq!(first.release, small.id);
+    let instance = world.pin(&first);
+    let deliver = || world.maps.arena_objects(instance, 1, first.revision);
+    assert!(!deliver().unwrap().is_empty());
+    assert_eq!(choose().release, small.id);
+    world.damage_chunk(&small, &large);
+    assert_eq!(choose().release, small.id);
+    deliver().unwrap_err();
+    assert_eq!(choose().release, large.id);
 }
 
 #[test]

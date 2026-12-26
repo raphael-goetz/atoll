@@ -387,19 +387,29 @@ impl Gate {
         let context = &mut route.context;
         let server = context.server.ok_or_else(unavailable)?;
         if server != identity.holding || identity.context.server.is_some() {
-            identity.unanswered = Some(context.clone());
-            let (subject, epoch, proxy) = route
-                .shared
-                .remote
-                .request::<Binding>(Request::Transfer {
-                    follow: route.follow,
-                    player: identity.player,
-                    epoch: identity.context.epoch.ok_or_else(unavailable)?,
-                    server,
-                    addresses: context.addresses.clone(),
-                })
-                .await
-                .map_err(failed)?;
+            let (player, follow) = (identity.player, route.follow);
+            let addresses = context.addresses.clone();
+            let transfer = |epoch| Request::Transfer {
+                follow,
+                player,
+                epoch,
+                server,
+                addresses: addresses.clone(),
+            };
+            let remote = &route.shared.remote;
+            let earlier = identity.unanswered.replace(context.clone());
+            let epoch = identity.context.epoch.ok_or_else(unavailable)?;
+            let mut answer = remote.request::<Binding>(transfer(epoch)).await;
+            // An earlier transfer without an answer can be carried out late,
+            // after the checkpoint has still seen the old epoch.
+            if matches!(answer, Err(Failure::Gap)) && earlier.is_some() {
+                identity.unanswered = earlier;
+                identity.settle().await?;
+                identity.unanswered = Some(context.clone());
+                let epoch = identity.context.epoch.ok_or_else(unavailable)?;
+                answer = remote.request::<Binding>(transfer(epoch)).await;
+            }
+            let (subject, epoch, proxy) = answer.map_err(failed)?;
             if subject != context.subject || proxy != identity.holding {
                 return Err(unavailable());
             }

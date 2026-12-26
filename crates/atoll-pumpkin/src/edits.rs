@@ -111,6 +111,10 @@ pub struct EditSkipped {
     pub displays: Vec<Uuid>,
 }
 
+/// One result per attempted write this tick, in batch order. False means
+/// the target was left alone. Runs before the world can be checkpointed.
+pub type SliceReport = dyn Fn(&[bool]) -> io::Result<()> + Send + Sync;
+
 /// How to write a batch.
 #[derive(Clone)]
 pub struct EditOptions {
@@ -120,8 +124,8 @@ pub struct EditOptions {
     pub neighbors: bool,
     /// Asked in every tick, right before its first write.
     pub allowed: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// Told the number of changes after every tick.
-    pub written: Arc<dyn Fn(u64) + Send + Sync>,
+    /// Record the completed slice, even if the next one will be refused.
+    pub written: Arc<SliceReport>,
 }
 
 /// A batch stopped early. What was written before stays in the world.
@@ -761,7 +765,7 @@ fn display_entity(world: &Arc<World>, display: &EditDisplay) -> Option<Arc<dyn E
 fn write_display(world: &Arc<World>, change: &DisplayWrite) -> bool {
     match change {
         DisplayWrite::Add(display) => match world.get_entity_by_uuid(display.id) {
-            Some(entity) => display_of(&*entity).is_some_and(|now| same_display(&now, display)),
+            Some(_) => false,
             None => display_entity(world, display).is_some_and(|entity| world.spawn_entity(entity)),
         },
         DisplayWrite::Remove(display) => {
@@ -778,9 +782,8 @@ fn write_display(world: &Arc<World>, change: &DisplayWrite) -> bool {
     }
 }
 
-/// Write from `next` until the batch or the budget ends. Returns where to go
-/// on. Every call writes at least one change and overruns the budget by one at
-/// most.
+/// Write from `next` until the batch or the budget ends, returning the
+/// outcome of each attempt. Every call makes progress.
 fn slice(
     world: &Arc<World>,
     runtime: Option<&Arc<BlockRuntime>>,
@@ -788,7 +791,7 @@ fn slice(
     mut next: usize,
     options: &EditOptions,
     skipped: &mut EditSkipped,
-) -> usize {
+) -> Vec<bool> {
     let start = Instant::now();
     // The edit restores contents itself: nothing may drop or spill.
     let quiet = BlockFlags::SKIP_DROPS | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
@@ -800,25 +803,29 @@ fn slice(
             | BlockFlags::UPDATE_KNOWN_SHAPE
             | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
     };
-    let first = next;
+    let mut results = Vec::new();
     while next < batch.blocks.len() + batch.displays.len() {
-        if next > first && start.elapsed() >= options.budget {
+        if !results.is_empty() && start.elapsed() >= options.budget {
             break;
         }
         if let Some(change) = batch.blocks.get(next) {
-            if !write(world, runtime, change, flags) {
+            let wrote = write(world, runtime, change, flags);
+            results.push(wrote);
+            if !wrote {
                 skipped.blocks.push(change.position);
             }
         } else {
             let change = &batch.displays[next - batch.blocks.len()];
-            if !write_display(world, change) {
+            let wrote = write_display(world, change);
+            results.push(wrote);
+            if !wrote {
                 let (DisplayWrite::Add(display) | DisplayWrite::Remove(display)) = change;
                 skipped.displays.push(display.id);
             }
         }
         next += 1;
     }
-    next
+    results
 }
 
 impl RunningEngine {
@@ -900,7 +907,7 @@ impl RunningEngine {
                         return None;
                     }
                     let mut skipped = EditSkipped::default();
-                    let end = slice(
+                    let results = slice(
                         &world,
                         runtime.as_ref(),
                         &batch,
@@ -908,7 +915,7 @@ impl RunningEngine {
                         &options,
                         &mut skipped,
                     );
-                    Some((end, skipped))
+                    Some((options.written)(&results).map(|()| (next + results.len(), skipped)))
                 }
             };
             let receipt = match self.commands().try_enqueue_content(command) {
@@ -922,8 +929,9 @@ impl RunningEngine {
             // A command queued now runs before the next tick, never in the
             // one that is draining: one slice per tick.
             let (_, result) = receipt.wait().await.map_err(EngineError::from)?;
-            let (end, left_alone) = result.ok_or(EditWriteError::Denied)?;
-            (options.written)((end - next) as u64);
+            let (end, left_alone) = result
+                .ok_or(EditWriteError::Denied)?
+                .map_err(EngineError::from)?;
             skipped.blocks.extend(left_alone.blocks);
             skipped.displays.extend(left_alone.displays);
             next = end;

@@ -49,6 +49,9 @@ pub enum SkipReason {
     Workspace,
     /// A file an operating system or its archiver added.
     System,
+    /// A region file without any content. Minecraft writes such files, but a
+    /// full disk leaves them behind as well, and then the chunks are lost.
+    EmptyRegion,
     /// The identities of custom items in this file. The file itself and the
     /// plain items are part of the import.
     ItemIdentity,
@@ -122,7 +125,7 @@ fn label(name: &str) -> String {
 
 // ZipArchive allocates its index from the footer. Bound that allocation before
 // asking it to open the upload. A single-disk ZIP32 is enough for our limits.
-fn check_footer(reader: &mut (impl Read + Seek)) -> Result<()> {
+pub(crate) fn check_footer(reader: &mut (impl Read + Seek)) -> Result<()> {
     let len = reader.seek(SeekFrom::End(0))?;
     if !(22..=MAX_BYTES).contains(&len) {
         return Err(invalid("upload", "invalid ZIP size"));
