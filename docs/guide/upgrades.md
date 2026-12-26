@@ -15,6 +15,10 @@ Atoll takes encrypted backups while it runs. Writers are not stopped: the
 store is copied from one consistent snapshot, and blob collection waits until
 the backup is complete.
 
+On the all-in-one host, a backup and the part of a rollout that prepares
+or replaces a world wait for each other. This keeps the saved template and
+world format together. Players on other servers can keep playing.
+
 1. Choose a private, writable folder on removable media. Substitute its path
    for `/media/offline` throughout this guide. Create the recovery key once.
 
@@ -99,6 +103,7 @@ which generations are deleted is an owner decision.
 | Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | A persistent world's live, unsaved files |
+| The separate checkpoint kept for an irreversible rollout on the local node | Worlds on remote nodes |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | All other files of the data directory | Lock and staging files |
 
@@ -131,8 +136,9 @@ shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
 all loaded chunks are written every time, so a smaller `view_distance` or
 a faster disk helps as well.
 
-While checkpoints and backups succeed, a world in the newest backup is at most
-as old as both intervals together.
+To estimate how much play you could lose, add the checkpoint and backup
+intervals and the time both take to finish. Failed runs can make the gap
+longer. Check the age of the latest successful generation.
 
 ### Encryption and integrity
 
@@ -255,7 +261,8 @@ running at the time of the backup. Each restart keeps the same host, port
 and data. The usual capacity checks, rollout rules and restart limits apply.
 
 Sign in again and check `instance.list`. Use the network ID from
-`atoll status`. For a group with a `failed` server, check the reason first.
+`atoll status --json` on the restored data directory. For a group with a
+`failed` server, check the reason first.
 If the server ran out of retries, correct the cause and review a new plan
 with its group ID. For a persistent world, confirm that the replacement
 will use the host and data you restored before typing `apply`.
