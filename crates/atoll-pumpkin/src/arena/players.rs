@@ -437,10 +437,12 @@ impl GamePlayers {
         if *retired {
             return Vec::new();
         }
+        // A game with no persistent changes need not send a clear, and
+        // another round can start without an intervening idle boundary.
+        let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
         for player in world.players.load().iter() {
             self.expire(player);
-            if owner.is_none() && !player.is_observing() && player.living_entity.is_dead_or_dying()
-            {
+            if between_rounds && !player.is_observing() && player.living_entity.is_dead_or_dying() {
                 player.request_respawn();
             }
             if player.has_client_loaded()

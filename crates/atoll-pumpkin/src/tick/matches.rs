@@ -44,6 +44,14 @@ pub struct MatchPlayer {
 /// Read only already loaded terrain and never keep a retired world alive.
 struct Loaded(Weak<World>, Option<Arc<Installed>>, motion::Sample);
 
+pub(crate) fn view(actions: &crate::MatchActions<'_>) -> Arc<dyn WorldView> {
+    Arc::new(Loaded(
+        Arc::downgrade(&actions.world),
+        actions.items(),
+        motion::Sample::read(&actions.world, actions),
+    ))
+}
+
 impl WorldView for Loaded {
     fn kit_item(&self, name: &str) -> bool {
         game_kit_item(name) || self.kit_stack(name, 1)
@@ -110,23 +118,36 @@ pub fn game_passable(state: u16) -> bool {
 impl TickContext<'_> {
     /// Access the current world and its game-owned state for this boundary.
     pub fn game_actions(&self, id: MatchId) -> Option<crate::MatchActions<'_>> {
+        if let Some((slot, actions)) = &self.pinned {
+            return (*slot == id).then(|| actions.clone());
+        }
         self.arena?.game_actions(id)
     }
 
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
-        let world = self.match_world(id)?;
-        let actions = self.game_actions(id)?;
-        if world.uuid != actions.world() {
-            return None;
-        }
-        Some(Arc::new(Loaded(
-            Arc::downgrade(&world),
-            self.arena?.presentation.items(),
-            motion::Sample::read(&world, &actions),
-        )))
+        Some(view(&self.game_actions(id)?))
     }
-    fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+
+    /// Read the completed reset count and pin all match actions to that world.
+    /// A concurrent reset cannot redirect the rest of a batch.
+    pub fn pin_match(&self, id: MatchId) -> Option<(u64, Self)> {
+        let actions = self.arena?.game_actions(id)?;
+        Some((
+            actions.generation,
+            Self {
+                server: self.server,
+                arena: None,
+                pinned: Some((id, actions)),
+                tick: self.tick,
+            },
+        ))
+    }
+
+    pub(super) fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+        if let Some((slot, actions)) = &self.pinned {
+            return (*slot == id).then(|| Arc::clone(&actions.world));
+        }
         self.arena?.world(id).ok()
     }
 
@@ -194,13 +215,13 @@ impl TickContext<'_> {
     /// player is not in the match or an item ID is unknown; then the inventory
     /// is unchanged.
     pub fn equip_in_match(&self, id: MatchId, player: Uuid, stacks: &[(u8, &str, u8)]) -> bool {
-        let Some(player) = self
-            .match_world(id)
-            .and_then(|world| world.get_online_player_by_uuid(player))
-        else {
+        let Some(actions) = self.game_actions(id) else {
             return false;
         };
-        let release = self.arena.and_then(|arena| arena.presentation.items());
+        let Some(player) = actions.world.get_online_player_by_uuid(player) else {
+            return false;
+        };
+        let release = actions.items();
         let mut taken = [false; 41];
         let Some(items) = stacks
             .iter()

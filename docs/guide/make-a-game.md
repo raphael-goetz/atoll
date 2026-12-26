@@ -143,7 +143,8 @@ atoll game push . --key hill --scope '{"network":"<id>"}'
 - `push` uploads the component. The host checks its digest, size and interface
   and starts it, once for the plan and again when you apply it. Then it is the
   development build of the game `hill`, which has to exist already. A component
-  has at most 8 MiB. Test it again before you publish.
+  has at most 8 MiB. The push plan and local check list imported interfaces
+  missing from your grants. Test the build again before you publish.
 
 With `push`, your suite replaces the template's. The plan shows both, and the
 report marks yours with `"suite": "author"`. It proves only what you chose to
@@ -153,7 +154,7 @@ ask. On the network the settings come from the game's entries. Use settings in
 ## Give players something to do
 
 The [chase example](../../crates/atoll-game-sdk/examples/play.rs) uses all
-eleven groups below. The runner gets a stick and a private starting signal.
+twelve groups below. The runner gets a stick and a private floating lantern.
 Using the stick gives the runner a burst of speed and lets the pursuer see
 their outline. The pursuer wins by hitting the runner before time runs out.
 Late arrivals watch.
@@ -176,7 +177,8 @@ in the match. There are 20 ticks in a second.
 | `watching` | `watch(player, true)` makes someone an unseen spectator who cannot interact or score. Pass `false` to return to play. `revive(player, at)` returns a player at full health at a point you choose. |
 | `world-view` | `block` reads a loaded block at a `BlockPos`. `block_state("minecraft:candle[candles=3,lit=true]")` resolves a state ID. `look` gives a player's direction. `free_way` finds a clear destination up to 32 blocks away. `line_clear` tests a ray. `motion` and `arrow_crossed` read the current tick. |
 | `items` | `lock_slot(player, 0, true)` prevents moving or dropping the first hotbar slot. Use `false` to unlock. `item_cooldown(player, "minecraft:stick", 120)` shows a six-second cooldown. Zero ticks clears it. |
-| `rules` | `restrict` sets all five switches together in `Restrictions` with `no_hunger`, `no_healing` (natural healing), `no_drops`, `no_breaking` and `no_placing`. The arena already stops the clock and weather cycle. `sky(18000, Weather::Thunder)` sets a storm at midnight. `lightning(at)` shows a flash without damage or fire. |
+| `props` | `show_prop` places an item display in one of 32 slots. `glide_prop` moves it and `remove_prop` clears the slot. |
+| `rules` | `restrict` sets all five switches together in `Restrictions` with `no_hunger`, `no_healing` (natural healing), `no_drops`, `no_breaking` and `no_placing`. The arena already stops the clock and weather cycle. `sky(18000, Weather::Thunder)` sets a storm at midnight. `lightning(at)` shows a flash without damage or fire, at most once every 20 ticks per match. |
 
 Set damage rules before combat. The engine applies them immediately and
 reports what happened on a later callback. To handle a lethal hit without a
@@ -185,17 +187,20 @@ death screen, grant `combat`, `events` and `watching`, then call
 `revive`. The server closes the player's inventory and holds them still.
 After 100 ticks without an answer, the host lets them watch and writes a
 line in the game log. A player eliminated this way returns to world spawn
-when released. A voluntary watcher returns to the place they left.
+at full health when released. A voluntary watcher keeps their health and
+returns to the place they left.
 Use `revive` to choose another destination. It clears falls, fire and frost.
 
-A real death also reports `Down`. Until the player clicks Respawn, the host
-refuses `set_health`, `heal`, `watch` and `revive` with `InvalidArgument`.
+A real death also reports `Down`. Arenas disable the respawn screen and
+automatically respawn anyone still dead at cleanup. While health is zero
+the host refuses `set_health`, `heal`, `watch` and `revive` with
+`InvalidArgument`. A start teleport waits for the player to be ready.
 Locked slots survive a normal respawn while the lock is active. The server
 restores the selected hotbar slot when it hands control back.
 
 `hide` leaves the player's name in the tab list. A viewer who cannot see
 the player cannot hear their footsteps or hurt sounds, land a hit on them
-or hit them with an arrow. The arrow can hit someone behind them. A watcher
+or catch them with a fishing hook. Projectiles pass through them. A watcher
 also disappears from the tab list and cannot interact. A player on hold
 can still turn to look around.
 
@@ -207,9 +212,11 @@ Equal points test a single block. Partial collision shapes and unloaded
 blocks obstruct the ray. `ctx.arrow_crossed(centre, radius)?` checks the paths
 of up to 128 moving arrows against a sphere of radius 0–2 blocks.
 
-A block click while holding an item can report both `BlockUsed` and
-`ItemUsed`. Each player can have up to eight ordinary inputs queued at
-once. Deaths have priority when the match is busy.
+A main-hand block click can report both `BlockUsed` and `ItemUsed`.
+The client's off-hand retry does not repeat the block event. Each player
+can have up to eight ordinary inputs queued. When a batch fills, a lethal
+hit and its `Down` can go first. The server discards older queued clicks
+and hits involving the victim.
 
 Item and outline feedback targets Java clients. A kit takes a vanilla name
 like `minecraft:stick` or the item's permanent `cnt_…` ID. Slots 0–35 are
@@ -254,18 +261,51 @@ fn step(ctx: &Ctx, used: ItemUse) -> Result<(), HostError> {
 The host can refuse a call with `Denied`, `InvalidHandle`, `InvalidArgument`
 or `LimitExceeded`. Earlier accepted calls still count. A successful call
 queues a change. A scene has priority over the game's title while it owns
-the screen. A title skipped then is never replayed. You can show the result
-in `round_ended`. Controls and world rules reset immediately. Titles finish
-their fade, action bars last 60 ticks from the last update, and the host
-removes any remaining boss bars and stops sounds after 100 ticks. Updating
-a bar or replaying a sound gives it to the new round. Departure, match end,
-a build swap or a trap clears outstanding cues immediately. See the
+the screen. A title skipped then is never replayed. For a result sequence
+that players must see, allow time before `finish_round`. A queued match
+can close as soon as the result is stored. Controls, props and world rules
+reset immediately at round end. Action bars last 60 ticks from the last
+update. Titles have up to 100 more ticks to finish. Remaining boss bars
+and sounds also end after 100 ticks. Updating a bar or replaying a sound
+gives it to the new round. Departure, match end, a build swap or a trap
+clears outstanding cues immediately. See the
 [game host](../architecture/game-host.md) for budgets.
 
 Existing components run unchanged. The extra event export is optional.
 To use it in an older project, create a fresh project alongside yours with
 `atoll game new`, review any local edits and update the whole `sdk/` directory
 including `sdk/wit/game.wit`. The SDK's `export_game!` supplies the export.
+
+### Float a lantern down a corridor
+
+Grant `props`. Slot 0 below belongs to this match. The lantern stays bright
+in the dark and glides eight blocks in two seconds. Call
+`ctx.remove_prop(0)?` later to take it away.
+
+```rust
+use atoll_game_sdk::{Ctx, HostError, Prop, Vec3};
+
+fn light_the_way(ctx: &Ctx) -> Result<(), HostError> {
+    let start = Vec3 { x: 2.5, y: 66.0, z: 1.5 };
+    let mut lamp = Prop::new("minecraft:lantern", start);
+    lamp.full_bright = true;
+    ctx.show_prop(0, None, lamp)?;
+    ctx.glide_prop(0, Vec3 { z: 9.5, ..start }, 0.0, 0.0, 40)
+}
+```
+
+Showing another item in the same slot (0–31) replaces it for all its
+viewers. `Some(player)` is private to that connection. Late arrivals and
+returning players see public props at their latest destination. The body
+has no collision, click action or saved entity. Use a vanilla item key
+or an item content ID from the release. A client waiting for the pack
+sees the same placeholder as in its inventory.
+
+Set `scale` from 0.1 to 8, `yaw` from −360 to 360 degrees and `pitch` from
+−90 to 90. The default `PropTransform::Fixed` uses the item frame model.
+Choose `PropTransform::Head` for the worn model. A glide takes 0–59 ticks.
+Zero moves at once. Gliding an empty slot returns `InvalidHandle`. Removing
+an empty slot succeeds.
 
 ## Test interactions
 
@@ -280,15 +320,17 @@ project.
   "capabilities": [
     "messages", "positions", "kits", "results", "sounds", "screen", "particles",
     "condition", "visibility", "combat", "events", "watching", "world-view",
-    "items", "rules"
+    "items", "props", "rules"
   ],
   "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5"},
   "scenario": {
     "players": 2,
     "steps": [
       {"act": {"do": "walk", "to": {"setting": "spawn"}}},
+      {"told": "Run!", "act": {"do": "see_prop", "slot": 0, "item": "minecraft:lantern"}},
       {"told": "Run!", "act": {"do": "use_item", "slot": 0}},
       {"told": "Run!", "act": {"do": "hear", "text": "item used"}},
+      {"act": {"do": "see_prop", "slot": 0}},
       {"told": "Run!", "act": {"do": "use_block", "at": {"setting": "spawn", "offset": [1, -1, 0]}}},
       {"told": "Run!", "act": {"do": "hear", "text": "block used"}},
       {"act": {"do": "hit", "target": 1}},
@@ -305,16 +347,22 @@ Use 1–8 bots and up to 256 steps per path. By default all bots act.
 waits for a match after the last one heard. Both check messages, screen
 text and sound names. Use `{"act":{"do":"wait","ticks":20}}` for a pause.
 `use_item` selects hotbar slot 0–8 or uses the off hand (40). `use_block`
-uses the main hand on the block containing a point, after adding the
+clicks the block containing a point with both hands, after adding the
 optional offset. `hit` numbers bots from 1 in join order and excludes
-the target from the attackers.
+the target from the attackers. `see_prop` waits for the selected bots to
+see an item in a slot. Omit `item` to wait for an empty slot. Add
+`"at": {"setting": "goal"}` to compare the destination of a glide, even
+while the client is still animating it.
 
 The suite replays both paths with virtual ticks. The failure path must end
 without a winner. Virtual bots walk through empty space. Block queries see
 air and up to 65,536 blocks written by the game. A push moves the bot once
 and each permitted hit deals one point. The objective also runs with real
 bots on the map, where reach, weapons, terrain and physics matter. Check
-the timeline for the recipients of messages, sounds and screen text.
+the timeline for the recipients of messages, sounds, screen text and props.
+It also shows guest log lines, denied grants and effects the host could
+not deliver. On a running arena, an operator can use `game log <match>`
+in the server console to print the last 256 lines for that match.
 
 For a fast Rust unit test on your machine, use
 `atoll_game_sdk::play::MockGame::<MyGame>::create(info)` with a `MatchInfo`.

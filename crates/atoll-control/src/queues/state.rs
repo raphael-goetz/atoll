@@ -69,7 +69,12 @@ impl Ticket {
 
     fn renew(&mut self, policy: &QueuePolicy, now: Timestamp) {
         self.live_until = after(now, LEASE_SECONDS);
-        self.expires = after(self.live_until, policy.grace_seconds);
+        let expires = after(self.live_until, policy.grace_seconds);
+        self.expires = if self.connecting.is_some() {
+            self.expires.max(expires)
+        } else {
+            expires
+        };
     }
 }
 
@@ -117,7 +122,7 @@ impl Book {
                 {
                     continue;
                 }
-                let abandoned = admitted != Some(*player);
+                let abandoned = admitted != Some(*player) && !self.started(ticket.id);
                 let at = if abandoned {
                     ticket.expires.min(now)
                 } else {
@@ -150,7 +155,10 @@ impl Book {
         let room = policy.room(host);
         let group = room.map(|r| r.group);
         let prior = self.entries.get(&member.player);
-        if prior.is_some_and(|t| t.room != group) || group.is_some() && self.matched(member.player)
+        // A player whose handoff failed asks again before the match has noticed. They keep
+        // their ticket until the round runs.
+        if prior.is_some_and(|t| t.room != group)
+            || prior.is_none() && group.is_some() && self.matched(member.player)
         {
             return Err(SeatError::Ineligible);
         }
@@ -580,7 +588,16 @@ impl Book {
         if ticket.connecting != Some(claim.reservation) {
             return false;
         }
-        if arrived {
+        if arrived && claim.placement.is_some() {
+            // Until the whole roster starts this is still the original
+            // wait. Detach the old limbo socket and keep the seat charged.
+            if ticket.offer.take().is_some() {
+                ticket.owner = SessionEpoch::generate();
+                ticket.ready = false;
+                ticket.live_until = ticket.arrived;
+            }
+            return false;
+        } else if arrived {
             self.entries.remove(&claim.member.player);
         } else {
             ticket.connecting = None;

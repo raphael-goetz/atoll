@@ -54,8 +54,15 @@ exclusive end. Start the window early enough to cover boot time.
 
 Choose one positive published counter, such as `players`, `matches`,
 `exclusive_rounds` or a custom unit. A plain ready buffer uses player seats.
+An attached admission queue requires `players`. Matchmaking rooms also allow
+`matches` on arenas or `exclusive_rounds` on game groups. The bundled local
+runtime reports `waiting` for a dedicated game with one exclusive round and
+no game component. Other runtimes must report their own phase.
+A server with `exclusive_rounds` of one takes only its queue and requests that
+name the server or its group, never an ordinary login.
 The controller adds occupied, reserved, queued and burst units and divides by
-the published per-process limit, rounding up. At least one replica is required
+the published per-process limit, rounding up. For arenas the smallest live
+slot limit caps the published match count. At least one replica is required
 for each busy generation, even when work is spread across partially filled
 processes. Add the warm pool, apply the larger of the ordinary and scheduled
 minimums and clamp to the ceiling. For example, 37 connections, three holds,

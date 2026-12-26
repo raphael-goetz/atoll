@@ -6,6 +6,17 @@ use atoll_routing::matchmaking::Deferred;
 use atoll_social::{Change, commit, overview};
 use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
 
+#[path = "matchmaking/finish.rs"]
+mod finish;
+
+#[path = "matchmaking/reconnect.rs"]
+mod reconnect;
+
+#[path = "matchmaking/skips.rs"]
+mod skips;
+#[path = "matchmaking/startup.rs"]
+mod startup;
+
 struct Room {
     host: Host,
     f: Fixture,
@@ -21,6 +32,11 @@ impl Room {
 
     /// `game` is a component the group's template pins.
     async fn with_kind(dir: &TempDir, kind: &str, game: Option<&[u8]>) -> Self {
+        Self::with_seats(dir, kind, game, 2).await
+    }
+
+    /// Every match takes two players. `seats` is the limit of the whole server.
+    async fn with_seats(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32) -> Self {
         let host = Host::open(dir);
         let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
         let unit = if kind == "arena" {
@@ -30,7 +46,7 @@ impl Room {
         };
         let f = Fixture::with_game(
             &host,
-            json!({"players":2,(unit):if kind=="arena" {2} else {1}}),
+            json!({"players":seats,(unit):if kind=="arena" {2} else {1}}),
             kind,
             0,
             game,
@@ -136,14 +152,6 @@ impl Room {
             .await;
     }
     async fn report_ack(&self, ack: Option<Value>, state: Option<&str>, map: &str) {
-        let f = &self.f;
-        let snapshot = f.node.poll(&self.host).await;
-        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
-        let runtime = &mut heartbeat["instances"][0]["runtime"];
-        runtime["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(atoll_control::ARENA_CAPABILITY));
         let matches: Vec<_> = state
             .into_iter()
             .map(|state| {
@@ -152,6 +160,17 @@ impl Room {
                 })
             })
             .collect();
+        self.report_matches(ack, json!(matches)).await;
+    }
+    async fn report_matches(&self, ack: Option<Value>, matches: Value) {
+        let f = &self.f;
+        let snapshot = f.node.poll(&self.host).await;
+        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+        let runtime = &mut heartbeat["instances"][0]["runtime"];
+        runtime["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(atoll_control::ARENA_CAPABILITY));
         runtime["arena"] = json!({"capacity":2,"matches":matches,"last_command":ack});
         f.node
             .client(&self.host)
@@ -187,6 +206,15 @@ impl Room {
 
     async fn collect(&self) -> Vec<atoll_routing::seats::Claim> {
         self.prepare().await;
+        if self.command().await["action"]["game"].is_object() {
+            self.report(Some(2), Some("ready")).await;
+            self.advance();
+        }
+        self.claims().await
+    }
+
+    /// The seats of both players in a prepared match.
+    async fn claims(&self) -> Vec<atoll_routing::seats::Claim> {
         assert_eq!(self.seats.inspect().unwrap().held, 2);
         let instances: Vec<Instance> = serde_json::from_value(
             self.host
@@ -440,7 +468,7 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     );
     assert_eq!(deferred(), preparation);
 
-    // An arena that runs the game clears it, and only then seats players.
+    // An arena that runs the game seats players. The start of the round clears the reason.
     room.report(Some(4), Some("ready")).await;
     room.advance();
     assert_eq!(room.command().await["action"]["game"]["match_id"], 7);
@@ -448,7 +476,23 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     room.report(Some(5), Some("ready")).await;
     room.advance();
     assert_eq!(room.seats.inspect().unwrap().held, 2);
-    assert!(room.seats.inspect_queues().unwrap().failures.is_empty());
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().failures[&group].reason,
+        reason
+    );
+    for claim in room.claims().await {
+        room.seats.redeem(&claim).unwrap();
+        room.seats.confirm(&claim, claim.member.epoch).unwrap();
+    }
+    room.advance();
+    let start = room.command().await;
+    assert_eq!(start["sequence"], 6);
+    assert_eq!(start["action"]["start"]["match_id"], 7);
+    room.report(Some(6), Some("running")).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Running);
+    assert!(view.failures.is_empty());
 }
 
 #[tokio::test]

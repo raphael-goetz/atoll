@@ -199,6 +199,7 @@ fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
     let (build, _) = host.activate(only_messages, &bytes)?;
     let play = host.load(GameManifest::new("play", "1"), &fs::read(fixtures()?.play)?)?;
     assert!(play.ungranted_imports().contains(&Capability::Sounds));
+    assert!(play.ungranted_imports().contains(&Capability::Props));
     assert!(build.ungranted_imports().contains(&Capability::Teleport));
     assert!(!build.ungranted_imports().contains(&Capability::Messages));
     let mut game = host.create_match(1, 0, "fixture")?;
@@ -830,6 +831,14 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
             |e| matches!(e, Effect::Present(Presentation::Play { viewer: Some(u), .. }) if *u == runner)
         ),
         "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Present(Presentation::Prop {
+        slot: 0, viewer: Some(player),
+        change: atoll_game_host::play::PropChange::Glide {to, ticks: 40, ..}
+    }) if *player == runner && *to == [12.5, 66., 0.5]))
     );
     assert!(!game.input(MatchInput::ItemUsed {
         player: runner,

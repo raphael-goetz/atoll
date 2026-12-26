@@ -788,6 +788,31 @@ impl Installed {
             .is_none_or(|item| item.item_model.is_some())
     }
 
+    /// Inventory and packet-only displays must use the gate of this socket.
+    pub(crate) fn has_pack(&self, player: &Player) -> bool {
+        player.world().server.upgrade().is_some_and(|server| {
+            server.pack_channel.get().is_none()
+                || self.release.is_some_and(|release| {
+                    crate::packs::on_connection(&server, player)
+                        .is_some_and(|gate| gate.base_usable(release))
+                })
+        })
+    }
+
+    /// The release appearance and, for modeled items, its vanilla placeholder.
+    pub(crate) fn display_stacks(&self, id: ContentId) -> Option<(ItemStack, Option<ItemStack>)> {
+        let stack = self.stack(id, 1).ok()?;
+        let waiting = if self.needs_pack(id) {
+            let Classified::Custom { identity, .. } = classify(&stack) else {
+                return None;
+            };
+            Some(awaiting_pack(&stack, identity))
+        } else {
+            None
+        };
+        Some((stack, waiting))
+    }
+
     fn visible(&self, id: ContentId, server: &Server, player: Uuid) -> bool {
         !self.needs_pack(id)
             || server.pack_channel.get().is_none()
@@ -908,13 +933,7 @@ impl ItemRuntime {
         let mut changed = 0;
         // Login runs before admission. Read the gate from this socket once,
         // so a confirmation cannot divide one inventory into two revisions.
-        let visible = player.world().server.upgrade().is_some_and(|server| {
-            server.pack_channel.get().is_none()
-                || active.release.is_some_and(|release| {
-                    crate::packs::on_connection(&server, player)
-                        .is_some_and(|gate| gate.base_usable(release))
-                })
-        });
+        let visible = active.has_pack(player);
         // A player can also take a modeled stack out of storage while
         // waiting for this pack, even if they started with empty hands.
         let waiting = !visible && active.release.is_some();
@@ -1252,14 +1271,7 @@ impl ItemHook for Hook {
         let Some(active) = self.0.current() else {
             return false;
         };
-        let visible = !active.needs_pack(identity.id)
-            || player.world().server.upgrade().is_some_and(|server| {
-                server.pack_channel.get().is_none()
-                    || active.release.is_some_and(|release| {
-                        crate::packs::on_connection(&server, player)
-                            .is_some_and(|gate| gate.base_usable(release))
-                    })
-            });
+        let visible = !active.needs_pack(identity.id) || active.has_pack(player);
         let current = active
             .canonical(identity, stack)
             .filter(|_| visible)
@@ -1706,7 +1718,12 @@ mod pack_tests {
             id: modeled,
             schema_version: 1,
         };
-        let held = awaiting_pack(&saved, id);
+        let (shown, waiting) = active.display_stacks(modeled).unwrap();
+        assert!(same_stack(&saved, &shown));
+        assert!(active.display_stacks(plain).unwrap().1.is_none());
+        assert!(active.display_stacks(ContentId::generate()).is_none());
+        let held = waiting.unwrap();
+        assert!(same_stack(&held, &awaiting_pack(&saved, id)));
         assert_eq!(
             classify(&held),
             Classified::Custom {

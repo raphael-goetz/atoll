@@ -62,10 +62,16 @@ A failure keeps the previous build active. It cannot undo a credential read.
 
 Every host call is counted and checked against the match's grant, which is
 the manifest's capability set. A call to a capability the manifest did not
-request answers `denied` and is recorded as a `Refusal`; the match keeps
-running. WASI is answered by a closed context: no preopens, arguments,
-environment, network or host stdio, a random seed derived from the match
-seed, and clocks that advance only with match ticks.
+request answers `denied` and records a `Refusal`. The match keeps running.
+Push plans and the CLI name imports left ungranted, even if a game never
+uses them. The match log contains guest messages, denied grants and up
+to eight distinct delivery failures per boundary. `game check` puts these
+in the timeline. An operator can request the live ring of 256 lines with
+`game log <match>` through the server console.
+
+The WASI context has no preopens, arguments, environment, network or host
+stdio. Its random seed comes from the match seed and its clocks advance
+only with match ticks.
 
 The `secrets.read` import requires the `secrets` capability and a name in
 both the game manifest and the server template. The host resolves the
@@ -113,34 +119,48 @@ call queues nothing. A guest cannot use up the host's cleanup allowance.
 | `watching` | 64 / 128 | Change spectator state or revive at a point |
 | `world-view` | 64 / 128 | One per look, block, name, motion or arrow query. Eight per free path. One for a ray plus one per started eight blocks. |
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
-| `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash |
+| `props` | 64 / 128 | Show, glide or remove a display in one of 32 slots |
+| `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash, at least 20 ticks between flashes |
 
-Sound, screen, dust, visibility and spectator changes share 1,024 viewer
-units per tick. An audience of all players costs the current roster size,
-at least one. Multiply by three for a title or picture, two for a boss bar,
-eight for hide, glow, watch or revive, and the sample count for a line.
-Watch and revive always count the entire roster. This bounds requests.
-The wire cost of a broad sound stop
-can reach 64 packets per viewer, one for each tracked event and channel.
+The original interfaces still share the callback's 64 effects. A match also
+has 4,096 message deliveries, 256 teleports and 256 block writes per tick.
+Broadcasts count the roster size, at least one.
+
+Sound, screen, dust, visibility, watching and props share 1,024 viewer units
+per tick. An audience of all players costs the roster size, at least one.
+Multiply by three for a title or picture, two for a boss bar, the sample count for
+a line and eight for hide, glow, watch or revive. Watch and revive affect
+the whole roster. A prop costs two per viewer to show and one to move or
+remove. Replacement also pays for removing the previous audience and
+reserves both effects before queueing either. A broad sound stop can cost
+64 packets per viewer, one for each tracked event and channel.
 The stock client stops all instances of that pair together.
 
 A trap, exhausted fuel or a memory overrun ends only that match. The host
 drops the instance, clears the roster and timers and keeps the `EndReason`
 (`FuelExhausted`, `MemoryLimit`, `Trap` with a bounded diagnostic, or
-`Closed`). Other matches in the same process keep running. Fuel makes the
+`Closed`). Other matches in the same process keep running. A managed server
+closes the arena slot of a match whose guest stops during a round, and the
+proxy sends its players on. On a development server the slot stays, so that
+another build can replace the game. Fuel makes the
 budget deterministic, so a replay of the same inputs ends at the same point.
 
 ## Effects and the tick
 
 Writes validate arguments and handles and queue typed effects in call order.
 The host resolves both the subject and any named viewer. `Present` carries
-screen, audio, particle and environment requests. `Player` carries player
+screen, audio, particle, prop and environment requests. `Player` carries player
 actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
 `MatchGames::spawn` repeats the following steps.
 
 1. submits one command to the pre-tick queue. At the next tick boundary it
    applies the effects of the previous step, using `TickContext` actions that
-   only reach the named match's world, and reads each match's players and inputs,
+   only reach the world that produced them, and reads each match's players and inputs.
+   The roster and its effects carry the completed reset count. A reset
+   discards stale batches, even when the match number stays the same.
+   The world, count and actions come from one lookup under the arena lock.
+   A missing sample defers a running game and preserves its pending effects.
+   A stopped game still releases its players.
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then the active round's inputs, `tick` and due timers in due-tick and
    insertion order, and keeps the effects for the next step.
@@ -158,19 +178,24 @@ unassigned player is on side zero. Initially every pair is allowed. During
 a hit the engine reads this table and the active player states locally.
 The guest sees accepted hits afterwards, with the damage and the attacker's
 handle when available. An item event uses the actual inventory slot and
-item. A block click may also report the block. The ordinary queue holds 64
+item. Only the main hand reports a block click. The ordinary queue holds 64
 pending inputs per match and at most eight per producer. A hit counts
 against its attacker, or the victim for environmental damage. At capacity,
 a quieter player can displace the newest input of the busiest player when
 their counts differ by at least two. Other excess inputs are dropped.
 
-The host delivers up to 16 inputs per tick. Both real and intercepted
-deaths have reserved space. A full batch gives lethal pairs priority,
-leaving further pairs intact for the next tick. A normal lethal hit is
+The host accepts up to 16 inputs per tick. Once calls have consumed half
+the shared input fuel, the host defers the remainder until the next tick
+and leaves further batches in the engine. A single runaway callback can
+still trap. Real and intercepted deaths have reserved space. When a full
+batch promotes a lethal pair, earlier clicks and hits involving its victim
+are discarded. Further pairs stay together. A normal lethal hit is
 promoted only after the engine checks for a totem. If the hit was already
-delivered, the host sends just the confirmed `Down`. Real deaths wait for
-the client's respawn click. A dead player cannot be healed or seated by
-the guest. Active slot locks protect equipment during both death and respawn.
+delivered, the host sends just the confirmed `Down`. Arenas disable the death
+screen. Cleanup asks for an automatic respawn if a player is still dead.
+One respawn runs per connection at a time. The latest queued start teleport
+waits for the client to load. While dead a player cannot be healed or seated
+by the guest. Active slot locks protect equipment during death and respawn.
 
 Interception requires `combat`, `watching` and an active `events` export.
 The engine closes the inventory and keeps the victim alive and unable to
@@ -185,22 +210,26 @@ displacement, preserving the Java client's latest view.
 Watchers are absent from ordinary players' tracking and tab lists. They
 cannot interact, deal or receive damage, or score. A voluntary watcher
 returns to their saved pose. An eliminated player returns to world spawn,
-including on cleanup before a decision. A direct revive sets the destination
-and restores full health. Both paths reset motion, fall distance, fire and
-frost. At round cleanup an eliminated player gets their restored maximum
-health unless still awaiting a real respawn.
+including on cleanup before a decision. Returning an eliminated player
+to play restores full health even when the game skips the watcher seat.
+A direct revive also sets the destination. Both paths reset motion, fall
+distance, fire and frost. An upward game push resets the flight counter.
+The movement check otherwise uses the vanilla fall threshold of 0.03125
+blocks per tick.
 
 Hiding a player leaves their tab entry intact. The same viewer check gates
-tracking, body sounds and player damage. Arrows and tridents skip hidden
-bodies before choosing a collision. Unrelated world sounds still play.
+tracking, body sounds and player damage. Projectiles including thrown items
+and fishing hooks skip protected targets. A hook checks again before a pull.
+A mace checks each bystander before pushing them. Unrelated world sounds
+still play.
 
 The driver checks the world UUID and the entity IDs of named recipients
 again at delivery. An earlier connection cannot send a private cue to a
 replacement with the same account. Player departure releases that session
 and its viewer relationships before transfer. At round end, the engine
-restores controls and the environment immediately. Titles, action bars and
-lightning expire on their own clocks. Boss bars and sounds expire after
-100 more ticks unless replaced or explicitly removed. Refreshing a bar or
+restores controls and the environment and removes props immediately.
+Action bars and lightning expire on their own clocks. Titles, boss bars
+and sounds have at most 100 more ticks unless replaced. Refreshing a bar or
 replaying a sound on the same channel cancels its old deadline. Closing
 the match, replacing a build or trapping releases all remaining ownership.
 The arena takes the owned state before restoring it, so repeated releases
@@ -208,7 +237,28 @@ do nothing. An unsuccessful reload keeps the previous instance and its
 state. The game borrows the title surface and yields it to a scene. It
 has no camera control. On release the latest underlying HUD is visible
 again. A cue accepted by the host can still be skipped if a scene owns
-the surface, a client leaves or a required release sound is unavailable.
+the surface, a client leaves or a required release sound or item is unavailable.
+
+### Item display props
+
+A game can replace any of 32 match slots. A private slot binds to one
+connection. Public slots are paired with loaded Java clients in that world,
+including new arrivals. A client that returns gets the latest destination.
+The engine reserves an entity number but never creates a world entity,
+hitbox or save record. The figure writer sends a spawn and rig metadata.
+A glide sends one metadata packet with translation from the original
+anchor, rotation and a 0–59 tick interpolation window. The client animates
+the motion. Translation uses client floats, so use a new show to re-anchor
+a display after very long journeys.
+
+Release items use the inventory's socket pack gate and placeholder. The
+arena refreshes the model when the gate or release changes and retires a
+display if the item disappears. Catch-up and refresh share a separate
+1,024-packet allowance per boundary. Leaving removes private slots and the
+connection's public pairings. A reset retires the entire old presentation.
+Virtual bots and live probes keep visible item IDs and targets by slot for
+`see_prop`. A position check compares the commanded destination to within
+0.001 blocks per axis.
 
 ### Terrain and environment
 
@@ -255,10 +305,14 @@ When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord`: match, game, build digest, round,
 outcome, the committed result (none on abort) and the round's statistic
 changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
-record the sink refuses stays in the match outbox in order, at most 64, until
-`GameMatch::retry_settlement` or the next round end succeeds; without a sink
-records wait there for `take_unsettled`. `RoundRecord::key` names the round
-within one process; a sink that shares storage adds the process to it. The guest never reaches storage itself.
+refused record stays in order for `GameMatch::retry_settlement` or the next
+round end. Without a sink, records wait for `take_unsettled`. At 128 waiting
+records the host pauses new rounds until there is room. Open rounds can still
+finish. A server that has 128 results waiting for its disk also refuses the
+game of a new match, and the queue names this group's game as unavailable. At
+shutdown the server tries to save the results every second until shortly
+before the monitor ends it. `RoundRecord::key` names the round within one process. A shared sink
+adds the process to the key. Guests never reach storage.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
@@ -322,14 +376,17 @@ that is being replaced.
 `MatchGames` maps arena match IDs to game matches. `attach` runs the active
 build of a game in a match, `start_round`, `end_round` and `signal` forward
 the arena lifecycle, and `detach` closes the game with the arena match. The
-arena profile can reset a match between rounds: end the round first so the
-reset is a safe point.
+arena opens the replacement world before ending the old round. A failed
+reset leaves the round running. A successful swap aborts an unfinished round
+once and releases the old roster before the next world receives a tick.
 
 The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance
 data directory at startup. An arena or disposable development server with at
 least one valid staged build creates the Wasmtime engine and the per-tick
-driver. Servers without staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
+driver. When a template requires a game, startup fails before the server
+advertises seats if no build was loaded. Servers without a game pin can
+start without a game host. The runtime forwards `start`, `reset` and `close` commands
 to `MatchGames`. The control plane assigns a build to one match with the
 `arena.match.game` operation (`network.scale`): it checks that the component
 digest is in the blob store and queues `ArenaAction::Game`. The server
@@ -337,6 +394,12 @@ resolves the digest among loaded builds. A match without a game starts it at
 once; a running game switches at its next safe point (`GameMatch::assign`),
 whatever the build's reload policy. A game assigned after the previous one
 ended continues its round number, so result keys never repeat in a match.
+
+A rollout first retires a replica so active matches can finish on the old
+revision. A drain closes admission and keeps ticking games until the players
+leave or the configured grace period ends. The server then aborts each
+unfinished round once and flushes results before acknowledging shutdown.
+A failed flush fails the save. The monitor still owns the hard stop deadline.
 
 ## Delivery and durable results
 
@@ -352,9 +415,15 @@ build at startup and fails the start if one is rejected, so a generation
 never opens without the game it was assigned. `arena.match.game` runs the
 build in a match by its digest.
 
-The arena driver gives the game host a `ResultFiles` sink: each sealed
-`RoundRecord` becomes one JSON file in the instance's `data/results`, written
-to a temporary file, synced and renamed. The node agent submits them with
+The arena owns a queue across all matches. A blocking worker writes files
+without holding the match lock. Replacing or closing a game leaves
+its sealed records in that queue. A storage failure logs a warning and the
+driver retries even with no matches. At 128 waiting records the arena pauses
+new rounds across the server. Records wait in memory until the file and
+directory are synced. A crash before that point can lose them.
+
+`ResultFiles` writes each sealed round to a temporary file, syncs it and
+renames it into the instance's `data/results`. The node agent submits them with
 `node.results` (reporting grant), one report per instance and tick with up to
 32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a
@@ -364,10 +433,14 @@ instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
-stores nothing new. It refuses a key that names another instance than the
-reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins, or that is pinned with a
-`game_manifest` of another game name.
+stores nothing new. A changed record under a stored key is refused. Control
+checks the generation, slot, assigned component, game name and version.
+For queued matches it records the confirmed roster when sending Start.
+On direct arenas the operator's `game place` and `game start` commands
+authorize the roster. Control cannot independently verify attendance there.
+Pending results need that start history. A match that already ran under a
+version without it gets its record at the first step of the queue after the
+upgrade, but a result that arrives earlier is refused.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
@@ -394,7 +467,12 @@ of a matchmaking room creates a match on an arena whose template revision
 has `manifest.game`, the lease sends `ArenaAction::Game` with that build
 after the creation acknowledgement and seats nobody until the arena
 acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
-the start begins the game's round. If the arena refuses the build, or does
+the start begins the game's round. A guest that stopped before or during
+start leaves the slot ready and the server refuses the command. Storing the
+final result closes the leased match even while players are connected. The
+proxy then sends them to a lobby, also when they joined by the address of the
+mode. Only when no lobby has room do they wait, first in the queue of that
+mode and, if it refuses them, in the line for a lobby. If the arena refuses the build, or does
 not answer within the room's `prepare_seconds`, the lease records the reason
 on its match (`matches[].reason` in `queue.inspect`), closes the match and
 returns the tickets with `Preparation`, which the proxy shows as "Game
@@ -415,8 +493,9 @@ To run a game from a queue by hand:
    operations put a component there.
 2. `template.create`, then `template.publish` with `distro = "arena"`,
    `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
-   without `game_manifest` publishes, but the arena stages no build and
-   refuses it. The configuration needs `[server.arena]` and
+   without `game_manifest` publishes for an arena, but its server fails
+   startup because the node cannot stage the pair. The configuration needs
+   `[server.arena]` and
    `[server.forwarding]`. A remote node reads the proxy's forwarding key from
    `forwarding.secret` in the instance's data directory.
 3. `group.create` with `kind = "arena"` and that template revision. A later

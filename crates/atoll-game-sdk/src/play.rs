@@ -15,9 +15,24 @@ use crate::bindings::atoll::game as host;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::game::Runner as MockGame;
 use crate::{
-    Bar, BlockPos, Category, Ctx, Dust, HostError, PlayerId, Restrictions, Sound, Status,
-    TitleCard, Vec3, Vitality, Weather,
+    Bar, BlockPos, Category, Ctx, Dust, HostError, PlayerId, Prop, PropTransform, Restrictions,
+    Sound, Status, TitleCard, Vec3, Vitality, Weather,
 };
+
+impl Prop {
+    /// An upright, life-size item using the frame transform and local light.
+    pub fn new(item: impl Into<String>, at: Vec3) -> Self {
+        Self {
+            item: item.into(),
+            at,
+            yaw: 0.,
+            pitch: 0.,
+            scale: 1.,
+            full_bright: false,
+            transform: PropTransform::Fixed,
+        }
+    }
+}
 
 impl Sound {
     /// Play at the listener in the ambient channel, at normal volume and pitch.
@@ -80,6 +95,43 @@ impl Ctx {
         call!(
             host::kits::released_item(key),
             Ok(self.mock.items.get(key).cloned())
+        )
+    }
+
+    /// Replace a display slot (0–31) for one viewer or the match (`props`).
+    pub fn show_prop(
+        &self,
+        slot: u8,
+        viewer: Option<PlayerId>,
+        body: Prop,
+    ) -> Result<(), HostError> {
+        call!(
+            host::props::show(slot, viewer, &body),
+            self.mock.record(Action::ShowProp(slot, viewer, body))
+        )
+    }
+
+    /// Move a display over 0–59 client ticks, with angles in degrees (`props`).
+    pub fn glide_prop(
+        &self,
+        slot: u8,
+        to: Vec3,
+        yaw: f32,
+        pitch: f32,
+        ticks: u8,
+    ) -> Result<(), HostError> {
+        call!(
+            host::props::glide(slot, to, yaw, pitch, ticks),
+            self.mock
+                .record(Action::GlideProp(slot, to, yaw, pitch, ticks))
+        )
+    }
+
+    /// Remove a display from its viewers, if present (`props`).
+    pub fn remove_prop(&self, slot: u8) -> Result<(), HostError> {
+        call!(
+            host::props::remove(slot),
+            self.mock.record(Action::RemoveProp(slot))
         )
     }
 
@@ -411,6 +463,12 @@ mod native {
     /// on the corresponding [`Ctx`] method.
     #[derive(Debug, Clone, PartialEq)]
     pub enum Action {
+        /// [`Ctx::show_prop`]
+        ShowProp(u8, Option<PlayerId>, Prop),
+        /// [`Ctx::glide_prop`]
+        GlideProp(u8, Vec3, f32, f32, u8),
+        /// [`Ctx::remove_prop`]
+        RemoveProp(u8),
         /// [`Ctx::sound`]
         Sound(Option<PlayerId>, Sound),
         /// [`Ctx::stop_sound`]

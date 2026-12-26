@@ -5,7 +5,10 @@ mod audio;
 mod dust;
 mod environment;
 mod pictures;
+mod props;
 mod screen;
+
+pub use props::game_prop_slot;
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -24,7 +27,7 @@ use environment::{Bolt, Environment, MatchRules};
 use screen::Screen;
 
 /// Games and scenes use the same release, even if installed after the world.
-/// Both hooks contain only a weak reference to the running service.
+/// Hooks hold only weak references to the running services.
 #[derive(Clone, Default)]
 pub(crate) struct Services(Arc<Mutex<Installed>>);
 
@@ -42,8 +45,8 @@ struct Active {
 }
 
 impl Services {
-    pub(crate) fn set_items(&self, runtime: &Arc<crate::items::ItemRuntime>) {
-        lock(&self.0).items = Arc::downgrade(runtime);
+    pub(crate) fn set_items(&self, items: Weak<crate::items::ItemRuntime>) {
+        lock(&self.0).items = items;
     }
 
     pub(crate) fn items(&self) -> Option<Arc<crate::items::Installed>> {
@@ -81,6 +84,7 @@ struct State {
     tick: u64,
     viewers: HashMap<Uuid, Viewer>,
     environment: Environment,
+    props: props::Props,
 }
 
 #[derive(Default)]
@@ -106,6 +110,7 @@ impl State {
         for (_, mut viewer) in self.viewers.drain() {
             viewer.clear(active);
         }
+        self.props.clear();
         self.environment.clear(world, rules);
     }
 
@@ -163,6 +168,13 @@ impl GamePresentation {
         let huds = active.huds.as_ref();
         let sounds = active.sounds.as_ref();
         match action {
+            Presentation::Prop {
+                slot,
+                viewer,
+                change,
+            } => state
+                .props
+                .apply(world, &self.services, slot, viewer, change),
             Presentation::Play {
                 viewer,
                 name,
@@ -269,6 +281,7 @@ impl GamePresentation {
 
     pub(super) fn end_round(&self, world: &World) {
         let mut state = lock(&self.state);
+        state.props.clear();
         state.environment.clear(world, &self.rules);
         let until = state
             .tick
@@ -283,6 +296,7 @@ impl GamePresentation {
         let mut state = lock(&self.state);
         state.tick = state.tick.saturating_add(1);
         let now = state.tick;
+        state.props.tick(world, &self.services);
         if state.viewers.is_empty() {
             return;
         }
@@ -307,6 +321,7 @@ impl GamePresentation {
     pub(super) fn departed(&self, player: &Arc<Player>) {
         let mut state = lock(&self.state);
         let id = player.gameprofile.id;
+        state.props.departed(id, Some(player));
         if let Entry::Occupied(entry) = state.viewers.entry(id)
             && entry.get().connection.ptr_eq(&Arc::downgrade(player))
         {
@@ -318,6 +333,7 @@ impl GamePresentation {
         let mut state = lock(&self.state);
         let active = self.services.active();
         if let Some(id) = player {
+            state.props.departed(id, None);
             if let Some(mut viewer) = state.viewers.remove(&id) {
                 viewer.clear(&active);
             }

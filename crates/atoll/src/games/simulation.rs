@@ -60,14 +60,32 @@ pub(super) struct Round {
     pub(super) digest: blake3::Hash,
 }
 
-/// The messages one bot received.
+/// The messages and current display targets of one bot.
 #[derive(Default)]
 pub(super) struct Ears {
+    pub(super) props: BTreeMap<u8, (String, [f64; 3])>,
     messages: Vec<String>,
     read: usize,
 }
 
 impl Ears {
+    /// Compare target poses, not the current frame of a client interpolation.
+    pub(super) fn sees_prop(&self, slot: u8, item: Option<&str>, at: Option<[f64; 3]>) -> bool {
+        match (self.props.get(&slot), item) {
+            (None, None) => at.is_none(),
+            (Some((seen, target)), Some(expected)) => {
+                seen == expected
+                    && at.is_none_or(|point| {
+                        target
+                            .iter()
+                            .zip(point)
+                            .all(|(a, b)| (a - b).abs() <= 0.001)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn push(&mut self, text: &str) {
         if self.messages.len() < MESSAGES {
             self.messages.push(clip(text));
@@ -111,10 +129,10 @@ struct Script<'a> {
 }
 
 impl<'a> Script<'a> {
-    /// Whether the bots only have to hear something next.
+    /// Whether the next step only checks output already on the client.
     fn listens(&self) -> bool {
         let next = self.steps.get(self.at);
-        next.is_some_and(|step| matches!(step.act, Act::Hear { .. }))
+        next.is_some_and(|step| matches!(step.act, Act::Hear { .. } | Act::SeeProp { .. }))
     }
 
     /// Go on for one tick.
@@ -157,6 +175,12 @@ impl<'a> Script<'a> {
                     }
                     bots.iter().all(|bot| !bot.listens)
                 }
+                Act::SeeProp { slot, item, at } => {
+                    let destination = at.as_ref().and_then(|p| p.position(self.settings));
+                    bots.iter()
+                        .filter(|bot| bot.chosen)
+                        .all(|bot| bot.ears.sees_prop(*slot, item.as_deref(), destination))
+                }
                 Act::Wait { .. } => {
                     self.left = self.left.saturating_sub(1);
                     self.left == 0
@@ -175,7 +199,7 @@ impl<'a> Script<'a> {
                 self.begun = false;
             }
             // Walking and waiting take the tick.
-            if !done || !matches!(step.act, Act::Hear { .. }) {
+            if !done || !matches!(step.act, Act::Hear { .. } | Act::SeeProp { .. }) {
                 return None;
             }
         }
@@ -469,6 +493,7 @@ pub(super) fn play(
     digest.update(format!("{records:?}").as_bytes());
     let winner = records
         .first()
+        .filter(|record| record.outcome == atoll_game_host::RoundOutcome::Finished)
         .and_then(|record| record.result.as_ref())
         .and_then(|result| result.winner.clone());
     let text = match &winner {

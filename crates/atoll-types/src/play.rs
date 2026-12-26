@@ -99,12 +99,69 @@ pub struct Restrictions {
     pub no_placing: bool,
 }
 
+/// Model transform of a displayed item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PropTransform {
+    /// As worn on a head.
+    Head,
+    /// As shown in an item frame.
+    Fixed,
+}
+
+/// An item display with no collision or interaction surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropBody {
+    /// Vanilla registry key or release content ID.
+    pub item: String,
+    /// Match-world coordinates.
+    pub at: [f64; 3],
+    /// Minecraft yaw in degrees.
+    pub yaw: f32,
+    /// Minecraft pitch in degrees.
+    pub pitch: f32,
+    /// Uniform model scale.
+    pub scale: f32,
+    /// Force maximum sky and block light.
+    pub full_bright: bool,
+    /// Which transform from the item model to use.
+    pub transform: PropTransform,
+}
+
+/// A change to one match-local item display.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropChange {
+    /// Replace the display.
+    Show(PropBody),
+    /// Interpolate on the client to a new pose.
+    Glide {
+        /// Target in match-world coordinates.
+        to: [f64; 3],
+        /// Target yaw in degrees.
+        yaw: f32,
+        /// Target pitch in degrees.
+        pitch: f32,
+        /// Client interpolation duration. Zero snaps.
+        ticks: u8,
+    },
+    /// Discard this display for all its viewers.
+    Remove,
+}
+
 /// Grace period for boss bars and sounds without an explicit duration.
 pub const ROUND_END_CUE_TICKS: u64 = 100;
 
 /// A command for one viewer, or the whole match if the viewer is absent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {
+    /// Control a packet-only item display.
+    Prop {
+        /// Match-local index from zero to 31.
+        slot: u8,
+        /// A single connection or the match.
+        viewer: Option<Uuid>,
+        /// Appearance or movement.
+        change: PropChange,
+    },
     /// Play a vanilla sound event or a sound of the active release.
     Play {
         /// Listener, or the match.

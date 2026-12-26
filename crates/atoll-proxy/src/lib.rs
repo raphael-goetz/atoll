@@ -13,6 +13,7 @@ pub mod content;
 mod control;
 mod directory;
 mod forwarding;
+mod held;
 mod metrics;
 pub mod packs;
 mod placement;
@@ -30,7 +31,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -104,6 +105,10 @@ pub enum ProxyError {
     /// Literal player-facing policy response. Never include it in diagnostics.
     #[error("sanction policy denied access")]
     Restricted(String),
+    /// The authority did not answer, so nobody knows whether this player may
+    /// go on. It is not a refusal: ask again.
+    #[error("access could not be verified")]
+    Unverified,
     /// Local enforcement storage unavailable.
     #[error("sanction cache unavailable")]
     Cache,
@@ -352,7 +357,26 @@ impl Proxy {
         let limit = Duration::from_millis(self.config.login_timeout_ms);
         // Waiting for the end of an old session moves this deadline.
         let deadline = watch::Sender::new(started + limit);
-        let Some(configure) = within(&deadline, self.login(client, ip, &deadline)).await?? else {
+        // Anybody can open a connection and say nothing. Only a login that has
+        // named its player is worth a line in the log.
+        let named = AtomicBool::new(false);
+        let late = |step: &str| {
+            if named.load(Relaxed) {
+                tracing::warn!(
+                    step,
+                    connected_ms = started.elapsed().as_millis(),
+                    "A player's join reached its time limit"
+                );
+            }
+        };
+        let login = within(&deadline, self.login(client, ip, &deadline, &named)).await;
+        if matches!(
+            login,
+            Err(ProxyError::Timeout) | Ok(Err(ProxyError::Timeout))
+        ) {
+            late("login");
+        }
+        let Some(configure) = login?? else {
             return Ok(());
         };
         // Only authenticated, admitted clients can spend the additional
@@ -362,9 +386,10 @@ impl Proxy {
             .as_ref()
             .map_or(Duration::ZERO, |packs| packs.timeout);
         let deadline = *deadline.borrow() + extra;
-        let mut session = timeout_at(deadline, configure)
-            .await
-            .map_err(|_| ProxyError::Timeout)??;
+        let mut session = timeout_at(deadline, configure).await.map_err(|_| {
+            late("session");
+            ProxyError::Timeout
+        })??;
         session.begin(deadline).await?;
         self.online.fetch_add(1, Relaxed);
         let _online = Online(&self.online);
@@ -382,6 +407,7 @@ impl Proxy {
         mut client: Link,
         ip: IpAddr,
         deadline: &watch::Sender<Instant>,
+        named: &AtomicBool,
     ) -> Result<Option<impl Future<Output = Result<Session<'a>, ProxyError>>>, ProxyError> {
         let (intent, mut host) = edge::handshake_with_host(&client.receive().await?)?;
         match intent {
@@ -425,6 +451,7 @@ impl Proxy {
                 return Err(error);
             }
         };
+        named.store(true, Relaxed);
         let prepared = async {
             self.check_authority().await?;
             let mut registration = self
@@ -484,6 +511,7 @@ impl Proxy {
                 let reason = match &error {
                     ProxyError::Denied => "Access denied",
                     ProxyError::Refused(reason) | ProxyError::Restricted(reason) => reason,
+                    ProxyError::Unverified => sanctions::UNVERIFIED,
                     _ => "Backend unavailable",
                 };
                 client.send(edge::login_disconnect(reason)?).await?;

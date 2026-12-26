@@ -4,11 +4,12 @@
 //! runner at least once. Otherwise the round ends without a winner.
 //!
 //! Grants: messages, positions, kits, results, sounds, screen, particles, condition,
-//! visibility, combat, events, watching, world-view, items and rules.
+//! visibility, combat, events, watching, world-view, items, props and rules.
 
 use atoll_game_sdk::{
-    Bar, BarColor, Ctx, Dust, Game, HostError, InputEvent, PlayerId, Restrictions, RoundOutcome,
-    Sound, Status, TitleCard, Vec3, Weather, error_name, kits::Kit, progress::Outcome,
+    Bar, BarColor, Ctx, Dust, Game, HostError, InputEvent, PlayerId, Prop, Restrictions,
+    RoundOutcome, Sound, Status, TitleCard, Vec3, Weather, error_name, kits::Kit,
+    progress::Outcome,
 };
 
 struct Chase {
@@ -51,6 +52,20 @@ fn cue(ctx: &Ctx, player: PlayerId) -> Result<(), HostError> {
         }),
     )?;
     let at = ctx.position(player).unwrap_or(START);
+    let above = Vec3 { y: at.y + 1., ..at };
+    let mut lantern = Prop::new("minecraft:lantern", above);
+    lantern.full_bright = true;
+    ctx.show_prop(0, viewer, lantern)?;
+    ctx.glide_prop(
+        0,
+        Vec3 {
+            x: above.x + 4.,
+            ..above
+        },
+        90.,
+        0.,
+        40,
+    )?;
     ctx.particles(viewer, Dust::point(at, 8, 0x00ffff))
 }
 
@@ -152,6 +167,7 @@ impl Game for Chase {
                     && used.slot == 0
                     && used.item == "minecraft:stick"
                 {
+                    check(ctx, ctx.remove_prop(0));
                     check(ctx, ctx.item_cooldown(used.player, &used.item, 120));
                     check(ctx, ctx.effect(used.player, Status::Speed, 40, 2));
                     if let Some(other) = self.pursuer.filter(|&id| ctx.name(id).is_some()) {

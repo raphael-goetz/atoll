@@ -1,22 +1,29 @@
 //! Helpers for reading and writing gzip-compressed NBT data.
 
-use crate::deserializer::NbtReadHelperJava;
+use crate::deserializer::{NbtReadHelper, NbtReadHelperJava};
 use crate::{Error, Nbt, NbtCompound};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use std::io::{Cursor, Read, Seek, Write};
+use std::io::{Cursor, ErrorKind, Read, Seek, Write};
 
 /// Reads a gzip-compressed, named NBT compound from a seekable reader.
 ///
-/// Decompressed data is limited to 64 MiB.
+/// Decompressed data is limited to 64 MiB. A document that ends early is an error.
 pub fn read_gzip_compound_tag(input: impl Read + Seek) -> Result<NbtCompound, Error> {
     // Create a GZip decoder and directly chain it to the NBT reader
     let mut decoder = GzDecoder::new(input).take(64 * 1024 * 1024); // 64 MB limit
     let mut buf = Vec::new();
     decoder.read_to_end(&mut buf).map_err(Error::Incomplete)?;
+    // The reader takes the end of the data for the end of a compound. A complete
+    // document never needs this extra byte.
+    let end = buf.len() as u64;
+    buf.push(crate::BYTE_ID);
     let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
 
     // Read the NBT data directly from the decoder stream
     let nbt = Nbt::read(&mut reader)?;
+    if reader.reader().position() > end {
+        return Err(Error::Incomplete(ErrorKind::UnexpectedEof.into()));
+    }
     Ok(nbt.root_tag)
 }
 
@@ -104,6 +111,26 @@ mod tests {
         } else {
             panic!("Failed to retrieve nested compound");
         }
+    }
+
+    /// Only that text is lost, and the document still has its end.
+    #[test]
+    fn a_text_that_is_too_long_is_stored_empty() {
+        let mut compound = NbtCompound::new();
+        compound.put_string("fits", "x".repeat(65_535));
+        compound.put_string("long", "x".repeat(65_536));
+        let mut nested = NbtCompound::new();
+        nested.put_string("page", "\u{e9}".repeat(40_000));
+        nested.put_int("after", 7);
+        compound.put_compound("book", nested);
+
+        let bytes = write_gzip_compound_tag_to_bytes(compound).unwrap();
+        let read = read_gzip_compound_tag(Cursor::new(bytes)).unwrap();
+        assert_eq!(read.get_string("fits").map(str::len), Some(65_535));
+        assert_eq!(read.get_string("long"), Some(""));
+        let book = read.get_compound("book").unwrap();
+        assert_eq!(book.get_string("page"), Some(""));
+        assert_eq!(book.get_int("after"), Some(7));
     }
 
     #[test]

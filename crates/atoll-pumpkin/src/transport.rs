@@ -22,7 +22,7 @@ use tokio::{
     io::{DuplexStream, duplex, split},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 use crate::{EngineError, RunningEngine};
@@ -115,12 +115,26 @@ pub(super) async fn listen(
                 Arc::downgrade(&engine),
             );
             let close = pending.close_token.clone();
-            let connection = serve_named(engine.clone(), pending, seat.player);
+            let started = Instant::now();
+            let player = seat.player;
+            let connection = serve_named(engine.clone(), pending, player);
             tokio::pin!(connection);
             tokio::select! {
                 () = &mut connection => return,
                 result = timeout(limit, confirm(&engine, seat, id, placement.as_ref())) => {
-                    if !matches!(result, Ok(Ok(()))) {
+                    let reason = match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(error.kind()),
+                        Err(_) => Some(io::ErrorKind::TimedOut),
+                    };
+                    if let Some(reason) = reason {
+                        // An arrival that the proxy gave up ends here as well.
+                        tracing::warn!(
+                            %reason,
+                            seconds = started.elapsed().as_secs(),
+                            loaded = crate::arrival::loaded(&engine, player, Some(id)),
+                            "The server gives up an arriving player"
+                        );
                         close.cancel();
                     }
                 }

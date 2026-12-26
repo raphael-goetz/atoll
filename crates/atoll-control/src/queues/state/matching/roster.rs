@@ -35,6 +35,7 @@ impl Round<'_> {
         tx: &WriteTx,
         book: &Book,
         locked: &[ReservationId],
+        deferred: &mut BTreeMap<ReservationId, Deferred>,
     ) -> Result<Vec<Participant>, Deferred> {
         let mut units = Vec::new();
         let mut by_ref = BTreeMap::new();
@@ -116,6 +117,15 @@ impl Round<'_> {
                     d
                 }
             })?;
+        if incomplete {
+            deferred.extend(candidates.keys().map(|&id| (id, Deferred::Party)));
+            for entry in &units {
+                for player in &entry.players {
+                    deferred.remove(&player.id);
+                }
+            }
+        }
+        deferred.extend(chosen.deferred);
         chosen
             .teams
             .into_iter()

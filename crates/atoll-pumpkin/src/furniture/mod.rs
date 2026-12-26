@@ -756,7 +756,7 @@ impl FurnitureRuntime {
     /// Whether a saved player paid for this change. `None` if the player's file
     /// cannot be read, which says neither.
     fn paid(server: &Server, player: Uuid, change: &str) -> Option<bool> {
-        match server.player_data_storage.read_data(&player) {
+        match server.player_data_storage.load_data(&player) {
             Ok(data) => Some(
                 data.as_ref()
                     .and_then(|data| data.get_compound("data"))

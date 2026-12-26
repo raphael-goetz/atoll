@@ -11,7 +11,10 @@ use atoll_pumpkin::{
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::{
     PlayerId, ReleaseId,
-    play::{Bar, BarColor, Category, Presentation, Restrictions, TitleCard, Weather},
+    play::{
+        Bar, BarColor, Category, Presentation, PropBody, PropChange, PropTransform, Restrictions,
+        TitleCard, Weather,
+    },
 };
 use atoll_wire::{
     effects::Effect,
@@ -72,6 +75,8 @@ struct Seen {
     dust: Vec<i32>,
     bolts: Vec<i32>,
     removed: Vec<i32>,
+    props: Vec<(u8, i32)>,
+    poses: Vec<(i32, atoll_wire::DisplayData)>,
 }
 
 /// The marker follows every effect on each socket, including sockets where
@@ -102,6 +107,16 @@ async fn seen(bot: &mut Bot) -> Result<Seen> {
                     kind: "lightning_bolt",
                 }) => {
                     seen.bolts.push(*entity_id);
+                }
+                BotEvent::DisplaySpawned {
+                    entity_id, uuid, ..
+                } => {
+                    if let Some(slot) = atoll_pumpkin::game_prop_slot(*uuid) {
+                        seen.props.push((slot, *entity_id));
+                    }
+                }
+                BotEvent::DisplayData { entity_id, data } => {
+                    seen.poses.push((*entity_id, data.clone()))
                 }
                 BotEvent::EntitiesRemoved(ids) => seen.removed.extend(ids),
                 _ => {}
@@ -446,9 +461,7 @@ async fn picture_choice_survives_a_rejoin_without_affecting_other_viewers() -> R
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
-    let root = tempfile::tempdir()?;
+async fn start(root: &tempfile::TempDir) -> Result<(RunningEngine, MatchId, MatchId)> {
     let server = arena(root.path()).await?;
     let template = MatchTemplate {
         map: "courtyard".into(),
@@ -459,6 +472,138 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     let id = server.create_match(template.clone()).await?.id;
     let other = server.create_match(template).await?.id;
     server.start_match(id)?;
+    Ok((server, id, other))
+}
+
+fn prop(slot: u8, viewer: Option<Uuid>) -> Presentation {
+    Presentation::Prop {
+        slot,
+        viewer,
+        change: PropChange::Show(PropBody {
+            item: "minecraft:lantern".into(),
+            at: STAND,
+            yaw: 0.,
+            pitch: 0.,
+            scale: 1.,
+            full_bright: true,
+            transform: PropTransform::Fixed,
+        }),
+    }
+}
+
+// The client's loaded acknowledgement can follow its first chunk batch.
+// Advance the game clock until the expected display arrives.
+async fn arrivals(
+    server: &RunningEngine,
+    id: MatchId,
+    bot: &mut Bot,
+    count: usize,
+) -> Result<Seen> {
+    timeout(WAIT, async {
+        let mut output = Seen::default();
+        loop {
+            let frame = seen(bot).await?;
+            output.props.extend(frame.props);
+            output.poses.extend(frame.poses);
+            if output.props.len() >= count {
+                return Result::Ok(output);
+            }
+            boundary(server, id, |_, game| {
+                game.tick(None);
+                true
+            })
+            .await?;
+        }
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returning_bots_get_the_target_of_public_props_and_no_private_replay() -> Result {
+    let root = tempfile::tempdir()?;
+    let (server, id, other) = start(&root).await?;
+    let mut first = join(&server, id, "Runner").await?;
+    let runner = first.uuid();
+    boundary(&server, id, move |_, game| {
+        game.present(prop(2, None)) && game.present(prop(5, Some(runner)))
+    })
+    .await?;
+    let start = arrivals(&server, id, &mut first, 2).await?;
+    let [(2, public), (5, private)] = start.props.as_slice() else {
+        return Err(format!("wrong audience: {start:?}").into());
+    };
+    let (public, private) = (*public, *private);
+    assert_ne!(public, private);
+    assert_eq!(start.poses.len(), 2);
+    assert!(start.poses.iter().all(|(_, p)| p.item_transform == Some(8)));
+    boundary(&server, id, |_, game| {
+        game.present(Presentation::Prop {
+            slot: 2,
+            viewer: None,
+            change: PropChange::Glide {
+                to: [28.5, 65., 0.5],
+                yaw: 90.,
+                pitch: 0.,
+                ticks: 40,
+            },
+        })
+    })
+    .await?;
+    let glide = seen(&mut first).await?;
+    assert_eq!(glide.poses.len(), 1);
+    assert_eq!(glide.poses[0].0, public);
+    assert_eq!(glide.poses[0].1.duration, Some(40));
+    assert_eq!(glide.poses[0].1.translation, Some([4., 0., 0.]));
+    first.disconnect().await?;
+    timeout(WAIT, async {
+        while server.match_info(id)?.players != 0 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+
+    let mut back = join(&server, id, "Runner").await?;
+    boundary(&server, id, |_, game| {
+        game.tick(None);
+        true
+    })
+    .await?;
+    let replay = arrivals(&server, id, &mut back, 1).await?;
+    assert_eq!(replay.props, [(2, public)]);
+    assert_eq!(replay.poses.len(), 1);
+    assert_eq!(replay.poses[0].1.translation, glide.poses[0].1.translation);
+    assert_eq!(replay.poses[0].1.duration, Some(0));
+    let mut outsider = join(&server, other, "Visitor").await?;
+    boundary(&server, id, |_, game| {
+        game.tick(None);
+        game.end_round();
+        game.clear(None);
+        true
+    })
+    .await?;
+    let end = seen(&mut back).await?;
+    assert!(end.props.is_empty());
+    assert_eq!(
+        end.removed
+            .iter()
+            .filter(|&&entity| entity == public)
+            .count(),
+        1
+    );
+    assert!(!end.removed.contains(&private));
+    let outside = seen(&mut outsider).await?;
+    assert!(
+        outside.props.is_empty() && outside.poses.is_empty() && !outside.removed.contains(&public)
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
+    let root = tempfile::tempdir()?;
+    let (server, id, other) = start(&root).await?;
     let mut first = join(&server, id, "Runner").await?;
     let mut second = join(&server, id, "Builder").await?;
     let mut outside = join(&server, other, "Visitor").await?;

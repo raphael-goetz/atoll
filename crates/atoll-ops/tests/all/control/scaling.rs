@@ -286,6 +286,79 @@ async fn calling_a_production_environment_dev_does_not_enable_development() {
 }
 
 #[tokio::test]
+async fn an_admission_queue_keeps_its_player_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_capacity(&host, json!({"players":20,"custom":{"teams":4}})).await;
+    cold(&host, &f).await;
+    let op = host.operator();
+    let mut replacement = policy(&f, 0);
+    replacement["counter"]["unit"] = json!("teams");
+    op.preview("group.scaling.set", replacement.clone())
+        .await
+        .unwrap();
+    op.change(
+        "queue.settings.set",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy":{"lobby":f.group["group_id"],"capacity":8}
+        }),
+    )
+    .await;
+    assert_eq!(
+        op.preview("group.scaling.set", replacement)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["counter.unit"]
+    );
+    assert_eq!(plan(&host, &f).await["forecast"]["unit"], "players");
+}
+
+#[tokio::test]
+async fn queued_matches_get_another_arena_when_the_runtime_has_fewer_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":8}), "arena").await;
+    f.ready_replica(&host).await;
+    let snapshot = f.node.poll(&host).await;
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+    let runtime = &mut heartbeat["instances"][0]["runtime"];
+    runtime["capabilities"] = json!(["java", "velocity", atoll_control::ARENA_CAPABILITY]);
+    let matches: Vec<_> = (1..=4)
+        .map(|id| json!({"id":id,"map":"empty","revision":1,"state":"running","resets":0,"players":0}))
+        .collect();
+    runtime["arena"] = json!({"capacity":4, "matches":matches});
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, heartbeat)
+        .await;
+    let mut scaling = policy(&f, 0);
+    scaling["counter"]["unit"] = json!("matches");
+    host.operator().change("group.scaling.set", scaling).await;
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 1);
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            ReservationId::generate(),
+            DemandTicket {
+                unit: "matches".into(),
+                units: 1,
+                stage: DemandStage::Queued,
+                expires_at: later(Timestamp::now(), 60),
+            },
+        )]),
+    );
+    let view = plan(&host, &f).await;
+    assert_eq!(view["forecast"]["occupied"], 4);
+    assert_eq!(view["forecast"]["queued"], 1);
+    assert_eq!(view["plan"]["target"], 2);
+    tick(&host, Timestamp::now());
+    assert_eq!(plan(&host, &f).await["forecast"]["starting"], 1);
+}
+
+#[tokio::test]
 async fn reserved_party_wakes_an_empty_group_then_drains_after_continuous_idle() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

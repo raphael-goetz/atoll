@@ -203,8 +203,8 @@ fn render(
     if players > 0 {
         server.insert("max_players".into(), players.into());
     }
-    // Leave at least one second of the monitor deadline for saving when possible.
-    let grace = (grace_ms / 1000).saturating_sub(1).min(u64::from(u32::MAX));
+    // Leave three seconds of the monitor deadline for saving when possible.
+    let grace = (grace_ms / 1000).saturating_sub(3).min(u64::from(u32::MAX));
     server.insert("drain_grace_seconds".into(), (grace as u32).into());
     if server.contains_key("forwarding") {
         let secret = local_forwarding
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(server["max_players"].as_integer(), Some(16));
         assert_eq!(server["motd"].as_str(), Some("fixture"));
         assert_eq!(server["data_dir"].as_str(), Some("../data"));
-        assert_eq!(server["drain_grace_seconds"].as_integer(), Some(4));
+        assert_eq!(server["drain_grace_seconds"].as_integer(), Some(2));
         assert!(server["storage"].get("source").is_none());
         assert_eq!(server["storage"]["directory"].as_str(), Some("world"));
         assert_eq!(

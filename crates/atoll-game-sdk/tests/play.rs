@@ -4,8 +4,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use atoll_game_sdk::{
-    Bar, BarColor, Category, Ctx, Dust, Game, HostError, MatchInfo, Player, Restrictions, Sound,
-    Status, TitleCard, Vec3, Vitality, Weather,
+    Bar, BarColor, Category, Ctx, Dust, Game, HostError, MatchInfo, Player, Prop, PropTransform,
+    Restrictions, Sound, Status, TitleCard, Vec3, Vitality, Weather,
     play::{Action, MockGame},
 };
 
@@ -37,6 +37,12 @@ fn prepare(ctx: &Ctx) -> Result<(), HostError> {
     })?;
     ctx.sky(18000, Weather::Rain)?;
     ctx.lightning(GATE)?;
+    let mut prop = Prop::new("minecraft:lantern", HOME);
+    prop.transform = PropTransform::Head;
+    prop.full_bright = true;
+    ctx.show_prop(31, Some(left), prop)?;
+    ctx.glide_prop(31, GATE, 90., -15., 59)?;
+    ctx.remove_prop(31)?;
     ctx.revive(left, HOME)?;
     ctx.hold(right, true)?;
     let hp = ctx.health(right)?;
@@ -130,6 +136,9 @@ fn a_round_uses_the_health_snapshot_and_keeps_each_viewer_distinct() -> Result<(
             Action::Restrict(Restrictions { no_hunger: true, no_placing: false, .. }),
             Action::Sky(18000, Weather::Rain),
             Action::Lightning(gate),
+            Action::ShowProp(31, Some(3), Prop { full_bright: true, transform: PropTransform::Head, .. }),
+            Action::GlideProp(31, end, 90., -15., 59),
+            Action::RemoveProp(31),
             Action::Revive(3, home),
             Action::Hold(8, true),
             Action::SetHealth(8, hp),
@@ -144,7 +153,7 @@ fn a_round_uses_the_health_snapshot_and_keeps_each_viewer_distinct() -> Result<(
             Action::StopSound(Some(8), None, Some(Category::Block)),
             Action::Hold(8, false),
             Action::Push(3, push),
-        ] if *gate == GATE && *home == HOME && card.text == "Go"
+        ] if *gate == GATE && *end == GATE && *home == HOME && card.text == "Go"
             && hp.current == 13.0 && hp.maximum == 20.0 && *amount == 4.0
             && push.x == 1.0 && push.y == 0.2 && push.z == 0.0
             && bar.color == BarColor::Purple && bar.progress == 0.75

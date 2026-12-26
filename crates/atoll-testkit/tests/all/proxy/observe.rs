@@ -671,7 +671,8 @@ impl Rig {
         Ok(())
     }
 
-    /// The staff client comes back, after its old session ended, to the lobby.
+    /// The staff client comes back after its old session ended. The seat is still
+    /// kept, so the proxy leads it to the server that it left.
     async fn join(&mut self) -> Result {
         timeout(WAIT, async {
             while self
@@ -684,9 +685,8 @@ impl Rig {
         })
         .await?;
         self.staff = Some(Bot::connect(self.edge.addr, BotOptions::named("Warden")).await?);
-        self.loaded(LOBBY, self.uuid()).await?;
-        self.staff_on = LOBBY;
-        self.staff_session = self.login(self.uuid(), "Warden", LOBBY)?;
+        self.loaded(self.staff_on, self.uuid()).await?;
+        self.staff_session = self.login(self.uuid(), "Warden", self.staff_on)?;
         Ok(())
     }
 
@@ -1032,7 +1032,7 @@ async fn giving_up_the_way_home_never_brings_the_home_servers_mode() -> Result {
     rig.run(effects, |_| false).await?;
     assert_eq!(rig.stage()?, Stage::Active);
     rig.reconnect().await?;
-    rig.move_staff(GAME).await?;
+    assert_eq!(rig.staff_on, GAME);
     assert!(matches!(rig.stage()?, Stage::Restoring { .. }));
     let own = rig.snapshot(GAME).await?.ok_or("staff missing")?;
     assert_eq!(own.game_mode, GameMode::Survival);
@@ -1129,7 +1129,7 @@ async fn giving_up_the_way_home_goes_to_the_own_place_and_ends_the_record() -> R
     sleep(Duration::from_millis(200)).await;
     console(&rig, "save-all").await?;
     rig.reconnect().await?;
-    rig.move_staff(GAME).await?;
+    assert_eq!(rig.staff_on, GAME);
     let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
     assert!(near(now.position, [44.5, 90.0, 44.5]), "{now:?}");
     assert_eq!(now.game_mode, GameMode::Survival);

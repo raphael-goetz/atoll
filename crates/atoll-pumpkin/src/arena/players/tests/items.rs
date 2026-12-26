@@ -388,7 +388,7 @@ async fn released_items_keep_identity_across_clicks_cooldowns_and_respawn() -> R
     let registry =
         ItemRegistry::compile(&set, &BTreeMap::new()).map_err(|error| format!("{error:?}"))?;
     runtime.set_test_release(Installed::prepare(None, Arc::new(registry), "en")?);
-    services.set_items(&runtime);
+    services.set_items(Arc::downgrade(&runtime));
     let release = services.items().ok_or("no items")?;
     let stack =
         |id: ContentId| game_stack(Some(&release), &id.to_string(), 1).ok_or("missing item");

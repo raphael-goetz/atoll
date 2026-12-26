@@ -50,7 +50,7 @@ use wasmtime::{
 use wasmtime_wasi::p2::DynPollable;
 
 pub use atoll_types::play::{self, MatchInput, PlayerAction, Presentation, WorldView};
-pub use game_match::{GameMatch, MatchStatus};
+pub use game_match::{GameMatch, MAX_PENDING_ROUNDS, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{
@@ -194,7 +194,8 @@ impl Effect {
                 A::Allow { .. } | A::Intercept { .. } => true,
             },
             Effect::Present(cue) => match cue {
-                P::Play { viewer, .. }
+                P::Prop { viewer, .. }
+                | P::Play { viewer, .. }
                 | P::Stop { viewer, .. }
                 | P::Title { viewer, .. }
                 | P::Picture { viewer, .. }

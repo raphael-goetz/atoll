@@ -189,6 +189,9 @@ struct Host {
     // Login on any proxy supersedes the player's previous handle. Keep the
     // proof in-process and serialize its replacement with registry updates.
     sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
+    // The epochs before and after each player's last transfer. A proxy that
+    // missed the answer still holds the first one.
+    moved: Mutex<BTreeMap<PlayerId, (SessionEpoch, SessionEpoch)>>,
     relay: Mutex<relay::Relay>,
     relay_wake: tokio::sync::Notify,
 }
@@ -408,6 +411,7 @@ impl Host {
             proxies,
             local: None,
             sessions: Mutex::default(),
+            moved: Mutex::default(),
             relay: Mutex::default(),
             relay_wake: tokio::sync::Notify::new(),
         }
@@ -743,6 +747,16 @@ impl Host {
             } => {
                 return encode(
                     self.attach(&principal, proxy, player, addresses, |session| {
+                        let mut moved = self.moved.lock().map_err(|_| UNAVAILABLE)?;
+                        // The first answer came too late for the proxy. Give it
+                        // again instead of taking the repeat for a stranger's.
+                        if let Some(session) = session
+                            && moved.get(&player) == Some(&(epoch, session.session().epoch))
+                            && session.session().destination.proxy == proxy
+                            && session.session().destination.backend == server
+                        {
+                            return Ok((session.clone(), None));
+                        }
                         if let Some(cluster) = &self.cluster {
                             cluster.login(proxy, player, Some((epoch, server)))?;
                         }
@@ -752,7 +766,10 @@ impl Host {
                             Some(request) => self.auth.player_follow(session, route, request),
                             None => self.auth.player_transfer(session, route),
                         }
-                        .map(|session| (session, None))
+                        .map(|session| {
+                            moved.insert(player, (epoch, session.session().epoch));
+                            (session, None)
+                        })
                         .map_err(status)
                     })?,
                 );
@@ -771,6 +788,7 @@ impl Host {
                     .map_err(status)?;
                 sessions.remove(&player);
                 drop(sessions);
+                self.moved.lock().map_err(|_| UNAVAILABLE)?.remove(&player);
                 self.detached(player);
                 return encode(());
             }

@@ -189,6 +189,9 @@ pub enum ArenaError {
     /// Another reset of this match is still in progress.
     #[error("match is resetting")]
     Busy,
+    /// The assigned game could not start a round.
+    #[error("the match game could not start a round")]
+    StartRefused,
     /// A signed admission owns this player's placement until the socket closes.
     #[error("player has a managed placement")]
     Managed,
@@ -228,9 +231,11 @@ struct Entry {
 
 /// One world incarnation, borrowed during a tick. The arena index is never
 /// locked while a cue is sent or a release service is consulted.
+#[derive(Clone)]
 pub struct MatchActions<'tick> {
+    pub(crate) generation: u64,
     players: Arc<players::GamePlayers>,
-    world: Arc<World>,
+    pub(crate) world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
     boundary: std::marker::PhantomData<&'tick ()>,
 }
@@ -239,6 +244,10 @@ impl MatchActions<'_> {
     /// Identity of this world. A successful reset always changes it.
     pub fn world(&self) -> Uuid {
         self.world.uuid
+    }
+
+    pub(crate) fn items(&self) -> Option<Arc<crate::items::Installed>> {
+        self.presentation.items()
     }
 
     /// Reject a command captured on another connection, including a fast reconnect.
@@ -366,13 +375,17 @@ impl Arena {
 
     pub(crate) fn game_actions(&self, id: MatchId) -> Option<MatchActions<'_>> {
         let matches = lock(&self.matches);
-        let entry = matches.get(&id)?;
-        Some(MatchActions {
+        Some(Self::actions(matches.get(&id)?))
+    }
+
+    fn actions<'tick>(entry: &Entry) -> MatchActions<'tick> {
+        MatchActions {
+            generation: entry.resets,
             players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),
             boundary: std::marker::PhantomData,
-        })
+        }
     }
 
     pub(crate) fn place_managed(
@@ -478,9 +491,13 @@ impl Arena {
     }
 
     pub(crate) fn world(&self, id: MatchId) -> Result<Arc<World>, ArenaError> {
+        self.world_generation(id).map(|(_, world)| world)
+    }
+
+    pub(crate) fn world_generation(&self, id: MatchId) -> Result<(u64, Arc<World>), ArenaError> {
         lock(&self.matches)
             .get(&id)
-            .map(|entry| Arc::clone(&entry.world))
+            .map(|entry| (entry.resets, Arc::clone(&entry.world)))
             .ok_or(ArenaError::UnknownMatch)
     }
 
@@ -832,13 +849,35 @@ impl RunningEngine {
 
     /// Mark a ready match as running. The host owns the round from here.
     pub fn start_match(&self, id: MatchId) -> Result<MatchInfo, ArenaError> {
+        self.start_match_if(id, |_, _| true)
+    }
+
+    /// Give the host the current terrain outside the index lock. A reset
+    /// during the callback cannot publish the start on a different world.
+    pub fn start_match_if(
+        &self,
+        id: MatchId,
+        start: impl FnOnce(u64, Arc<dyn atoll_types::play::WorldView>) -> bool,
+    ) -> Result<MatchInfo, ArenaError> {
         let arena = self.arena()?;
+        let actions = {
+            let matches = lock(&arena.matches);
+            let entry = matches.get(&id).ok_or(ArenaError::UnknownMatch)?;
+            if entry.state == MatchState::Resetting {
+                return Err(ArenaError::Busy);
+            }
+            Arena::actions(entry)
+        };
+        let generation = actions.generation;
+        if !start(generation, crate::tick::view(&actions)) {
+            return Err(ArenaError::StartRefused);
+        }
         let mut matches = lock(&arena.matches);
         let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
-        match entry.state {
-            MatchState::Resetting => return Err(ArenaError::Busy),
-            MatchState::Ready | MatchState::Running => entry.state = MatchState::Running,
+        if entry.state == MatchState::Resetting || entry.resets != generation {
+            return Err(ArenaError::Busy);
         }
+        entry.state = MatchState::Running;
         Ok(arena.info(id, entry))
     }
 
@@ -1139,6 +1178,53 @@ mod tests {
         drop(reloaded);
         server.close_match(id).await?;
         server.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_cannot_publish_across_a_world_swap() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let server = Arc::new(Engine::start(config).await?);
+        let id = server
+            .create_match(MatchTemplate {
+                map: "duel".to_owned(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        let at = [3, -61, 3];
+        assert_eq!(server.set_match_block(id, at, 1).await?, 0);
+        let (entered, observed) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let worker = Arc::clone(&server);
+        let start = tokio::task::spawn_blocking(move || {
+            worker.start_match_if(id, |generation, view| {
+                let state = view.block(at).map(|(state, _)| state);
+                entered.send((generation, state)).is_ok()
+                    && wait.recv_timeout(Duration::from_secs(30)).is_ok()
+            })
+        });
+        assert_eq!(observed.await?, (0, Some(1)));
+        // A guest waiting here must never keep the arena index locked.
+        server.reset_match(id).await?;
+        resume.send(())?;
+        assert!(matches!(start.await?, Err(ArenaError::Busy)));
+        assert_eq!(server.match_info(id)?.state, MatchState::Ready);
+        let started = server.start_match_if(id, |generation, view| {
+            generation == 1 && view.block(at).is_some_and(|(state, _)| state == 0)
+        })?;
+        assert_eq!(started.state, MatchState::Running);
+        Arc::into_inner(server)
+            .ok_or("start still owns the server")?
+            .shutdown()
+            .await?;
         Ok(())
     }
 

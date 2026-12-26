@@ -161,15 +161,14 @@ impl Network {
             self.close(player, epoch).await;
         }
         let mut records = Vec::with_capacity(BATCH);
-        for entry in switches
-            .social_sessions()
-            .into_iter()
-            .filter(|entry| entry.confirmed)
-        {
+        // Also those without a confirmed place. An expired lease of a player who
+        // waits for the authority would close the admission for everybody.
+        for entry in switches.social_sessions() {
             records.push(Inventory {
                 player: entry.player,
                 epoch: entry.epoch,
                 occupied: entry.claim.as_ref().map(|c| c.reservation),
+                moving: !entry.confirmed,
             });
             if records.len() == BATCH {
                 self.renew(switches, std::mem::take(&mut records)).await?;

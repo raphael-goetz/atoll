@@ -27,7 +27,35 @@ impl Fixture {
     /// An arena group with two replicas whose template pins `game`.
     async fn arena(host: &Host, game: Option<atoll_store::BlobId>) -> Self {
         let capacity = json!({"players":8,"matches":2});
-        Self::with_game(host, capacity, "arena", 2, game).await
+        let f = Self::with_game(host, capacity, "arena", 2, game).await;
+        if game.is_some() {
+            let snapshot = f.node.poll(host).await;
+            for assignment in snapshot["assignments"].as_array().unwrap() {
+                f.play(host, assignment).await;
+            }
+        }
+        f
+    }
+
+    // On a direct arena the operator places the players and starts the game.
+    async fn play(&self, host: &Host, assignment: &Value) {
+        for phase in ["preparing", "starting", "ready"] {
+            self.node.report(host, assignment, phase).await;
+        }
+        let operator = host.client(
+            Principal::new("operator", ["instance.console"]).authenticated(
+                PrincipalKind::Staff,
+                TokenId::generate(),
+                TestAuthority,
+            ),
+        );
+        for command in [format!("game place 1 {PLAYER}"), "game start 1".into()] {
+            let mut input = self.group.clone();
+            input["instance_id"] = assignment["id"].clone();
+            input["generation"] = assignment["generation"].clone();
+            input["command"] = json!(command);
+            operator.change("instance.console.send", input).await;
+        }
     }
 
     fn results(&self, assignment: &Value, records: Vec<Value>) -> Value {
@@ -82,6 +110,7 @@ async fn dev_results_with_a_released_name_are_listed_but_never_ranked() {
     .await;
     let snapshot = f.node.poll(&host).await;
     let assignment = &snapshot["assignments"][0];
+    f.play(&host, assignment).await;
     f.submit(&host, assignment, vec![sealed(assignment, game, 1)])
         .await
         .unwrap();
@@ -125,9 +154,6 @@ async fn every_replica_and_generation_keeps_its_first_round() {
     assert_eq!(f.stored(&host).await.len(), 2);
 
     // The restarted arena counts its matches from one again.
-    for phase in ["preparing", "starting", "ready"] {
-        f.node.report(&host, first, phase).await;
-    }
     let mut crash = f.node.observation(first, "failed");
     crash["restart"] = json!(true);
     f.node
@@ -142,6 +168,7 @@ async fn every_replica_and_generation_keeps_its_first_round() {
         .find(|a| a["id"] == first["id"])
         .unwrap();
     assert_eq!(restarted["generation"], 2);
+    f.play(&host, restarted).await;
     // A file left over from the first generation keeps its key.
     let receipt = f
         .submit(
@@ -159,6 +186,31 @@ async fn every_replica_and_generation_keeps_its_first_round() {
         .map(|row| row["generation"].as_u64().unwrap())
         .collect();
     assert!(generations.contains(&1) && generations.contains(&2));
+}
+
+#[tokio::test]
+async fn a_node_cannot_invent_a_round_or_add_a_player_to_a_direct_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let a = &snapshot["assignments"][0];
+    let mut wrong = sealed(a, game, 3);
+    wrong["stats"][0]["player"] = json!(host.login(f.network, "Other").player);
+    invalid(f.submit(&host, a, vec![wrong]).await);
+    let mut wrong = sealed(a, game, 3);
+    wrong["match_id"] = json!(2);
+    wrong["key"] = json!(GameRecord::key_of(
+        serde_json::from_value(a["id"].clone()).unwrap(),
+        1,
+        "ring",
+        &game.to_string(),
+        2,
+        1
+    ));
+    invalid(f.submit(&host, a, vec![wrong]).await);
+    assert!(f.stored(&host).await.is_empty());
 }
 
 #[tokio::test]
@@ -182,16 +234,104 @@ async fn a_node_reports_only_games_its_template_pins() {
     renamed["key"] = json!(key);
     renamed["game"] = json!("parkour");
     invalid(f.submit(&host, assignment, vec![renamed]).await);
+    let mut relabeled = sealed(assignment, game, 1);
+    relabeled["version"] = json!("2");
+    invalid(f.submit(&host, assignment, vec![relabeled]).await);
     assert!(f.stored(&host).await.is_empty());
 
-    // Once a later revision pins the build, its results count, also from an
-    // instance that still runs the first revision.
+    // Publishing the build does not change what this generation ran.
     let mut update = f.template.clone();
     update["manifest"]["game"] = json!(foreign);
     host.operator().change("template.publish", update).await;
-    let records = vec![record, sealed(assignment, game, 2)];
-    let receipt = f.submit(&host, assignment, records).await.unwrap();
-    assert_eq!(receipt["stored"], 2);
+    invalid(f.submit(&host, assignment, vec![record]).await);
+    let receipt = f
+        .submit(&host, assignment, vec![sealed(assignment, game, 2)])
+        .await
+        .unwrap();
+    assert_eq!(receipt["stored"], 1);
+}
+
+#[tokio::test]
+async fn a_changed_winner_is_refused_and_the_original_can_still_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let a = &snapshot["assignments"][0];
+    let first = sealed(a, game, 5);
+    let mut other = first.clone();
+    other["winner"] = json!("blue");
+    f.submit(&host, a, vec![first.clone()]).await.unwrap();
+    assert!(f.submit(&host, a, vec![other]).await.is_err());
+    assert_eq!(f.stored(&host).await[0]["record"], first);
+    assert_eq!(
+        f.submit(&host, a, vec![first]).await.unwrap()["duplicates"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_best_combines_one_players_totals_across_uuid_spellings() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let (a, b) = (&snapshot["assignments"][0], &snapshot["assignments"][1]);
+    f.submit(&host, a, vec![sealed(a, game, 8)]).await.unwrap();
+    let mut record = sealed(b, game, 4);
+    record["stats"][0]["player"] = json!(PLAYER.to_uppercase());
+    record["stats"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"player": PLAYER, "stat":"best_ticks", "delta":2}));
+    f.submit(&host, b, vec![record]).await.unwrap();
+    let best = analyst(&host)
+        .read(
+            "game.results.best",
+            json!({
+                "network_id":f.network, "game":"ring", "stat":"best_ticks"
+            }),
+        )
+        .await;
+    assert_eq!(best.as_array().unwrap().len(), 1);
+    assert_eq!(best[0]["player"], PLAYER);
+    assert_eq!(best[0]["value"], 6);
+}
+
+#[tokio::test]
+async fn erasure_removes_pending_roster_members_before_a_late_score() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let assignment = &snapshot["assignments"][0];
+    let who = atoll_control::privacy::Subject {
+        network: f.network,
+        player: PLAYER.parse().unwrap(),
+        names: &[],
+    };
+    host.store
+        .write(|tx| {
+            assert!(atoll_control::privacy::discover(tx, &who)?);
+            atoll_control::privacy::erase(tx, &who, Timestamp::now())?;
+            assert!(!atoll_control::privacy::discover(tx, &who)?);
+            Ok(())
+        })
+        .unwrap();
+    let record = sealed(assignment, game, 3);
+    let receipt = f
+        .submit(&host, assignment, vec![record.clone()])
+        .await
+        .unwrap();
+    assert_eq!(receipt["stored"], 1);
+    let stored = &f.stored(&host).await[0]["record"];
+    assert_eq!(stored["placements"], json!([]));
+    assert_eq!(stored["stats"], json!([]));
+    let receipt = f.submit(&host, assignment, vec![record]).await.unwrap();
+    assert_eq!(receipt["duplicates"], 1);
 }
 
 #[tokio::test]

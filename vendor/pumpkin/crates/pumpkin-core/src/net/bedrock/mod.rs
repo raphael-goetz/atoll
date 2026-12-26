@@ -1640,6 +1640,7 @@ impl BedrockClient {
         }
         self.close().await;
         self.await_tasks().await;
+        let _writes = server.player_data_storage.writes.lock().await;
         player.remove().await;
         player.save_on_disconnect(server).await;
         server.remove_player(player);

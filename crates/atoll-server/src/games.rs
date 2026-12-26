@@ -6,15 +6,15 @@
 //! joins, leaves, the match tick and due timers to every guest on a blocking
 //! worker. One boundary per step keeps match ticks at the engine's rate.
 //! Guest code never runs on the engine's tick thread, and a match whose guest
-//! ended keeps its world until the arena resets or closes it.
+//! ended keeps its world until the arena resets or closes it. A managed server
+//! closes it at once if a round was running.
 //!
-//! Sealed round records go to [`ResultFiles`]: one JSON file per record in
-//! `results/` next to the staged builds, written atomically before the host
-//! drops it from the match outbox. The node agent submits them to control
+//! The server keeps sealed rounds until each has an atomic JSON file in
+//! `results/` next to the staged builds. The node agent submits them to control
 //! (`node.results`) and deletes each file once stored.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     io::{Error, Write},
     path::{Path, PathBuf},
@@ -28,8 +28,8 @@ use atoll_control::{
     ServiceSecrets,
 };
 use atoll_game_host::{
-    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
-    RoundOutcome, RoundRecord, SecretSource, WorldView,
+    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MAX_PENDING_ROUNDS, MatchError,
+    MatchStatus, ProgressSink, RoundOutcome, RoundRecord, SecretSource, WorldView,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
@@ -56,6 +56,7 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 
 #[derive(Default)]
 struct Sample {
+    generation: u64,
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
     downs: BTreeMap<Uuid, i32>,
@@ -65,6 +66,7 @@ struct Sample {
 }
 
 struct Batch {
+    generation: Option<u64>,
     id: MatchId,
     world: Option<Uuid>,
     sessions: BTreeMap<Uuid, i32>,
@@ -81,6 +83,8 @@ struct Membership {
 #[derive(Default)]
 pub struct ResultFiles {
     target: Mutex<Option<Target>>,
+    #[cfg(test)]
+    pub(crate) before_write: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Where records go and which process seals them.
@@ -174,6 +178,10 @@ impl ResultFiles {
 
 impl ProgressSink for ResultFiles {
     fn commit(&self, round: &RoundRecord) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(before_write) = self.before_write.get() {
+            before_write();
+        }
         let Target {
             dir,
             instance,
@@ -195,7 +203,8 @@ impl ProgressSink for ResultFiles {
                 let previous: GameRecord = serde_json::from_slice(&fs::read(&target)?)?;
                 record.sealed_at = previous.sealed_at;
                 return if previous == record {
-                    Ok(())
+                    // A previous attempt may have failed at the directory sync.
+                    fs::File::open(&dir)?.sync_all()
                 } else {
                     Err(Error::other(format!(
                         "another record is stored under {}",
@@ -217,6 +226,54 @@ impl ProgressSink for ResultFiles {
     }
 }
 
+// The server owns accepted records until the file and directory are synced.
+// Replacing or closing a guest cannot retire its outstanding results.
+#[derive(Default)]
+struct Results {
+    files: ResultFiles,
+    waiting: Mutex<VecDeque<Arc<RoundRecord>>>,
+    // Serializes writers only. Remember a failure to log once per outage.
+    blocked: Mutex<bool>,
+    wake: tokio::sync::Notify,
+}
+
+impl Results {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<RoundRecord>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn flush(&self) -> usize {
+        let mut blocked = self.blocked.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let next = self.waiting().front().cloned();
+            let Some(record) = next else {
+                if *blocked {
+                    tracing::info!("all waiting game results were saved");
+                    *blocked = false;
+                }
+                return 0;
+            };
+            if let Err(error) = self.files.commit(&record) {
+                let waiting = self.waiting().len();
+                if !*blocked {
+                    warn!(waiting, %error, "game results are waiting for storage");
+                    *blocked = true;
+                }
+                return waiting;
+            }
+            self.waiting().pop_front();
+        }
+    }
+}
+
+impl ProgressSink for Results {
+    fn commit(&self, round: &RoundRecord) -> Result<(), String> {
+        self.waiting().push_back(Arc::new(round.clone()));
+        self.wake.notify_one();
+        Ok(())
+    }
+}
+
 /// Engine tick length: how long the driver waits when it has no boundary to
 /// wait for, because no match has a game or the command queue is full.
 pub const STEP: Duration = Duration::from_millis(50);
@@ -235,6 +292,43 @@ impl SecretSource for ServerSecrets {
     }
 }
 
+#[derive(Default)]
+struct Members {
+    generation: Option<u64>,
+    handles: HashMap<PlayerId, Membership>,
+}
+
+impl Members {
+    // A game's first sample can be from a slot reset before attachment.
+    // Bind setup work to that world. An explicit reset still retires all
+    // earlier work, even if it races the first sample.
+    fn bind(&mut self, generation: u64, game: &mut GameMatch) -> bool {
+        if generation < *self.generation.get_or_insert(generation) {
+            return false;
+        }
+        self.advance(generation, Some(game));
+        true
+    }
+
+    // The tick driver can see the new world before reset finishes retiring
+    // the old one. Whichever observes the swap first ends the round once.
+    fn advance(&mut self, generation: u64, game: Option<&mut GameMatch>) {
+        if generation <= self.generation.unwrap_or_default() {
+            return;
+        }
+        self.generation = Some(generation);
+        self.handles.clear();
+        if let Some(game) = game {
+            game.end_round(RoundOutcome::Aborted);
+            for player in game.players() {
+                game.player_left(player);
+            }
+            // Signals and round/roster callbacks may still have queued work.
+            game.take_effects();
+        }
+    }
+}
+
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
@@ -242,14 +336,14 @@ pub struct MatchGames {
     /// builds. Queues use it to start new matches on the active replacement.
     pin: OnceLock<String>,
     secrets: Arc<ServerSecrets>,
-    results: Arc<ResultFiles>,
+    results: Arc<Results>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<Batch>>,
     // A caller may step manually even when the background driver is active.
     stepping: tokio::sync::Mutex<()>,
     // Guest handles of the players in `matches`. Lock `matches` first.
-    handles: Mutex<HashMap<(MatchId, PlayerId), Membership>>,
+    members: Mutex<HashMap<MatchId, Members>>,
     figures: OnceLock<FigureSwitch>,
 }
 
@@ -260,7 +354,7 @@ pub struct StepReport {
     pub ticked: usize,
     /// Effects of the previous step applied to the engine.
     pub applied: usize,
-    /// Effects whose target was no longer in the match.
+    /// Effects whose world or target was no longer in the match.
     pub dropped: usize,
 }
 
@@ -275,7 +369,7 @@ impl MatchGames {
         policy: HostPolicy,
         secrets: ServiceSecrets,
     ) -> Result<Arc<Self>, atoll_game_host::BuildError> {
-        let results = Arc::new(ResultFiles::default());
+        let results = Arc::new(Results::default());
         let secrets = Arc::new(ServerSecrets(secrets));
         let host = GameHost::new(policy)?
             .with_block_states(atoll_pumpkin::game_block_state)
@@ -289,7 +383,7 @@ impl MatchGames {
             matches: Mutex::default(),
             pending: Mutex::default(),
             stepping: tokio::sync::Mutex::new(()),
-            handles: Mutex::default(),
+            members: Mutex::default(),
             figures: OnceLock::new(),
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
@@ -310,7 +404,20 @@ impl MatchGames {
 
     /// The durable outbox of sealed rounds.
     pub fn results(&self) -> &ResultFiles {
-        &self.results
+        &self.results.files
+    }
+
+    /// Sealed rounds still waiting for a durable file, including any write in progress.
+    pub fn pending_results(&self) -> usize {
+        self.results.waiting().len()
+    }
+
+    /// Wait for all sealed rounds to reach disk, or report a storage failure.
+    pub async fn flush_results(&self) -> anyhow::Result<()> {
+        let results = Arc::clone(&self.results);
+        let waiting = tokio::task::spawn_blocking(move || results.flush()).await?;
+        anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
+        Ok(())
     }
 
     /// The host that validates and activates builds.
@@ -377,6 +484,10 @@ impl MatchGames {
             let staged = games.host.stage_reload(candidate, &component)?;
             let mut matches = games.lock();
             let running = if let Some(review) = restart {
+                anyhow::ensure!(
+                    games.pending_results() < MAX_PENDING_ROUNDS,
+                    "save waiting results before restarting"
+                );
                 let id = MatchId(review.guest.match_id);
                 let game = matches.get_mut(&id).context("unknown game match")?;
                 let slot = read_slot(id).context("closed arena slot")?;
@@ -404,8 +515,8 @@ impl MatchGames {
         Ok(())
     }
 
-    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), Membership>> {
-        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
+    fn members(&self) -> std::sync::MutexGuard<'_, HashMap<MatchId, Members>> {
+        self.members.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<MatchId, GameMatch>> {
@@ -436,7 +547,7 @@ impl MatchGames {
             previous.close();
             self.retire(id);
         }
-        self.handles().retain(|(of, _), _| *of != id);
+        self.members().entry(id).or_default().handles.clear();
     }
 
     /// Run a build in a match by component digest. A match without a game
@@ -464,6 +575,13 @@ impl MatchGames {
             game.assign(build);
             return Ok(());
         }
+        // Refuse here, before anyone has a seat, and not at the start of the round.
+        let waiting = self.pending_results();
+        if waiting >= MAX_PENDING_ROUNDS {
+            return Err(MatchError::Rejected(format!(
+                "{waiting} results wait for the disk"
+            )));
+        }
         let instance = self.host.create_match_on(id.0, seed, build)?;
         self.replace(&mut matches, id, instance);
         Ok(())
@@ -476,7 +594,7 @@ impl MatchGames {
     /// never opens without the game it was assigned.
     pub fn load_dir(&self, dir: &Path, assignment: (InstanceId, u64)) -> anyhow::Result<usize> {
         if let Some(parent) = dir.parent() {
-            self.results.set_dir(parent.join(RESULTS_DIR), assignment);
+            self.results().set_dir(parent.join(RESULTS_DIR), assignment);
         }
         let mut activated = 0;
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -504,7 +622,7 @@ impl MatchGames {
         Ok(activated)
     }
 
-    /// Seal every open round before acknowledging a development shutdown.
+    /// Seal every open round before acknowledging server shutdown.
     pub(crate) fn close_all(&self) -> anyhow::Result<()> {
         let mut matches = self.lock();
         let mut waiting = 0;
@@ -513,8 +631,22 @@ impl MatchGames {
             self.retire(id);
             waiting += game.retry_settlement();
         }
+        drop(matches);
+        waiting += self.results.flush();
         anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
         Ok(())
+    }
+
+    /// Matches whose guest stopped. None while a guest is running.
+    pub(crate) fn stopped(&self) -> Vec<MatchId> {
+        let Ok(matches) = self.matches.try_lock() else {
+            return Vec::new();
+        };
+        matches
+            .iter()
+            .filter(|(_, game)| game.status() != &MatchStatus::Running)
+            .map(|(&id, _)| id)
+            .collect()
     }
 
     /// Close the game of a match, for example when the arena closes it.
@@ -524,18 +656,67 @@ impl MatchGames {
             game.close();
             self.retire(id);
         }
-        self.handles().retain(|(of, _), _| *of != id);
+        self.members().remove(&id);
+    }
+
+    pub(crate) fn reset(&self, id: MatchId, generation: u64) {
+        let mut matches = self.lock();
+        self.members()
+            .entry(id)
+            .or_default()
+            .advance(generation, matches.get_mut(&id));
+    }
+
+    /// Publish the start only after the assigned guest accepts it. As in
+    /// reload, take the games lock before looking up the arena slot.
+    pub(crate) fn start_match(
+        engine: &RunningEngine,
+        id: MatchId,
+        games: Option<&Self>,
+    ) -> anyhow::Result<MatchId> {
+        let Some(games) = games else {
+            return Ok(engine.start_match(id)?.id);
+        };
+        let mut matches = games.lock();
+        engine.start_match_if(id, |generation, view| {
+            let Some(game) = matches.get_mut(&id) else {
+                // Slots without an assigned guest can also host plain maps.
+                return true;
+            };
+            if !games
+                .members()
+                .entry(id)
+                .or_default()
+                .bind(generation, game)
+            {
+                return false;
+            }
+            game.set_world(view);
+            games.start_game(game)
+        })?;
+        Ok(id)
     }
 
     /// Start the next round of a match's game.
-    pub fn start_round(&self, id: MatchId) {
-        if let Some(game) = self.lock().get_mut(&id) {
-            game.start_round();
-        }
+    pub fn start_round(&self, id: MatchId) -> bool {
+        self.lock()
+            .get_mut(&id)
+            .is_some_and(|game| self.start_game(game))
     }
 
-    /// End the current round, for example before an arena reset. This is a
-    /// safe point for hot reload.
+    fn start_game(&self, game: &mut GameMatch) -> bool {
+        let waiting = self.pending_results();
+        if !game.round_active() && waiting >= MAX_PENDING_ROUNDS {
+            warn!(
+                waiting,
+                "save waiting results before starting another round"
+            );
+            return false;
+        }
+        game.start_round()
+    }
+
+    /// End the current round at a safe point for hot reload.
     pub fn end_round(&self, id: MatchId, outcome: RoundOutcome) {
         if let Some(game) = self.lock().get_mut(&id) {
             game.end_round(outcome);
@@ -578,7 +759,11 @@ impl MatchGames {
             allowed(&game.build().digest()),
             "this game build does not accept the event"
         );
-        let handle = self.handles().get(&(*id, player)).copied();
+        let handle = self
+            .members()
+            .get(id)
+            .and_then(|members| members.handles.get(&player))
+            .copied();
         let handle = handle.context("the player has no handle in this match")?;
         game.signal(name, &handle.handle.to_string());
         Ok(())
@@ -606,6 +791,7 @@ impl MatchGames {
         pending.push(Batch {
             id,
             world: None,
+            generation: None,
             sessions: BTreeMap::new(),
             effects: vec![Effect::Clear(None)],
         });
@@ -642,6 +828,7 @@ impl MatchGames {
                 let rosters = ids
                     .into_iter()
                     .filter_map(|(id, owner, ready)| {
+                        let (generation, ctx) = ctx.pin_match(id)?;
                         let actions = ctx.game_actions(id)?;
                         let inputs = if ready {
                             actions.tick(owner)
@@ -652,6 +839,7 @@ impl MatchGames {
                         Some((
                             id,
                             Sample {
+                                generation,
                                 owner,
                                 inputs,
                                 downs: actions.pending_downs(),
@@ -697,18 +885,29 @@ impl MatchGames {
             let Some(sample) = rosters.get(id) else {
                 continue;
             };
+            let mut members = self.members();
+            let members = members.entry(*id).or_default();
+            if !members.bind(sample.generation, game) {
+                continue;
+            }
             if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }
             let present = &sample.players;
             let sessions: BTreeMap<_, _> = present.iter().map(|p| (p.uuid, p.entity)).collect();
-            for gone in game.players().into_iter().filter(|uuid| {
-                self.handles()
-                    .get(&(*id, PlayerId(*uuid)))
-                    .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
-            }) {
+            let gone: Vec<_> = game
+                .players()
+                .into_iter()
+                .filter(|uuid| {
+                    members
+                        .handles
+                        .get(&PlayerId(*uuid))
+                        .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
+                })
+                .collect();
+            for gone in gone {
                 game.player_left(gone);
-                self.handles().remove(&(*id, PlayerId(gone)));
+                members.handles.remove(&PlayerId(gone));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present.iter().filter(|player| known.contains(&player.uuid)) {
@@ -726,8 +925,8 @@ impl MatchGames {
                     player.look,
                     player.health,
                 ) {
-                    self.handles().insert(
-                        (*id, PlayerId(player.uuid)),
+                    members.handles.insert(
+                        PlayerId(player.uuid),
                         Membership {
                             handle,
                             entity: player.entity,
@@ -762,6 +961,7 @@ impl MatchGames {
                 effects.push(Batch {
                     id: *id,
                     world: Some(sample.world),
+                    generation: Some(sample.generation),
                     sessions,
                     effects: changes,
                 });
@@ -776,13 +976,29 @@ impl MatchGames {
     pub fn spawn(self: &Arc<Self>, commands: CommandQueue) -> tokio::task::JoinHandle<()> {
         let games = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match games.step(&commands).await {
-                    // The step waited for a boundary.
-                    Ok(Some(_)) => {}
-                    Ok(None) | Err(CommandError::Full) => tokio::time::sleep(STEP).await,
-                    Err(CommandError::Closed) => break,
+            let ticks = async {
+                loop {
+                    match games.step(&commands).await {
+                        // The step waited for a boundary.
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(CommandError::Full) => tokio::time::sleep(STEP).await,
+                        Err(CommandError::Closed) => break,
+                    }
                 }
+            };
+            let storage = async {
+                loop {
+                    games.results.wake.notified().await;
+                    while games.pending_results() != 0 {
+                        if games.flush_results().await.is_err() {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                () = ticks => {}
+                () = storage => {}
             }
         })
     }
@@ -893,6 +1109,27 @@ impl Drops {
     }
 }
 
+// Only names already validated as public resource keys enter the log.
+// In particular, never attach the text of a private player message.
+fn delivery_label(effect: &Effect) -> std::borrow::Cow<'static, str> {
+    use atoll_game_host::{Presentation, play::PropChange};
+    match effect {
+        Effect::Present(Presentation::Play { name, .. }) => format!("sound {name}").into(),
+        Effect::Present(Presentation::Prop { slot, change, .. }) => match change {
+            PropChange::Show(body) => format!("prop {slot} ({})", body.item).into(),
+            PropChange::Glide { .. } => format!("glide of prop {slot}").into(),
+            PropChange::Remove => format!("removal of prop {slot}").into(),
+        },
+        Effect::Present(_) => "display or environment change".into(),
+        Effect::Player(_) => "player change".into(),
+        Effect::SetBlock { .. } => "block change".into(),
+        Effect::Teleport { .. } => "teleport".into(),
+        Effect::Equip { .. } => "kit".into(),
+        Effect::Figure { .. } => "figure".into(),
+        _ => "effect".into(),
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
 fn apply(
@@ -905,10 +1142,19 @@ fn apply(
     for Batch {
         id,
         world,
+        generation,
         sessions,
         effects,
     } in effects
     {
+        let Some((current, ctx)) = ctx.pin_match(id) else {
+            dropped.note(id, "batch because the match is unavailable");
+            continue;
+        };
+        if generation.is_some_and(|generation| generation != current) {
+            dropped.note(id, "batch because the world changed");
+            continue;
+        }
         let Some(actions) = ctx.game_actions(id) else {
             dropped.note(id, "batch because the match is unavailable");
             continue;
@@ -927,20 +1173,7 @@ fn apply(
                 dropped.note(id, "effect because the connection changed");
                 continue;
             }
-            let sound;
-            let name = match &effect {
-                Effect::Present(atoll_game_host::Presentation::Play { name, .. }) => {
-                    sound = format!("sound {name}");
-                    &sound[..]
-                }
-                Effect::Present(_) => "display or environment change",
-                Effect::Player(_) => "player change",
-                Effect::SetBlock { .. } => "block change",
-                Effect::Teleport { .. } => "teleport",
-                Effect::Equip { .. } => "kit",
-                Effect::Figure { .. } => "figure",
-                _ => "effect",
-            };
+            let name = delivery_label(&effect);
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
                 Effect::Player(action) => actions.player(action),
@@ -974,7 +1207,7 @@ fn apply(
                 Effect::Score { .. } => true,
             };
             if !done {
-                dropped.note(id, name);
+                dropped.note(id, &name);
             }
             applied += usize::from(done);
         }
@@ -1008,14 +1241,11 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
             }
         }
         "start" => {
-            engine.start_match(id)?;
             let games = CURRENT
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .upgrade();
-            if let Some(games) = games {
-                games.start_round(id);
-            }
+            MatchGames::start_match(engine, id, games.as_deref())?;
         }
         "log" => {
             let games = CURRENT
@@ -1039,6 +1269,39 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_props_name_the_slot_and_item_with_a_separate_limit_per_match() {
+        use atoll_game_host::{
+            Presentation,
+            play::{PropBody, PropChange, PropTransform},
+        };
+        let mut drops = Drops::default();
+        let item = atoll_types::ContentId::generate().to_string();
+        for slot in 0..32 {
+            let missing = Effect::Present(Presentation::Prop {
+                slot,
+                viewer: None,
+                change: PropChange::Show(PropBody {
+                    item: item.clone(),
+                    at: [0., 64., 0.],
+                    yaw: 0.,
+                    pitch: 0.,
+                    scale: 1.,
+                    full_bright: false,
+                    transform: PropTransform::Fixed,
+                }),
+            });
+            let label = delivery_label(&missing);
+            drops.note(MatchId(1), &label);
+            drops.note(MatchId(1), &label);
+        }
+        drops.note(MatchId(2), "another delivery");
+        let log = &drops.0[&MatchId(1)];
+        assert_eq!(log.len(), 8);
+        assert_eq!(log[7], format!("prop 7 ({item})"));
+        assert_eq!(drops.0[&MatchId(2)], ["another delivery"]);
+    }
 
     #[tokio::test]
     async fn scene_signals_stay_in_order_and_in_the_declared_match() -> anyhow::Result<()> {
@@ -1146,6 +1409,74 @@ mod tests {
             ["signal arrive", "signal leave"]
         );
         assert!(games.with(there, signals).unwrap().is_empty());
+        Ok(())
+    }
+
+    /// One player leaves while the world is replaced, another comes in.
+    #[tokio::test]
+    async fn a_player_who_leaves_during_a_reset_leaves_the_game_once() -> anyhow::Result<()> {
+        use atoll_game_host::testing;
+
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        games
+            .host()
+            .activate(GameManifest::new("fixture", "1"), &fs::read(guests.first)?)?;
+        let id = MatchId(1);
+        games.attach(id, 1, "fixture")?;
+        let run = |generation, players: &[u128]| {
+            let players = players
+                .iter()
+                .map(|&player| MatchPlayer {
+                    entity: player as i32,
+                    look: [0., 0., 1.],
+                    health: [20.; 2],
+                    uuid: Uuid::from_u128(player),
+                    name: format!("P{player}"),
+                    position: [0.; 3],
+                })
+                .collect();
+            games.run(&HashMap::from([(
+                id,
+                Sample {
+                    generation,
+                    players,
+                    ..Sample::default()
+                },
+            )]));
+        };
+        let roster = || {
+            let mut players = games.with(id, GameMatch::players).unwrap_or_default();
+            players.sort();
+            players
+        };
+        let lines = |start: &str| {
+            games.with(id, |game| {
+                let log = game.log();
+                log.iter().filter(|line| line.starts_with(start)).count()
+            })
+        };
+        run(0, &[1, 2]);
+        assert!(games.start_round(id));
+        games.reset(id, 1);
+        assert!(roster().is_empty());
+        // A roster read before the swap still names everybody.
+        run(0, &[1, 2]);
+        assert!(roster().is_empty());
+        run(1, &[1, 3]);
+        assert_eq!(roster(), [Uuid::from_u128(1), Uuid::from_u128(3)]);
+        assert_eq!(lines("left "), Some(2));
+        assert_eq!(lines("joined "), Some(4));
+        assert_eq!(lines("round 1 ended aborted"), Some(1));
+        assert_eq!(games.pending_results(), 1);
         Ok(())
     }
 

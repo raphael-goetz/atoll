@@ -124,19 +124,32 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
                 limit: None,
-                timeline: host.active(&manifest.game).into_iter().flat_map(|build| {
-                    build.ungranted_imports().to_vec()
-                }).map(|cap| Moment {
-                    part: Part::Objective,
-                    tick: 0,
-                    kind: MomentKind::Message,
-                    text: format!("The component imports {cap} without a grant. Calls to {cap} will be denied."),
-                }).collect(),
+                timeline: import_warnings(&host, &manifest),
             },
             Err(finding) => *finding,
         },
         Job::Play(trial) => test(dir, &trial, &component).await?,
     })
+}
+
+/// Surface every missing grant at validation time, even when the
+/// scenario never reaches the code that uses the interface.
+fn import_warnings(host: &GameHost, manifest: &GuestManifest) -> Vec<Moment> {
+    let Some(build) = host.active(&manifest.game) else {
+        return Vec::new();
+    };
+    build
+        .ungranted_imports()
+        .iter()
+        .map(|cap| Moment {
+            part: Part::Objective,
+            tick: 0,
+            kind: MomentKind::Message,
+            text: format!(
+                "The component imports {cap} without a grant. Calls to {cap} will be denied."
+            ),
+        })
+        .collect()
 }
 
 fn guest(manifest: &GuestManifest) -> Result<GameManifest, Box<Finding>> {
@@ -190,6 +203,7 @@ fn simulate(
         )
     };
     let mut objective = Timeline::new(Part::Objective, 100);
+    objective.moments = import_warnings(host, manifest);
     let mut failure = Timeline::new(Part::Failure, 60);
     let mut result = play(&scenario.steps, &mut objective).and_then(|round| {
         proved(&round, scenario, true)?;
@@ -486,10 +500,11 @@ async fn host_round(
             let limit = (expected * 2 + Duration::from_secs(60)).min(PLAY);
             let deadline = Instant::now() + limit;
             let steps = play(&mut players, scenario, manifest, deadline).await;
-            // The last message can arrive before the round is sealed.
+            // The last message can arrive before the round is sealed and saved.
             while steps.is_ok()
                 && status() == MatchStatus::Running
-                && games.with(id, |game| game.round_active()) == Some(true)
+                && (games.with(id, |game| game.round_active()) == Some(true)
+                    || games.pending_results() != 0)
                 && Instant::now() < deadline
             {
                 sleep(POLL).await;
@@ -570,6 +585,9 @@ fn verdict(results: &Path, scenario: &Scenario, limit: Duration, log: &Log) -> R
             limit: Some(format!("time: {} seconds", limit.as_secs())),
         });
     };
+    if record.outcome != atoll_control::RoundEnd::Finished {
+        return fault("the objective round was aborted");
+    }
     let winner = record.winner.as_deref();
     let shown = winner.unwrap_or("nobody");
     log.note(MomentKind::Transition, &format!("round ended, {shown} won"));
@@ -757,6 +775,7 @@ impl Player {
         let (arrived, observed) = watch::channel(());
         let listener = tokio::spawn(async move {
             let mut glowing = BTreeSet::new();
+            let mut displays = BTreeMap::new();
             loop {
                 match events.recv().await {
                     Ok(BotEvent::Heard(SoundPacket::Stop { name: sound, .. })) => log.note(
@@ -770,9 +789,55 @@ impl Player {
                         log.note(MomentKind::Screen, &format!("{name} loses a boss bar"))
                     }
                     Ok(BotEvent::Effect(effect)) => log.effect(&name, effect, &mut glowing),
+                    Ok(BotEvent::DisplaySpawned {
+                        entity_id,
+                        uuid,
+                        position,
+                    }) => {
+                        if let Some(slot) = atoll_pumpkin::game_prop_slot(uuid) {
+                            displays.insert(entity_id, (slot, position));
+                        }
+                    }
+                    Ok(BotEvent::DisplayData { entity_id, data }) => {
+                        let Some(&(slot, anchor)) = displays.get(&entity_id) else {
+                            continue;
+                        };
+                        let Some(offset) = data.translation else {
+                            continue;
+                        };
+                        let target = std::array::from_fn(|i| anchor[i] + f64::from(offset[i]));
+                        let mut ears = heard.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(item) = data.item {
+                            log.note(
+                                MomentKind::Figure,
+                                &format!("prop {slot} to {name}: {item} at {target:?}"),
+                            );
+                            ears.props.insert(slot, (item, target));
+                        } else if let Some((_, at)) = ears.props.get_mut(&slot) {
+                            *at = target;
+                            let ticks = data.duration.unwrap_or_default();
+                            log.note(
+                                MomentKind::Figure,
+                                &format!(
+                                    "prop {slot} for {name} moves to {target:?} in {ticks} ticks"
+                                ),
+                            );
+                        }
+                    }
                     Ok(BotEvent::EntitiesRemoved(ids)) => {
                         for id in ids {
                             glowing.remove(&id);
+                            if let Some((slot, _)) = displays.remove(&id) {
+                                heard
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .props
+                                    .remove(&slot);
+                                log.note(
+                                    MomentKind::Figure,
+                                    &format!("remove prop {slot} for {name}"),
+                                );
+                            }
                         }
                     }
                     Ok(BotEvent::Item(ItemPacket::Cooldown { group, ticks })) => log.note(
@@ -864,6 +929,23 @@ impl Player {
                 }
                 sleep(POLL).await;
             },
+            Act::SeeProp { slot, item, at } => {
+                let destination = at.as_ref().and_then(|p| p.position(&manifest.settings));
+                loop {
+                    if self.observed.has_changed().is_err() {
+                        return Err(BotError::Closed);
+                    }
+                    if self
+                        .ears
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .sees_prop(*slot, item.as_deref(), destination)
+                    {
+                        return Ok(());
+                    }
+                    sleep(POLL).await;
+                }
+            }
             Act::Wait { ticks } => {
                 sleep(Duration::from_millis(u64::from(*ticks) * 50)).await;
                 Ok(())
@@ -1019,5 +1101,47 @@ mod tests {
                 "Bot1 sees minecraft:speed level 2 for 40 ticks on Bot1",
             ]
         );
+    }
+
+    use atoll_game_host::{RoundOutcome, RoundRecord, RoundResult};
+    use atoll_server::games::ResultFiles;
+
+    #[test]
+    fn an_aborted_objective_cannot_pass_with_the_expected_winner() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let scenario = Scenario {
+            players: 1,
+            steps: vec![],
+            expect: Expect::Winner {
+                name: Some("red".into()),
+            },
+            failure: vec![],
+        };
+        let mut round = RoundRecord {
+            sealed_at: None,
+            result_at: None,
+            sessions: vec![],
+            match_id: 1,
+            game: "fixture".into(),
+            version: "1".into(),
+            digest: "ab".repeat(32),
+            round: 1,
+            outcome: RoundOutcome::Aborted,
+            result: Some(RoundResult {
+                winner: Some("red".into()),
+                winner_player: None,
+                placements: vec![],
+                summary: String::new(),
+            }),
+            stats: Default::default(),
+        };
+        for outcome in [RoundOutcome::Aborted, RoundOutcome::Finished] {
+            round.outcome = outcome;
+            let record = ResultFiles::record(&round, (InstanceId::generate(), 1));
+            fs::write(dir.path().join("round.json"), serde_json::to_vec(&record)?)?;
+            let result = verdict(dir.path(), &scenario, PLAY, &Log::new());
+            assert_eq!(result.is_ok(), outcome == RoundOutcome::Finished);
+        }
+        Ok(())
     }
 }

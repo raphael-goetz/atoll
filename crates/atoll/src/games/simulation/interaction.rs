@@ -9,6 +9,7 @@ use std::{
 
 use atoll_game_host::{
     Effect, GameMatch, MatchInput, PlayerAction as Action, Presentation as Cue, WorldView,
+    play::PropChange,
 };
 use atoll_ops::games::{Act, MomentKind};
 use uuid::Uuid;
@@ -204,6 +205,7 @@ impl Arena {
                         bot.body.hidden_from.remove(&viewer);
                     }
                     if only.is_none_or(|id| id == bot.uuid) {
+                        bot.ears.props.clear();
                         bot.auto_respawn();
                         bot.watch(false);
                         let mut bars = Default::default();
@@ -407,10 +409,11 @@ fn sound_name(name: &str) -> Cow<'_, str> {
     }
 }
 
-/// A bot can only hear a cue if the server would have sent it a packet.
+/// Keep each bot's view of the cues addressed to that connection.
 fn present(bots: &mut [Bot], cue: &Cue) {
     let viewer = match cue {
-        Cue::Play { viewer, .. }
+        Cue::Prop { viewer, .. }
+        | Cue::Play { viewer, .. }
         | Cue::Title { viewer, .. }
         | Cue::Picture { viewer, .. }
         | Cue::ActionBar { viewer, .. }
@@ -422,6 +425,19 @@ fn present(bots: &mut [Bot], cue: &Cue) {
         .filter(|bot| viewer.is_none_or(|id| id == bot.uuid))
     {
         match cue {
+            Cue::Prop { slot, change, .. } => match change {
+                PropChange::Show(body) => {
+                    bot.ears.props.insert(*slot, (body.item.clone(), body.at));
+                }
+                PropChange::Glide { to, .. } => {
+                    if let Some((_, target)) = bot.ears.props.get_mut(slot) {
+                        *target = *to;
+                    }
+                }
+                PropChange::Remove => {
+                    bot.ears.props.remove(slot);
+                }
+            },
             Cue::Play { name, .. } => bot.ears.push(&sound_name(name)),
             Cue::Title {
                 card: Some(card), ..
@@ -457,6 +473,28 @@ pub(super) fn describe_cue(bots: &[Bot], cue: &Cue) -> (MomentKind, String) {
     use MomentKind::{Particles, Rules, Screen, Sound};
     let to = |id: &Option<Uuid>| id.map_or("all", |id| who(bots, id));
     match cue {
+        Cue::Prop {
+            slot,
+            viewer,
+            change,
+        } => (
+            MomentKind::Figure,
+            match change {
+                PropChange::Show(body) => format!(
+                    "prop {slot} to {}: {} at {:?}",
+                    to(viewer),
+                    body.item,
+                    body.at
+                ),
+                PropChange::Glide {
+                    to: target, ticks, ..
+                } => format!(
+                    "prop {slot} for {} moves to {target:?} in {ticks} ticks",
+                    to(viewer)
+                ),
+                PropChange::Remove => format!("remove prop {slot}"),
+            },
+        ),
         Cue::Play {
             viewer,
             name,
@@ -933,6 +971,65 @@ mod tests {
         assert!(bots[0].active());
         assert_eq!(bots[0].body.health, 10.0);
         assert_eq!(bots[0].at, [3.0, 64.0, 2.0]);
+    }
+
+    #[test]
+    fn virtual_props_belong_to_one_viewer_and_follow_the_glide_target() {
+        use atoll_game_host::play::{PropBody, PropTransform};
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        let mut arena = Arena::default();
+        let viewer = Some(bots[1].uuid);
+        let item = "minecraft:lantern";
+        let target = [4.5, 65., 0.5];
+        let show = Cue::Prop {
+            slot: 3,
+            viewer,
+            change: PropChange::Show(PropBody {
+                item: item.into(),
+                at: [0., 65., 0.],
+                yaw: 0.,
+                pitch: 0.,
+                scale: 1.,
+                full_bright: false,
+                transform: PropTransform::Fixed,
+            }),
+        };
+        present(&mut bots, &show);
+        assert!(bots[0].ears.sees_prop(3, None, None));
+        assert!(!bots[1].ears.sees_prop(3, Some(item), Some(target)));
+        present(
+            &mut bots,
+            &Cue::Prop {
+                slot: 3,
+                viewer,
+                change: PropChange::Glide {
+                    to: target,
+                    yaw: 0.,
+                    pitch: 0.,
+                    ticks: 59,
+                },
+            },
+        );
+        assert!(bots[1].ears.sees_prop(3, Some(item), Some(target)));
+        assert!(bots[0].ears.sees_prop(3, None, None));
+        present(
+            &mut bots,
+            &Cue::Prop {
+                slot: 3,
+                viewer: None,
+                change: PropChange::Remove,
+            },
+        );
+        assert!(bots[1].ears.sees_prop(3, None, None));
+        for cleanup in [
+            Effect::RoundEnded,
+            Effect::Clear(viewer),
+            Effect::Clear(None),
+        ] {
+            present(&mut bots, &show);
+            arena.apply(&mut bots, 1, &cleanup).unwrap();
+            assert!(bots[1].ears.sees_prop(3, None, None));
+        }
     }
 
     #[test]

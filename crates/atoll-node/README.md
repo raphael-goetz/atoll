@@ -175,7 +175,7 @@ replacing failed children.
 - Drain and stop withdraw capacity and return a drain instruction on the
   runtime link. The child closes admission, allows connected players to
   leave, then shuts down and acknowledges the verified checkpoint or
-  discard. The monitor enforces `grace_ms` from its first stop observation
+  discard. Players have until three seconds before `grace_ms`. The monitor enforces `grace_ms` from its first stop observation
   even when the runtime stalls. It kills only its own child and waits for
   exit. The exit code or signal, last runtime sample and drain and save
   acknowledgements survive agent restarts in `status.json`. A forced stop

@@ -129,6 +129,7 @@ fn simultaneous_login_has_one_winner_and_rejects_late_reports() {
                 player,
                 epoch: old.epoch,
                 occupied: None,
+                moving: false,
             }],
         },
     )
@@ -228,6 +229,7 @@ fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
             player,
             epoch,
             occupied,
+            moving: false,
         }],
     };
     let check = || run(host, edges[1], Operation::Available);
@@ -258,6 +260,57 @@ fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
             .unwrap()
             .is_object()
     );
+}
+
+/// A player who has lost the server and waits for the authority has no
+/// confirmed seat. The expired lease must not close the network to others.
+#[test]
+fn a_player_between_two_worlds_keeps_the_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let seats = Authority::standalone();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let network = NetworkId::generate();
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let handle = startup(store, network, edges, seats, backend.clone());
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let (_, original, current) = occupy(host, &backend, edges[0], player);
+    let until = |set: Option<Timestamp>| {
+        let mut state = host.cluster.as_ref().unwrap().lock().unwrap();
+        let lease = state.owners.get_mut(&player).unwrap();
+        if let Some(set) = set {
+            lease.until = set;
+        }
+        lease.until
+    };
+    let renew = |edge, epoch| {
+        let records = vec![Inventory {
+            player,
+            epoch,
+            occupied: None,
+            moving: true,
+        }];
+        run(host, edge, Operation::Renew { records }).unwrap()
+    };
+    let check = || run(host, edges[1], Operation::Available);
+    until(Some(Timestamp::now()));
+    assert_eq!(check(), Err(SeatError::Unavailable));
+    // The epoch may have changed a moment ago. That ends nobody, renews nothing.
+    assert_eq!(renew(edges[0], original.epoch), serde_json::json!([]));
+    assert_eq!(renew(edges[1], current.epoch), serde_json::json!([]));
+    assert_eq!(check(), Err(SeatError::Unavailable));
+    renew(edges[0], current.epoch);
+    check().unwrap();
+    // A lease for the preparation of a destination does not get shorter.
+    let preparing = Timestamp::now().checked_add(PREPARING).unwrap();
+    until(Some(preparing));
+    renew(edges[0], current.epoch);
+    assert_eq!(until(None), preparing);
 }
 
 #[test]
@@ -680,6 +733,7 @@ fn exercise_migration_grant(replace_grant: bool) {
                 player,
                 epoch: current.epoch,
                 occupied: Some(claim.reservation),
+                moving: false,
             }],
         },
     )

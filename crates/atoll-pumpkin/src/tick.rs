@@ -25,6 +25,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
+pub(crate) use matches::view;
 pub use matches::{MatchPlayer, game_block_state, game_kit_item, game_passable};
 pub(crate) use observe::spawn_pose;
 use runtime::{RuntimeSampler, TickWindow};
@@ -33,6 +34,7 @@ use runtime::{RuntimeSampler, TickWindow};
 pub struct TickContext<'a> {
     server: &'a Server,
     arena: Option<&'a Arena>,
+    pinned: Option<(MatchId, crate::MatchActions<'a>)>,
     /// One-based number of the tick about to run.
     pub tick: u64,
 }
@@ -85,7 +87,7 @@ impl TickContext<'_> {
     /// Send a plain system message to the players in one match only. Returns
     /// how many received it: zero for an unknown match or another profile.
     pub fn broadcast_to_match(&self, id: MatchId, message: impl Into<String>) -> usize {
-        let Some(world) = self.arena.and_then(|arena| arena.world(id).ok()) else {
+        let Some(world) = self.match_world(id) else {
             return 0;
         };
         let text = TextComponent::text(message.into());
@@ -109,7 +111,7 @@ impl TickContext<'_> {
         recipients: &[Uuid],
     ) -> Option<Uuid> {
         use pumpkin_core::world::bossbar::Bossbar;
-        let world = self.arena?.world(id).ok()?;
+        let world = self.match_world(id)?;
         let mut bars = world
             .bossbars
             .lock()
@@ -127,7 +129,7 @@ impl TickContext<'_> {
 
     /// Remove a named bar from one match. A reset also discards its bars.
     pub fn remove_match_bossbar(&self, id: MatchId, name: &str) -> bool {
-        let Some(world) = self.arena.and_then(|arena| arena.world(id).ok()) else {
+        let Some(world) = self.match_world(id) else {
             return false;
         };
         world
@@ -199,6 +201,7 @@ impl CommandQueue {
                 let result = command(&TickContext {
                     server,
                     arena: arena.as_deref(),
+                    pinned: None,
                     tick,
                 });
                 let _ = send.send((tick, result));

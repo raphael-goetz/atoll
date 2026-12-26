@@ -79,6 +79,7 @@ pub use bindings::atoll::game::{blocks, figures, host, messages, scores, telepor
 pub use bindings::atoll::game::{
     condition::{Status, Vitality},
     particles::Dust,
+    props::{Body as Prop, Transform as PropTransform},
     rules::{Restrictions, Weather},
     screen::{Bar, BarColor, TitleCard},
     sounds::{Category, Sound},

@@ -5075,14 +5075,16 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
         "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5", "start_sound": "minecraft:unknown_bell"},
         "capabilities": [
             "messages", "positions", "kits", "results", "sounds", "screen",
-            "condition", "visibility", "combat", "events", "watching", "world-view", "items", "rules"
+            "condition", "visibility", "combat", "events", "watching", "world-view", "items", "props", "rules"
         ],
         "scenario": {
             "players": 2,
             "steps": [
                 {"act": {"do": "walk", "to": {"setting": "spawn"}}},
+                {"told": "Run!", "act": {"do": "see_prop", "slot": 0, "item": "minecraft:lantern"}},
                 {"told": "Run!", "act": {"do": "use_item", "slot": 0}},
                 {"told": "Run!", "act": {"do": "hear", "text": "item used"}},
+                {"act": {"do": "see_prop", "slot": 0}},
                 {"told": "Run!", "act": {"do": "use_block", "at": {"setting": "spawn", "offset": [1, -1, 0]}}},
                 {"told": "Run!", "act": {"do": "hear", "text": "block used"}},
                 {"act": {"do": "hit", "target": 1}},
@@ -5107,6 +5109,12 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
     let timeline = report["timeline"]
         .as_array()
         .context("missing game report timeline")?;
+    ensure!(
+        timeline.iter().any(|entry| entry["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("imports particles without a grant"))),
+        "missing import warning: {report}"
+    );
     for part in ["objective", "server"] {
         let seen = |text: &str| {
             timeline.iter().any(|entry| {
@@ -5118,6 +5126,9 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
             "Game log: Denied particles",
             "Game log: Dropped sound minecraft:unknown_bell",
             "title to Bot1: Run!",
+            "prop 0 to Bot1: minecraft:lantern",
+            "prop 0 for Bot1 moves to",
+            "remove prop 0",
             "sound to Bot1: minecraft:block.note_block.pling",
             "to Bot1: item used",
             "to Bot1: block used",
@@ -5128,6 +5139,7 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
         ensure!(
             !seen("sound to Bot1: minecraft:unknown_bell")
                 && !seen("title to Bot2: Run!")
+                && !seen("prop 0 to Bot2")
                 && !seen("sound to Bot2: minecraft:block.note_block.pling"),
             "{part}: {report}"
         );

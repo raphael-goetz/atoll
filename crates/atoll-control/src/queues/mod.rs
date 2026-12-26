@@ -86,6 +86,21 @@ pub struct RoomPolicy {
 }
 
 impl QueuePolicy {
+    pub(crate) fn accepts_counter(&self, group: &crate::Group) -> bool {
+        let Some(counter) = &group.counter else {
+            return true;
+        };
+        let room = self.rooms.iter().find(|room| room.group == group.id);
+        counter.unit == "players"
+            || (self.lobby != Some(group.id) && room.is_none())
+            || (room.is_some_and(|r| r.matchmaking.is_some())
+                && matches!(
+                    (group.kind, counter.unit.as_str()),
+                    (crate::GroupKind::Arena, "matches")
+                        | (crate::GroupKind::Game, "exclusive_rounds")
+                ))
+    }
+
     /// Validate independent of any deployment or group directory.
     pub fn validate(&self) -> Result<(), ApiError> {
         if !(1..=65536).contains(&self.capacity)

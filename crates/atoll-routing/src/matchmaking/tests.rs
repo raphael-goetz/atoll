@@ -31,6 +31,31 @@ fn entry(group: GroupId, rules: &Rules, sequence: u64, size: usize) -> Entry<'_>
 }
 
 #[test]
+fn an_unfillable_leading_solo_does_not_block_the_oldest_pairs() {
+    let rules = Rules {
+        team_size: 8,
+        ..rules()
+    };
+    let group = GroupId::generate();
+    let mut tickets = vec![entry(group, &rules, 1, 1)];
+    tickets.extend((2..=21).map(|id| entry(group, &rules, id, 2)));
+    let roster = select(group, &rules, &tickets).unwrap();
+    assert_eq!(roster.teams.len(), 16);
+    for pair in &tickets[1..=8] {
+        assert_eq!(
+            roster.teams[&pair.players[0].id],
+            roster.teams[&pair.players[1].id]
+        );
+    }
+
+    // As soon as a second solo makes that first arrival feasible, it wins.
+    tickets.push(entry(group, &rules, 22, 1));
+    let next = select(group, &rules, &tickets).unwrap();
+    assert!(next.teams.contains_key(&tickets[0].players[0].id));
+    assert!(next.teams.contains_key(&tickets[21].players[0].id));
+}
+
+#[test]
 fn team_tie_does_not_skip_an_older_fixed_party() {
     let rules = rules();
     let group = GroupId::generate();

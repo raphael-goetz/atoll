@@ -1955,7 +1955,8 @@ impl SingleChunkDataSerializer for ChunkEntityData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
+            .map_err(ChunkSerializingError::ErrorSerializingChunk)
     }
 
     #[inline]
@@ -2045,7 +2046,7 @@ impl ChunkEntityData {
         })
     }
 
-    fn internal_to_bytes(&self) -> Bytes {
+    fn internal_to_bytes(&self) -> Result<Bytes, pumpkin_nbt::Error> {
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put(
@@ -2061,8 +2062,7 @@ impl ChunkEntityData {
             .collect();
         root.put_list("Entities", entities_tag);
 
-        let nbt = pumpkin_nbt::Nbt::from(root);
-        nbt.write()
+        pumpkin_nbt::Nbt::from(root).try_write()
     }
 }
 
