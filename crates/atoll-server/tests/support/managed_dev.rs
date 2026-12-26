@@ -143,10 +143,32 @@ async fn packet(
     }
 }
 
+// The console accepts five lines per ten seconds. Loop until the next line
+// has a place, keeping the node link current even on a fast test host.
+async fn console(host: &mut Host, target: &Value, line: &str) -> Result<()> {
+    timeout(WAIT, async {
+        loop {
+            match host.console(target, line).await {
+                Err(error)
+                    if error
+                        .downcast_ref::<atoll_types::ApiError>()
+                        .is_some_and(|e| e.code == ErrorCode::RateLimited) =>
+                {
+                    host.tick().await?;
+                    sleep(Duration::from_millis(250)).await;
+                }
+                result => return result,
+            }
+        }
+    })
+    .await
+    .context("waiting for console capacity")?
+}
+
 /// A later message on the same connection proves the observer actually
 /// received packets during this interval, even on a slow server.
 async fn barrier(host: &mut Host, target: &Value, other: &mut Bot, marker: &str) -> Result<()> {
-    host.console(target, &format!("say {marker}")).await?;
+    console(host, target, &format!("say {marker}")).await?;
     let event = packet(host, other, |event| {
         matches!(event, BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) if text.contains(marker))
             || matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text.starts_with("DEV "))
@@ -229,8 +251,7 @@ async fn allocate(
     assign["build"] = json!(host.game);
     host.arena("arena.match.game", assign).await?;
     let [one, two] = names.map(offline_uuid);
-    host.console(target, &format!("game place {id} {one} {two}"))
-        .await?;
+    console(host, target, &format!("game place {id} {one} {two}")).await?;
     barrier(host, target, other, &format!("placed match {id}")).await?;
     Ok(id)
 }
@@ -254,8 +275,8 @@ async fn play(
             .is_some_and(|arena| arena.matches.iter().any(|m| m.id == id && m.players == 2))
     })
     .await?;
-    host.console(&host.target(assignment), &format!("game start {id}"))
-        .await?;
+    let target = host.target(assignment);
+    console(host, &target, &format!("game start {id}")).await?;
     for bot in &mut players {
         host.message(bot, greeting).await?;
     }
