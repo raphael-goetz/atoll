@@ -230,8 +230,9 @@ impl Driver {
         }
         report.reload_failure = None;
         if let Err(error) = self.advance(request, engine, link, report, actors).await {
-            // Only the short public stage description crosses the link.
-            warn!(release = %request.release, %error, "content update refused");
+            // Only the short public stage description crosses the link. The
+            // causes stay in the log of this server.
+            warn!(release = %request.release, error = format!("{error:#}"), "content update refused");
             report.reload_failure = Some(ReloadFailure {
                 release: request.release,
                 message: error.to_string(),
