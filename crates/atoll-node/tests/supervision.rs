@@ -79,17 +79,7 @@ impl Host {
         agent: &mut Agent,
         done: impl Fn(&[Instance]) -> bool,
     ) -> Result<Vec<Instance>> {
-        self.until_within(agent, Duration::from_secs(30), done)
-            .await
-    }
-
-    async fn until_within(
-        &self,
-        agent: &mut Agent,
-        limit: Duration,
-        done: impl Fn(&[Instance]) -> bool,
-    ) -> Result<Vec<Instance>> {
-        let deadline = Instant::now() + limit;
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             agent.tick().await?;
             let instances = self.instances().await?;
@@ -388,9 +378,7 @@ async fn acceptance() -> Result {
         fs::write(dir.join(flag), [])?;
     }
     drop(sockets);
-    // The first transfer retries a service failure, downloads this whole
-    // test binary and verifies it for both children on the same executor.
-    host.until_within(&mut agent, Duration::from_secs(120), |items| {
+    host.until(&mut agent, |items| {
         items.iter().all(|i| i.phase == Phase::Starting)
             && unready.join("listening").exists()
             && status(&unreachable).is_ok_and(|s| s["runtime"]["phase"] == "ready")
