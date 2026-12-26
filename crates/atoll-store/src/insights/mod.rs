@@ -1,0 +1,462 @@
+//! Transactional projections for network dashboards. Source writers and
+//! history import share this path, including the same event identities.
+//! No dashboard query visits the event log or a player or ticket table.
+
+mod players;
+mod retention;
+
+use std::{collections::BTreeMap, time::Duration};
+
+use atoll_types::{
+    CaseId, GroupId, NetworkId, PlayerId, Timestamp,
+    insights::{Activity, DailyPlayers, Oversight, PlayerPoint, Range, Timing},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction};
+use players::{Flow, Population};
+
+pub use retention::{TABLES, expired, restrict_history, retain, retention_floor};
+
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+type Scope = (NetworkId, Option<GroupId>);
+type Period = (Scope, i64, i64);
+const BUCKETS: Table<Period, Bucket> = Table::new("insights.buckets", 1);
+const SEEN: Table<BlobId, i64> = Table::new("insights.receipts", 1);
+const LIVE: Table<Scope, Population> = Table::new("insights.live", 1);
+const INITIALIZED: Table<NetworkId, bool> = Table::new("insights.initialized", 1);
+
+// The open index is separate from all numeric buckets. It contains only
+// references to cases that still require a decision, ordered oldest first.
+type OpenKey = (NetworkId, (String, CaseId));
+const OPEN: Table<OpenKey, Timestamp> = Table::new("insights.open", 1);
+const COUNTS: Table<NetworkId, u64> = Table::new("insights.unresolved", 1);
+const CASES: Table<BlobId, CaseState> = Table::new("insights.case_revisions", 1);
+
+#[derive(Serialize, Deserialize)]
+struct CaseState {
+    revision: u64,
+    closed: Option<i64>,
+}
+
+/// Has retained history already been merged with live events?
+pub fn initialized(tx: &impl ReadTransaction, network: NetworkId) -> Result<bool> {
+    Ok(tx.get(INITIALIZED, &network)?.is_some())
+}
+
+/// Commit this marker in the same transaction as the first import.
+pub fn finish_import(tx: &mut impl WriteTransaction, network: NetworkId) -> Result<()> {
+    tx.put(INITIALIZED, &network, &true, Some(0))?;
+    Ok(())
+}
+
+/// Update the open count and drill-down index from an authoritative
+/// snapshot. A late revision cannot undo a more recent decision.
+pub fn case(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    id: CaseId,
+    revision: u64,
+    opened: Timestamp,
+    unresolved: bool,
+    at: Timestamp,
+) -> Result<()> {
+    if at.into_jiff().as_second() < retention::floor(tx)? {
+        return Ok(());
+    }
+    let identity = BlobId::digest(&serde_json::to_vec(&(network, id))?);
+    let prior = tx.get(CASES, &identity)?.map(|r| r.value);
+    if prior.as_ref().is_some_and(|p| p.revision >= revision) {
+        return Ok(());
+    }
+    let was_open = prior.is_some_and(|p| p.closed.is_none());
+    if was_open != unresolved {
+        // RFC3339 with variable precision does not sort within one second.
+        let nanos = opened.into_jiff().as_nanosecond();
+        let ordered = (nanos ^ i128::MIN) as u128;
+        let key = (network, (format!("{ordered:032x}"), id));
+        let count = tx.get(COUNTS, &network)?.map_or(0, |row| row.value);
+        let count = if unresolved {
+            tx.put(OPEN, &key, &opened, Some(0))?;
+            count.checked_add(1)
+        } else {
+            tx.delete(OPEN, &key, None)?;
+            count.checked_sub(1)
+        }
+        .ok_or(Error::Corrupt("invalid unresolved case count"))?;
+        tx.put(COUNTS, &network, &count, None)?;
+    }
+    tx.put(
+        CASES,
+        &identity,
+        &CaseState {
+            revision,
+            closed: (!unresolved).then_some(at.into_jiff().as_second()),
+        },
+        None,
+    )?;
+    Ok(())
+}
+
+/// The oldest unresolved case IDs. Only fetch these after checking case access.
+pub fn open_cases(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<CaseId>> {
+    let mut ids = Vec::new();
+    tx.visit_group_prefix(OPEN, &network, 100, |(_, id), _| {
+        ids.push(id);
+        Ok(())
+    })?;
+    Ok(ids)
+}
+
+/// A source transition. Player identity is consumed only by the day sketch.
+#[derive(Clone, Copy)]
+pub enum Fact {
+    /// An imported session was already active before the first retained day.
+    Carry {
+        /// Backend group, absent in limbo.
+        group: Option<GroupId>,
+    },
+    /// A session generation started.
+    Enter {
+        /// Used in memory to update distinct counts.
+        player: PlayerId,
+        /// Backend group, absent in limbo.
+        group: Option<GroupId>,
+    },
+    /// A generation ended, including at a transfer.
+    Leave {
+        /// Group the generation entered.
+        group: Option<GroupId>,
+    },
+    /// A ticket left the queue.
+    Queue {
+        /// Target group, if any.
+        group: Option<GroupId>,
+        /// Whole seconds waiting.
+        seconds: u64,
+        /// Left before admission.
+        abandoned: bool,
+    },
+    /// Whole seconds to first reply.
+    FirstReply(u64),
+    /// Whole seconds to the end of one support cycle.
+    Resolution(u64),
+    /// A further report joined the case.
+    RepeatReport,
+    /// Appeal upheld the sanction.
+    Upheld,
+    /// Appeal reduced the sanction.
+    Reduced,
+    /// Appeal lifted the sanction.
+    Lifted,
+    /// A sanction was revoked or reduced.
+    Reversal,
+    /// A filter result was overridden.
+    FilterOverride,
+    /// A delivery failed permanently.
+    DeliveryFailure,
+    /// An authorized economy adjustment committed.
+    EconomyAdjustment,
+}
+
+impl Fact {
+    // Stable namespaces. A transfer has an exit and an entry, and an appeal
+    // can produce both an outcome and a reversal.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Enter { .. } | Self::Carry { .. } => "enter",
+            Self::Leave { .. } => "leave",
+            Self::Queue { .. } => "queue",
+            Self::FirstReply(_) => "reply",
+            Self::Resolution(_) => "resolution",
+            Self::RepeatReport => "report",
+            Self::Upheld | Self::Reduced | Self::Lifted => "appeal",
+            Self::Reversal => "reversal",
+            Self::FilterOverride => "filter",
+            Self::DeliveryFailure => "delivery",
+            Self::EconomyAdjustment => "economy",
+        }
+    }
+
+    fn group(self) -> Option<GroupId> {
+        match self {
+            Self::Enter { group, .. }
+            | Self::Carry { group }
+            | Self::Leave { group }
+            | Self::Queue { group, .. } => group,
+            _ => None,
+        }
+    }
+}
+
+const BOUNDS: [u64; 26] = [
+    0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14_400,
+    43_200, 86_400, 259_200, 604_800, 2_592_000,
+];
+
+#[derive(Default, Serialize, Deserialize)]
+struct Histogram {
+    bins: [u64; BOUNDS.len() + 1],
+    max: u64,
+}
+
+impl Histogram {
+    fn add(&mut self, seconds: u64) {
+        self.bins[BOUNDS.partition_point(|&limit| limit < seconds)] += 1;
+        self.max = self.max.max(seconds);
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (total, sample) in self.bins.iter_mut().zip(other.bins) {
+            *total += sample;
+        }
+        self.max = self.max.max(other.max);
+    }
+
+    fn timing(&self) -> Timing {
+        let samples = self.bins.iter().sum::<u64>();
+        let percentile = |p: u64| {
+            let mut rank = (samples * p).div_ceil(100);
+            if rank == 0 {
+                return None;
+            }
+            for (i, &count) in self.bins.iter().enumerate() {
+                if count >= rank {
+                    return Some(BOUNDS.get(i).copied().unwrap_or(self.max));
+                }
+                rank -= count;
+            }
+            None
+        };
+        Timing {
+            samples,
+            median_seconds: percentile(50),
+            p90_seconds: percentile(90),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Bucket {
+    // At most 60 minutes in an hour, or 24 hours in a day.
+    parts: BTreeMap<u8, Flow>,
+    unique: players::Distinct,
+    queue: Histogram,
+    abandoned: u64,
+    first_reply: Histogram,
+    resolution: Histogram,
+    oversight: Oversight,
+}
+
+impl Bucket {
+    fn add(&mut self, fact: Fact) {
+        match fact {
+            Fact::Enter { .. } | Fact::Carry { .. } | Fact::Leave { .. } => {}
+            Fact::Queue {
+                abandoned: true, ..
+            } => self.abandoned += 1,
+            Fact::Queue { seconds, .. } => self.queue.add(seconds),
+            Fact::FirstReply(seconds) => self.first_reply.add(seconds),
+            Fact::Resolution(seconds) => self.resolution.add(seconds),
+            Fact::RepeatReport => self.oversight.repeat_reports += 1,
+            Fact::Upheld => self.oversight.upheld += 1,
+            Fact::Reduced => self.oversight.reduced += 1,
+            Fact::Lifted => self.oversight.lifted += 1,
+            Fact::Reversal => self.oversight.reversals += 1,
+            Fact::FilterOverride => self.oversight.filter_overrides += 1,
+            Fact::DeliveryFailure => self.oversight.delivery_failures += 1,
+            Fact::EconomyAdjustment => self.oversight.economy_adjustments += 1,
+        }
+    }
+}
+
+/// Apply a fact once per network, event kind and stable source ID. Pass
+/// the original event time on retries. The receipt and all affected buckets
+/// commit or roll back with the authoritative transition.
+pub fn record(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    id: impl Serialize,
+    at: Timestamp,
+    fact: Fact,
+) -> Result<()> {
+    let second = at.into_jiff().as_second();
+    if second < retention::floor(tx)? {
+        return Ok(());
+    }
+    let receipt = |kind: &str| -> Result<_> {
+        Ok(BlobId::digest(&serde_json::to_vec(&(network, kind, &id))?))
+    };
+    let key = receipt(fact.kind())?;
+    if tx.get(SEEN, &key)?.is_some() {
+        return Ok(());
+    }
+    // Keep an active epoch's receipt across retention. A later import may
+    // still see that epoch spanning the start of the retained window.
+    let until = match fact {
+        Fact::Enter { .. } | Fact::Carry { .. } => tx
+            .get(SEEN, &receipt("leave")?)?
+            .map_or(i64::MAX, |r| r.value),
+        Fact::Leave { .. } => {
+            let enter = receipt("enter")?;
+            if tx.get(SEEN, &enter)?.is_some() {
+                tx.put(SEEN, &enter, &second, None)?;
+            }
+            second
+        }
+        _ => second,
+    };
+    tx.put(SEEN, &key, &until, Some(0))?;
+    for group in std::iter::once(None).chain(fact.group().map(Some)) {
+        let scope = (network, group);
+        let hour = (scope, HOUR, second.div_euclid(HOUR) * HOUR);
+        let day = (scope, DAY, second.div_euclid(DAY) * DAY);
+        let mut hourly = bucket(tx, hour)?;
+        let mut daily = bucket(tx, day)?;
+        hourly.add(fact);
+        daily.add(fact);
+        if matches!(
+            fact,
+            Fact::Enter { .. } | Fact::Carry { .. } | Fact::Leave { .. } | Fact::Queue { .. }
+        ) {
+            players::project(tx, scope, at, fact, &mut hourly, &mut daily)?;
+        }
+        tx.put(BUCKETS, &hour, &hourly, None)?;
+        tx.put(BUCKETS, &day, &daily, None)?;
+    }
+    Ok(())
+}
+
+fn bucket(tx: &impl ReadTransaction, key: Period) -> Result<Bucket> {
+    Ok(tx.get(BUCKETS, &key)?.map(|r| r.value).unwrap_or_default())
+}
+
+fn periods(range: Range, now: Timestamp, floor: i64) -> impl Iterator<Item = (i64, i64)> {
+    let (width, count) = match range {
+        Range::Hours24 => (HOUR, 24),
+        Range::Days7 => (DAY, 7),
+        Range::Days30 => (DAY, 30),
+        Range::Days90 => (DAY, 90),
+    };
+    let end = now.into_jiff().as_second().div_euclid(width) * width;
+    (0..count)
+        .map(move |i| (width, end - i * width))
+        .take_while(move |&(_, at)| at >= floor)
+}
+
+fn timestamp(now: Timestamp, second: i64) -> Result<Timestamp> {
+    let since = (now.into_jiff().as_second() - second) as u64;
+    now.checked_sub(Duration::new(
+        since,
+        now.into_jiff().subsec_nanosecond() as u32,
+    ))
+    .ok_or(Error::Corrupt("invalid bucket timestamp"))
+}
+
+/// Read at most 90 daily or 24 hourly summaries per selected scope.
+pub fn activity(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: Option<GroupId>,
+    range: Range,
+    now: Timestamp,
+) -> Result<Activity> {
+    let scope = (network, group);
+    let floor = retention::floor(tx)?;
+    let mut groups = Vec::new();
+    let mut online = 0;
+    tx.visit_group(LIVE, &network, |id, row| {
+        if id == group {
+            online = row.value.online;
+        }
+        if let Some(id) = id
+            && (row.value.last >= floor || row.value.online != 0)
+        {
+            groups.push(id);
+        }
+        Ok(())
+    })?;
+    let mut players = Vec::new();
+    let mut unique = Vec::new();
+    let mut totals = Bucket::default();
+    let mut end = online;
+    for (width, second) in periods(range, now, floor) {
+        let sample = bucket(tx, (scope, width, second))?;
+        let start = timestamp(now, second)?;
+        let flow = Flow::summary(&sample.parts);
+        end -= flow.delta;
+        players.push(PlayerPoint {
+            start,
+            peak: (end + flow.peak).max(0) as u64,
+        });
+        if width == DAY {
+            unique.push(DailyPlayers {
+                start,
+                estimated: sample.unique.estimate(),
+            });
+        }
+        totals.abandoned += sample.abandoned;
+        totals.queue.merge(&sample.queue);
+        let general = if group.is_some() {
+            bucket(tx, ((network, None), width, second))?
+        } else {
+            sample
+        };
+        totals.first_reply.merge(&general.first_reply);
+        totals.resolution.merge(&general.resolution);
+    }
+    if range == Range::Hours24 {
+        let day = now.into_jiff().as_second().div_euclid(DAY) * DAY;
+        unique.push(DailyPlayers {
+            start: timestamp(now, day)?,
+            estimated: bucket(tx, (scope, DAY, day))?.unique.estimate(),
+        });
+    }
+    players.reverse();
+    unique.reverse();
+    let mut oldest_seconds = None;
+    tx.visit_group_prefix(OPEN, &network, 1, |_, row| {
+        oldest_seconds = now.duration_since(row.value).map(|d| d.as_secs());
+        Ok(())
+    })?;
+    Ok(Activity {
+        as_of: now,
+        online: online.max(0) as u64,
+        peak: players.iter().map(|p| p.peak).max().unwrap_or_default(),
+        players,
+        unique,
+        groups,
+        queue: totals.queue.timing(),
+        abandoned: totals.abandoned,
+        unresolved: tx.get(COUNTS, &network)?.map_or(0, |row| row.value),
+        oldest_seconds,
+        first_reply: totals.first_reply.timing(),
+        resolution: totals.resolution.timing(),
+    })
+}
+
+/// Total only the privileged numeric counters for this network and range.
+pub fn oversight(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    range: Range,
+    now: Timestamp,
+) -> Result<Oversight> {
+    let mut total = Oversight::default();
+    for (width, second) in periods(range, now, retention::floor(tx)?) {
+        let sample = bucket(tx, ((network, None), width, second))?.oversight;
+        total.repeat_reports += sample.repeat_reports;
+        total.upheld += sample.upheld;
+        total.reduced += sample.reduced;
+        total.lifted += sample.lifted;
+        total.reversals += sample.reversals;
+        total.filter_overrides += sample.filter_overrides;
+        total.delivery_failures += sample.delivery_failures;
+        total.economy_adjustments += sample.economy_adjustments;
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests;
