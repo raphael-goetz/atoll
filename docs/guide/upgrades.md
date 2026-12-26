@@ -185,6 +185,34 @@ Check `backup.status` for the latest snapshot time and the oldest
 captured checkpoint publication time when available. That time is taken
 from the local checkpoint pointer and can change when files are restored.
 
+### When the disk is blocked
+
+Other programs can block a disk for many seconds. Each game server has a
+small monitor process that answers its reports and records its state. These
+answers do not wait for the disk. These limits apply:
+
+| Wait | Limit |
+| --- | --- |
+| A server in play waits for a late answer of its monitor | 30 seconds. Then it saves and ends. It ends sooner if the monitor process is gone |
+| A server that is draining, saving or was told to stop waits for an answer | 2 seconds |
+| The server itself waits for the disk and does not report | The time in which the monitor sees the disk blocked does not count towards the five-second probe window, up to 30 seconds for each blocked operation. The server gets no new players meanwhile |
+| The node trusts the last state that the monitor wrote to disk | 30 seconds. After that the server gets no new players until a newer state arrives |
+| Log lines of a server wait in memory | 1 MiB for each output stream. Later lines are left out, and the log says how many |
+
+If the monitor itself stands still for a second or more, for example on an
+overloaded host, that time counts neither towards the probe window nor
+towards the shutdown deadline. A blocked disk does not extend the shutdown
+deadline: a server that cannot save in time is ended. A stop request, a
+console command and a content update are files, so they arrive when the disk
+works again.
+
+If a monitor process is killed while one of its disk operations hangs in the
+kernel, the system removes the process only when that operation ends. The
+server notices the loss only then, or after the 30 seconds.
+
+A running server keeps the monitor it was started with. After an upgrade
+these limits apply from its next restart.
+
 ### Encryption and integrity
 
 Each generation has a random data key. It seals the generation's file list

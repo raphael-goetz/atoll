@@ -8,6 +8,7 @@
 //! to the recorded PID and process start time.
 
 mod console;
+mod disk;
 #[cfg(target_os = "linux")]
 mod isolation;
 mod limits;
@@ -33,11 +34,15 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 use crate::runtime::{self, CONSOLE_CAPABILITY, MonitorLink};
+use disk::Disk;
 use limits::Limits;
 use logs::Capture;
 
 /// Lease inherited by the server process tree. See the module documentation.
 const SERVER_LOCK: &str = "server.lock";
+
+/// Pause between two turns of the monitor and of its disk threads.
+const TURN: Duration = Duration::from_millis(25);
 
 /// Exit receipt for a generation whose monitor died, recorded once no process
 /// of that generation can still run.
@@ -267,13 +272,14 @@ fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
                     snapshot.ready = false;
                     snapshot.pid = None;
                 }
-                // A suspended monitor or failed disk must not preserve old
-                // readiness indefinitely. Samples normally arrive every second.
+                // Samples normally arrive every second. A blocked disk delays
+                // them while the server plays on, but a suspended monitor or a
+                // failed disk must not preserve old readiness indefinitely.
                 snapshot.ready &= file
                     .metadata()?
                     .modified()?
                     .elapsed()
-                    .is_ok_and(|age| age < Duration::from_secs(5));
+                    .is_ok_and(|age| age < runtime::PATIENCE);
             }
             Err(TryLockError::Error(e)) => return Err(e),
             Ok(()) => {
@@ -498,8 +504,13 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("stop").exists() {
         return state.finish(directory, "cancelled");
     }
+    let publisher = directory.to_owned();
+    let Ok(disk) = Disk::start(directory, &launch, move |state| state.publish(&publisher)) else {
+        return state.finish(directory, "monitor_error");
+    };
     drop(probe);
     let Ok(mut child) = launch.spawn(directory, server_lease.as_ref(), input) else {
+        drop(disk);
         return state.finish(directory, "spawn_failed");
     };
     // The child holds its inherited copy from the moment it exists.
@@ -511,7 +522,7 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     let result = if readers.is_ok() {
         Watch {
             launch: &launch,
-            directory,
+            disk: &disk,
             limits: limits.as_ref(),
             system: &mut system,
             state: &mut state,
@@ -546,6 +557,8 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     } else {
         result.unwrap_or("monitor_error")
     };
+    // The exit receipt must follow the last sample.
+    drop(disk);
     state.finish(directory, reason)
 }
 
@@ -599,9 +612,77 @@ fn start_logs(
     ])
 }
 
+/// How long the server went without a sign of health while the monitor watched.
+struct Health {
+    turn: Instant,
+    started: Instant,
+    last: Option<Instant>,
+    /// The disk operation under way and how much of it was already excused.
+    disk: Option<(Instant, Duration)>,
+}
+
+impl Health {
+    const LIMIT: Duration = Duration::from_secs(5);
+    /// A turn takes milliseconds. After a longer one the monitor itself stood
+    /// still, answered nobody and saw nothing.
+    const STALL: Duration = Duration::from_secs(1);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            turn: now,
+            started: now,
+            last: None,
+            disk: None,
+        }
+    }
+
+    /// Begin a turn. A stall of the monitor counts neither towards the health
+    /// window nor towards the time to start. Returns its length. The window
+    /// does not start again, or a server that hangs would be kept for ever on
+    /// a host that stalls again and again.
+    fn turn(&mut self, now: Instant) -> Option<Duration> {
+        let stall = now.duration_since(self.turn);
+        self.turn = now;
+        (stall >= Self::STALL).then(|| {
+            self.started += stall;
+            self.last = self.last.map(|last| last + stall);
+            stall
+        })
+    }
+
+    /// Leave out the time in which the disk is blocked. The server may wait
+    /// for the same disk, on its only thread, and then reports nothing. One
+    /// operation excuses at most as much as a server waits for its monitor.
+    fn excuse_disk(&mut self, now: Instant, busy: Option<Instant>) {
+        let Some(since) = busy else {
+            self.disk = None;
+            return;
+        };
+        let blocked = now.duration_since(since).min(runtime::PATIENCE);
+        if blocked < Self::STALL {
+            return;
+        }
+        let excused = match self.disk {
+            Some((start, excused)) if start == since => excused,
+            _ => Duration::ZERO,
+        };
+        self.disk = Some((since, blocked));
+        self.last = self
+            .last
+            .map(|last| (last + blocked.saturating_sub(excused)).min(now));
+    }
+
+    fn lost(&self, now: Instant) -> bool {
+        self.last
+            .is_some_and(|last| now.duration_since(last) >= Self::LIMIT)
+    }
+}
+
+/// Everything here runs on the thread that answers the server, so none of it
+/// may wait for the disk. File access belongs to [Disk].
 struct Watch<'a> {
     launch: &'a Launch,
-    directory: &'a Path,
+    disk: &'a Disk,
     limits: Option<&'a Limits>,
     system: &'a mut System,
     state: &'a mut Status,
@@ -610,25 +691,29 @@ struct Watch<'a> {
 
 impl Watch<'_> {
     fn run(&mut self, child: &mut Child, link: &mut MonitorLink) -> io::Result<&'static str> {
-        let started = Instant::now();
+        let mut health = Health::new(Instant::now());
         let mut last_sample = None;
-        let mut last_healthy = None;
         let mut paused_for_save = false;
-        let mut stopping = None;
+        let mut stopping: Option<Instant> = None;
         let mut requested = false;
         let mut last_line = None;
-        link.arena_file = Some(self.directory.join(crate::runtime::ARENA_FILE));
-        link.reload_file = Some(self.directory.join(crate::reload::FILE));
-        link.dev_file = Some(self.directory.join(crate::runtime::DEV_FILE));
-        let mut next_probe = started;
+        link.instructions = self.disk.instructions();
+        let mut next_probe = health.started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
             if let Some(exit) = child.try_wait()? {
                 return Ok(exit_reason(exit, requested, self.state.runtime.as_ref()));
             }
             let now = Instant::now();
+            if let Some(stall) = health.turn(now) {
+                tracing::warn!(instance = %self.launch.instance, millis = stall.as_millis() as u64,
+                    "the monitor stood still, its server gets that time back");
+                link.excuse(stall);
+                stopping = stopping.map(|stop| stop + stall);
+            }
+            health.excuse_disk(now, self.disk.busy_since());
             let mut changed = false;
-            if !requested && self.directory.join("stop").try_exists()? {
+            if !requested && self.disk.stop_requested()? {
                 requested = true;
                 self.state.ready = false;
                 stopping.get_or_insert(now);
@@ -642,7 +727,7 @@ impl Watch<'_> {
                     .as_ref()
                     .is_some_and(|r| r.capabilities.contains(CONSOLE_CAPABILITY))
             {
-                console::pending(self.directory, last_line.as_deref())
+                self.disk.lines(last_line.as_deref())
             } else {
                 Vec::new()
             };
@@ -656,8 +741,10 @@ impl Watch<'_> {
                 &mut outbox,
             ) {
                 Ok(Some(report)) => {
-                    if let Some(last) = console::delivered(&spooled[..offered - outbox.len()]) {
-                        last_line = Some(last);
+                    let delivered = &spooled[..offered - outbox.len()];
+                    if let Some((last, _)) = delivered.last() {
+                        last_line = Some(last.clone());
+                        self.disk.delivered(delivered);
                     }
                     changed |= self.state.runtime.as_ref().is_none_or(|old| {
                         old.phase != report.phase
@@ -692,8 +779,8 @@ impl Watch<'_> {
                     && link.fresh(now);
                 // The first tick after a long save starts a fresh probe window.
                 // Readiness still requires a successful connection.
-                if engine_ready && paused_for_save && last_healthy.is_some() {
-                    last_healthy = Some(now);
+                if engine_ready && paused_for_save && health.last.is_some() {
+                    health.last = Some(now);
                     next_probe = now;
                 }
                 paused_for_save = !engine_ready && link.saving(now);
@@ -704,53 +791,39 @@ impl Watch<'_> {
                     let ready =
                         TcpStream::connect_timeout(&endpoint, Duration::from_millis(100)).is_ok();
                     if ready {
-                        if last_healthy.is_none()
+                        if health.last.is_none()
                             && let Some(limits) = self.limits
                             && limits.apply(self.launch.steady).is_err()
                         {
                             return Ok("limits_failed");
                         }
-                        last_healthy = Some(now);
+                        health.last = Some(now);
                     }
                     changed |= ready != self.state.ready;
                     self.state.ready = ready;
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
-                if let Some(last) = last_healthy {
-                    // A save can delay ticks, not excuse a dead listener on
-                    // a runtime that is still ticking normally.
-                    if now.duration_since(last) >= Duration::from_secs(5)
-                        && (engine_ready || !link.saving(now))
-                    {
-                        return Ok("health_timeout");
-                    }
-                } else if started.elapsed().as_millis() >= u128::from(self.launch.startup_ms) {
+                // A save can delay ticks, not excuse a dead listener on
+                // a runtime that is still ticking normally.
+                if health.lost(now) && (engine_ready || !link.saving(now)) {
+                    return Ok("health_timeout");
+                }
+                if health.last.is_none()
+                    && now.duration_since(health.started).as_millis()
+                        >= u128::from(self.launch.startup_ms)
+                {
                     return Ok("startup_timeout");
                 }
             }
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
-                // A detached monitor can outlive its agent or supervise a
-                // runtime which never advertises console support.
-                if atoll_control::server_privacy::pending_commands(
-                    self.directory,
-                    std::time::SystemTime::now(),
-                    false,
-                )
-                .is_err()
-                {
-                    tracing::warn!("could not expire pending console lines");
-                }
                 self.sample(child);
                 self.state.logs(self.capture);
-                // A transient status-write failure must not stop a working server.
-                if self.state.publish(self.directory).is_err() {
-                    tracing::warn!(instance = %self.launch.instance, "could not publish process sample");
-                }
+                self.disk.publish(self.state);
                 last_sample = Some(now);
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(TURN);
         }
     }
 
@@ -830,7 +903,7 @@ pub(crate) mod tests {
     // description, including just-closed locked ones, until the child execs.
     static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         SPAWNS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1002,6 +1075,229 @@ pub(crate) mod tests {
             ..launch.clone()
         };
         assert!(!launch.repeats(&moved));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_status_keeps_the_server_ready_for_30_seconds() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let lease = File::create_new(dir.join("monitor.lock"))?;
+        lease.lock()?;
+        // This process stands in for the server and its parent for the monitor.
+        let mut state = Status::new(&launch()?);
+        state.monitor_pid = std::os::unix::process::parent_id();
+        state.pid = Some(process::id());
+        state.started_at = Some(start_time()?);
+        state.ready = true;
+        state.runtime = Some(RuntimeReport {
+            phase: RuntimePhase::Serving,
+            ..Default::default()
+        });
+        state.publish(dir)?;
+        let file = File::options().write(true).open(dir.join("status.json"))?;
+        let mut ready = Vec::new();
+        for age in [0, 20, 31] {
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age))?;
+            ready.push(status(dir)?.is_some_and(|s| s.ready && s.pid.is_some()));
+        }
+        assert_eq!(ready, [true, true, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stall_of_the_monitor_does_not_count_against_the_server() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut health = Health::new(start);
+        assert_eq!(health.turn(at(25)), None);
+        health.last = Some(at(25));
+        // Twenty seconds in which nobody answered or looked at the server.
+        assert_eq!(health.turn(at(20_025)), Some(Duration::from_secs(20)));
+        assert!(!health.lost(at(20_025)));
+        assert_eq!(health.started, at(20_000));
+        assert_eq!(health.last, Some(at(20_025)));
+        // The window is as strict as ever while the monitor watches.
+        for millis in (20_050..25_025).step_by(25) {
+            assert_eq!(health.turn(at(millis)), None);
+            assert!(!health.lost(at(millis)));
+        }
+        assert!(health.lost(at(25_025)));
+        // Between stalls that come again and again, the time still adds up.
+        let mut health = Health::new(start);
+        health.last = Some(start);
+        for round in 0..5 {
+            assert!(!health.lost(at(round * 11_000)));
+            for step in (0..1_000).step_by(100) {
+                health.turn(at(round * 11_000 + step + 100));
+            }
+            health.turn(at((round + 1) * 11_000));
+        }
+        assert!(health.lost(at(55_000)));
+    }
+
+    #[test]
+    fn a_blocked_disk_does_not_count_against_the_server_for_30_seconds() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let ended = |busy: &dyn Fn(u64) -> Option<Instant>| {
+            let mut health = Health::new(start);
+            health.last = Some(start);
+            (0..120_000).step_by(25).find(|&millis| {
+                health.turn(at(millis));
+                health.excuse_disk(at(millis), busy(millis));
+                health.lost(at(millis))
+            })
+        };
+        // The server never answers again. A disk that works excuses nothing,
+        // and neither do operations that end within a second.
+        assert_eq!(ended(&|_| None), Some(5_000));
+        assert_eq!(ended(&|now| Some(at(now / 900 * 900))), Some(5_000));
+        // Blocked from the first second until the 21st, or for good.
+        let until = |end| move |now| (1_000..end).contains(&now).then(|| at(1_000));
+        assert_eq!(ended(&until(21_000)), Some(25_000 - 25));
+        assert_eq!(ended(&until(u64::MAX)), Some(35_000));
+        // Blocked again and again, with a second in between.
+        let again = |now: u64| (now % 10_000 >= 1_000).then(|| at(now / 10_000 * 10_000 + 1_000));
+        assert!(ended(&again).is_some_and(|end| (25_000..60_000).contains(&end)));
+    }
+
+    /// A monitor thread over a stand-in for the server, with a disk whose
+    /// writes report their start and then wait until the test lets them end.
+    #[cfg(unix)]
+    struct Stage {
+        dir: tempfile::TempDir,
+        server: crate::RuntimeLink,
+        report: RuntimeReport,
+        _endpoint: TcpListener,
+        input: Option<process::ChildStdin>,
+        writes: std::sync::mpsc::Receiver<Status>,
+        release: std::sync::mpsc::Sender<()>,
+        monitor: thread::JoinHandle<io::Result<(&'static str, Status)>>,
+    }
+
+    #[cfg(unix)]
+    fn stage() -> io::Result<Stage> {
+        use std::sync::mpsc;
+
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path().to_owned();
+        let (mut launch, mut link, server, report) = runtime::tests::linked_pair()?;
+        let endpoint = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        launch.port = endpoint.local_addr()?.port();
+        launch.grace_ms = 60_000;
+        // `cat` stands in for the server process until its input closes.
+        let mut child = {
+            let _serial = serial();
+            spawn(
+                Command::new("cat")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null()),
+                None,
+            )?
+        };
+        let input = child.stdin.take();
+        // Each write reports its start, then waits until the test lets it end.
+        let (started, writes) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let disk = Disk::start(&dir, &launch, move |state: &Status| {
+            let _ = started.send(state.clone());
+            let _ = gate.recv();
+            Ok(())
+        })?;
+        let monitor = thread::spawn(move || -> io::Result<_> {
+            let mut state = Status::new(&launch);
+            state.runtime = Some(RuntimeReport::default());
+            let reason = Watch {
+                launch: &launch,
+                disk: &disk,
+                limits: None,
+                system: &mut System::new().map_err(io::Error::other)?,
+                state: &mut state,
+                capture: &Capture::default(),
+            }
+            .run(&mut child, &mut link)?;
+            child.kill()?;
+            child.wait()?;
+            drop(disk);
+            Ok((reason, state))
+        });
+        Ok(Stage {
+            dir: directory,
+            server,
+            report,
+            _endpoint: endpoint,
+            input,
+            writes,
+            release,
+            monitor,
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_that_waits_for_the_blocked_disk_itself_is_kept() -> io::Result<()> {
+        let mut stage = stage()?;
+        let first = stage.writes.recv().map_err(io::Error::other)?;
+        assert!(!first.ready);
+        for _ in 0..5 {
+            stage.report.metrics.tick_count += 1;
+            stage.server.report(&stage.report).await?;
+        }
+        // The only thread of the server waits for the disk, for longer than
+        // the health window. This silence is the case, not a wait for it.
+        thread::sleep(Health::LIMIT + Duration::from_secs(2));
+        stage.report.metrics.tick_count += 1;
+        stage.server.report(&stage.report).await?;
+        // The disk works again. A silent server now has no excuse.
+        drop(stage.release);
+        let (reason, _) = stage
+            .monitor
+            .join()
+            .map_err(|_| io::Error::other("monitor"))??;
+        assert_eq!(reason, "health_timeout");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_disk_does_not_keep_the_server_waiting() -> io::Result<()> {
+        let Stage {
+            dir,
+            mut server,
+            mut report,
+            _endpoint,
+            input,
+            writes,
+            release,
+            monitor,
+        } = stage()?;
+        // The first sample is stuck from here on.
+        let first = writes.recv().map_err(io::Error::other)?;
+        assert!(!first.drained);
+        for _ in 0..5 {
+            report.metrics.tick_count += 1;
+            server.report(&report).await?;
+        }
+        // A stop still arrives, and so does the closed admission.
+        File::create_new(dir.path().join("stop"))?;
+        while !server.draining() {
+            report.metrics.tick_count += 1;
+            server.report(&report).await?;
+        }
+        report.phase = RuntimePhase::Draining;
+        server.report(&report).await?;
+        assert!(writes.try_recv().is_err(), "no write ends before the first");
+        // The disk recovers. The newest state follows the stuck one.
+        release.send(()).map_err(io::Error::other)?;
+        let next = writes.recv().map_err(io::Error::other)?;
+        assert!(next.drained || !next.ready);
+        drop(release);
+        drop(input);
+        let (reason, state) = monitor.join().map_err(|_| io::Error::other("monitor"))??;
+        assert_eq!(reason, "process_exit");
+        assert!(state.drained);
         Ok(())
     }
 

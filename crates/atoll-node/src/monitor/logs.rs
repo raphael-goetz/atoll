@@ -1,12 +1,14 @@
 //! Pipe readers stay with the child across agent restarts. Keep draining on a
-//! log storage error so that a full filesystem cannot block the server.
+//! log storage error so that a full filesystem cannot block the server. Files
+//! are written by a second thread per pipe: while a disk is blocked, its lines
+//! wait in memory, because a full pipe would stop the server's ticks.
 
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
@@ -22,6 +24,69 @@ use atoll_ops::instances::redact;
 // Service secrets are masked first, because their values can span lines.
 const MAX_LINE: usize = 64 * 1024;
 
+/// Most bytes of one stream that wait for a blocked disk. Later lines are
+/// left out, and a line in the log says how many.
+const MAX_WAITING: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct Waiting {
+    bytes: Vec<u8>,
+    left_out: u64,
+    /// No more lines arrive, or nobody writes them any more.
+    closed: bool,
+}
+
+/// Masked text on its way from the pipe to the file.
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, line: &[u8]) {
+        let mut waiting = self.lock();
+        if waiting.closed {
+            return;
+        }
+        // After the first gap everything is left out until the next write, so
+        // the remark stands at the right place.
+        if waiting.left_out > 0 || waiting.bytes.len() + line.len() > MAX_WAITING {
+            waiting.left_out += 1;
+        } else {
+            waiting.bytes.extend_from_slice(line);
+        }
+        self.changed.notify_one();
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.changed.notify_one();
+    }
+
+    /// Everything that waits, or nothing after the last line.
+    fn take(&self) -> Option<Vec<u8>> {
+        let mut waiting = self
+            .changed
+            .wait_while(self.lock(), |w| {
+                w.bytes.is_empty() && w.left_out == 0 && !w.closed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut bytes = std::mem::take(&mut waiting.bytes);
+        let left_out = std::mem::take(&mut waiting.left_out);
+        if left_out > 0 {
+            bytes.extend_from_slice(
+                format!("[{left_out} lines left out, the disk was too slow]\n").as_bytes(),
+            );
+        }
+        (!bytes.is_empty()).then_some(bytes)
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     line: Vec<u8>,
@@ -29,7 +94,7 @@ struct Pending {
 }
 
 impl Pending {
-    fn push(&mut self, log: &mut Log, bytes: &[u8], rotations: &AtomicU64) -> io::Result<()> {
+    fn push(&mut self, log: &Queue, bytes: &[u8]) {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             if self.line.len() + part.len() > MAX_LINE {
                 self.oversized = true;
@@ -37,22 +102,20 @@ impl Pending {
                 self.line.extend_from_slice(part);
             }
             if part.ends_with(b"\n") {
-                self.flush(log, rotations)?;
+                self.flush(log);
             }
         }
-        Ok(())
     }
 
-    fn flush(&mut self, log: &mut Log, rotations: &AtomicU64) -> io::Result<()> {
+    fn flush(&mut self, log: &Queue) {
         if self.oversized {
-            log.append(b"[redacted]\n", rotations)?;
+            log.push(b"[redacted]\n");
         } else if !self.line.is_empty() {
             let (safe, _) = redact(&String::from_utf8_lossy(&self.line));
-            log.append(safe.as_bytes(), rotations)?;
+            log.push(safe.as_bytes());
         }
         self.oversized = false;
         self.line.clear();
-        Ok(())
     }
 }
 
@@ -125,29 +188,44 @@ impl Capture {
         directory: &Path,
         name: &str,
         limit: u64,
-        mut pipe: impl Read + Send + 'static,
+        pipe: impl Read + Send + 'static,
     ) -> io::Result<JoinHandle<()>> {
-        let mut log = Some(Log::new(directory.join(name), limit)?);
+        let mut log = Log::new(directory.join(name), limit)?;
         let state = self.clone();
-        thread::Builder::new().spawn(move || {
-            let mut pending = Pending::default();
-            let result = state.drain(&mut pipe, |bytes| {
-                if let Some(writer) = &mut log
-                    && pending.push(writer, bytes, &state.rotations).is_err()
-                {
+        self.copy(pipe, move |bytes| log.append(bytes, &state.rotations))
+    }
+
+    // The returned thread ends after the last line has been written.
+    fn copy(
+        self: &Arc<Self>,
+        mut pipe: impl Read + Send + 'static,
+        mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<JoinHandle<()>> {
+        let queue = Arc::new(Queue::default());
+        let (state, lines) = (self.clone(), queue.clone());
+        let writer = thread::Builder::new().spawn(move || {
+            while let Some(bytes) = lines.take() {
+                if write(&bytes).is_err() {
                     state.error.store(true, Relaxed);
-                    log = None;
+                    lines.close();
+                    return;
                 }
-            });
-            if result.is_err() {
+            }
+        })?;
+        let (state, lines) = (self.clone(), queue.clone());
+        let reader = thread::Builder::new().spawn(move || {
+            let mut pending = Pending::default();
+            let result = state.drain(&mut pipe, |bytes| pending.push(&lines, bytes));
+            pending.flush(&lines);
+            lines.close();
+            if writer.join().is_err() || result.is_err() {
                 state.error.store(true, Relaxed);
             }
-            if let Some(writer) = &mut log
-                && pending.flush(writer, &state.rotations).is_err()
-            {
-                state.error.store(true, Relaxed);
-            }
-        })
+        });
+        if reader.is_err() {
+            queue.close();
+        }
+        reader
     }
 
     // Mask accidental echoes before writing even the first fragment to
@@ -280,6 +358,43 @@ mod tests {
         reader.join().map_err(|_| io::Error::other("reader"))?;
         assert_eq!(fs::read(directory.path().join("out.1"))?, b"ok **");
         assert_eq!(fs::read(directory.path().join("out"))?, b"****!");
+        Ok(())
+    }
+
+    #[test]
+    fn a_blocked_disk_does_not_fill_the_pipe_of_the_server() -> io::Result<()> {
+        use std::sync::mpsc;
+
+        let line = [&[b'x'; 8191][..], b"\n"].concat();
+        // Far more than a pipe holds. The second run also exceeds the memory.
+        for (lines, all) in [(100, true), (300, false)] {
+            let (pipe, mut server) = io::pipe()?;
+            let (started, writes) = mpsc::channel();
+            let (release, gate) = mpsc::channel::<()>();
+            let capture = Arc::new(Capture::default());
+            let reader = capture.copy(pipe, move |bytes| {
+                let _ = started.send(bytes.to_vec());
+                let _ = gate.recv();
+                Ok(())
+            })?;
+            server.write_all(b"first\n")?;
+            assert_eq!(writes.recv().map_err(io::Error::other)?, b"first\n");
+            // The first write is stuck, and still the server can go on.
+            for _ in 0..lines {
+                server.write_all(&line)?;
+            }
+            drop(server);
+            drop(release);
+            reader.join().map_err(|_| io::Error::other("reader"))?;
+            assert!(!capture.error.load(Relaxed));
+            let log = writes.iter().flatten().collect::<Vec<u8>>();
+            if all {
+                assert_eq!(log, line.repeat(lines));
+            } else {
+                assert!(log.len() < lines * line.len());
+                assert!(log.windows(18).any(|part| part == b" lines left out, t"));
+            }
+        }
         Ok(())
     }
 
