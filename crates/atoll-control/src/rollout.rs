@@ -855,10 +855,25 @@ pub(crate) fn roll_back(
 /// Halt and roll back on the first gate breach of a ready replacement, in the
 /// same transaction as the authenticated observation.
 pub(crate) fn check_heartbeat(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     heartbeat: &Heartbeat,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rolled_back = Vec::new();
+    let reversing = s.desired.groups.values().any(|g| {
+        g.rollout
+            .as_ref()
+            .is_some_and(|r| r.strategy == Strategy::Live && r.status == RolloutStatus::RollingBack)
+    });
+    let previous = if reversing {
+        NodeHealth {
+            network_id: heartbeat.network_id,
+            node_id: heartbeat.node_id,
+        }
+        .latest_sample(tx)?
+    } else {
+        None
+    };
     for health in &heartbeat.instances {
         let Some(report) = &health.runtime else {
             continue;
@@ -868,7 +883,8 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
-        if let Some(summary) = reload::observe(s, health, heartbeat.generation)? {
+        if let Some(summary) = reload::observe(s, health, heartbeat.generation, previous.as_ref())?
+        {
             rolled_back.push(summary);
             continue;
         }
@@ -880,7 +896,9 @@ pub(crate) fn check_heartbeat(
             .groups
             .get(&group_id)
             .and_then(|g| g.rollout.as_ref())
-            .filter(|r| r.replacement(a))
+            // The same lifetime also reports the old snapshot while it
+            // prepares the new one. Gate only the acknowledged candidate.
+            .filter(|r| r.replacement(a) && a.revision == r.to)
             .and_then(|r| r.settings.limits.failure(report));
         if health.ready
             && let Some(failure) = failure

@@ -35,6 +35,11 @@ pub(super) fn replacement_reason(
             "Each match keeps its starting release and resource pack.".into(),
         ));
     }
+    if request.settings.max_disconnects.is_some() {
+        return Ok(Some(
+            "The disconnect limit needs a new server generation to count losses.".into(),
+        ));
+    }
     let mut repinned = before.clone();
     repinned.content_release = Some(target);
     if &repinned != after
@@ -257,6 +262,7 @@ pub(super) fn observe(
     s: &mut Snapshot,
     health: &crate::InstanceHealth,
     cursor: u64,
+    previous: Option<&crate::HealthSample>,
 ) -> Result<Option<Value>, ApiError> {
     let Some(report) = health.runtime.as_ref().filter(|_| health.ready) else {
         return Ok(None);
@@ -292,6 +298,29 @@ pub(super) fn observe(
             .is_some_and(|failure| pin == Some(failure.release) && report.release != pin);
     let revision = validate_pin(&s.desired, a, report.release, cursor)?;
     let rollback = rollout.status == RolloutStatus::RollingBack;
+    // On cancellation a node can withdraw the request and immediately send
+    // its cached source report, while a tick already holds the candidate.
+    // A changed pin or a cleared rejection proves the server saw the new
+    // instruction. Otherwise require a later tick on the rollback cursor.
+    let cleared = rollout.failure.is_some_and(|failure| {
+        failure.gate == GateFailure::Reload && failure.lifetime == Some(lifetime)
+    });
+    let confirmed = !rollback
+        || a.revision != target
+        || cleared
+        || previous.is_some_and(|sample| {
+            rollout
+                .cursor
+                .is_some_and(|start| sample.heartbeat.generation >= start)
+                && sample.heartbeat.instances.iter().any(|old| {
+                    old.instance_id == lifetime.instance
+                        && old.generation == lifetime.generation
+                        && old.ready
+                        && old.runtime.as_ref().is_some_and(|r| {
+                            r.release == pin && r.metrics.tick_count < report.metrics.tick_count
+                        })
+                })
+        });
     if let Some(revision) = revision
         && let Some(a) = s.desired.assignments.get_mut(&health.instance_id)
         && a.revision != revision
@@ -312,7 +341,7 @@ pub(super) fn observe(
         if !rollback {
             return roll_back(s, id, GateFailure::Reload, Some(lifetime)).map(Some);
         }
-    } else if current && revision == Some(target) {
+    } else if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
         rollout.slots[index].state = SlotState::Done;
         s.dirty = true;
     }
@@ -331,6 +360,19 @@ pub(super) fn reverse(
     rollout.cursor = Some(next_cursor(s)?);
     rollout.switching_since = None;
     rollout.failure = Some(RolloutFailure { gate, lifetime });
+    if rollout.reason.is_none() {
+        let reason = match gate {
+            GateFailure::Startup => "The server did not confirm the update before the deadline.",
+            GateFailure::Memory => "The update exceeded the memory limit.",
+            GateFailure::Tick => "A tick exceeded the time limit after the update.",
+            GateFailure::Rate => "The tick rate fell below the limit after the update.",
+            GateFailure::Exited => "The server exited during the update.",
+            GateFailure::Interrupted => "The server was stopped during the update.",
+            GateFailure::Requested => "An operator canceled the update.",
+            _ => "The server could not apply the update.",
+        };
+        rollout.reason = Some(reason.into());
+    }
     for slot in &mut rollout.slots {
         if slot.new.is_some() {
             slot.state = if exited(s, slot.old) {
@@ -389,7 +431,14 @@ pub(super) fn advance(
         let gate = match active {
             None => Some(GateFailure::Exited),
             Some(i) if i.assignment.intent != Intent::Run => Some(GateFailure::Interrupted),
-            Some(i) if slot.state != SlotState::Done || i.serving_runtime(env.now).is_none() => {
+            Some(i)
+                if slot.state != SlotState::Done
+                    || !i.routing_replica(env.now).ready
+                    || !i
+                        .runtime
+                        .as_ref()
+                        .is_some_and(|r| r.metrics.rss_bytes > 0 && r.metrics.tick_ns > 0) =>
+            {
                 waiting = true;
                 expired.then_some(GateFailure::Startup)
             }

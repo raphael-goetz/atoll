@@ -173,7 +173,7 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
         "release": candidate, "message": "Menu validation failed."
     });
     let node = f.node.client(&host);
-    node.change(control::NODE_HEARTBEAT, refused).await;
+    node.change(control::NODE_HEARTBEAT, refused.clone()).await;
     assert_pin(&host, &f, initial).await;
     let pending = group(&host, &f).await;
     assert_eq!(pending["rollout"]["status"], "rolling_back");
@@ -183,6 +183,15 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
         reverting["assignments"][0]["manifest"]["content_release"],
         json!(initial)
     );
+    // The node has polled again, but the cached failure shows its server
+    // has not seen the withdrawal. A retry now would replay that rejection.
+    refused["generation"] = reverting["generation"].clone();
+    node.change(control::NODE_HEARTBEAT, refused).await;
+    let result = host
+        .operator()
+        .change("group.rollout.advance", f.group.clone())
+        .await;
+    assert_eq!(result["rollout"]["status"], "rolling_back");
     node.change(control::NODE_HEARTBEAT, heartbeat(&f, &reverting, initial))
         .await;
     let result = host
@@ -203,6 +212,83 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
             .unwrap()
             .contains("Menu validation failed.")
     );
+    assert_pin(&host, &f, initial).await;
+    publish(&host, &f, "corrected");
+    let retained = host
+        .store
+        .read(|tx| Ok(atoll_control::used_releases(tx, f.network)?))
+        .unwrap();
+    assert!(retained.contains_key(&candidate) && retained.contains_key(&initial));
+    assert_eq!(consumers(&host, &f, "dev").await[0]["rejected"], 2);
+}
+
+#[tokio::test]
+async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_activation() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, initial) = ready(&host).await;
+    let candidate = publish(&host, &f, "cancel");
+    pass(&host).await;
+    let node = f.node.client(&host);
+    host.operator()
+        .change("group.rollout.rollback", f.group.clone())
+        .await;
+    let reverting = f.node.poll(&host).await;
+    let cached = heartbeat(&f, &reverting, initial);
+    node.change(control::NODE_HEARTBEAT, cached.clone()).await;
+    node.change(control::NODE_HEARTBEAT, cached).await;
+    let advance = async || {
+        host.operator()
+            .change("group.rollout.advance", f.group.clone())
+            .await
+    };
+    assert_eq!(advance().await["rollout"]["status"], "rolling_back");
+    let mut late = heartbeat(&f, &reverting, candidate);
+    late["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(3);
+    node.change(control::NODE_HEARTBEAT, late.clone()).await;
+    assert_pin(&host, &f, candidate).await;
+    let mut restored = heartbeat(&f, &reverting, initial);
+    restored["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(4);
+    node.change(control::NODE_HEARTBEAT, restored).await;
+    assert_eq!(advance().await["rollout"]["status"], "rolled_back");
+    assert!(node.preview(control::NODE_HEARTBEAT, late).await.is_err());
+    assert_pin(&host, &f, initial).await;
+}
+
+#[tokio::test]
+async fn only_the_acknowledged_candidate_is_gated_and_missing_evidence_cannot_pass() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, initial) = ready(&host).await;
+    let candidate = publish(&host, &f, "health");
+    pass(&host).await;
+    let node = f.node.client(&host);
+    let assigned = f.node.poll(&host).await;
+    let mut old = heartbeat(&f, &assigned, initial);
+    old["instances"][0]["runtime"]["metrics"]["tps_milli"] = json!(0);
+    node.change(control::NODE_HEARTBEAT, old).await;
+    assert_eq!(group(&host, &f).await["rollout"]["status"], "running");
+    let mut incomplete = heartbeat(&f, &assigned, candidate);
+    incomplete["instances"][0]["runtime"]["metrics"]["tick_ns"] = json!(0);
+    node.change(control::NODE_HEARTBEAT, incomplete).await;
+    let result = host
+        .operator()
+        .change("group.rollout.advance", f.group.clone())
+        .await;
+    assert_eq!(result["rollout"]["status"], "running");
+    let mut unhealthy = heartbeat(&f, &assigned, candidate);
+    unhealthy["instances"][0]["runtime"]["metrics"]["tps_milli"] = json!(0);
+    node.change(control::NODE_HEARTBEAT, unhealthy).await;
+    let result = group(&host, &f).await;
+    assert_eq!(result["rollout"]["failure"]["gate"], "rate");
+    assert_eq!(result["rollout"]["status"], "rolling_back");
+    let delivery = consumers(&host, &f, "dev").await;
+    assert_eq!(delivery[0]["rejected"], 2);
+    assert_eq!(delivery[0]["reason"], result["rollout"]["reason"]);
+    assert_pin(&host, &f, candidate).await;
+    let reverting = f.node.poll(&host).await;
+    node.change(control::NODE_HEARTBEAT, heartbeat(&f, &reverting, initial))
+        .await;
     assert_pin(&host, &f, initial).await;
 }
 

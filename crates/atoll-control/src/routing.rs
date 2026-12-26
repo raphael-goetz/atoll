@@ -338,6 +338,7 @@ impl Instance {
             // Control persists a live activation together with its heartbeat,
             // so that gap cannot take players back to the previous release.
             release: runtime
+                .filter(|report| report.phase.accepting())
                 .and_then(|report| report.release)
                 .or(self.content_release)
                 .map(|id| id.to_string()),

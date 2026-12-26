@@ -207,7 +207,11 @@ pub fn server_delivery(
             state.desired.reload_status(group)?,
         ) {
             (Some(failure), Some(status))
-                if failure.gate == crate::GateFailure::Reload
+                if live
+                    && !matches!(
+                        failure.gate,
+                        crate::GateFailure::Requested | crate::GateFailure::Interrupted
+                    )
                     && failure
                         .lifetime
                         .is_some_and(|l| l.instance == a.id && l.generation == a.generation) =>

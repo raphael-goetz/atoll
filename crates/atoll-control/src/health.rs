@@ -1,5 +1,5 @@
-//! Observations are independent of placement. A sample can neither create
-//! routable capacity nor advance the assignment cursor.
+//! Samples cannot create capacity. A live activation or a failed deployment
+//! gate also changes the assignment cursor in the observation transaction.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -381,7 +381,7 @@ impl Change for Heartbeat {
         }
         self.validate(tx, &state)?;
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
-        let rolled_back = crate::rollout::check_heartbeat(&mut state, self)?;
+        let rolled_back = crate::rollout::check_heartbeat(tx, &mut state, self)?;
         let mut impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),

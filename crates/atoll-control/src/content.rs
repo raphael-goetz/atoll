@@ -565,11 +565,15 @@ fn next(
             .and_then(|f| serde_json::to_value(f.gate).ok())
             .and_then(|gate| gate.as_str().map(str::to_owned))
             .unwrap_or_else(|| "requested".into());
-        let detail = rollout.reason.as_deref().unwrap_or_default();
+        let detail = rollout
+            .reason
+            .as_ref()
+            .map(|message| format!(" {message}"))
+            .unwrap_or_default();
         let error = ApiError::new(
             ErrorCode::Conflict,
             format!(
-                "The rollout of this release was rolled back (gate: {gate}). {detail} Publish another release, or call group.content.set again to retry this one"
+                "The rollout of this release was rolled back (gate: {gate}).{detail} Publish another release, or call group.content.set again to retry this one"
             ),
         );
         return Next::Blocked(Blocked {
