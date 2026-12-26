@@ -682,6 +682,12 @@ impl Play {
                 entity_id,
                 position,
             } => {
+                if self.observe_effects {
+                    self.emit(BotEvent::EntityPosition {
+                        entity_id,
+                        position,
+                    });
+                }
                 if self.interactions.contains(&entity_id) {
                     self.emit(BotEvent::Interaction(InteractionChange::Moved(
                         entity_id, position,
@@ -758,6 +764,35 @@ mod tests {
     use tokio::{net::TcpListener, time::timeout};
 
     use super::*;
+
+    #[tokio::test]
+    async fn absolute_targets_are_visible_even_for_a_non_player_camera() -> Result<(), BotError> {
+        let (client, _peer) = tokio::io::duplex(128);
+        let (_, write) = split(client);
+        let (updates, mut events) = broadcast::channel(8);
+        let mut play = Play::new(
+            Writer::new(Box::new(write)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        let position = [17.5, 65.0, 0.5];
+        let packet = PlayPacket::EntityPosition {
+            entity_id: 7,
+            position,
+        };
+        play.receive(packet.clone()).await?;
+        assert!(events.is_empty());
+        play.observe_effects = true;
+        play.receive(packet).await?;
+        assert_eq!(
+            events.recv().await?,
+            BotEvent::EntityPosition {
+                entity_id: 7,
+                position
+            }
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn pack_script_spans_configuration_and_play_in_push_order()

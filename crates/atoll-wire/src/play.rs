@@ -52,6 +52,8 @@ pub struct DisplayData {
     pub start_delta: Option<i32>,
     /// Transformation interpolation length in ticks.
     pub duration: Option<i32>,
+    /// Position and rotation interpolation length, separate from the transform.
+    pub teleport_duration: Option<i32>,
     /// Translation in blocks.
     pub translation: Option<[f32; 3]>,
     /// Scale per axis.
@@ -201,6 +203,10 @@ fn display_data(input: &mut &[u8]) -> Result<PlayPacket, WireError> {
             match index {
                 8 => data.start_delta = Some(value),
                 9 => data.duration = Some(value),
+                10 => {
+                    data.teleport_duration = Some(value);
+                    display = true;
+                }
                 16 => data.brightness = Some(value),
                 _ => {}
             }
@@ -448,6 +454,24 @@ mod tests {
 
     use super::*;
     use crate::encode;
+
+    #[test]
+    fn a_display_can_send_just_the_movement_window() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::CSetEntityMetadata;
+        let metadata = [10, MetaDataType::INT.id(CURRENT_MC_VERSION) as u8, 59, 0xff];
+        let packet = CSetEntityMetadata::new(300.into(), Box::new(metadata));
+        assert_eq!(
+            decode_play(&encode(&packet)?)?,
+            PlayPacket::DisplayData {
+                entity_id: 300,
+                data: DisplayData {
+                    teleport_duration: Some(59),
+                    ..DisplayData::default()
+                }
+            }
+        );
+        Ok(())
+    }
 
     #[test]
     fn resolves_mixed_absolute_and_relative_teleports() -> Result<(), WireError> {

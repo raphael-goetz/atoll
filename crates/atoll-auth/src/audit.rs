@@ -2,10 +2,15 @@
 
 use atoll_ops::{
     PrincipalKind,
-    audit::{AuditQuery, AuditRow},
+    audit::{AuditQuery, AuditRow, Outcome},
 };
-use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, Cursor, ErrorCode, NetworkId, Page, players::PlayerRef};
+use atoll_store::{
+    ReadTransaction, Table, WriteTransaction, WriteTx,
+    insights::{self, Fact},
+};
+use atoll_types::{
+    AccountId, ApiError, Cursor, ErrorCode, Mode, NetworkId, Page, Risk, players::PlayerRef,
+};
 
 const HEAD: Table<(), u64> = Table::new("auth.audit_head", 1);
 pub(crate) const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
@@ -48,7 +53,43 @@ pub(crate) fn append(tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError
         .ok_or(atoll_store::Error::Exhausted)?;
     tx.put(ROWS, &sequence, &row, Some(0))?;
     tx.put(HEAD, &(), &sequence, Some(head.map_or(0, |h| h.version)))?;
+    if let Some((network, id, fact)) = projection(&row) {
+        insights::record(tx, network, id, row.timestamp, fact)?;
+    }
     Ok(())
+}
+
+// Only a delivery that exhausted all retries is a failure. The registry also
+// audits successful previews from agent surfaces, which change nothing. Use
+// the server's plan ID for commits: callers can reuse a request ID across
+// accounts. Webhook failures have their own worker-issued request IDs.
+fn projection(row: &AuditRow) -> Option<(NetworkId, [u8; 16], Fact)> {
+    let (id, fact) = match (row.operation.as_str(), row.outcome) {
+        ("webhook.delivery.failed", Outcome::Failed) => {
+            (row.request_id.into_ulid(), Fact::DeliveryFailure)
+        }
+        ("chat.filter.override" | "economy.adjust", Outcome::Success)
+            if row.metadata.risk.is_some_and(|risk| risk != Risk::Read)
+                && row
+                    .metadata
+                    .request
+                    .as_ref()
+                    .is_none_or(|r| r.mode == Mode::Apply) =>
+        {
+            let fact = if row.operation == "chat.filter.override" {
+                Fact::FilterOverride
+            } else {
+                Fact::EconomyAdjustment
+            };
+            (row.metadata.plan_id?.into_ulid(), fact)
+        }
+        _ => return None,
+    };
+    Some((
+        row.scope.strip_prefix("network:")?.parse().ok()?,
+        id.to_bytes(),
+        fact,
+    ))
 }
 
 fn floor(tx: &impl ReadTransaction) -> Result<u64, ApiError> {
@@ -150,9 +191,11 @@ pub(crate) fn query(
 
 #[cfg(test)]
 mod tests {
-    use atoll_ops::audit::Outcome;
+    use std::time::Duration;
+
+    use atoll_ops::audit::AuditRequest;
     use atoll_store::{Storage, Store};
-    use atoll_types::{OperationId, Timestamp};
+    use atoll_types::{OperationId, PlanId, Timestamp, insights::Range};
 
     use super::*;
 
@@ -169,6 +212,59 @@ mod tests {
             outcome,
             metadata: Default::default(),
         }
+    }
+
+    #[test]
+    fn insights_replay_commits_and_final_failures_without_counting_previews_or_denials() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let mut failure = event(Outcome::Failed);
+        failure.kind = PrincipalKind::Local;
+        failure.scope = format!("network:{network}");
+        failure.operation = "webhook.delivery.failed".into();
+        failure.timestamp = now;
+        let mut change = event(Outcome::Success);
+        change.scope.clone_from(&failure.scope);
+        change.operation = "economy.adjust".into();
+        change.metadata.risk = Some(Risk::Write);
+        change.metadata.plan_id = Some(PlanId::generate());
+        change.timestamp = now.checked_sub(Duration::from_secs(3600)).unwrap();
+        change.target = "private-target".into();
+        let mut preview = change.clone();
+        preview.request_id = OperationId::generate();
+        preview.metadata.plan_id = Some(PlanId::generate());
+        preview.metadata.request = Some(AuditRequest {
+            mode: Mode::Plan,
+            ..Default::default()
+        });
+        let mut denied = change.clone();
+        denied.request_id = OperationId::generate();
+        denied.metadata.plan_id = Some(PlanId::generate());
+        denied.outcome = Outcome::Denied;
+        let mut filter = change.clone();
+        filter.operation = "chat.filter.override".into();
+        filter.request_id = OperationId::generate();
+        filter.metadata.plan_id = Some(PlanId::generate());
+        let mut foreign = failure.clone();
+        foreign.scope = format!("network:{}", NetworkId::generate());
+        foreign.request_id = OperationId::generate();
+        store
+            .write(|tx| {
+                append(tx, failure.clone())?;
+                append(tx, failure)?;
+                for row in [foreign, preview, denied, change.clone(), change, filter] {
+                    append(tx, row)?;
+                }
+                let summary = insights::oversight(tx, network, Range::Hours24, now)?;
+                assert_eq!(summary.delivery_failures, 1);
+                assert_eq!(summary.filter_overrides, 1);
+                assert_eq!(summary.economy_adjustments, 1);
+                assert!(!serde_json::to_string(&summary)?.contains("private-target"));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

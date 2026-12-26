@@ -661,8 +661,8 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and levels of the view and simulation tickets a player holds.
-pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+/// View and simulation tickets may have different centers for a remote view.
+pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Vector2<i32>, Option<i8>);
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -718,6 +718,14 @@ pub struct Player {
     pub previous_gamemode: AtomicCell<Option<GameMode>>,
     /// The entity ID of the entity that the player is currently spectating/camera targeting.
     pub camera_target_id: AtomicCell<Option<i32>>,
+    // P140: a host-paired camera exists on this connection only. Never
+    // move the character to it or look it up in the world's entity table.
+    private_camera: AtomicCell<Option<i32>>,
+    // Keep ownership changes and the corresponding packets in the same order.
+    camera_change: Mutex<()>,
+    /// P144: an embedding host may temporarily own the title surface.
+    /// Serialize its compare-and-clear with writes from vanilla commands.
+    pub title_owner: Mutex<Option<Uuid>>,
     /// What a save writes for place and mode while staff observe on this server (P073).
     kept_state: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's spawnpoint
@@ -786,6 +794,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// P141: optional host view. Only chunk delivery follows this position.
+    pub(crate) view_center: AtomicCell<Option<Vector2<i32>>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1129,6 +1139,9 @@ impl Player {
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
+            private_camera: AtomicCell::new(None),
+            camera_change: Mutex::new(()),
+            title_owner: Mutex::new(None),
             kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
@@ -1176,6 +1189,7 @@ impl Player {
             experience_points: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            view_center: AtomicCell::new(None),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
@@ -1738,6 +1752,8 @@ impl Player {
             return;
         }
 
+        // Wait for any in-flight view change before reading its watcher set.
+        self.clean_up_chunk_tickets(&world.level);
         let cylindrical = self.watched_section.load();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
@@ -1754,10 +1770,6 @@ impl Player {
         );
 
         let level = &world.level;
-
-        // Release tickets before retention checks so the last departing player's
-        // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
-        self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
         let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
@@ -1811,12 +1823,13 @@ impl Player {
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((center, view_level, sim_level)) = held.take() {
+        self.view_center.store(None);
+        if let Some((center, view_level, body, sim_level)) = held.take() {
             if let Some(view) = view_level {
                 lock.remove_ticket(center, view);
             }
             if let Some(sim) = sim_level {
-                lock.remove_ticket(center, sim);
+                lock.remove_ticket(body, sim);
             }
         }
         lock.send_change();
@@ -1826,6 +1839,14 @@ impl Player {
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
         crate::world::chunker::update_position(self);
+    }
+
+    /// Stream terrain around a host-selected position without teleporting the
+    /// player. Pass None to resume streaming around the character.
+    pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
+        if self.view_center.swap(center) != center && !self.client.closed() {
+            crate::world::chunker::update_position(self);
+        }
     }
 
     pub fn change_world_chunks(
@@ -3185,6 +3206,7 @@ impl Player {
     }
 
     pub fn show_title(&self, text: &TextComponent, mode: &TitleMode) {
+        let _owner = (!matches!(mode, TitleMode::ActionBar)).then(|| self.take_title());
         match mode {
             TitleMode::Title => {
                 self.client.try_enqueue_packet_editioned(
@@ -3225,7 +3247,25 @@ impl Player {
         }
     }
 
+    /// Keep this guard until the title update is queued.
+    pub fn take_title(&self) -> std::sync::MutexGuard<'_, Option<Uuid>> {
+        let mut owner = self
+            .title_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owner.take().is_some() {
+            // A partial command (subtitle or times) must not inherit the
+            // host's title or its extended lifetime. Keep the guard through
+            // both the reset and the caller's replacement packet.
+            self.try_send_client_packet(&pumpkin_protocol::java::client::play::CClearTitle::new(
+                true,
+            ));
+        }
+        owner
+    }
+
     pub fn send_title_animation(&self, fade_in: i32, stay: i32, fade_out: i32) {
+        let _owner = self.take_title();
         self.try_enqueue_packet_editioned(
             &CTitleAnimation::new(fade_in, stay, fade_out),
             &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
@@ -3784,6 +3824,10 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
+            // Movement packets cannot report landing while the host owns the view.
+            if self.private_camera.load().is_some() {
+                client.reset_flying_ticks();
+            }
             if client.client_is_floating.load(Ordering::Relaxed)
                 && !allow_flight
                 && !may_fly
@@ -3876,9 +3920,11 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
-        if let Some(camera_id) = self.camera_target_id.load() {
+        if let Some(camera_id) = self.camera_target_id.load()
+            && self.private_camera.load() != Some(camera_id)
+        {
             if camera_id == self.entity_id() {
-                self.camera_target_id.store(None);
+                self.reset_camera_if(camera_id);
             } else {
                 let world = self.world();
                 if let Some(target) = world.get_entity_or_part(camera_id) {
@@ -3892,8 +3938,7 @@ impl Player {
                     }
                 } else {
                     // Target no longer exists, reset camera back to player
-                    self.camera_target_id.store(None);
-                    self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+                    self.reset_camera_if(camera_id);
                 }
             }
         }
@@ -3959,7 +4004,10 @@ impl Player {
             }
         }
 
-        let player_chunk = self.get_entity().chunk_pos.load();
+        let player_chunk = self
+            .view_center
+            .load()
+            .unwrap_or_else(|| self.get_entity().chunk_pos.load());
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
@@ -4744,22 +4792,86 @@ impl Player {
         self.living_entity.entity.entity_id
     }
 
+    /// Attach to a display already paired by the host. A spectator already
+    /// following another target keeps it. The host owns the display lifetime.
+    pub fn attach_private_camera(&self, id: i32) -> bool {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(java) = self.client.java() else {
+            return false;
+        };
+        if id == self.entity_id()
+            || java.connection_state.load() != pumpkin_protocol::ConnectionState::Play
+            || self.private_camera.load().is_some()
+            || self.camera_target_id.load().is_some()
+        {
+            return false;
+        }
+        self.private_camera.store(Some(id));
+        self.camera_target_id.store(Some(id));
+        if !java.try_send_packet(&CSetCamera::new(id.into())) {
+            self.camera_target_id.store(None);
+            self.private_camera.store(None);
+            return false;
+        }
+        java.reset_flying_ticks();
+        true
+    }
+
+    /// Return the camera only if the host still owns it. A later spectator
+    /// command or game mode change takes precedence.
+    pub fn release_private_camera(&self, id: i32) {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.private_camera.load() == Some(id) {
+            if self
+                .camera_target_id
+                .compare_exchange(Some(id), None)
+                .is_ok()
+                && self.client.java().is_some_and(|java| {
+                    !java.is_closed()
+                        && java.connection_state.load() == pumpkin_protocol::ConnectionState::Play
+                })
+            {
+                self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+            }
+            self.private_camera.store(None);
+        }
+    }
+
     /// Sets the player's camera target entity ID.
     /// If `target_id` matches the player's own entity ID, resets the camera back to the player.
     pub fn set_camera_entity_id(&self, target_id: i32) {
-        if target_id == self.entity_id() {
-            self.camera_target_id.store(None);
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.camera_target_id
+            .store((target_id != self.entity_id()).then_some(target_id));
+        self.try_send_client_packet(&CSetCamera::new(target_id.into()));
+    }
+
+    fn reset_camera_if(&self, expected: i32) {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .camera_target_id
+            .compare_exchange(Some(expected), None)
+            .is_ok()
+        {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
-        } else {
-            self.camera_target_id.store(Some(target_id));
-            self.try_send_client_packet(&CSetCamera::new(target_id.into()));
         }
     }
 
     /// Resets the player's camera back to their own perspective.
     pub fn reset_camera(&self) {
-        self.camera_target_id.store(None);
-        self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        self.set_camera_entity_id(self.entity_id());
     }
 
     /// Gets the entity ID of the entity that the player's camera is currently attached to,
@@ -7517,9 +7629,10 @@ impl Player {
             crate::enchantment::EnchantmentHelper::run_location_changed_effects(&**self);
         }
 
-        if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
-            self.camera_target_id.store(None);
-            self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        if gamemode != GameMode::Spectator
+            && let Some(id) = self.camera_target_id.load()
+        {
+            self.reset_camera_if(id);
         }
 
         self.living_entity.entity.invulnerable.store(

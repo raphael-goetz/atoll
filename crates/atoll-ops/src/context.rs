@@ -144,6 +144,7 @@ impl Principal {
         if self.id.trim().is_empty()
             || self.scope.trim().is_empty()
             || !self.capabilities.contains(capability)
+            || (self.scope != "local" && capability.starts_with("backups."))
         {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,

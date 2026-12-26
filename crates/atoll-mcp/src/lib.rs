@@ -137,6 +137,11 @@ impl OperationServer {
             };
             return pages::mutation(self.registry.dispatch(&ctx, op.name, call).await?);
         };
+        if let Some(at) = pager.as_of() {
+            *ctx = ctx
+                .clone()
+                .with_service(atoll_ops::insights::SnapshotTime(at));
+        }
         let output = self
             .registry
             .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))
@@ -295,7 +300,12 @@ pub(crate) fn risk_label(risk: Risk) -> &'static str {
 fn tool(op: &Descriptor) -> Tool {
     let annotations = ToolAnnotations::new()
         .read_only(op.risk == Risk::Read)
-        .destructive(matches!(op.risk, Risk::Destructive | Risk::Production))
+        // Changing backup policy can delete generations on a later pass.
+        // The confirmation requirement depends on the plan's actual impact.
+        .destructive(
+            matches!(op.risk, Risk::Destructive | Risk::Production)
+                || op.capability == "backups.manage",
+        )
         .idempotent(op.idempotent);
     let mut description = format!(
         "{} Risk: {}. Requires {}.",
@@ -613,6 +623,13 @@ pub async fn serve_stdio(registry: Arc<Registry>, context: Context) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_policy_can_delete_generations_after_apply() {
+        let registry = Registry::standard().unwrap();
+        let op = registry.descriptor_by_tool("backup_configure").unwrap();
+        assert_eq!(tool(op).annotations.unwrap().destructive_hint, Some(true));
+    }
 
     #[test]
     fn write_hints_are_derived_from_the_descriptor() {

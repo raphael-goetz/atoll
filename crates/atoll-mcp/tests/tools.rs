@@ -281,6 +281,92 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
     server.waiting().await.unwrap();
 }
 
+#[tokio::test]
+async fn insights_activity_pages_reauthorize_and_reassemble_ninety_days() {
+    use atoll_store::{Storage, insights};
+    use atoll_types::{CaseId, Timestamp, insights::Activity};
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    struct Reader(Arc<AtomicBool>);
+    impl Authority for Reader {
+        fn check(
+            &self,
+            _: &Principal,
+            capability: &str,
+            _: Option<&WriteTx>,
+        ) -> Result<(), ApiError> {
+            assert_eq!(capability, "insights.read");
+            if self.0.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(ApiError::new(ErrorCode::Forbidden, "Access revoked"))
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let then = Timestamp::now()
+        .checked_sub(Duration::from_secs(91 * 86400))
+        .unwrap();
+    store
+        .write(|tx| {
+            insights::start(tx, network, then)?;
+            insights::case(tx, network, CaseId::generate(), 1, then, true, then)
+        })
+        .unwrap();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let mut principal = Principal::new(AccountId::generate().to_string(), ["insights.read"])
+        .authenticated(
+            PrincipalKind::Agent,
+            TokenId::generate(),
+            Reader(allowed.clone()),
+        );
+    principal.scope = format!("network:{network}");
+    let ctx = Context::new(principal).with_service(WriteServices::new(store, Audit));
+    let (server, client) = connect(ctx).await;
+    let request = CallToolRequestParams::new("insights_activity");
+    let mut args = JsonObject::from_iter([("range".into(), json!("90d"))]);
+    let mut data = String::new();
+    let mut reference = None;
+    loop {
+        let reply = client
+            .call_tool(request.clone().with_arguments(args.clone()))
+            .await
+            .unwrap();
+        assert_eq!(reply.is_error, Some(false), "{reply:?}");
+        let page = reply.structured_content.unwrap();
+        assert_eq!(page["byte_offset"], data.len());
+        let hash = &page["result_ref"];
+        assert_eq!(reference.get_or_insert_with(|| hash.clone()), hash);
+        data.push_str(page["json_chunk"].as_str().unwrap());
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        args.insert("cursor".into(), page["next_cursor"].clone());
+        allowed.store(false, Ordering::SeqCst);
+        let denied = client
+            .call_tool(request.clone().with_arguments(args.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            denied.into_typed::<ApiError>().unwrap().code,
+            ErrorCode::Forbidden
+        );
+        allowed.store(true, Ordering::SeqCst);
+    }
+    assert!(args.contains_key("cursor"));
+    let activity: Activity = serde_json::from_str(&data).unwrap();
+    assert_eq!((activity.players.len(), activity.unique.len()), (90, 90));
+    assert_eq!(activity.unresolved, 1);
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
 struct ReadOnly;
 
 impl Authority for ReadOnly {

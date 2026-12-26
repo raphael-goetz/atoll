@@ -62,7 +62,10 @@ pub(super) fn open(schema: Option<i64>, assignment: u64) -> io::Result<fs::File>
 }
 
 pub(super) fn save() -> io::Result<RuntimeOutcome> {
-    let root = Path::new(WORLD);
+    // The safe checkpoint reader walks each component without following
+    // links or accepting parent traversal. Resolve the fixture's ../data.
+    let directory = Path::new(WORLD).canonicalize()?;
+    let root = directory.as_path();
     let generation = generation(root)?;
     let digest = live_world_digest(root).map_err(io::Error::other)?;
     let snapshot = root.join(".atoll/checkpoints").join(&digest);

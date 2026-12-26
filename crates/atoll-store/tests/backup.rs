@@ -338,7 +338,10 @@ fn damaged_and_missing_objects_are_reported_by_name() -> TestResult {
     let mut objects = Vec::new();
     for dir in fs::read_dir(repo_dir.path().join("objects"))? {
         for file in fs::read_dir(dir?.path())? {
-            objects.push(file?.path());
+            let file = file?;
+            if file.file_name().len() == 62 {
+                objects.push(file.path());
+            }
         }
     }
     objects.sort();
@@ -376,7 +379,7 @@ fn damaged_and_missing_objects_are_reported_by_name() -> TestResult {
     let target = tempfile::tempdir()?;
     let error = repo.restore(None, &key, &target.path().join("restore"));
     assert!(matches!(error, Err(BackupError::Damaged(_))), "{error:?}");
-    assert_eq!(fs::read_dir(target.path().join("restore"))?.count(), 0);
+    assert!(!target.path().join("restore").try_exists()?);
     Ok(())
 }
 

@@ -281,6 +281,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
     match change {
         Change::Configure(policy) => {
             files::restrict_lifetime(tx, policy.export_hours)?;
+            atoll_store::insights::restrict_history(tx, now, policy.history)?;
             tx.put(POLICY, &(), &policy, None)?;
         }
         Change::Release { id } => {
@@ -343,27 +344,7 @@ impl Registry {
             for (key, _) in limits.holds.into_iter().filter(|(_, h)| !h.active(now)) {
                 tx.delete(HOLDS, &key, None)?;
             }
-            let request_id = OperationId::generate();
-            let operation = "privacy.retention.enforce";
-            audit::append(
-                tx,
-                AuditRow {
-                    actor: "scheduler".into(),
-                    kind: PrincipalKind::Server,
-                    delegation: None,
-                    scope: "local".into(),
-                    operation: operation.into(),
-                    target: "retention".into(),
-                    request_id,
-                    timestamp: now,
-                    outcome: Outcome::Success,
-                    metadata: AuditMetadata {
-                        risk: Some(Risk::Write),
-                        ..Default::default()
-                    },
-                },
-            )?;
-            tx.append("privacy.retention.enforced", (request_id, removed))?;
+            audit_sweep(tx, now, removed)?;
             tx.put(
                 NEXT,
                 &(),
@@ -373,6 +354,18 @@ impl Registry {
             )?;
             Ok(true)
         })?;
+        // The visibility boundary and the first part committed with the
+        // regular sweep. Resume any remaining work even when NEXT is in
+        // the future (a previous process may have stopped between parts).
+        while store.read(atoll_store::insights::cleanup_pending)? {
+            store.write(|tx| {
+                let removed = atoll_store::insights::cleanup_batch(tx)?;
+                if removed > 0 {
+                    audit_sweep(tx, now, removed)?;
+                }
+                Ok(())
+            })?;
+        }
         if ran {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
@@ -380,6 +373,31 @@ impl Registry {
         }
         Ok(())
     }
+}
+
+fn audit_sweep(tx: &mut WriteTx, now: Timestamp, removed: usize) -> Result<(), ApiError> {
+    let request_id = OperationId::generate();
+    let operation = "privacy.retention.enforce";
+    audit::append(
+        tx,
+        AuditRow {
+            actor: "scheduler".into(),
+            kind: PrincipalKind::Server,
+            delegation: None,
+            scope: "local".into(),
+            operation: operation.into(),
+            target: "retention".into(),
+            request_id,
+            timestamp: now,
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(Risk::Write),
+                ..Default::default()
+            },
+        },
+    )?;
+    tx.append("privacy.retention.enforced", (request_id, removed))?;
+    Ok(())
 }
 
 pub(super) fn outcome(

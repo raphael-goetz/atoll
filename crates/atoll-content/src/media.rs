@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, ContentId, Inspect, Key, Kind, RichText, Vec3, escape};
 
+mod particles;
+
 /// A sound event. Its entry key supplies the event name in the pack.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -265,6 +267,11 @@ impl Menu {
     }
 }
 
+const MAX_TRACKS: usize = 32;
+const MAX_CUES: usize = 4096;
+/// Largest particle burst allowed in a published scene.
+pub const MAX_SCENE_PARTICLES: u32 = 1024;
+
 /// A per-viewer timeline. Cues at the same tick run in track order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -275,7 +282,7 @@ pub struct Scene {
     /// Whether a viewer may request an early exit.
     pub cancellation: CancellationPolicy,
     /// Parallel, ordered tracks.
-    #[schemars(length(min = 1))]
+    #[schemars(length(min = 1, max = MAX_TRACKS))]
     pub tracks: Vec<Track>,
 }
 
@@ -306,7 +313,7 @@ pub enum Track {
     /// Camera path in scene-local coordinates.
     Camera {
         /// Poses to interpolate between.
-        #[schemars(length(min = 1))]
+        #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<CameraPose>>,
     },
     /// Animation playback on one actor.
@@ -314,27 +321,59 @@ pub enum Track {
         /// Actor definition to instantiate.
         actor: SceneActor,
         /// Animation clip names.
-        #[schemars(length(min = 1))]
+        #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<String>>,
     },
     /// Audio events for this viewer.
     Sound {
         /// Sound definition IDs.
-        #[schemars(length(min = 1))]
+        #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<ContentId>>,
     },
     /// Particle bursts.
     Particle {
         /// Particle parameters and origins.
-        #[schemars(length(min = 1))]
+        #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<ParticleCue>>,
     },
     /// Localizable text overlays.
     Text {
         /// Text to display at each tick.
-        #[schemars(length(min = 1))]
+        #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<RichText>>,
     },
+    /// Cover and uncover this viewer's screen.
+    Fade {
+        /// Timings for each fade.
+        #[schemars(length(min = 1, max = MAX_CUES))]
+        cues: Vec<Cue<Fade>>,
+    },
+    /// Named gameplay events delivered on behalf of this viewer.
+    Event {
+        /// Game event names, each up to 64 characters.
+        #[schemars(length(min = 1, max = MAX_CUES))]
+        cues: Vec<Cue<String>>,
+    },
+}
+
+/// Pack font used only by the viewer's title during a fade.
+pub const SCENE_FADE_FONT: &str = "atoll:scene/fade";
+/// A solid black square, centered by the client's title renderer.
+pub const SCENE_FADE_GLYPH: char = '\u{e000}';
+
+/// One fade must have positive total duration and end within the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fade {
+    /// Ticks spent covering the screen.
+    #[schemars(range(max = i32::MAX))]
+    pub fade_in_ticks: u32,
+    /// Ticks at full cover.
+    #[schemars(range(max = i32::MAX))]
+    pub stay_ticks: u32,
+    /// Ticks spent uncovering the screen.
+    #[schemars(range(max = i32::MAX))]
+    pub fade_out_ticks: u32,
 }
 
 /// A scene may animate a live actor type or a standalone rig.
@@ -367,6 +406,53 @@ pub struct CameraPose {
     pub pitch: f32,
 }
 
+impl CameraPose {
+    /// Longest whole-tick window on the linear move to `next` over `span`
+    /// ticks. Zero means the author needs to allow more time. The Java
+    /// display limit is 59 ticks. Keep both ends within a chunk's width
+    /// horizontally and vertically. Leave room below a half-turn for the
+    /// Java spawn packet's quantized angle so full turns keep their direction.
+    #[must_use]
+    pub fn window_ticks(&self, next: &Self, span: u32) -> u8 {
+        let delta = |axis: usize| f64::from(next.position[axis]) - f64::from(self.position[axis]);
+        let distance = delta(0).hypot(delta(2)).max(delta(1).abs());
+        let turn = (f64::from(next.yaw) - f64::from(self.yaw)).abs();
+        let ticks = f64::from(span);
+        // A stationary axis imposes no extra limit (positive infinity).
+        ticks
+            .min(59.0)
+            .min(16.0 * ticks / distance)
+            .min(170.0 * ticks / turn) as u8
+    }
+
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.position("/position", &self.position);
+        // Local offsets can span at most the full world. The server checks
+        // the absolute destination again with the actual viewer's origin.
+        for (axis, limit) in [59_999_968.0, 40_000_000.0, 59_999_968.0]
+            .into_iter()
+            .enumerate()
+        {
+            if self.position[axis].abs() > limit {
+                cx.invalid(
+                    &format!("/position/{axis}"),
+                    "Camera offset exceeds the world size",
+                );
+            }
+        }
+        // Beyond 2^24 even a one-degree step is lost in the Java float.
+        if !self.yaw.is_finite() || self.yaw.abs() > 16_777_216.0 {
+            cx.invalid(
+                "/yaw",
+                "Camera yaw must be between -16777216 and 16777216 degrees",
+            );
+        }
+        if !(-90.0..=90.0).contains(&self.pitch) {
+            cx.invalid("/pitch", "Camera pitch must be between -90 and 90 degrees");
+        }
+    }
+}
+
 /// A burst of particles at a scene-local position.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -375,30 +461,57 @@ pub struct ParticleCue {
     pub particle: Key,
     /// Scene-local coordinates in blocks.
     pub position: Vec3,
-    /// Number of particles to emit, bounded by the signed Java packet field.
-    #[schemars(range(min = 1, max = i32::MAX))]
+    /// Number of particles to emit in one burst.
+    #[schemars(range(min = 1, max = MAX_SCENE_PARTICLES))]
     pub count: u32,
 }
 
 impl Scene {
+    /// One short title, including translation keys and all styled runs.
+    /// Even supplementary characters use at most six bytes each in Java NBT.
+    pub fn title_fits(text: &[crate::TextSpan]) -> bool {
+        text.len() <= 32
+            && text
+                .iter()
+                .flat_map(|span| {
+                    span.text
+                        .iter()
+                        .chain(&span.translate)
+                        .flat_map(|value| value.chars())
+                })
+                .take(81)
+                .count()
+                <= 80
+    }
+
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         if self.duration_ticks == 0 {
             cx.invalid("/duration_ticks", "Scene duration must be positive");
         }
-        if self.tracks.is_empty() {
-            cx.invalid("/tracks", "A scene needs at least one track");
+        if !(1..=MAX_TRACKS).contains(&self.tracks.len()) {
+            cx.invalid("/tracks", format!("A scene needs 1 to {MAX_TRACKS} tracks"));
         }
+        let mut has_camera = false;
         for (i, track) in self.tracks.iter().enumerate() {
             cx.at(&format!("/tracks/{i}"), |cx| match track {
-                Track::Camera { cues } => self.inspect_cues(cx, cues, |cx, pose| {
-                    cx.position("/position", &pose.position);
-                    if !pose.yaw.is_finite() {
-                        cx.invalid("/yaw", "Camera yaw must be finite");
+                Track::Camera { cues } => {
+                    if has_camera {
+                        cx.invalid("/kind", "A scene can have only one camera track");
                     }
-                    if !(-90.0..=90.0).contains(&pose.pitch) {
-                        cx.invalid("/pitch", "Camera pitch must be between -90 and 90 degrees");
+                    has_camera = true;
+                    self.inspect_cues(cx, cues, |cx, _, pose| pose.inspect(cx));
+                    for (n, [from, to]) in cues.array_windows::<2>().enumerate() {
+                        if to.tick > from.tick
+                            && from.value.window_ticks(&to.value, to.tick - from.tick) == 0
+                        {
+                            cx.invalid(
+                                &format!("/cues/{}/tick", n + 1),
+                                "Allow more time for this move. Each tick allows 16 blocks of \
+                                 horizontal travel, 16 vertically and 170 degrees of yaw.",
+                            );
+                        }
                     }
-                }),
+                }
                 Track::Actor { actor, cues } => {
                     let (id, kind) = match actor {
                         SceneActor::Mob(id) => (*id, Kind::Mob),
@@ -406,23 +519,54 @@ impl Scene {
                         SceneActor::Rig(id) => (*id, Kind::Rig),
                     };
                     cx.reference("/actor/id", id, kind);
-                    self.inspect_cues(cx, cues, |cx, clip| {
+                    if cues.last().is_some_and(|cue| cue.tick == self.duration_ticks) {
+                        cx.invalid(&format!("/cues/{}/tick", cues.len() - 1),
+                            "Start an actor clip before the last tick so it can be shown");
+                    }
+                    self.inspect_cues(cx, cues, |cx, _, clip| {
                         if clip.trim().is_empty() {
                             cx.invalid("", "Animation clip name cannot be blank");
                         }
                     });
                 }
-                Track::Sound { cues } => self.inspect_cues(cx, cues, |cx, sound| {
+                Track::Sound { cues } => self.inspect_cues(cx, cues, |cx, _, sound| {
                     cx.reference("", *sound, Kind::Sound);
                 }),
-                Track::Particle { cues } => self.inspect_cues(cx, cues, |cx, burst| {
+                Track::Particle { cues } => self.inspect_cues(cx, cues, |cx, _, burst| {
+                    if !particles::supported(&burst.particle) {
+                        cx.unsupported("/particle", "Choose a particle with default options such as minecraft:flame");
+                    }
                     cx.position("/position", &burst.position);
-                    if burst.count == 0 || burst.count > i32::MAX as u32 {
-                        cx.invalid("/count", "Particle count must be between 1 and 2147483647");
+                    if !(1..=MAX_SCENE_PARTICLES).contains(&burst.count) {
+                        cx.invalid("/count", format!("Particle count must be between 1 and {MAX_SCENE_PARTICLES}"));
                     }
                 }),
-                Track::Text { cues } => self.inspect_cues(cx, cues, |cx, text| {
+                Track::Text { cues } => self.inspect_cues(cx, cues, |cx, _, text| {
+                    if !Self::title_fits(text) {
+                        cx.invalid("", "Use at most 80 characters across 32 title spans");
+                    }
                     cx.rich_text("", text);
+                }),
+                Track::Fade { cues } => self.inspect_cues(cx, cues, |cx, tick, fade| {
+                    let duration = fade.fade_in_ticks
+                        .saturating_add(fade.stay_ticks)
+                        .saturating_add(fade.fade_out_ticks);
+                    if duration == 0 || duration > i32::MAX as u32 {
+                        cx.invalid("", "Fade duration must be between 1 and 2147483647 ticks");
+                    } else if duration > self.duration_ticks.saturating_sub(tick) {
+                        cx.invalid("", "The fade must finish within the scene");
+                    }
+                }),
+                Track::Event { cues } => self.inspect_cues(cx, cues, |cx, _, name| {
+                    // Same grammar as Kraken's declared game event names.
+                    if matches!(name.as_str(), "" | "." | "..")
+                        || name.len() > 64
+                        || !name.bytes().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c)
+                        })
+                    {
+                        cx.invalid("", "Use a game event name of 1 to 64 lowercase letters, digits, dots, hyphens or underscores");
+                    }
                 }),
             });
         }
@@ -432,10 +576,10 @@ impl Scene {
         &self,
         cx: &mut Inspect<'_>,
         cues: &[Cue<T>],
-        inspect: impl Fn(&mut Inspect<'_>, &T),
+        inspect: impl Fn(&mut Inspect<'_>, u32, &T),
     ) {
-        if cues.is_empty() {
-            cx.invalid("/cues", "A track needs at least one cue");
+        if !(1..=MAX_CUES).contains(&cues.len()) {
+            cx.invalid("/cues", format!("A track needs 1 to {MAX_CUES} cues"));
         }
         let mut previous = None;
         for (i, cue) in cues.iter().enumerate() {
@@ -448,7 +592,9 @@ impl Scene {
                 );
             }
             previous = Some(cue.tick);
-            cx.at(&format!("/cues/{i}/value"), |cx| inspect(cx, &cue.value));
+            cx.at(&format!("/cues/{i}/value"), |cx| {
+                inspect(cx, cue.tick, &cue.value)
+            });
         }
     }
 }
@@ -602,7 +748,16 @@ mod tests {
                     {"tick":11, "value":{"particle":"minecraft:flame", "position":[0,2,0], "count":2147483648_u32}}
                 ]},
                 {"kind":"text", "cues":[{"tick":40, "value":[{"text":"End"}]},
-                    {"tick":39, "value":[{"text":"Late"}]}]}
+                    {"tick":39, "value":[{"text":"Late"}]}]},
+                {"kind":"fade", "cues":[
+                    {"tick":0, "value":{"fade_in_ticks":0, "stay_ticks":0, "fade_out_ticks":0}},
+                    {"tick":1, "value":{"fade_in_ticks":1, "stay_ticks":4294967295_u32, "fade_out_ticks":2}},
+                    {"tick":39, "value":{"fade_in_ticks":1, "stay_ticks":0, "fade_out_ticks":1}}
+                ]},
+                {"kind":"event", "cues":[{"tick":1,"value":".."},{"tick":2,"value":"bad name"}]},
+                {"kind":"camera", "cues":[{"tick":0,"value":{
+                    "position":[0,1,2], "yaw":0, "pitch":0
+                }}]}
             ]
         }))
         .unwrap();
@@ -618,7 +773,156 @@ mod tests {
                 "/tracks/3/cues/0/value/count",
                 "/tracks/3/cues/1/value/count",
                 "/tracks/4/cues/1/tick",
+                "/tracks/5/cues/0/value",
+                "/tracks/5/cues/1/value",
+                "/tracks/5/cues/2/value",
+                "/tracks/6/cues/0/value",
+                "/tracks/6/cues/1/value",
+                "/tracks/7/kind",
             ],
         );
+    }
+
+    #[test]
+    fn scene_actor_needs_a_render_tick_before_release() {
+        let scene = |tick| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 40, "cancellation": "skippable",
+                "tracks":[{"kind":"actor","actor":{"kind":"rig","id":OTHER},
+                    "cues":[{"tick":0,"value":"idle"},{"tick":tick,"value":"wave"}]}]
+            }))
+            .unwrap()
+        };
+        assert!(scene(39).analyze().1.is_empty());
+        assert_eq!(scene(40).analyze().1[0].path, "/tracks/0/cues/1/tick");
+    }
+
+    #[test]
+    fn scene_title_limits_cover_all_runs_and_translation_keys() {
+        let scene = |spans: Value| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 40, "cancellation": "skippable",
+                "tracks":[{"kind":"text","cues":[{"tick":0,"value":spans}]}]
+            }))
+            .unwrap()
+        };
+        let valid = scene(json!([{"text":"🌊".repeat(79)}, {"translate":"x"}]));
+        assert!(valid.analyze().1.is_empty());
+        for spans in [
+            json!([{"text":"x".repeat(65536)}]),
+            json!([{"text":"🌊".repeat(79)}, {"translate":"xx"}]),
+            json!(vec![json!({"text":""}); 33]),
+        ] {
+            let invalid = scene(spans);
+            assert_eq!(invalid.analyze().1[0].path, "/tracks/0/cues/0/value");
+            check_paths(
+                &set(Definition::Scene(invalid)),
+                DiagnosticCode::InvalidRange,
+                &["/tracks/0/cues/0/value"],
+            );
+        }
+    }
+
+    #[test]
+    fn scene_particle_errors_name_the_cue_in_the_draft_and_release() {
+        let scene = |particle: &str| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 10, "cancellation": "skippable",
+                "tracks": [{"kind": "particle", "cues": [
+                    {"tick": 0, "value": {"particle": "minecraft:flame", "position": [0,1,0], "count": 2}},
+                    {"tick": 5, "value": {"particle": particle, "position": [0,2,0], "count": 3}}
+                ]}]
+            }))
+            .unwrap()
+        };
+        // The client has a default power for dragon breath, but no default
+        // colour and scale for dust. The cue supplies no extra options.
+        let valid = scene("minecraft:dragon_breath");
+        assert!(valid.analyze().1.is_empty());
+        assert!(set(Definition::Scene(valid)).validate().is_empty());
+        for name in ["minecraft:dust", "minecraft:missing", "demo:flame"] {
+            let invalid = scene(name);
+            let errors = invalid.analyze().1;
+            assert_eq!(errors.len(), 1, "{name}");
+            let path = "/tracks/0/cues/1/value/particle";
+            assert_eq!(errors[0].path, path);
+            check_paths(
+                &set(Definition::Scene(invalid)),
+                DiagnosticCode::UnsupportedCombination,
+                &[path],
+            );
+        }
+    }
+
+    #[test]
+    fn camera_rejects_impossible_offsets_and_sub_tick_moves_at_their_source() {
+        let camera = |position: Vec3, yaw: f32, tick| Scene {
+            duration_ticks: 100,
+            cancellation: CancellationPolicy::RuntimeOnly,
+            tracks: vec![Track::Camera {
+                cues: vec![
+                    Cue {
+                        tick: 3,
+                        value: CameraPose {
+                            position: [0.; 3],
+                            yaw: 0.,
+                            pitch: 0.,
+                        },
+                    },
+                    Cue {
+                        tick,
+                        value: CameraPose {
+                            position,
+                            yaw,
+                            pitch: 0.,
+                        },
+                    },
+                ],
+            }],
+        };
+        assert!(camera([16., -16., 0.], -170., 4).analyze().1.is_empty());
+        for (position, yaw) in [([12., 0., -12.], 0.), ([0., -17., 0.], 0.), ([0.; 3], 171.)] {
+            let errors = camera(position, yaw, 4).analyze().1;
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].path, "/tracks/0/cues/1/tick");
+            assert!(camera(position, yaw, 5).analyze().1.is_empty());
+        }
+        let impossible = camera([f32::MAX, 0., 0.], f32::MAX, 4);
+        check_paths(
+            &set(Definition::Scene(impossible)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/tracks/0/cues/1/value/position/0",
+                "/tracks/0/cues/1/value/yaw",
+            ],
+        );
+    }
+
+    #[test]
+    fn scene_limits_apply_to_each_track_and_to_the_whole_draft() {
+        let track = Track::Event {
+            cues: (0..=MAX_CUES as u32)
+                .map(|tick| Cue {
+                    tick,
+                    value: "intro_done".into(),
+                })
+                .collect(),
+        };
+        let mut scene = Scene {
+            duration_ticks: MAX_CUES as u32,
+            cancellation: CancellationPolicy::RuntimeOnly,
+            tracks: vec![track],
+        };
+        assert_eq!(scene.analyze().1[0].path, "/tracks/0/cues");
+        let event = Track::Event {
+            cues: vec![Cue {
+                tick: 0,
+                value: "a".repeat(64),
+            }],
+        };
+        scene.tracks = vec![event.clone(); MAX_TRACKS];
+        assert!(scene.analyze().1.is_empty());
+        scene.tracks.push(event);
+        assert_eq!(scene.analyze().1[0].path, "/tracks");
     }
 }

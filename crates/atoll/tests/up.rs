@@ -9,6 +9,8 @@ mod client_rollout;
 mod live;
 #[path = "up/recovery.rs"]
 mod recovery;
+#[path = "up/scenes.rs"]
+mod scenes;
 mod support;
 
 use std::{
@@ -2662,6 +2664,38 @@ async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Resul
     network.shutdown().await
 }
 
+/// A transfer destination with the lobby's own runtime and world, initially stopped.
+async fn arcade_group(staff: &Client, ready: &Ready) -> Result<Ready> {
+    let id = json!({"network_id": ready.network_id});
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let manifest = templates[0]["revisions"]["1"].clone();
+    let template = replanned(
+        staff,
+        "template.create",
+        json!({"network_id": ready.network_id, "name": "arcade"}),
+    )
+    .await?;
+    replanned(
+        staff,
+        "template.publish",
+        json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
+    )
+    .await?;
+    let group = replanned(
+        staff,
+        "group.create",
+        json!({
+            "network_id": ready.network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
+            "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
+        }),
+    )
+    .await?;
+    Ok(Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready.clone()
+    })
+}
+
 // Step 40: every action that leaves the game, on a deployed network.
 #[tokio::test]
 async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Result<()> {
@@ -2721,42 +2755,14 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
         .studio(&password)
         .await?
         .with_scope(Scope::Network(ready.network_id));
-    let id = json!({"network_id": ready.network_id});
     for schemas in ["install_packs", "install_interactions", "install_gameplay"] {
         change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
     }
 
-    // A second group runs the lobby's own runtime and world.
-    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let manifest = templates[0]["revisions"]["1"].clone();
-    let template = replanned(
-        &staff,
-        "template.create",
-        json!({"network_id": ready.network_id, "name": "arcade"}),
-    )
-    .await?;
-    replanned(
-        &staff,
-        "template.publish",
-        json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
-    )
-    .await?;
-    let group = replanned(
-        &staff,
-        "group.create",
-        json!({
-            "network_id": ready.network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
-            "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
-        }),
-    )
-    .await?;
-    let arcade = Ready {
-        group_id: serde_json::from_value(group["id"].clone())?,
-        ..ready.clone()
-    };
+    let arcade = arcade_group(&staff, &ready).await?;
 
     let text = |text: &str| json!({"translations": {}, "packaged": text});
-    let target = group["id"].clone();
+    let target = arcade.group_id;
     let settings = |_: &[Value]| json!({"routes": {"arcade": target}});
     let item = |_: &[Value]| {
         json!({"display_name": [{"text": "Gem"}], "material": "minecraft:emerald",
@@ -2822,7 +2828,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     // Naming the operation in a release does not approve it.
     click(&mut bot, 2, &mut seen, &["not enabled on this network"]).await?;
     let approval = json!({"operation": "group.scale", "action": {
-        "capability": "network.scale", "fixed": {"group_id": group["id"]},
+        "capability": "network.scale", "fixed": {"group_id": arcade.group_id},
         "bind": {"network_id": "network"},
         "parameters": {"replicas": {"kind": "integer", "min": 0, "max": 1}}}});
     change(&staff, "menu.actions.approve", approval).await?;
@@ -3873,6 +3879,11 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let status = backup_status(&owner).await?;
     ensure!(status["unsatisfied"] == json!([]), "{status}");
     ensure!(status["config"]["interval_minutes"] == 15);
+    ensure!(
+        status["last_success"]["sequence"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
     let verified = owner
         .read::<Value>("backup.verify", &json!({}))
         .await?
@@ -3958,6 +3969,14 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
 
     let owner = again.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(again.network_id));
+    let suspended = owner
+        .read::<Value>("backup.status", &json!({}))
+        .await?
+        .output;
+    ensure!(
+        suspended["suspended"] == true && suspended["pending"] == false,
+        "{suspended}"
+    );
     saved.check(&again, &staff, &survival).await?;
     println!(
         "restore drill: {:.3} s of changes lost (last recovered write to crash), {:.3} s to recover through bot verification ({} ms offline restore)",

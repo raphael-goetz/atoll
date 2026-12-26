@@ -350,15 +350,18 @@ impl ReadOperation for Instances<Exchange> {
             return Err(invalid("responses", "Send up to 64 responses"));
         }
         // The backlog query also proves that the credential owns this node.
-        let console = query(
-            ctx,
-            ConsoleBacklog {
-                network_id: input.network_id,
-                node_id: input.node_id,
-                cursors: input.console,
-            },
-        )
-        .await?;
+        let scope = boundary(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        let backlog = ConsoleBacklog {
+            network_id: input.network_id,
+            node_id: input.node_id,
+            cursors: input.console,
+        };
+        let console = tokio::task::spawn_blocking(move || {
+            backlog.exchange(&store, scope, atoll_types::Timestamp::now())
+        })
+        .await
+        .map_err(|_| worker_stopped())??;
         Ok(Work {
             requests: self.0.exchange(input.node_id, input.responses)?,
             console,
@@ -408,7 +411,10 @@ pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
     ]
     .contains(&name)
         && !name.starts_with("actor.")
-        && !matches!(name, "hud.show" | "hud.clear" | "menu.open" | "menu.close")
+        && !matches!(
+            name,
+            "hud.show" | "hud.clear" | "menu.open" | "menu.close" | "scene.play" | "scene.stop"
+        )
     {
         return None;
     }

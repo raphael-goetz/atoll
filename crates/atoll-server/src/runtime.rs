@@ -292,6 +292,15 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+        crate::scenes::install(
+            &engine,
+            content,
+            &actors.hud,
+            sounds.clone(),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -429,8 +438,12 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
+                let checkpoint = checkpoints.active_or_due();
+                link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
-                checkpoints.poll(engine).await;
+                if checkpoint && !link.draining() && report.phase.accepting() {
+                    checkpoints.poll(engine).await;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()

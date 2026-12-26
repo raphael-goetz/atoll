@@ -40,7 +40,7 @@ pub use maps::*;
 pub use model::*;
 pub use planner::*;
 pub use queries::*;
-pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+pub use repository::{Boundary, Change, Prepared, Query, instance_groups, retained_blobs};
 pub use results::*;
 pub use rollout::*;
 pub use routing::*;

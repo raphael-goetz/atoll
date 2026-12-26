@@ -1,0 +1,608 @@
+//! An unticked server lets a test hold back one chunk indefinitely and stop
+//! between any two cues, even two which are due on the same tick.
+#![allow(clippy::unwrap_used)]
+
+use std::{error::Error, num::NonZero};
+
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_core::{
+    data::VanillaData,
+    net::{
+        ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+        java::{JavaClient, pending::PendingConnection},
+    },
+};
+use pumpkin_util::{GameMode, math::vector2::Vector2};
+use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+use serde_json::json;
+use tokio::io::DuplexStream;
+
+use super::*;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+pub(crate) fn viewer(server: &Arc<Server>) -> Result<(Arc<Player>, DuplexStream)> {
+    let (transport, peer) = tokio::io::duplex(1 << 20);
+    let (read, write) = tokio::io::split(transport);
+    let pending = PendingConnection::from_transport(
+        Box::new(read),
+        Box::new(write),
+        "127.0.0.1:23100".parse()?,
+        0,
+        PacketRateLimiter::new(false, 0., 0.),
+        Arc::downgrade(server),
+    );
+    let profile = GameProfile {
+        id: Uuid::new_v4(),
+        name: "Viewer".into(),
+        properties: Default::default(),
+        profile_actions: None,
+    };
+    let mut java = JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
+    java.connection_state.store(ConnectionState::Play);
+    java.start_outgoing_packet_task();
+    let world = &server.worlds.load()[0];
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Java(java)),
+        profile,
+        PlayerConfig::default(),
+        world,
+        GameMode::Creative,
+    ));
+    player.client.set_player(player.clone());
+    player.set_client_loaded(true);
+    world.add_player(&player)?;
+    Ok((player, peer))
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    peer: DuplexStream,
+    server: Arc<Server>,
+    player: Arc<Player>,
+    runtime: Arc<Runtime>,
+    scene: ContentId,
+}
+
+const START: Vector2<i32> = Vector2::new(0, 0);
+const NEXT: Vector2<i32> = Vector2::new(1, 0);
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: dir.path().join("world").to_string_lossy().into_owned(),
+            allow_end: false,
+            allow_nether: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let (player, peer) = viewer(&server)?;
+        player
+            .watched_section
+            .store(Cylindrical::new(START, NonZero::new(3).ok_or("view")?));
+        player
+            .living_entity
+            .entity
+            .set_pos(pumpkin_util::math::vector3::Vector3::new(14., 65., 1.));
+        for p in [START, NEXT] {
+            player
+                .world()
+                .level
+                .loaded_chunks
+                .insert(p, ChunkData::empty_sync(p.x, p.y));
+        }
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(START);
+        let scene = ContentId::generate();
+        let data = serde_json::from_value(json!({
+            "duration_ticks": 24, "cancellation": "skippable",
+            "tracks": [
+                {"kind":"camera","cues":[
+                    {"tick":0,"value":{"position":[0,1,0],"yaw":0,"pitch":0}},
+                    {"tick":8,"value":{"position":[3,2,0],"yaw":30,"pitch":0}},
+                    {"tick":21,"value":{"position":[4,2,0],"yaw":40,"pitch":0}}
+                ]},
+                {"kind":"text","cues":[{"tick":0,"value":[{"text":"Passage"}]}]},
+                {"kind":"fade","cues":[{"tick":0,"value":{
+                    "fade_in_ticks":2,"stay_ticks":1,"fade_out_ticks":2
+                }}]}
+            ]
+        }))?;
+        let catalog = Catalog::new(SceneContent {
+            scenes: [(scene, ("port:passage".parse()?, data))].into(),
+            ..Default::default()
+        })?;
+        let runtime = Arc::new(Runtime {
+            actors: Actors::new(&mut Default::default())?,
+            arena: None,
+            state: Mutex::new(State {
+                catalog: Some(Arc::new(catalog)),
+                ..State::default()
+            }),
+        });
+        hooks::install(&server, &runtime);
+        Ok(Self {
+            _dir: dir,
+            peer,
+            server,
+            player,
+            runtime,
+            scene,
+        })
+    }
+
+    fn id(&self) -> Uuid {
+        self.player.gameprofile.id
+    }
+
+    fn start(&self) -> Result<Uuid> {
+        let mut state = self.runtime.state();
+        state.play(&self.runtime, &self.server, self.id(), self.scene)?;
+        Ok(state.playing[&self.id()].owner)
+    }
+
+    fn step(&self, owner: Uuid, now: u64) -> bool {
+        self.runtime.step(&self.server, now, self.id(), owner)
+    }
+
+    fn stop(&self, reason: SceneEnd) -> bool {
+        self.runtime.state().end(&self.runtime, self.id(), reason)
+    }
+
+    fn clean(&self) {
+        assert!(self.runtime.state().playing.is_empty());
+        assert_eq!(self.player.get_camera_entity_id(), self.player.entity_id());
+        assert_eq!(*self.player.title_owner.lock().unwrap(), None);
+        assert_eq!(self.player.gamemode.load(), GameMode::Creative);
+        assert_eq!(
+            self.player.position(),
+            pumpkin_util::math::vector3::Vector3::new(14., 65., 1.)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Result {
+    let f = Fixture::new().await?;
+    for reason in [
+        SceneEnd::Skipped,
+        SceneEnd::Disconnected,
+        SceneEnd::Death,
+        SceneEnd::Transfer,
+        SceneEnd::Replaced,
+        SceneEnd::Reload,
+        SceneEnd::Stopped,
+    ] {
+        for phase in 0..=7 {
+            f.player
+                .chunk_sender
+                .lock()
+                .unwrap()
+                .unload_chunk(&f.player.client, NEXT);
+            let owner = f.start()?;
+            if phase >= 1 {
+                // Both chunks exist. Without the second delivery, no camera or
+                // simultaneous title may reach this client, even well past the end.
+                assert!(!f.step(owner, 1));
+                assert!(!f.step(owner, 80));
+                assert!(f.player.camera_target_id.load().is_none());
+                assert!(f.player.title_owner.lock().unwrap().is_none());
+            }
+            if phase >= 2 {
+                f.player
+                    .chunk_sender
+                    .lock()
+                    .unwrap()
+                    .mark_sent_out_of_band(NEXT);
+                assert!(f.step(owner, 81));
+                assert!(f.player.camera_target_id.load().is_some());
+                assert!(f.player.title_owner.lock().unwrap().is_none());
+            }
+            if phase >= 3 {
+                assert!(f.step(owner, 81));
+                assert_eq!(*f.player.title_owner.lock().unwrap(), Some(owner));
+            }
+            if phase >= 4 {
+                assert!(f.step(owner, 81));
+            }
+            if phase >= 5 {
+                assert!(!f.step(owner, 86));
+                assert!(f.step(owner, 89));
+            }
+            if phase >= 6 {
+                assert!(f.step(owner, 102));
+            }
+            if phase == 7 {
+                assert!(!f.step(owner, 105));
+            }
+            assert_eq!(f.stop(reason), phase < 7, "{phase} {reason:?}");
+            assert!(!f.stop(reason));
+            assert!(!f.step(owner, 110));
+            f.clean();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_airborne_scene_viewer_is_still_connected_after_one_hundred_ticks() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 120, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[0,1,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    f.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:air".parse()?, data))].into(),
+        ..Default::default()
+    })?));
+    f.player.set_gamemode(GameMode::Survival);
+    f.player.set_allow_flight(false);
+    f.server
+        .management_hub
+        .settings
+        .allow_flight
+        .store(false, Relaxed);
+    let java = f.player.client.java().ok_or("missing client")?;
+    java.client_is_floating.store(true, Relaxed);
+    java.above_ground_tick_count.store(60, Relaxed);
+    f.start()?;
+    f.runtime.tick(&f.server);
+    assert!(f.player.camera_target_id.load().is_some());
+    assert!(!java.client_is_floating.load(Relaxed));
+    assert_eq!(java.above_ground_tick_count.load(Relaxed), 0);
+    // A movement update already in flight may race attachment.
+    java.client_is_floating.store(true, Relaxed);
+    for _ in 0..100 {
+        f.player.tick(&f.server);
+        f.runtime.tick(&f.server);
+    }
+    assert!(connected(&f.player));
+    assert!(f.player.camera_target_id.load().is_some());
+    assert!(!java.client_is_floating.load(Relaxed));
+    assert_eq!(java.above_ground_tick_count.load(Relaxed), 0);
+    assert!(f.stop(SceneEnd::Skipped));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_and_lost_target_discard_only_the_original_owner() -> Result {
+    let f = Fixture::new().await?;
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    let old = f.start()?;
+    assert!(f.step(old, 1));
+    let target = f.player.get_camera_entity_id();
+    let new = f.start()?;
+    assert!(!f.step(old, 1));
+    assert!(f.step(new, 1));
+    assert_ne!(target, f.player.get_camera_entity_id());
+    assert!(f.step(new, 1));
+    f.player.reset_camera();
+    assert!(!f.step(new, 1));
+    f.clean();
+
+    let new = f.start()?;
+    assert!(f.step(new, 1));
+    assert!(f.step(new, 1));
+    // Another spectator target and a newer title supersede the scene.
+    f.player.set_camera_entity_id(target);
+    let next = Uuid::new_v4();
+    *f.player.take_title() = Some(next);
+    assert!(!f.step(new, 1));
+    assert!(!f.stop(SceneEnd::TargetLost));
+    assert_eq!(f.player.get_camera_entity_id(), target);
+    assert_eq!(*f.player.title_owner.lock().unwrap(), Some(next));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_during_or_between_fades_keeps_the_title() -> Result {
+    let f = Fixture::new().await?;
+    let content = SceneContent::default();
+    let fade = atoll_content::Fade {
+        fade_in_ticks: 2,
+        stay_ticks: 1,
+        fade_out_ticks: 2,
+    };
+    for during in [true, false] {
+        let mut title = presentation::Title::default();
+        let owner = Uuid::new_v4();
+        title.fade(&f.player, owner, 1, fade)?;
+        if during {
+            drop(f.player.take_title());
+        }
+        title.expire(&f.player, owner, &content, 6);
+        if !during {
+            drop(f.player.take_title());
+        }
+        title.fade(&f.player, owner, 10, fade)?;
+        assert!(f.player.title_owner.lock().unwrap().is_none());
+        title.release(&f.player, owner, &content);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_scene_text_is_skipped_before_any_title_packet() -> Result {
+    let mut f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"text","cues":[
+            {"tick":0,"value":[{"text":"x".repeat(65536)}]},
+            {"tick":1,"value":[{"text":"Still connected"}]}
+        ]}]
+    }))?;
+    f.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:short".parse()?, data))].into(),
+        ..Default::default()
+    })?));
+    let owner = f.start()?;
+    assert!(f.step(owner, 1));
+    assert_eq!(*f.player.title_owner.lock().unwrap(), None);
+    assert!(f.step(owner, 2));
+    use atoll_wire::hud::HudPacket;
+    assert!(matches!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::TitleTimes { .. }
+    ));
+    assert!(matches!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::Subtitle(_)
+    ));
+    assert_eq!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::Title("Still connected".into())
+    );
+    assert!(connected(&f.player));
+    Ok(())
+}
+
+#[test]
+fn legacy_scene_particle_counts_only_clamp_at_load() -> Result {
+    let id = ContentId::generate();
+    let data: Scene = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"particle","cues":[{"tick":0,"value":{
+            "position":[0,1,0],"particle":"minecraft:flame","count":1025
+        }}]}]
+    }))?;
+    assert_eq!(data.analyze().1[0].path, "/tracks/0/cues/0/value/count");
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(id, ("port:old".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    let Track::Particle { cues } = &catalog.scenes[&id].tracks[0] else {
+        return Err("particle track missing".into());
+    };
+    assert_eq!(cues[0].value.count, 1024);
+    Ok(())
+}
+
+#[test]
+fn scene_event_backpressure_expires_and_closed_channels_fail_immediately() -> Result {
+    let (send, receive) = mpsc::channel(1);
+    let signal = || SceneEvent {
+        player: PlayerId(Uuid::nil()),
+        slot: MatchId(1),
+        resets: 0,
+        entity_id: 1,
+        name: "arrival".into(),
+    };
+    let mut wait = None;
+    assert!(enqueue_event(&send, signal(), &mut wait, 0)?);
+    assert!(!enqueue_event(&send, signal(), &mut wait, 1)?);
+    assert!(!enqueue_event(&send, signal(), &mut wait, 100)?);
+    assert!(matches!(
+        enqueue_event(&send, signal(), &mut wait, 101),
+        Err(SceneError::EventQueue)
+    ));
+    drop(receive);
+    assert!(matches!(
+        enqueue_event(&send, signal(), &mut None, 1),
+        Err(SceneError::EventQueue)
+    ));
+    Ok(())
+}
+
+async fn next_hud(peer: &mut DuplexStream) -> Result<(atoll_wire::hud::HudPacket, Vec<u8>)> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let frame = atoll_wire::read_frame(peer, None).await?;
+            if let Some(packet) = atoll_wire::hud::decode(&frame)? {
+                return Ok((packet, frame));
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_title_commands_reset_scene_text_and_times_before_their_own_packet() -> Result {
+    use atoll_wire::hud::HudPacket;
+    use pumpkin_core::command::CommandSender;
+    let mut f = Fixture::new().await?;
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    for (command, expected) in [
+        (
+            "title Viewer subtitle Arrival",
+            HudPacket::Subtitle("Arrival".into()),
+        ),
+        (
+            "title Viewer times 1 2 3",
+            HudPacket::TitleTimes {
+                fade_in: 1,
+                stay: 2,
+                fade_out: 3,
+            },
+        ),
+    ] {
+        let owner = f.start()?;
+        assert!(f.step(owner, 1));
+        assert!(f.step(owner, 1));
+        assert!(
+            matches!(next_hud(&mut f.peer).await?.0, HudPacket::TitleTimes { stay, .. } if stay > 70)
+        );
+        assert!(matches!(
+            next_hud(&mut f.peer).await?.0,
+            HudPacket::Subtitle(_)
+        ));
+        assert!(matches!(
+            next_hud(&mut f.peer).await?.0,
+            HudPacket::Title(_)
+        ));
+        f.server
+            .command_dispatcher
+            .load()
+            .handle_command(&CommandSender::Console.into_source(&f.server), command);
+        assert_eq!(*f.player.title_owner.lock().unwrap(), None);
+        let (packet, bytes) = next_hud(&mut f.peer).await?;
+        assert_eq!(packet, HudPacket::ClearTitles);
+        let mut payload = bytes.as_slice();
+        atoll_wire::read_varint(&mut payload)?;
+        assert_eq!(
+            payload,
+            &[1],
+            "the reset bit restores the normal title times"
+        );
+        assert_eq!(next_hud(&mut f.peer).await?.0, expected);
+        assert!(f.stop(SceneEnd::Stopped));
+    }
+    Ok(())
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.player.client.clear_player();
+        self.server.stop();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_first_view_streams_terrain_without_taking_the_character_with_it() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "runtime_only",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[2048,2,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:remote".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    f.runtime.state().catalog = Some(Arc::new(catalog));
+    let remote = Vector2::new(128, 0);
+    let home = f.player.position();
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    assert_eq!(f.player.watched_section.load().center, remote);
+    assert_eq!(f.player.position(), home);
+    assert!(f.player.camera_target_id.load().is_none());
+    f.player.apply_client_input(&f.server, 0x20);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    // A vanished destination must not strand an unskippable viewer.
+    assert!(!f.step(owner, 601));
+    assert_eq!(f.player.watched_section.load().center, START);
+    f.clean();
+
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    f.player
+        .world()
+        .level
+        .loaded_chunks
+        .insert(remote, ChunkData::empty_sync(128, 0));
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(remote);
+    assert!(f.step(owner, 2));
+    assert!(f.player.camera_target_id.load().is_some());
+    assert_eq!(f.player.position(), home);
+    assert!(f.stop(SceneEnd::Reload));
+    assert!(!f.stop(SceneEnd::Reload));
+    assert_eq!(f.player.watched_section.load().center, START);
+    f.clean();
+
+    // A server teleport moves the body before the client acknowledges it.
+    // Releasing at that moment leaves the streaming center unchanged.
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    let ticket = || f.player.held_chunk_tickets.lock().unwrap().unwrap().2;
+    assert_eq!(ticket(), START);
+    let destination = pumpkin_util::math::vector3::Vector3::new(2049., 67., 1.);
+    f.player.request_teleport(destination, 0., 0.);
+    assert!(f.stop(SceneEnd::Stopped));
+    assert_eq!(f.player.position(), destination);
+    assert_eq!(f.player.watched_section.load().center, remote);
+    assert_eq!(ticket(), remote);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fifty_remote_scene_skips_balance_every_chunk_watcher() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[2048,2,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:remote".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    f.runtime.state().catalog = Some(Arc::new(catalog));
+    let distance = pumpkin_core::world::chunker::get_view_distance(&f.player);
+    let home = Cylindrical::new(START, distance);
+    let remote = Cylindrical::new(Vector2::new(128, 0), distance);
+    f.player.watched_section.store(home);
+    let level = f.player.world().level.clone();
+    level.mark_chunks_as_newly_watched(&home.all_chunks_within().collect::<Vec<_>>());
+    for _ in 0..50 {
+        let owner = f.start()?;
+        assert!(!f.step(owner, 1));
+        assert_eq!(f.player.watched_section.load().center, remote.center);
+        f.player.apply_client_input(&f.server, 0x20);
+        assert_eq!(f.player.watched_section.load().center, START);
+        f.clean();
+    }
+    // Drain every server task before measuring. No other viewer is present.
+    f.server.shutdown_result().await?;
+    for chunk in remote.all_chunks_within() {
+        assert!(
+            !level.is_chunk_watched(&chunk),
+            "remote watcher at {chunk:?}"
+        );
+    }
+    for chunk in home.all_chunks_within() {
+        assert!(
+            level.mark_chunk_as_not_watched(chunk),
+            "expected exactly one watcher at {chunk:?}"
+        );
+    }
+    Ok(())
+}

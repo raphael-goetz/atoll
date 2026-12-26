@@ -140,6 +140,7 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        crate::access::console_files(directory, true);
         self.publish(directory)
     }
 
@@ -319,7 +320,7 @@ impl Launch {
             .env_clear()
             .env("ATOLL_INSTANCE_ID", self.instance.to_string())
             .env("ATOLL_GENERATION", self.generation.to_string())
-            .env("ATOLL_RUNTIME_LINK", "1")
+            .env("ATOLL_RUNTIME_LINK", crate::runtime::CHECKPOINT_LINK)
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
         if let Some(template) = self.template {
@@ -538,6 +539,7 @@ impl Watch<'_> {
         let started = Instant::now();
         let mut last_sample = None;
         let mut last_healthy = None;
+        let mut paused_for_save = false;
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
@@ -611,6 +613,13 @@ impl Watch<'_> {
                     .as_ref()
                     .is_some_and(|r| r.phase.accepting())
                     && link.fresh(now);
+                // The first tick after a long save starts a fresh probe window.
+                // Readiness still requires a successful connection.
+                if engine_ready && paused_for_save && last_healthy.is_some() {
+                    last_healthy = Some(now);
+                    next_probe = now;
+                }
+                paused_for_save = !engine_ready && link.saving(now);
                 if !engine_ready {
                     changed |= self.state.ready;
                     self.state.ready = false;
@@ -631,7 +640,11 @@ impl Watch<'_> {
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
                 if let Some(last) = last_healthy {
-                    if now.duration_since(last) >= Duration::from_secs(5) {
+                    // A save can delay ticks, not excuse a dead listener on
+                    // a runtime that is still ticking normally.
+                    if now.duration_since(last) >= Duration::from_secs(5)
+                        && (engine_ready || !link.saving(now))
+                    {
                         return Ok("health_timeout");
                     }
                 } else if started.elapsed().as_millis() >= u128::from(self.launch.startup_ms) {
@@ -641,6 +654,8 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
+                // Also expire lines when the runtime never accepts console commands.
+                crate::access::console_files(self.directory, false);
                 self.sample(child);
                 self.state.logs(self.capture);
                 // A transient status-write failure must not stop a working server.

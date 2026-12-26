@@ -28,6 +28,7 @@ pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
+pub mod insights;
 pub mod instances;
 pub mod item_delivery;
 mod items;
@@ -45,6 +46,7 @@ mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod scene_live;
 mod sealing;
 pub mod secrets;
 pub mod social;
@@ -269,6 +271,7 @@ impl Registry {
         moderation_staff::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
+        insights::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
         support::register(&mut registry)?;
@@ -602,7 +605,9 @@ fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiE
         error.with_guidance(
             "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
         )
-    } else if !principal.scope.starts_with("network:") && grant(&["players.", "privacy."]) {
+    } else if !principal.scope.starts_with("network:")
+        && grant(&["players.", "privacy.", "insights."])
+    {
         error.with_guidance(context::NETWORK_ADVICE)
     } else {
         error

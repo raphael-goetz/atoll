@@ -45,23 +45,42 @@ impl Body {
     }
 }
 
-fn resolve<'a>(root: &'a Value, mut schema: &'a Value) -> &'a Value {
+fn tag(branch: &Value) -> Option<&str> {
+    branch["properties"]["kind"]["const"].as_str()
+}
+
+// Keep the branches for the selector. An unset value starts on the first
+// branch, while an existing entry keeps the fields of its own kind.
+fn resolve<'a>(
+    root: &'a Value,
+    mut schema: &'a Value,
+    value: &Value,
+) -> (&'a Value, Option<&'a [Value]>) {
+    let mut branches = None;
     for _ in 0..24 {
         if let Some(path) = schema["$ref"].as_str().and_then(|s| s.strip_prefix('#'))
             && let Some(target) = root.pointer(path)
         {
             schema = target;
-        } else if let Some(single) = schema["anyOf"]
+        } else if let Some(choices) = schema["anyOf"]
             .as_array()
             .or_else(|| schema["oneOf"].as_array())
-            && let Some(choice) = single.iter().find(|schema| schema["type"] != "null")
+            && let Some(first) = choices.iter().find(|schema| schema["type"] != "null")
         {
-            schema = choice;
+            if choices.iter().all(|branch| tag(branch).is_some()) {
+                branches = Some(choices.as_slice());
+                schema = choices
+                    .iter()
+                    .find(|branch| tag(branch) == value["kind"].as_str())
+                    .unwrap_or(first);
+            } else {
+                schema = first;
+            }
         } else {
             break;
         }
     }
-    schema
+    (schema, branches)
 }
 
 fn kind(schema: &Value) -> &str {
@@ -128,7 +147,7 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
         return Value::Null;
     }
     *budget -= 1;
-    let schema = resolve(root, node);
+    let schema = resolve(root, node, &Value::Null).0;
     if let Some(v) = schema
         .get("default")
         .filter(|v| !v.is_null())
@@ -205,7 +224,10 @@ pub(super) type Errors = BTreeMap<String, String>;
 
 fn inspect(def: &Definition, node: &Value, value: &Value, path: &str, errors: &mut Errors) {
     let root = &def.schema["json_schema"];
-    let schema = resolve(root, node);
+    let (schema, branches) = resolve(root, node, value);
+    if branches.is_some() && tag(schema) != value["kind"].as_str() {
+        errors.insert(child(path, "kind"), "Choose a listed kind.".into());
+    }
     let error = match value {
         Value::Array(items) => {
             for (i, row) in items.iter().enumerate() {
@@ -508,13 +530,14 @@ fn row_key(index: usize, row: &Value) -> String {
 }
 
 #[component]
-fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element {
+fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: bool) -> Element {
     let mut body = form.body;
     let names = node["properties"]
         .as_object()
         .into_iter()
         .flat_map(|map| map.keys())
         .chain(value.as_object().into_iter().flat_map(|map| map.keys()))
+        .filter(|name| !tagged || name.as_str() != "kind")
         .collect::<BTreeSet<_>>();
     rsx! {
         for name in names {
@@ -613,7 +636,6 @@ pub(super) fn Node(
     required: bool,
 ) -> Element {
     let variants = scalar_kinds(&form.def.schema["json_schema"], &node);
-    let node = resolve(&form.def.schema["json_schema"], &node);
     let hint = &form.def.schema["editor"]["fields"][&path];
     let label = hint["label"]
         .as_str()
@@ -628,6 +650,7 @@ pub(super) fn Node(
         .pointer(&path)
         .cloned()
         .unwrap_or_default();
+    let (node, branches) = resolve(&form.def.schema["json_schema"], &node, &value);
     let error = form.errors.get(&path).cloned();
     let help = hint["hint"]
         .as_str()
@@ -662,7 +685,25 @@ pub(super) fn Node(
         return rsx! {
             Fieldset { legend: label,
                 if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
-                ObjectFields { form: form.clone(), node: node.clone(), path, value }
+                if let Some(branches) = branches {
+                    Select {
+                        id: field_id(&child(&path,"kind")), label: "Kind",
+                        value: value["kind"].as_str().unwrap_or_default().to_owned(),
+                        options: branches.iter().filter_map(tag).map(|name| Choice::new(name, caption(name))).collect::<Vec<_>>(),
+                        error: form.errors.get(&child(&path,"kind")).cloned(),
+                        on_select: {
+                            let mut set = set;
+                            let def = form.def.clone();
+                            let choices = branches.to_vec();
+                            move |name: String| {
+                                if let Some(branch) = choices.iter().find(|branch| tag(branch) == Some(name.as_str())) {
+                                    set(seed(&def.schema["json_schema"], branch));
+                                }
+                            }
+                        }
+                    }
+                }
+                ObjectFields { form: form.clone(), node: node.clone(), path, value, tagged: branches.is_some() }
             }
         };
     }
@@ -795,6 +836,72 @@ mod tests {
         });
         let errors = Rc::new(validate(&def, &body.read().payload));
         rsx! { Node { form:Form{def,body,errors}, node:schema, path:"", label:"Entry", required:true } }
+    }
+
+    #[test]
+    fn scene_guide_tracks_seed_and_validate_with_their_own_kind()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let guide = include_str!("../../../../../docs/guide/publish-content.md");
+        let example = guide
+            .split_once("## Publish a scene")
+            .ok_or("scene section")?
+            .1
+            .split_once("```json")
+            .ok_or("example")?
+            .1
+            .split_once("```")
+            .ok_or("end")?
+            .0;
+        let payload: Value = serde_json::from_str(example)?;
+        let def = Definition {
+            schema: json!({"json_schema":atoll_content::schemas()["Scene"].as_value()}),
+            targets: BTreeMap::new(),
+        };
+        let root = &def.schema["json_schema"];
+        let track = &root["properties"]["tracks"]["items"];
+        let mut body = Body {
+            payload: seed(root, root),
+            tick: 0,
+        };
+        for (index, row) in payload["tracks"]
+            .as_array()
+            .ok_or("tracks")?
+            .iter()
+            .enumerate()
+        {
+            let path = format!("/tracks/{index}");
+            if index != 0 {
+                body.payload["tracks"]
+                    .as_array_mut()
+                    .ok_or("list")?
+                    .push(seed(root, track));
+            }
+            let (_, choices) = resolve(root, track, &body.payload["tracks"][index]);
+            let selected = choices
+                .ok_or("kind selector")?
+                .iter()
+                .find(|branch| tag(branch) == row["kind"].as_str())
+                .ok_or("track kind")?;
+            body.set(&path, seed(root, selected));
+            let (active, _) = resolve(root, track, &body.payload["tracks"][index]);
+            assert_eq!(tag(active), row["kind"].as_str());
+            assert_eq!(body.payload["tracks"][index]["kind"], row["kind"]);
+            assert!(validate(&def, &body.payload).is_empty());
+            body.set(&format!("{path}/cues"), row["cues"].clone());
+        }
+        body.set("/duration_ticks", payload["duration_ticks"].clone());
+        body.set("/cancellation", payload["cancellation"].clone());
+        assert_eq!(body.payload, payload);
+        assert!(validate(&def, &body.payload).is_empty());
+        let scene: atoll_content::Scene = serde_json::from_value(body.payload)?;
+        assert!(scene.analyze().1.is_empty());
+        let mut bad = payload;
+        bad["tracks"][3]["cues"][0]["value"]
+            .as_object_mut()
+            .ok_or("fade")?
+            .remove("stay_ticks");
+        assert!(validate(&def, &bad).contains_key("/tracks/3/cues/0/value/stay_ticks"));
+        Ok(())
     }
 
     #[test]

@@ -9,8 +9,8 @@ use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
 use super::{
-    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, Npc, RIG, SOUND, SOUND_EMITTER,
-    in_pack,
+    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, Npc, RIG, SCENE, SOUND,
+    SOUND_EMITTER, in_pack,
 };
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
@@ -25,7 +25,7 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
     if matches!(
         row.schema.as_str(),
-        ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER
+        ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE
     ) || in_pack(&row.schema, row.schema_version)
     {
         key(row)?;
@@ -53,6 +53,8 @@ pub(super) fn dependencies(
                 Kind::Font => FONT,
                 Kind::Sound => SOUND,
                 Kind::Rig => RIG,
+                Kind::Mob => MOB,
+                Kind::Npc => NPC,
                 _ => {
                     return Err(field_error(
                         id,
@@ -168,6 +170,7 @@ impl<S: Storage> Kraken<S> {
                 MOB => serde_json::from_slice(&bytes).map(Definition::Mob),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
+                SCENE => serde_json::from_slice(&bytes).map(Definition::Scene),
                 FURNITURE => shape(&bytes),
                 NPC => figure(&bytes),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),

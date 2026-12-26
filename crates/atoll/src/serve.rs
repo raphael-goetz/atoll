@@ -213,7 +213,11 @@ pub(super) async fn autoscale(store: atoll_store::Store) {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         let worker = store.clone();
         let pass = tokio::task::spawn_blocking(move || {
-            atoll_control::scaling::run_once(&worker, atoll_types::Timestamp::now())
+            let now = atoll_types::Timestamp::now();
+            if atoll_control::expire_console(&worker, now).is_err() {
+                tracing::warn!("Console text expiration failed, retrying");
+            }
+            atoll_control::scaling::run_once(&worker, now)
         })
         .await;
         match pass {

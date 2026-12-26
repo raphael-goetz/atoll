@@ -6,7 +6,11 @@ use std::{
 };
 
 use atoll_routing::seats::{Claim, Ledger, Member, ReservationId, SeatError};
-use atoll_types::{GroupId, PlayerId, Timestamp, players::SessionEpoch};
+use atoll_store::{
+    WriteTx,
+    insights::{self, Fact},
+};
+use atoll_types::{GroupId, NetworkId, PlayerId, Timestamp, players::SessionEpoch};
 use serde::{Deserialize, Serialize};
 
 use super::{Attachment, Countdown, MatchFailure, Position, QueuePolicy, QueueView, TicketView};
@@ -88,6 +92,48 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    // A ticket survives retries, reattachments and failed holds. Only its
+    // removal closes a wait. The original ID distinguishes expiry followed
+    // by a new arrival from a reconnect under the same player key.
+    pub(crate) fn commit(
+        &self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        before: &Self,
+        lobby: Option<GroupId>,
+        now: Timestamp,
+        admitted: Option<PlayerId>,
+    ) -> atoll_store::Result<()> {
+        if self == before {
+            return Ok(());
+        }
+        let issued = self.sequence.saturating_sub(before.sequence);
+        if before.entries.len() as u64 + issued > self.entries.len() as u64 {
+            for (player, ticket) in &before.entries {
+                if self
+                    .entries
+                    .get(player)
+                    .is_some_and(|next| next.id == ticket.id)
+                {
+                    continue;
+                }
+                let abandoned = admitted != Some(*player);
+                let at = if abandoned {
+                    ticket.expires.min(now)
+                } else {
+                    now
+                };
+                let fact = Fact::Queue {
+                    group: ticket.room.or(lobby),
+                    seconds: ticket.age(at),
+                    abandoned,
+                };
+                insights::record(tx, network, ticket.id, at, fact)?;
+            }
+        }
+        super::save(tx, network, self)
+    }
+
     pub(crate) fn active(&self, now: Timestamp) -> bool {
         !self.leases.is_empty() || self.entries.values().any(|ticket| ticket.expires > now)
     }
@@ -229,8 +275,12 @@ impl Book {
         self.advance(policy, now);
     }
 
-    fn advance(&mut self, policy: &QueuePolicy, now: Timestamp) {
+    pub(super) fn expire(&mut self, now: Timestamp) {
         self.entries.retain(|_, t| t.expires > now);
+    }
+
+    fn advance(&mut self, policy: &QueuePolicy, now: Timestamp) {
+        self.expire(now);
         self.rooms
             .retain(|group, _| policy.rooms.iter().any(|rule| *group == rule.group));
         self.failures

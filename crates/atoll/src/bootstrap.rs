@@ -6,7 +6,8 @@ use std::{
 };
 
 use atoll_auth::Authenticator;
-use atoll_store::Store;
+use atoll_control::{Boundary, ListNetworks, Query};
+use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode};
 use clap::{ArgMatches, Command, arg, value_parser};
 use serde_json::{Value, json};
@@ -46,6 +47,14 @@ pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
     atoll_ops::assistant::charge_lost_requests(&store)?;
+    // Only the network directory is needed. Old events are never replayed.
+    let now = atoll_types::Timestamp::now();
+    store.write(|tx| {
+        for network in (ListNetworks {}).query(tx, Boundary::Installation)? {
+            atoll_store::insights::start(tx, network.id, now)?;
+        }
+        Ok(())
+    })?;
     Ok(store)
 }
 
@@ -102,7 +111,7 @@ pub(super) fn secret(label: &str) -> Result<String, ApiError> {
 mod tests {
     use std::ffi::OsStr;
 
-    use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction};
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
 
     use super::*;
 

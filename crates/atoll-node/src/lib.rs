@@ -585,9 +585,12 @@ impl Agent {
                 }) else {
                     continue;
                 };
-                if let Err(error) =
-                    access::spool(dir, delivery.queued.sequence, &delivery.queued.command)
-                {
+                if let Err(error) = access::spool(
+                    dir,
+                    delivery.queued.sequence,
+                    &delivery.queued.command,
+                    delivery.queued.accepted_at,
+                ) {
                     warn!(instance = %delivery.instance_id, %error, "could not spool a console command");
                 }
             }

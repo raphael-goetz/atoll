@@ -1203,9 +1203,19 @@ impl JavaClient {
         Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
     }
 
+    /// Like `try_send_packet`, but report cancellation by outgoing packet
+    /// handlers. A host pairing a private entity must wait for this result
+    /// before sending packets that depend on the spawn.
+    pub fn try_send_packet_tracked<P: ClientPacket>(&self, packet: &P) -> Enqueued {
+        match self.serialize_packet(packet) {
+            Ok(data) => self.try_enqueue_packet_data_tracked(data, None),
+            Err(_) => Enqueued::Dropped,
+        }
+    }
+
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
     /// `PacketSentEvent` cancel happens later, on the writer. See
-    /// [`Self::try_enqueue_packet_data_tracked`] for the writer's result.
+    /// [`Self::try_send_packet_tracked`] for the writer's result.
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
             .is_ok_and(|data| self.try_enqueue_packet_data(data))

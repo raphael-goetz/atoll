@@ -32,8 +32,7 @@ impl JavaClient {
                 Some(target_pitch),
                 TeleportCause::Spectate,
             ) {
-                player.camera_target_id.store(Some(target_id));
-                player.try_send_client_packet(&CSetCamera::new(target_id.into()));
+                player.set_camera_entity_id(target_id);
             }
         }
     }

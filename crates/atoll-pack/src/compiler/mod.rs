@@ -340,6 +340,7 @@ pub fn compile(
         .collect();
     let mut unknown = content.check_hitbox_bones(&output.bones);
     unknown.extend(content.check_mob_clips(&clips));
+    unknown.extend(content.check_scene_clips(&clips));
     if !unknown.is_empty() {
         return Err(CompileError {
             diagnostics: unknown

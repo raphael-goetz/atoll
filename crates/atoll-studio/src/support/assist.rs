@@ -242,6 +242,9 @@ pub(crate) fn CaseAssist(case: String) -> Element {
         .iter()
         .all(|n| catalog.iter().any(|op| op.name == *n))
     {
+        if catalog.iter().any(|op| op.name == super::timeline::GET) {
+            return rsx! { super::timeline::Timeline { case } };
+        }
         return rsx! {
             EmptyState { title: "AI moderation assist unavailable", kind: EmptyKind::MissingAccess,
                 compact: true, guidance: "Ask an administrator for moderation assist access." }

@@ -413,21 +413,64 @@ pub(crate) fn console_after(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Only live spool files may be offered. Older monitors wrote the file
+/// at receipt time, so their files also expire on restart.
+pub(crate) fn console_files(dir: &Path, finished: bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir.join("console")) else {
+        return Vec::new();
+    };
+    let mut pending = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "cmd") {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if finished
+            || modified
+                .elapsed()
+                .is_ok_and(|age| age >= atoll_control::CONSOLE_TTL)
+        {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("Could not remove a retired console command");
+            }
+        } else {
+            pending.push(path);
+        }
+    }
+    pending
+}
+
 /// Hand one command to a running generation. Its monitor offers `console/`
 /// over the runtime link in name order and removes each delivered line.
-pub(crate) fn spool(dir: &Path, sequence: u64, command: &str) -> io::Result<()> {
+pub(crate) fn spool(
+    dir: &Path,
+    sequence: u64,
+    command: &str,
+    accepted: Timestamp,
+) -> io::Result<()> {
     let spool = dir.join("console");
     fs::create_dir_all(&spool)?;
     if sequence <= console_after(dir) {
         return Ok(());
     }
-    let pending = fs::read_dir(&spool)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".cmd"))
-        .count();
-    if pending < SPOOL {
+    let pending = console_files(dir, false);
+    let now = SystemTime::now();
+    let age = Timestamp::now()
+        .duration_since(accepted)
+        .unwrap_or_default();
+    if pending.len() < SPOOL && age < atoll_control::CONSOLE_TTL {
         let mut file = tempfile::NamedTempFile::new_in(&spool)?;
         io::Write::write_all(&mut file, format!("{command}\n").as_bytes())?;
+        // A late exchange must not reset the control plane's one-minute TTL.
+        let modified = now
+            .checked_sub(age)
+            .ok_or_else(|| io::Error::other("Invalid console acceptance time"))?;
+        file.as_file().set_modified(modified)?;
         file.persist(spool.join(format!("{sequence:020}.cmd")))?;
     }
     let mut last = tempfile::NamedTempFile::new_in(&spool)?;
@@ -521,9 +564,9 @@ mod tests {
     fn console_spool_is_ordered_and_idempotent() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         assert_eq!(console_after(dir.path()), 0);
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 2, "list")?;
+        spool(dir.path(), 1, "say hi", Timestamp::now())?;
+        spool(dir.path(), 1, "say hi", Timestamp::now())?;
+        spool(dir.path(), 2, "list", Timestamp::now())?;
         assert_eq!(console_after(dir.path()), 2);
         let mut names: Vec<_> = fs::read_dir(dir.path().join("console"))?
             .filter_map(Result::ok)

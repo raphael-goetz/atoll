@@ -133,7 +133,7 @@ pub(super) async fn server() -> io::Result<()> {
         report.metrics.tick_count += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let mut listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
     if Path::new("defer-ready").try_exists()? {
         writeln!(io::stdout().lock(), "ATOLL_READY")?;
         fs::write("listening", [])?;
@@ -143,9 +143,15 @@ pub(super) async fn server() -> io::Result<()> {
     }
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut flooded = false;
+    let mut checkpoint = None;
     loop {
         tokio::select! {
-            result = listener.accept() => drop(result?),
+            result = async {
+                match &listener {
+                    Some(socket) => socket.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => drop(result?),
             _ = tick.tick() => {
                 // A failed test drops its temporary directory without stopping us.
                 if !Path::new("launch.json").try_exists()? {
@@ -154,7 +160,23 @@ pub(super) async fn server() -> io::Result<()> {
                 if Path::new("crash").try_exists()? || Path::new("../data/crash-always").try_exists()? {
                     std::process::exit(42);
                 }
-                report.metrics.tick_count += 1;
+                if Path::new("checkpoint").try_exists()? {
+                    // Report to the real monitor throughout a slow save. No
+                    // tick can finish until the save barrier is released.
+                    link.set_checkpointing(!Path::new("legacy-report").try_exists()?);
+                    let start = checkpoint.get_or_insert_with(tokio::time::Instant::now);
+                    if start.elapsed() >= Duration::from_secs(8) {
+                        fs::write("saved", [])?;
+                    }
+                } else {
+                    link.set_checkpointing(false);
+                    if Path::new("defer-probe").try_exists()? {
+                        listener = None;
+                    } else if listener.is_none() {
+                        listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
+                    }
+                    report.metrics.tick_count += 1;
+                }
                 if let Err(error) = link.report(&report).await {
                     // Outlive a lost monitor like a hung server, holding the
                     // inherited lease until killed or the test directory goes.

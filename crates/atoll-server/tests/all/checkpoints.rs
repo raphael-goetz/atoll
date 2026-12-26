@@ -12,10 +12,11 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use atoll_store::{
-    Store,
+    BlobId, Store,
     backup::{BackupOptions, RecoveryKey, Repository},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_wire::{blocks::ChunkColumn, items::ItemPacket};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -31,6 +32,7 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Seen {
     port: Option<u16>,
     published: usize,
+    digest: Option<BlobId>,
     failed: usize,
 }
 
@@ -76,6 +78,10 @@ impl Server {
                             .and_then(|port| port.parse().ok());
                     } else if line.contains("world checkpoint published") {
                         seen.published += 1;
+                        seen.digest = line
+                            .split_whitespace()
+                            .find_map(|field| field.strip_prefix("digest="))
+                            .and_then(|value| value.parse().ok());
                     } else if line.contains("world checkpoint failed") {
                         seen.failed += 1;
                     }
@@ -92,14 +98,22 @@ impl Server {
             .with_context(|| format!("the server stopped before {what}"))?)
     }
 
-    async fn join(&mut self) -> Result<Bot> {
+    async fn connect(&mut self, observe_chunks: bool) -> Result<Bot> {
         let port = self
             .until("the listener", |seen| seen.port.is_some())
             .await?
             .port
             .context("missing listener port")?;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let mut bot = Bot::connect(address, BotOptions::named(NAME)).await?;
+        let options = BotOptions {
+            observe_chunks,
+            ..BotOptions::named(NAME)
+        };
+        Ok(Bot::connect(address, options).await?)
+    }
+
+    async fn join(&mut self) -> Result<Bot> {
+        let mut bot = self.connect(false).await?;
         bot.wait_for(|e| matches!(e, BotEvent::ChunkBatchFinished), WAIT)
             .await?;
         Ok(bot)
@@ -155,6 +169,24 @@ fn above(bot: &Bot) -> [i32; 3] {
     [x.floor() as i32, -40, z.floor() as i32]
 }
 
+fn received_emeralds(event: &BotEvent) -> bool {
+    let stack = match event {
+        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+            slots.get(36).and_then(Option::as_ref)
+        }
+        BotEvent::Item(
+            ItemPacket::Slot {
+                window: 0,
+                slot: 36,
+                stack,
+            }
+            | ItemPacket::Inventory { slot: 0, stack },
+        ) => stack.as_ref(),
+        _ => None,
+    };
+    stack.is_some_and(|stack| stack.material == "minecraft:emerald" && stack.count == 7)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_block_survives_through_a_periodic_checkpoint_and_a_backup() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -167,6 +199,9 @@ async fn a_block_survives_through_a_periodic_checkpoint_and_a_backup() -> Result
     let mut bot = server.join().await?;
     let block = above(&bot);
     ensure!(place(&mut bot, block).await?, "the block was already there");
+    bot.command(&format!("give {NAME} minecraft:emerald 7"))
+        .await?;
+    bot.wait_for(received_emeralds, WAIT).await?;
     server.next_checkpoint().await?;
 
     // The server still runs: only a periodic checkpoint can hold the block.
@@ -193,15 +228,36 @@ async fn a_block_survives_through_a_periodic_checkpoint_and_a_backup() -> Result
     let report = repository.restore(Some(&generation.id), &key, &restored)?;
     ensure!(report.worlds == 1, "{} worlds", report.worlds);
     let mut server = Server::start(root.path(), &restored.join("node/survival"), 0)?;
-    let mut bot = server.join().await?;
-    ensure!(
-        !place(&mut bot, block).await?,
-        "the block is missing from the restored world"
-    );
+    let mut bot = server.connect(true).await?;
     let [x, y, z] = block;
+    let mut items = false;
+    let mut chunk = None;
+    bot.wait_for(
+        |event| {
+            items |= received_emeralds(event);
+            if let BotEvent::Chunk { position, packet } = event
+                && *position == [x.div_euclid(16), z.div_euclid(16)]
+            {
+                chunk = Some(packet.clone());
+            }
+            items && chunk.is_some()
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for restored inventory and terrain")?;
+    let packet = chunk.context("missing terrain")?;
+    // The chunk packet ID takes one byte. Overworld columns start at -64.
+    let column = ChunkColumn::decode(packet.get(1..).context("empty packet")?)?;
+    let local = |v: i32| v.rem_euclid(16) as usize;
+    let block = |y| {
+        column
+            .get(local(x), y, local(z), -64)
+            .and_then(atoll_pumpkin::block_name)
+    };
     ensure!(
-        place(&mut bot, [x, y + 1, z]).await?,
-        "the check cannot tell a block from air"
+        block(y) == Some("gold_block") && block(y + 1) == Some("air"),
+        "the restored column lost the gold block or changed the air above it"
     );
     server.kill().await
 }
@@ -218,17 +274,26 @@ async fn a_failed_periodic_checkpoint_keeps_the_previous_one_and_the_server() ->
     // A symlink inside the world cannot be checkpointed.
     let world = instance.join("world");
     let foreign = world.join("foreign");
+    let before = *server.seen.borrow();
+    let mut previous = before.digest.context("missing last successful digest")?;
     std::os::unix::fs::symlink(root.path(), &foreign)?;
-    let failed = server.seen.borrow().failed;
-    server
-        .until("a failed checkpoint", |seen| seen.failed > failed)
+    let at_failure = server
+        .until("a failed checkpoint", |seen| seen.failed > before.failed)
         .await?;
+    // A copy may have been fully settled before the link appeared.
+    if at_failure.published > before.published {
+        previous = at_failure.digest.context("missing intervening digest")?;
+    }
     let current = fs::read_to_string(world.join(".atoll/CURRENT"))?;
     let digest = current
         .lines()
         .find_map(|line| line.strip_prefix("digest = \""))
         .and_then(|digest| digest.strip_suffix('"'))
         .context("missing checkpoint digest")?;
+    ensure!(
+        previous == digest.parse::<BlobId>()?,
+        "the failed checkpoint replaced the previous one"
+    );
     ensure!(
         atoll_store::backup::checkpoint_digest(&world.join(".atoll/checkpoints").join(digest))?
             == digest,

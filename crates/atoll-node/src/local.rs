@@ -101,6 +101,7 @@ impl Processes {
             {
                 active.insert(key);
             }
+            crate::access::console_files(&directory, !active.contains(&key));
         }
         let restored = root.join(RESTORED).try_exists()?;
         Ok((
@@ -387,6 +388,7 @@ impl Processes {
         for key in stale {
             let status = monitor::status(&self.path(key))?;
             if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+                crate::access::console_files(&self.path(key), true);
                 self.active.remove(&key);
             } else {
                 self.request_stop(key, status.is_some())?;
