@@ -6,6 +6,8 @@
 //! revision, and the outbox. Importing it into an empty directory produces a
 //! database whose records, revisions and event sequences match the source.
 
+mod required;
+
 use std::{
     io::{BufRead, Write},
     path::Path,
@@ -14,11 +16,10 @@ use std::{
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, Store, embedded, migrations::PROGRESS, outbox};
-#[derive(Default)]
-pub(crate) struct Required {
-    pub(crate) erasure_revision: u64,
-}
+use crate::{
+    Error, Result, Storage, Store, backup::BackupError, embedded, migrations::PROGRESS, outbox,
+};
+use required::Required;
 
 const KIND: &str = "atoll.store.dump";
 
@@ -85,9 +86,13 @@ impl Store {
 
     /// Gather file references and erasure progress in the exact transaction
     /// that writes the backup. A second read could see different pins.
-    pub(crate) fn backup_snapshot(&self, out: impl Write) -> Result<(DumpSummary, Required)> {
+    pub(crate) fn backup_snapshot(
+        &self,
+        out: impl Write,
+    ) -> std::result::Result<(DumpSummary, Required), BackupError> {
         let mut required = Required::default();
         let summary = self.dump(out, Some(&mut required))?;
+        required.expand(self.data_dir())?;
         Ok((summary, required))
     }
 
@@ -134,7 +139,9 @@ impl Store {
             for row in rows.iter()? {
                 let (key, row) = row?;
                 let (version, bytes) = row.value();
-
+                if let Some(required) = required.as_deref_mut() {
+                    required.row(&name, schema, bytes)?;
+                }
                 write_line(
                     &mut out,
                     &Line::Row {

@@ -41,6 +41,7 @@ pub use repo::{
 pub use retention::Retention;
 #[doc(hidden)]
 pub use source::checkpoint_digest;
+pub(crate) use source::open_blob;
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]

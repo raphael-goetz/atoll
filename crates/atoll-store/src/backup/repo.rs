@@ -1123,6 +1123,7 @@ struct Writer<'a> {
     dedup: &'a [u8; KEY_LEN],
     created: Vec<objects::Created>,
     publishing: bool,
+    oldest_checkpoint: Option<u64>,
     data: &'a Path,
     policy: Option<&'a Retention>,
     spill: space::Spill,
@@ -1208,31 +1209,31 @@ impl Writer<'_> {
         })
     }
 
-    /// Store one listed item. `None` means it no longer exists.
-    fn item(&mut self, item: source::Item) -> Result<Option<Entry>, BackupError> {
+    /// A vanished source must never silently disappear from the generation.
+    fn item(&mut self, item: source::Item) -> Result<Entry, BackupError> {
         if item.directory {
-            return Ok(Some(Entry {
+            return Ok(Entry {
                 path: item.relative,
                 kind: Kind::Directory,
                 mode: item.mode,
                 size: 0,
                 digest: String::new(),
                 chunks: Vec::new(),
-            }));
+            });
         }
         (self.observe)(&item.relative);
         if let Some(content) = item.content {
-            return self
-                .entry(item.relative, Kind::File, item.mode, content.as_bytes())
-                .map(Some);
+            return self.entry(item.relative, Kind::File, item.mode, content.as_bytes());
         }
-        let file = match File::open(&item.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        self.entry(item.relative, Kind::File, item.mode, BufReader::new(file))
-            .map(Some)
+        let file = item.open()?;
+        let entry = self.entry(
+            item.relative.clone(),
+            Kind::File,
+            item.mode,
+            BufReader::new(&file),
+        )?;
+        item.check(&file)?;
+        Ok(entry)
     }
 
     /// Store one world from a single checkpoint. Its server may supersede and
@@ -1261,19 +1262,23 @@ impl Writer<'_> {
 
     fn world_once(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
         // Held until every file is read.
-        let Some(source::Held { items, hold: _hold }) = source::world(world)? else {
-            return Ok(Vec::new());
-        };
+        let source::Held {
+            items,
+            hold: _hold,
+            published_at,
+        } = source::world(world)?;
         let mut manifest = None;
         let mut entries = Vec::new();
         for item in items {
-            let path = item.relative.clone();
             if item.content.is_some() {
                 manifest.clone_from(&item.content);
             }
-            entries.push(self.item(item)?.ok_or_else(|| {
-                BackupError::DamagedSource(format!("{path} disappeared while it was read"))
-            })?);
+            entries.push(self.item(item)?);
+        }
+        if !entries.iter().any(|entry| world_of(entry).is_some()) {
+            return Err(BackupError::DamagedSource(
+                "missing world checkpoint pointer".into(),
+            ));
         }
         // Never write a generation whose world could not be restored.
         for entry in &entries {
@@ -1282,6 +1287,10 @@ impl Writer<'_> {
                     .map_err(BackupError::DamagedSource)?;
             }
         }
+        self.oldest_checkpoint = self
+            .oldest_checkpoint
+            .zip(published_at)
+            .map(|(a, b)| a.min(b));
         Ok(entries)
     }
 }
@@ -1340,6 +1349,7 @@ impl Store {
             dedup: &options.dedup_key,
             created: Vec::new(),
             publishing: false,
+            oldest_checkpoint: Some(u64::MAX),
             policy,
             data: self.data_dir(),
             spill: space::Spill::default(),
@@ -1378,14 +1388,15 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
+        let sources = source::collect(data)?;
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
-        let (store, required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
         dump.rewind()?;
         let mut entries =
             vec![writer.entry(STORE_ENTRY.into(), Kind::Store, None, BufReader::new(dump))?];
         let mut worlds = 0;
-        for listed in source::collect(data)? {
+        for listed in sources {
             let item = match listed {
                 source::Listed::Item(item) => item,
                 source::Listed::World(world) => {
@@ -1395,19 +1406,18 @@ impl Store {
                     continue;
                 }
             };
-            // Removed between listing and reading, such as a stopped instance.
-            let Some(entry) = writer.item(item)? else {
-                continue;
-            };
+            let entry = writer.item(item)?;
             if let Some(name) = blob_name(&entry.path)
                 && name != entry.digest
             {
-                return Err(BackupError::DamagedSource(format!(
-                    "blob {name} does not match its digest"
-                )));
+                return Err(BackupError::DamagedSource(
+                    "a blob does not match its digest".into(),
+                ));
             }
+            required.copied(&entry.path, &entry.digest, entry.size)?;
             entries.push(entry);
         }
+        required.check()?;
         let body = Body { entries, store };
         let data_key = keys::random_key()?;
         let mut manifest = Manifest {
@@ -1425,7 +1435,7 @@ impl Store {
                 })
                 .collect(),
             worlds: Some(worlds),
-            oldest_checkpoint: None,
+            oldest_checkpoint: writer.oldest_checkpoint.filter(|_| worlds > 0),
             key: recipient.wrap(&data_key)?,
             body: String::new(),
             checksum: None,
@@ -1443,6 +1453,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

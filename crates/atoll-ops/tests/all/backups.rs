@@ -1076,3 +1076,4 @@ async fn backups_can_be_switched_off_while_the_repository_is_missing() {
 }
 
 mod safety;
+mod sources;
