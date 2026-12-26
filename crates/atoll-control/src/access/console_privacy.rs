@@ -24,27 +24,29 @@ pub struct Subject<'a> {
     pub names: &'a [String],
 }
 
+// A player can have the same name as a command. Only search arguments,
+// including quoted text and selectors such as @a[name=...].
+pub(crate) fn arguments(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, arguments)| arguments)
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+        .filter(|s| !s.is_empty())
+}
+
 impl Subject<'_> {
-    fn mentioned(&self, command: &str) -> bool {
-        // A player can have the same name as a command. Only search arguments,
-        // including quoted text and selectors such as @a[name=...].
-        let Some((_, arguments)) = command.split_once(char::is_whitespace) else {
-            return false;
-        };
-        arguments
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
-            .filter(|s| !s.is_empty())
-            .any(|token| {
-                token.parse::<PlayerId>().is_ok_and(|id| id == self.player)
-                    || token.parse::<PlayerRef>() == Ok(self.reference)
-                    || self
-                        .account
-                        .is_some_and(|id| token.parse::<AccountId>() == Ok(id))
-                    || self
-                        .names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(token))
-            })
+    pub(crate) fn mentioned(&self, command: &str) -> bool {
+        arguments(command).any(|token| {
+            token.parse::<PlayerId>().is_ok_and(|id| id == self.player)
+                || token.parse::<PlayerRef>() == Ok(self.reference)
+                || self
+                    .account
+                    .is_some_and(|id| token.parse::<AccountId>() == Ok(id))
+                || self
+                    .names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(token))
+        })
     }
 }
 

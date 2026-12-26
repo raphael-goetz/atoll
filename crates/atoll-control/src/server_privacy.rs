@@ -3,6 +3,10 @@
 //! is handed off by stable ID and consumed after drain or before the next
 //! generation loads the world.
 
+mod console;
+
+pub use console::pending_commands;
+
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -34,6 +38,8 @@ pub struct Erasure {
     who: Selector,
     #[serde(default)]
     staged: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arguments: Vec<BlobId>,
 }
 
 impl Erasure {
@@ -43,6 +49,7 @@ impl Erasure {
             network,
             who: Selector::new(network, player),
             staged: false,
+            arguments: Vec::new(),
         }
     }
 
@@ -55,6 +62,7 @@ impl Erasure {
 
     /// Record the first durable delivery, even if a world is still draining.
     pub fn mark_staged(&mut self) -> bool {
+        self.arguments.clear();
         !std::mem::replace(&mut self.staged, true)
     }
 }
@@ -148,7 +156,8 @@ fn instances(data: &Path) -> io::Result<Option<(NetworkId, Vec<PathBuf>)>> {
                     .to_str()
                     .is_some_and(|s| s.parse::<u64>().is_ok())
                     && exists(&attempt.path(), true)?
-                    && exists(&attempt.path().join("world"), true)?
+                    && (exists(&attempt.path().join("world"), true)?
+                        || exists(&attempt.path().join("console"), true)?)
                 {
                     result.push(attempt.path());
                 }
@@ -354,7 +363,7 @@ impl Scan {
 /// Read only this network's saved state, including in-progress server files.
 pub fn inspect(
     tx: &Snapshot,
-    who: &Subject<'_>,
+    who: &crate::console_privacy::Subject<'_>,
     limits: Limits,
     export: bool,
 ) -> io::Result<(bool, Vec<Value>)> {
@@ -363,14 +372,20 @@ pub fn inspect(
         && network == who.network
     {
         let selector = Selector::new(network, who.player);
+        let player = Subject {
+            network,
+            player: who.player,
+            names: who.names,
+        };
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
         for root in roots {
             let (found, rows) = player_files::inspect(&root, selector, limits.now, export)
                 .map_err(|_| invalid())?;
             scan.found |= found;
             scan.rows.extend(rows);
-            scan.buffers(&root, limits, Some(who), None)?;
-            scan.rounds(&root, limits, network, &fences, Some(who), false)?;
+            scan.commands(&root, limits.now, Some(who), None)?;
+            scan.buffers(&root, limits, Some(&player), None)?;
+            scan.rounds(&root, limits, network, &fences, Some(&player), false)?;
         }
     }
     Ok((scan.found, scan.rows))
@@ -383,6 +398,7 @@ pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
     if let Some((network, roots)) = instances(tx.data_dir())? {
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
         for root in roots {
+            scan.commands(&root, limits.now, None, None)?;
             scan.expired +=
                 player_files::expired_lists(&root, limits.now).map_err(|_| invalid())?;
             scan.buffers(&root, limits, None, None)?;
@@ -418,6 +434,7 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
         let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
         for root in roots {
             let mut scan = Scan::default();
+            scan.commands(&root, limits.now, None, Some(&requests))?;
             scan.buffers(&root, limits, None, Some(&requests))?;
             scan.rounds(&root, limits, network, &fences, None, true)?;
             if jobs.is_empty()

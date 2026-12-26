@@ -2,16 +2,13 @@
 //! revokes the subject may create a pending erasure. Delivery and the world
 //! writer fence run outside the store writer.
 
-use atoll_control::{
-    privacy::Subject,
-    server_privacy::{self as files, Erasure, Limits},
-};
+use atoll_control::server_privacy::{self as files, Erasure, Limits};
 use atoll_ops::privacy::{WORLD_ERASURES as PENDING, world_erased};
 use atoll_store::{BlobId, ReadTransaction, Snapshot, Storage, Store, WriteTransaction};
 use atoll_types::{ApiError, Timestamp};
 use serde_json::Value;
 
-use super::{Retention, Source, Target, handlers::project_rows, unavailable};
+use super::{Retention, Source, Target, console::subject, handlers::project_rows, unavailable};
 use crate::players;
 
 pub(super) const TABLES: &[&str] = &[PENDING.name];
@@ -31,11 +28,7 @@ fn inspect(
     export: bool,
 ) -> Result<(bool, Vec<Value>), ApiError> {
     let names = players::known_names(tx, target.subject)?;
-    let who = Subject {
-        network: target.subject.network,
-        player: target.subject.player,
-        names: &names,
-    };
+    let who = subject(target, &names);
     files::inspect(tx, &who, limits(policy)?, export).map_err(|_| unavailable())
 }
 
@@ -59,6 +52,7 @@ pub(super) fn source() -> Source {
                     "owned",
                     "pending",
                     "membership",
+                    "console_pending",
                     "click_at",
                     "slot",
                     "queue_position",
@@ -67,7 +61,8 @@ pub(super) fn source() -> Source {
             )
         },
         erase: |tx, who, _, job| {
-            let request = Erasure::new(who.subject.network, who.subject.player);
+            let names = players::known_names(tx, who.subject)?;
+            let request = Erasure::for_profile(&subject(who, &names));
             if request
                 .applies_to(tx.data_dir())
                 .map_err(|_| unavailable())?
@@ -118,6 +113,7 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atoll_control::privacy::Subject;
     use atoll_ops::jobs::JobId;
     use atoll_types::{InstanceId, NetworkId, NodeId, players::PlayerRef};
     use serde_json::json;

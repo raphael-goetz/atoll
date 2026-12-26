@@ -6,6 +6,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use atoll_types::instances::console_command;
@@ -15,18 +16,16 @@ use crate::runtime::CONSOLE_BATCH;
 /// Up to one batch of valid lines after `after`, oldest first. Files with an
 /// invalid line are removed without delivery.
 pub(super) fn pending(directory: &Path, after: Option<&Path>) -> Vec<(PathBuf, String)> {
-    let Ok(entries) = fs::read_dir(directory.join("console")) else {
+    let Ok(files) =
+        atoll_control::server_privacy::pending_commands(directory, SystemTime::now(), false)
+    else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "cmd"))
-        .filter(|path| after.is_none_or(|last| path.as_path() > last))
-        .collect();
-    files.sort();
     let mut lines = Vec::new();
     for path in files {
+        if after.is_some_and(|last| path.as_path() <= last) {
+            continue;
+        }
         if lines.len() == CONSOLE_BATCH {
             break;
         }

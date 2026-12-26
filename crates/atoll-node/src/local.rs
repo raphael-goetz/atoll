@@ -6,6 +6,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::SystemTime,
 };
 
 use atoll_control::{Intent, Phase, Work};
@@ -101,6 +102,11 @@ impl Processes {
             {
                 active.insert(key);
             }
+            atoll_control::server_privacy::pending_commands(
+                &directory,
+                SystemTime::now(),
+                !active.contains(&key),
+            )?;
         }
         let restored = root.join(RESTORED).try_exists()?;
         Ok((
@@ -298,6 +304,11 @@ impl Processes {
             };
         }
         if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+            atoll_control::server_privacy::pending_commands(
+                &self.path(key),
+                SystemTime::now(),
+                true,
+            )?;
             crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
             self.active.remove(&key);
         } else {
@@ -387,6 +398,11 @@ impl Processes {
         for key in stale {
             let status = monitor::status(&self.path(key))?;
             if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+                atoll_control::server_privacy::pending_commands(
+                    &self.path(key),
+                    SystemTime::now(),
+                    true,
+                )?;
                 crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
                 self.active.remove(&key);
             } else {

@@ -444,19 +444,33 @@ pub(crate) fn console_after(dir: &Path) -> u64 {
 
 /// Hand one command to a running generation. Its monitor offers `console/`
 /// over the runtime link in name order and removes each delivered line.
-pub(crate) fn spool(dir: &Path, sequence: u64, command: &str) -> io::Result<()> {
+pub(crate) fn spool(
+    dir: &Path,
+    sequence: u64,
+    command: &str,
+    accepted_at: Timestamp,
+) -> io::Result<()> {
     let spool = dir.join("console");
     fs::create_dir_all(&spool)?;
+    if !fs::symlink_metadata(&spool)?.is_dir() {
+        return Err(io::Error::other("invalid console directory"));
+    }
     if sequence <= console_after(dir) {
         return Ok(());
     }
-    let pending = fs::read_dir(&spool)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".cmd"))
-        .count();
-    if pending < SPOOL {
+    let now = SystemTime::now();
+    let at = SystemTime::try_from(accepted_at.into_jiff())
+        .map_err(|_| io::Error::other("invalid command time"))?;
+    let pending = atoll_control::server_privacy::pending_commands(dir, now, false)?;
+    if pending.len() < SPOOL
+        && !now
+            .duration_since(at)
+            .is_ok_and(|age| age >= atoll_control::CONSOLE_TTL)
+    {
         let mut file = tempfile::NamedTempFile::new_in(&spool)?;
         io::Write::write_all(&mut file, format!("{command}\n").as_bytes())?;
+        // A delayed poll cannot extend the controller's delivery deadline.
+        file.as_file().set_modified(at.min(now))?;
         file.persist(spool.join(format!("{sequence:020}.cmd")))?;
     }
     let mut last = tempfile::NamedTempFile::new_in(&spool)?;
@@ -584,10 +598,17 @@ mod tests {
     fn console_spool_is_ordered_and_idempotent() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         assert_eq!(console_after(dir.path()), 0);
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 2, "list")?;
-        assert_eq!(console_after(dir.path()), 2);
+        let now = Timestamp::now();
+        spool(dir.path(), 1, "say hi", now)?;
+        spool(dir.path(), 1, "say hi", now)?;
+        spool(dir.path(), 2, "list", now)?;
+        spool(
+            dir.path(),
+            3,
+            "say expired",
+            now.checked_sub(atoll_control::CONSOLE_TTL).unwrap(),
+        )?;
+        assert_eq!(console_after(dir.path()), 3);
         let mut names: Vec<_> = fs::read_dir(dir.path().join("console"))?
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())

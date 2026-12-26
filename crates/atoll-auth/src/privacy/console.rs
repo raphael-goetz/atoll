@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{Source, Target, handlers::project_rows};
 use crate::players;
 
-fn subject(who: Target, names: &[String]) -> Subject<'_> {
+pub(super) fn subject(who: Target, names: &[String]) -> Subject<'_> {
     Subject {
         network: who.subject.network,
         player: who.subject.player,
