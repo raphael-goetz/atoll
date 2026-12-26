@@ -97,7 +97,9 @@ systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/atoll*.service
 ```
 
-Then create the owner account and start the all-in-one unit:
+For a new installation, create the owner account and start the all-in-one
+unit. If you have a backup to recover, [restore it](upgrades.md#restore)
+before the first start and skip the bootstrap.
 
 ```sh
 sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
@@ -119,8 +121,8 @@ Run either `atoll.service` or the split units on a host. The units conflict
 with each other where they would share a data directory. Each unit runs as
 `atoll` with no capabilities and `NoNewPrivileges`, a read-only system
 (`ProtectSystem=strict`), no access to home directories, a private `/tmp`,
-a system call filter and its own `/var/lib/atoll/<role>` as the only
-writable path. Run `systemd-analyze security atoll.service` to review the
+a system call filter and writable state under `/var/lib/atoll`.
+Run `systemd-analyze security atoll.service` to review the
 settings. Notes on behavior:
 
 - `atoll.service` stops the main process first so it can drain the lobby.
@@ -132,8 +134,14 @@ settings. Notes on behavior:
 
 ### Allow a backup repository
 
-[Backups](upgrades.md#back-up) need a folder outside the data directory, and
-the units refuse writes there. Create the folder for the `atoll` account:
+Both `atoll.service` and `atoll-control.service` create
+`/var/lib/atoll/backups` for the `atoll` account on startup. It is private
+(mode `0700`), writable under `ProtectSystem=strict` and outside the control
+data directory. [Configure backups](upgrades.md#back-up) to use it. If this
+is on the same disk as the data, a disk failure can still cost you both.
+
+For a different folder, mount the backup disk first. As root, give the
+service account a private folder there and open a systemd drop-in:
 
 ```sh
 install -d -m 0700 -o atoll -g atoll /srv/atoll-backups
@@ -147,10 +155,10 @@ In the editor, add these lines:
 ReadWritePaths=/srv/atoll-backups
 ```
 
-Restart the unit with `systemctl restart atoll.service`, then configure the
-backup. With the split units, change `atoll-control.service` instead. The
-folder cannot be under `/home`, `/root` or `/tmp`, which the units hide from
-Atoll.
+Save the drop-in, run `systemctl restart atoll.service`, then use
+`/srv/atoll-backups` in `backup.configure`. With the split units, edit and
+restart `atoll-control.service` instead. Keep the folder outside `/home`,
+`/root`, `/tmp` and `/var/tmp`, which the units hide or replace.
 
 ### Uninstall
 

@@ -26,6 +26,7 @@ mod rollout;
 mod routing;
 mod runtime;
 pub mod scaling;
+mod secrets;
 
 pub use access::*;
 pub use arena::*;
@@ -45,6 +46,7 @@ pub use results::*;
 pub use rollout::*;
 pub use routing::*;
 pub use runtime::*;
+pub use secrets::*;
 
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;

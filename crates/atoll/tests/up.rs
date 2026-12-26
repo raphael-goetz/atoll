@@ -7,6 +7,8 @@
 mod client_rollout;
 #[path = "up/live.rs"]
 mod live;
+#[path = "up/recovery.rs"]
+mod recovery;
 #[path = "up/scenes.rs"]
 mod scenes;
 mod support;
@@ -262,6 +264,21 @@ impl Network {
     async fn shutdown(self) -> Result<()> {
         ensure!(self.stop().await?.success());
         Ok(())
+    }
+
+    /// Simulate power loss with the players still connected. Stop supervision
+    /// first so it cannot replace the children or record their exits.
+    async fn hard_stop(mut self) -> Result<()> {
+        let host = self.pid();
+        let before = processes();
+        let owned = tree(&before, host);
+        signal(host, Signal::Stop)?;
+        for process in owned[1..].iter().filter_map(|pid| before.process(*pid)) {
+            process.kill_with(Signal::Kill);
+        }
+        self.0.start_kill()?;
+        self.0.wait().await?;
+        confirm_exit(&owned).await
     }
 
     /// Interrupt the network and wait until all its processes are gone.
@@ -2972,22 +2989,22 @@ async fn turn(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<i32> {
     turned.with_context(|| format!("turning the piece, saw {seen:?}"))?
 }
 
-// Step 38 (CT-030, CT-031): publish a stool, place it on a survival server,
-// kill that server and find the piece there once.
-#[tokio::test]
-async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
-    use atoll_wire::items::ItemPacket;
+/// One persistent group, its route from the lobby and a placeable stool.
+struct Survival {
+    world: Ready,
+    server: Value,
+    release: String,
+    ids: Vec<Value>,
+}
 
-    let dir = tempfile::tempdir()?;
-    let data = dir.path();
-    let password = bootstrap(data, true).await?;
-    let range = free_ports(23_000..23_100)?;
-    let (network, ready) = Network::start_with_args(data, true, &["--game-ports", &range]).await?;
-    let owner = ready.studio(&password).await?;
-    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+async fn survival_with_stool(
+    ready: &Ready,
+    staff: &Client,
+    fast_checkpoints: Option<&Path>,
+) -> Result<Survival> {
     let id = json!({"network_id": ready.network_id});
     for schemas in ["install_packs", "install_interactions", "install_gameplay"] {
-        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+        change(staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
     }
 
     // The lobby's runtime also runs the survival profile. Its worlds persist.
@@ -2995,20 +3012,31 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let mut manifest = templates[0]["revisions"]["1"].clone();
     manifest["distro"] = json!("survival");
     manifest["world"] = json!("writable");
+    if let Some(data) = fast_checkpoints {
+        // The restored lobby and this server fit together in steady state,
+        // but their combined startup peaks exceed the host's 2048 MiB.
+        manifest["resources"]["startup"]["memory_mib"] = json!(1536);
+        // Pin a short interval on this template only. Keep the network's
+        // forwarding, flat terrain and all other server settings.
+        let blobs = atoll_store::BlobStore::open(data)?;
+        let mut config = blobs.get(serde_json::from_value(manifest["configuration"].clone())?)?;
+        config.extend_from_slice(b"\n[server.storage]\ncheckpoint_seconds = 2\n");
+        manifest["configuration"] = json!(blobs.put(&config)?);
+    }
     let template = replanned(
-        &staff,
+        staff,
         "template.create",
         json!({"network_id": ready.network_id, "name": "survival"}),
     )
     .await?;
     replanned(
-        &staff,
+        staff,
         "template.publish",
         json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
     )
     .await?;
     let group = replanned(
-        &staff,
+        staff,
         "group.create",
         json!({
             "network_id": ready.network_id, "name": "survival", "environment": "dev",
@@ -3024,7 +3052,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let mut follow = world.group();
     follow["follow"] = json!("dev");
     follow["accept_replacement"] = json!(true);
-    replanned(&staff, "group.content.set", follow).await?;
+    replanned(staff, "group.content.set", follow).await?;
 
     let sides = json!({"texture": 0, "uv": [0, 0, 16, 16]});
     let mut texture = Vec::new();
@@ -3033,7 +3061,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&[180; 16 * 16 * 4])?;
     writer.finish()?;
-    register(&staff, "demo:textures/wood.png", "texture", texture).await?;
+    register(staff, "demo:textures/wood.png", "texture", texture).await?;
     let project = serde_json::to_vec(&json!({
         "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
         "textures": [{"id": "skin", "name": "wood.png", "relative_path": "textures/wood.png",
@@ -3042,7 +3070,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         "elements": [{"uuid": "cube", "from": [0, 0, 0], "to": [16, 16, 16], "origin": [8, 0, 8],
                       "faces": {"north": sides, "south": sides}}],
     }))?;
-    let model = register(&staff, "demo:stool.bbmodel", "blockbench", project).await?;
+    let model = register(staff, "demo:stool.bbmodel", "blockbench", project).await?;
     let text = |text: &str| json!({"translations": {}, "packaged": text});
     let target = group["id"].clone();
     let settings = |_: &[Value]| json!({"routes": {"survival": target}});
@@ -3067,7 +3095,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
             "seats": [{"position": [0, 0.5, 0], "yaw": 0}]}})
     };
     let (release, ids) = publish_entries(
-        &staff,
+        staff,
         &[
             ("hub:network", "atoll.network_settings", &settings),
             ("demo:stool_item", "atoll.item", &item),
@@ -3077,9 +3105,115 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         ],
     )
     .await?;
-    ready.serving_release(&staff, &release).await?;
-    let server = world.serving_release(&staff, &release).await?;
+    ready.serving_release(staff, &release).await?;
+    let server = world.serving_release(staff, &release).await?;
     ensure!(capable(&server, "distro.survival"), "{server}");
+    Ok(Survival {
+        world,
+        server,
+        release,
+        ids,
+    })
+}
+
+fn stools(id: &Value, event: &BotEvent, count: u8) -> bool {
+    use atoll_wire::items::ItemPacket;
+
+    let custom = |stack: &atoll_wire::items::SlotStack| {
+        stack.count == count
+            && stack
+                .component("minecraft:custom_data")
+                .is_some_and(|data| id.as_str().is_some_and(|id| data.contains(id)))
+    };
+    match event {
+        BotEvent::Item(ItemPacket::Slot {
+            window: 0,
+            stack: Some(stack),
+            ..
+        }) => custom(stack),
+        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+            slots.iter().flatten().any(custom)
+        }
+        _ => false,
+    }
+}
+
+async fn place_stool(
+    owner: &Client,
+    staff: &Client,
+    survival: &Survival,
+    builder: &mut Bot,
+) -> Result<([i32; 3], i32)> {
+    let Survival {
+        world,
+        server,
+        release,
+        ids,
+    } = survival;
+    // Everything happens in the protected spawn, where operators build.
+    let mut command = world.group();
+    command["instance_id"] = server["id"].clone();
+    command["generation"] = server["generation"].clone();
+    command["command"] = json!("op Builder");
+    change(owner, "instance.console.send", command).await?;
+    let mut give = engine(world, server, release);
+    give["player"] = json!(builder.uuid());
+    give["id"] = ids[1].clone();
+    give["count"] = json!(1);
+    change(staff, "item.deliver", give).await?;
+    builder
+        .wait_for(|event| stools(&ids[1], event, 1), WAIT)
+        .await
+        .context("waiting for the item")?;
+
+    let [x, y, z] = builder.position().map(|v| v.floor() as i32);
+    let cell = [x + 2, y, z];
+    aim(builder, [x + 2, y - 1, z]).await?;
+    builder.use_item_on([x + 2, y - 1, z], 1).await?;
+    let shown = piece(builder).await.context("placing the stool")?;
+    Ok((cell, shown))
+}
+
+/// The report belongs to this generation and can lag a change by a few seconds.
+async fn furniture(staff: &Client, input: &Value, count: usize) -> Result<Vec<Value>> {
+    timeout(WAIT, async {
+        loop {
+            match staff.read::<Value>("furniture.list", input).await {
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(page) => {
+                    let pieces = page.output["pieces"].as_array().context("pieces")?;
+                    if pieces.len() == count && pieces.iter().all(|p| p["state"] == "ready") {
+                        return Ok(pieces.clone());
+                    }
+                }
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for the report of {count} pieces of furniture"))?
+}
+
+// Step 38 (CT-030, CT-031): publish a stool, place it on a survival server,
+// kill that server and find the piece there once.
+#[tokio::test]
+async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let range = free_ports(23_600..23_650)?;
+    let (network, ready) = Network::start_with_args(data, true, &["--game-ports", &range]).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+    let survival = survival_with_stool(&ready, &staff, None).await?;
+    let Survival {
+        world,
+        server,
+        release,
+        ids,
+    } = &survival;
+    let stools = |event: &BotEvent, count| stools(&ids[1], event, count);
 
     let mut builder = Bot::connect(ready.public, collector("Builder")).await?;
     travel(
@@ -3091,48 +3225,50 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         "Builder",
     )
     .await?;
+    // The writer cannot be drained for an upgrade whose credentials are missing.
+    // Prove the same player can still use the same world after the refusal.
+    let id = json!({"network_id": ready.network_id});
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let current = templates
+        .iter()
+        .find(|t| t["name"] == "survival")
+        .context("survival template")?;
+    let revision = server["revision"].as_u64().context("writer revision")?;
+    let mut replacement = current["revisions"][revision.to_string()].clone();
+    replacement["secrets"] = json!(["database"]);
+    let published = replanned(
+        &staff,
+        "template.publish",
+        json!({
+            "network_id": ready.network_id, "template_id":current["id"], "manifest":replacement
+        }),
+    )
+    .await?;
+    let mut rollout = world.group();
+    rollout["expected_revision"] = json!(revision);
+    rollout["revision"] = published["revision"].clone();
+    rollout["settings"] = json!({"canary":1, "batch":1, "migration":"restore_required",
+        "limits":{"max_startup_seconds":120, "max_tick_ns":50000000,
+        "max_rss_bytes":1073741824, "min_tps_milli":18000}});
+    let error = staff
+        .plan("group.rollout.begin", &rollout)
+        .await
+        .unwrap_err();
+    ensure!(
+        error.message.contains("survival") && error.message.contains("database"),
+        "{error}"
+    );
+    builder.chat("still building").await?;
+    builder
+        .wait_for(
+            |event| matches!(event, BotEvent::Chat { text, .. } if text.contains("still building")),
+            WAIT,
+        )
+        .await?;
     let mut guest = Bot::connect(ready.public, collector("Guest")).await?;
     travel(&staff, &ready, &ids[2], &server["id"], &mut guest, "Guest").await?;
-    // Everything happens in the protected spawn, where operators build.
-    let mut command = world.group();
-    command["instance_id"] = server["id"].clone();
-    command["generation"] = server["generation"].clone();
-    command["command"] = json!("op Builder");
-    change(&owner, "instance.console.send", command).await?;
-    let stools = |event: &BotEvent, count: u8| {
-        let custom = |stack: &atoll_wire::items::SlotStack| {
-            stack.count == count
-                && stack
-                    .component("minecraft:custom_data")
-                    .is_some_and(|data| ids[1].as_str().is_some_and(|id| data.contains(id)))
-        };
-        match event {
-            BotEvent::Item(ItemPacket::Slot {
-                window: 0,
-                stack: Some(stack),
-                ..
-            }) => custom(stack),
-            BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
-                slots.iter().flatten().any(custom)
-            }
-            _ => false,
-        }
-    };
-    let mut give = engine(&world, &server, &release);
-    give["player"] = json!(builder.uuid());
-    give["id"] = ids[1].clone();
-    give["count"] = json!(1);
-    change(&staff, "item.deliver", give).await?;
-    builder
-        .wait_for(|event| stools(event, 1), WAIT)
-        .await
-        .context("waiting for the item")?;
-
+    let (cell, shown) = place_stool(&owner, &staff, &survival, &mut builder).await?;
     let [x, y, z] = builder.position().map(|v| v.floor() as i32);
-    let cell = [x + 2, y, z];
-    aim(&mut builder, [x + 2, y - 1, z]).await?;
-    builder.use_item_on([x + 2, y - 1, z], 1).await?;
-    let shown = piece(&mut builder).await.context("placing the stool")?;
     ensure!(piece(&mut guest).await? == shown, "two pieces");
     // A use sits down, and the same use while sneaking turns the piece.
     sit_and_stand(&mut builder, cell, shown).await?;
@@ -3218,21 +3354,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let mut input = world.group();
     input["instance_id"] = restarted["id"].clone();
     input["generation"] = restarted["generation"].clone();
-    let listed = async |count: usize| -> Result<Vec<Value>> {
-        timeout(WAIT, async {
-            loop {
-                let page = staff.read::<Value>("furniture.list", &input).await?.output;
-                let pieces = page["pieces"].as_array().context("pieces")?;
-                if pieces.len() == count {
-                    return Ok(pieces.clone());
-                }
-                sleep(Duration::from_millis(200)).await;
-            }
-        })
-        .await
-        .context("waiting for the list of furniture")?
-    };
-    let pieces = listed(1).await?;
+    let pieces = furniture(&staff, &input, 1).await?;
     ensure!(pieces[0]["cell"] == json!(cell), "{pieces:?}");
     ensure!(pieces[0]["owner"] == json!(builder.uuid()), "{pieces:?}");
     ensure!(pieces[0]["known"] == true && pieces[0]["kind"] == ids[4]);
@@ -3243,7 +3365,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         .wait_for(|event| stools(event, 1), WAIT)
         .await
         .context("the item of the removed piece")?;
-    listed(0).await?;
+    furniture(&staff, &input, 0).await?;
     builder.disconnect().await?;
     network.shutdown().await
 }
@@ -3724,15 +3846,10 @@ async fn backup_status(owner: &Client) -> Result<Value> {
     .context("waiting for the scheduled backup")?
 }
 
-/// Restore drill for CL-039 and CL-041: back up a running installation with
-/// accounts, a network, published content, audit history, blobs and a world
-/// checkpoint; destroy it; restore it offline into a fresh directory; start
-/// it and compare. The limits are the provisional 15 minute recovery point
-/// and 30 minute recovery time.
+/// CL-039 and CL-041. Compare the bot's last saved writes with what it sees
+/// after recovery. Report both times without turning CI speed into a test.
 #[tokio::test]
-async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> Result<()> {
-    const RECOVERY_POINT: Duration = Duration::from_secs(15 * 60);
-    const RECOVERY_TIME: Duration = Duration::from_secs(30 * 60);
+async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let root = tempfile::tempdir()?;
     let data = root.path().join("control");
     let repository = root.path().join("backups");
@@ -3740,11 +3857,12 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     let media = tempfile::tempdir()?;
     let key_file = media.path().join("recovery.key");
     let password = bootstrap(&data, true).await?;
-    let packs = ["--pack-base-url", "https://assets.example.org/store"];
-    let (network, ready) = Network::start_with_args(&data, true, &packs).await?;
+    let range = free_ports(23_650..23_700)?;
+    let args = ["--game-ports", &range];
+    let (network, ready) = Network::start_with_args(&data, true, &args).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
-    publish_lobby_pack(&staff).await?;
+    let survival = survival_with_stool(&ready, &staff, Some(&data)).await?;
     let staff_password = OperationId::generate().to_string();
     change(
         &owner,
@@ -3752,20 +3870,13 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         json!({"handle":"drill","display_name":"Drill","password":staff_password}),
     )
     .await?;
-    let world = data.join("node/worlds/drill");
-    let staging = world.join(".atoll/checkpoints/.tmp-drill");
-    fs::create_dir_all(staging.join("region"))?;
-    fs::write(staging.join("level.dat"), b"drill level")?;
-    fs::write(staging.join("region/r.0.0.mca"), vec![5u8; 64 * 1024])?;
-    let digest = atoll_store::backup::checkpoint_digest(&staging)?;
-    let checkpoint = world.join(".atoll/checkpoints").join(&digest);
-    fs::rename(&staging, &checkpoint)?;
-    fs::write(world.join(".atoll/generation"), "3")?;
-    fs::write(
-        world.join(".atoll/CURRENT"),
-        format!("generation = 3\ndigest = \"{digest}\"\n"),
-    )?;
-    fs::write(world.join("level.dat"), b"unsaved live state")?;
+    let world = Path::new("node/dev/instances")
+        .join(
+            survival.server["id"]
+                .as_str()
+                .context("survival instance")?,
+        )
+        .join("data/world");
 
     let inside = atoll()
         .args(["backup", "keygen", "--json", "--out"])
@@ -3795,9 +3906,10 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         .context("missing recipient")?
         .to_owned();
 
-    sleep(Duration::from_millis(20)).await;
+    let (mut bot, saved) = recovery::populate(&ready, &owner, &staff, &survival).await?;
+    let last_recovered_write = Instant::now();
     let before = Timestamp::now();
-    sleep(Duration::from_millis(20)).await;
+    recovery::checkpoint(&data.join(&world)).await?;
     change(
         &owner,
         "backup.configure",
@@ -3806,16 +3918,20 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     .await?;
     let status = backup_status(&owner).await?;
     ensure!(status["unsatisfied"] == json!([]), "{status}");
-    let interval = status["config"]["interval_minutes"]
-        .as_u64()
-        .context("interval")?;
-    // Writes after the newest generation are lost; the schedule bounds them.
-    ensure!(Duration::from_secs(interval * 60) <= RECOVERY_POINT);
+    ensure!(status["config"]["interval_minutes"] == 15);
+    ensure!(
+        status["last_success"]["sequence"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
     let verified = owner
         .read::<Value>("backup.verify", &json!({}))
         .await?
         .output;
-    ensure!(verified["problems"] == json!([]), "{verified}");
+    ensure!(
+        verified["worlds"] == 1 && verified["problems"] == json!([]),
+        "{verified}"
+    );
     ensure!(!repository.join("recovery.key").exists());
 
     let audit = owner
@@ -3847,8 +3963,10 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     ensure!(accounts.len() == 2);
     let blobs = digests(&data.join("blobs"))?;
     ensure!(!blobs.is_empty());
-    let saved = digests(&checkpoint)?;
-    network.shutdown().await?;
+    saved.overwrite(&mut bot, &survival).await?;
+    let lost = last_recovered_write.elapsed();
+    network.hard_stop().await?;
+    drop(bot);
 
     // Destroy the installation.
     fs::remove_dir_all(&data)?;
@@ -3881,21 +3999,31 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         String::from_utf8_lossy(&output.stderr)
     );
     let report: Value = serde_json::from_slice(&output.stdout)?;
-    ensure!(report["worlds"] == 1, "{report}");
-    let (network, again) = Network::start_with_args(&restored, true, &packs).await?;
-    let recovery = clock.elapsed();
-    println!(
-        "restore drill: restore {} ms, restore and start {} ms (limit {} s); recovery point bound {} s (limit {} s)",
-        report["elapsed_ms"],
-        recovery.as_millis(),
-        RECOVERY_TIME.as_secs(),
-        interval * 60,
-        RECOVERY_POINT.as_secs()
+    ensure!(
+        report["generation"] == verified["generation"] && report["worlds"] == 1,
+        "{report}"
     );
-    ensure!(recovery < RECOVERY_TIME);
+    recovery::check_files(&restored.join(&world))?;
+    let (network, again) = Network::start_with_args(&restored, true, &args).await?;
     ensure!(again.network_id == ready.network_id && again.owner_exists);
 
     let owner = again.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(again.network_id));
+    let suspended = owner
+        .read::<Value>("backup.status", &json!({}))
+        .await?
+        .output;
+    ensure!(
+        suspended["suspended"] == true && suspended["pending"] == false,
+        "{suspended}"
+    );
+    saved.check(&again, &staff, &survival).await?;
+    println!(
+        "restore drill: {:.3} s of changes lost (last recovered write to crash), {:.3} s to recover through bot verification ({} ms offline restore)",
+        lost.as_secs_f64(),
+        clock.elapsed().as_secs_f64(),
+        report["elapsed_ms"]
+    );
     let restored_audit = owner
         .read::<Value>("audit.query", &json!({"until": before}))
         .await?
@@ -3915,9 +4043,6 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
             "blob {path} differs"
         );
     }
-    let restored_world = restored.join("node/worlds/drill");
-    ensure!(digests(&restored_world.join(".atoll/checkpoints").join(&digest))? == saved);
-    ensure!(fs::read(restored_world.join("level.dat"))? == b"drill level");
     network.shutdown().await?;
 
     let again = atoll()
@@ -4139,18 +4264,7 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
     // acknowledgement was stored is open. Nothing may be lost either way.
     send(&clerk, "Take them at spawn").await?;
     until(&mut bot, |seen| told(seen, "Take them at spawn")).await?;
-    let mut network = network;
-    let host = network.pid();
-    let before = processes();
-    let owned = tree(&before, host);
-    // Stop supervision first, so that it neither replaces nor records anyone.
-    signal(host, Signal::Stop)?;
-    for process in owned[1..].iter().filter_map(|pid| before.process(*pid)) {
-        process.kill_with(Signal::Kill);
-    }
-    network.0.start_kill()?;
-    network.0.wait().await?;
-    confirm_exit(&owned).await?;
+    network.hard_stop().await?;
     drop(bot);
     let (network, ready) = Network::start(data.path(), true).await?;
     let clerk = staff_login(&ready, handle, &secret).await?;

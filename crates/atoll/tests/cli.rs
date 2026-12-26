@@ -653,7 +653,7 @@ fn stdio_session(path: &std::path::Path, token: &str) {
 }
 
 #[tokio::test]
-async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
+async fn local_mcp_migrates_the_store_and_checks_newer_migrations_for_compatibility() {
     use atoll_ops::STORE_MIGRATIONS;
     use atoll_store::{Reversibility, Store, StoreMigration};
 
@@ -672,6 +672,18 @@ async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
     assert!(states.iter().all(|state| state.done));
 
     let mut plan = STORE_MIGRATIONS.to_vec();
+    plan.push(StoreMigration {
+        id: "test.compatible-upgrade",
+        summary: "Synthetic compatible migration",
+        reversibility: Reversibility::Rollback,
+        batch: |_, _| Ok(None),
+    });
+    store.run_migrations(&plan).unwrap();
+    drop(store);
+    // The real binary can still open the newer store with its own plan.
+    stdio_session(&profile, &token);
+    let store = Store::open(data).unwrap();
+    assert!(store.run_migrations(&plan).unwrap().is_empty());
     plan.push(StoreMigration {
         id: "test.from-a-newer-version",
         summary: "Synthetic",

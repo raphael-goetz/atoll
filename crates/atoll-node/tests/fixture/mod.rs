@@ -1,5 +1,7 @@
 //! Test server run by the supervision harness in a separate process.
 
+pub(super) mod world;
+
 use std::{
     env, fs,
     io::{self, Write},
@@ -10,6 +12,7 @@ use std::{
 
 use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport};
 use atoll_node::RuntimeLink;
+use atoll_types::TemplateId;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 
@@ -23,7 +26,7 @@ struct Launch {
     steady: atoll_control::Resources,
 }
 
-fn settings() -> io::Result<u16> {
+fn settings() -> io::Result<(u16, Option<i64>)> {
     let launch: Launch = serde_json::from_slice(&fs::read("launch.json")?)?;
     let args: Vec<_> = env::args().skip(1).collect();
     if args
@@ -82,15 +85,62 @@ fn settings() -> io::Result<u16> {
             return Err(io::Error::other("worker limit exceeded"));
         }
     }
-    Ok(launch.port)
+    Ok((
+        launch.port,
+        server
+            .get("fixture_schema")
+            .and_then(toml::Value::as_integer),
+    ))
+}
+
+// Both sides derive the expected test value without passing it to the
+// child through a file, an environment variable or an extra argument.
+pub(super) fn synthetic(template: TemplateId, generation: u64) -> String {
+    format!("synthetic-{template}-{generation}")
+}
+
+fn credentials(link: &mut RuntimeLink, schema: Option<i64>) -> io::Result<()> {
+    let values = link.take_secrets();
+    if !Path::new("../data/expect-secrets").try_exists()? {
+        return if values.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("unexpected service credentials"))
+        };
+    }
+    let template = link
+        .template()
+        .ok_or_else(|| io::Error::other("missing template"))?;
+    // A restored writer must receive only the old revision's grant,
+    // even though it runs under a new assignment generation.
+    let (name, version) = match schema {
+        Some(1) => ("database_v1", 1),
+        Some(2) => ("database_v2", 2),
+        _ => ("database", link.assignment().1),
+    };
+    let expected = synthetic(template, version);
+    if values.len() != 1
+        || values
+            .get(name)
+            .is_none_or(|value| value.expose() != expected)
+        || !link.take_secrets().is_empty()
+        || env::vars_os().any(|(k, v)| {
+            k.to_string_lossy().contains(&expected) || v.to_string_lossy().contains(&expected)
+        })
+    {
+        return Err(io::Error::other("incorrect startup credential"));
+    }
+    writeln!(io::stdout().lock(), "startup grant {values:?}")?;
+    Ok(())
 }
 
 /// Bind the rendered endpoint, signal readiness, and respond to test controls.
 pub(super) async fn server() -> io::Result<()> {
-    let port = settings()?;
+    let (port, schema) = settings()?;
     let mut link = RuntimeLink::register(port)
         .await?
         .ok_or_else(|| io::Error::other("no monitor"))?;
+    credentials(&mut link, schema)?;
     if Path::new("../data/crash-always").try_exists()? {
         std::process::exit(42);
     }
@@ -102,6 +152,22 @@ pub(super) async fn server() -> io::Result<()> {
         participants: Some(0),
         capabilities: [atoll_node::CONSOLE_CAPABILITY.to_owned()].into(),
         ..Default::default()
+    };
+    let _writer = if link.requirements().writable {
+        report
+            .capabilities
+            .extend(["java".to_owned(), "velocity".to_owned()]);
+        match world::open(schema, link.assignment().1) {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                report.phase = RuntimePhase::Failed;
+                report.outcome = Some(RuntimeOutcome::StartupFailed);
+                link.report(&report).await?;
+                return Err(error);
+            }
+        }
+    } else {
+        None
     };
     report.metrics.tick_count = 2;
     // Let the harness hold either prerequisite independently.
@@ -177,10 +243,11 @@ pub(super) async fn server() -> io::Result<()> {
                     link.report(&report).await?;
                     report.phase = RuntimePhase::Stopped;
                     report.outcome = Some(if link.requirements().writable {
-                        RuntimeOutcome::Saved {
-                            generation: 1,
-                            digest: atoll_store::BlobId::digest(b"saved").to_string(),
+                        if Path::new("fail-save").try_exists()? {
+                            fs::write("../data/world/inventory", "incomplete")?;
+                            std::process::exit(42);
                         }
+                        world::save()?
                     } else {
                         RuntimeOutcome::Discarded
                     });

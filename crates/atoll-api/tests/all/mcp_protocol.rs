@@ -622,18 +622,21 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
     // Only changes with secret inputs or one-time secret results, the
     // approval control, the Studio assistant's own turns, the moderation
     // assist's model turn and the notes staff keep about a player stay out.
-    // Every other read is a tool.
+    // The node's private bootstrap is also outside the model's reach.
     let excluded: Vec<_> = registry
         .all_descriptors()
         .filter(|op| !registry.mcp_allowed(op.name))
         .collect();
     assert!(excluded.iter().all(|op| op.supports_plan
         || op.name.starts_with("assistant.")
+        || op.name == "node.secrets"
         || op.name == "moderation.assist.triage"
         || op.name == "support.note.list"));
     for name in [
         "plan.approve",
         "token.create",
+        "token.rotate",
+        "node.secrets",
         "auth.login",
         "moderation.assist.triage",
         "support.note.list",

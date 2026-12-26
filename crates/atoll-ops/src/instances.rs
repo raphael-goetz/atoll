@@ -401,6 +401,7 @@ pub(crate) fn idle_work(output: &Value) -> bool {
 /// against a caller-supplied path or command.
 pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
     if ![
+        crate::control::NODE_SECRETS,
         LOGS,
         FILES_LIST,
         FILES_READ,

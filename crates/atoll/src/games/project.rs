@@ -133,6 +133,9 @@ struct Project {
     template: Template,
     /// Host capabilities the component calls.
     capabilities: std::collections::BTreeSet<String>,
+    /// Credential names the game requests. The local suite grants none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<String>,
     /// Settings of the local test.
     settings: std::collections::BTreeMap<String, String>,
     /// Bots, their steps and the expected end.
@@ -246,6 +249,7 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
     let project = Project {
         template,
         capabilities: start.guest.capabilities,
+        secrets: start.guest.secrets,
         settings: start.guest.settings,
         scenario: start.scenario,
     };
@@ -363,6 +367,7 @@ fn play(dir: &Path) -> Result<Value, ApiError> {
             game: start.guest.game,
             version: "local".into(),
             capabilities: project.capabilities,
+            secrets: project.secrets,
             settings: project.settings,
         },
         world: start.world,
@@ -399,13 +404,25 @@ async fn push(matches: &ArgMatches, args: &ArgMatches, dir: &Path) -> Result<Val
         .ok_or_else(|| invalid("Add --key"))?;
     let remote = remote::Remote::from_args(matches)?
         .ok_or_else(|| invalid("Supply --server or run atoll auth login; a push goes to a host"))?;
-    let input = json!({
+    remote
+        .push_game(
+            &component(dir),
+            push_input(key, BlobId::digest(&bytes), &project),
+        )
+        .await
+}
+
+fn push_input(key: &str, digest: BlobId, project: &Project) -> Value {
+    let mut input = json!({
         "key": key,
-        "digest": BlobId::digest(&bytes),
+        "digest": digest,
         "capabilities": project.capabilities,
         "scenario": project.scenario,
     });
-    remote.push_game(&component(dir), input).await
+    if !project.secrets.is_empty() {
+        input["secrets"] = json!(project.secrets);
+    }
+    input
 }
 
 #[cfg(test)]
@@ -422,6 +439,12 @@ mod tests {
             create(&dir, template).unwrap();
             let project = read_project(&dir).unwrap();
             assert!(project.scenario.check(&project.settings).is_ok());
+            assert!(json!(project).get("secrets").is_none());
+            assert!(
+                push_input("game", BlobId::digest(b"game"), &project)
+                    .get("secrets")
+                    .is_none()
+            );
             for (path, text) in SDK {
                 assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
             }

@@ -5,14 +5,22 @@ An all-in-one host keeps all of its state in one data directory:
 [systemd unit](installation.md#install-as-a-systemd-service). It holds the
 store, the audit log, keys, the node root and the lobby. Keep it private.
 
+For the [quickstart](quickstart.md), run the commands from the unpacked
+folder and use `./atoll` wherever the guide says `atoll`. Under systemd use
+the installed executable. Run client commands on the host as your own user.
+
 ## Back up
 
 Atoll takes encrypted backups while it runs. Writers are not stopped: the
 store is copied from one consistent snapshot, and blob collection waits until
 the backup is complete.
 
-1. Create the recovery key once, on the machine or on removable media,
-   outside the data directory:
+On the all-in-one host, a backup and the part of a rollout that prepares
+or replaces a world wait for each other. This keeps the saved template and
+world format together. Players on other servers can keep playing.
+
+1. Choose a private, writable folder on removable media. Substitute its path
+   for `/media/offline` throughout this guide. Create the recovery key once.
 
    ```sh
    atoll backup keygen --data-dir /var/lib/atoll/control --out /media/offline/atoll-recovery.key
@@ -27,16 +35,21 @@ the backup is complete.
    directory. Use your installation’s real path for `--data-dir`, or omit
    it for the default installation.
 
-2. Use the installation scope as an owner. Choose an absolute path outside
-   the data directory, preferably on another disk. Use a missing or empty
-   directory without symbolic links, or an existing Atoll repository for
-   this recipient. Under systemd, [allow writing to it](installation.md#allow-a-backup-repository)
-   first. Use a staff session from `atoll auth login`, or specify the server
-   and an API token with `ATOLL_SERVER` and `ATOLL_TOKEN`.
+2. With Atoll running, sign in as the owner at installation scope. Skip the login if already
+   signed in. Replace the sample `recipient` below with the public value
+   printed in step 1. Never paste the contents of the key file.
+
+   The example uses the folder systemd creates. For the quickstart, run
+   `echo "$HOME/.atoll/backups"` and paste the resulting absolute path into
+   `repository` instead. Use an empty or missing directory without
+   symbolic links, or an Atoll repository for the same recipient. Keep it outside the data directory, preferably on a separate disk.
+   To use another folder with systemd, [allow writes to
+   it](installation.md#allow-a-backup-repository) first.
 
    ```sh
-   atoll ops call backup.configure --plan --input '{
-     "repository": "/srv/atoll-backups",
+   atoll auth login --server http://127.0.0.1:8080
+   atoll ops call backup.configure --review --input '{
+     "repository": "/var/lib/atoll/backups",
      "recipient": "atoll-recipient-v1-…",
      "interval_minutes": 15,
      "retention": {"hourly": 24, "daily": 7, "weekly": 4, "max_bytes": 50000000000}
@@ -47,11 +60,11 @@ the backup is complete.
    listed under `removed`. A staff member with `ops.production` must confirm
    the initial destination, a change of destination or recipient, a lower
    retention count or storage limit, a deletion, or reattachment after restore.
-   In a staff session, repeat the command with the same input and replace
-   `--plan` with `--apply <plan_id> --approve-plan <digest>`. For a token
-   plan, have a staff member review that exact ID and digest with
-   `atoll ops call plan.approve --review`. Then use the original token to run
-   the command with `--apply <plan_id>`. A token cannot confirm its own plan.
+   In a staff session, type `apply` after reviewing the plan. For automation,
+   use `--plan` with `ATOLL_SERVER` and `ATOLL_TOKEN`. Have a staff member
+   review that exact ID and digest with `atoll ops call plan.approve --review`.
+   Use the original token with `--apply <plan_id>`. A token cannot confirm
+   its own plan.
 
    Setup starts after the settings commit. If interrupted, the scheduler
    retries it. Every settings change invalidates earlier plans and cancels
@@ -66,8 +79,11 @@ the backup is complete.
    key and account for any outstanding privacy deadlines on the old disk.
    A cleanup of the new repository cannot discharge them.
 
-3. Watch `atoll ops call backup.status`. Its `unsatisfied` list names every
-   unmet policy:
+3. Run `atoll ops call backup.status` until `last_success` shows the new
+   generation. Run `atoll ops call backup.verify` and check that `generation`
+   matches its ID and `problems` is empty. For a test with the recovery key
+   use [offline verification](#restore). The `unsatisfied` list in
+   `backup.status` names every unmet policy.
 
    | State | What to do |
    | --- | --- |
@@ -106,6 +122,7 @@ A successful request queues work. Check `pending`, `last_success` and
 | Results already in the store and pending result files | Delivered or queued console and arena commands, live menu state and click spools |
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
+| The separate checkpoint kept for an irreversible rollout on the local node | Worlds on remote nodes |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | Other regular files of the data directory | Temporary files beginning with `.partial-`, `.tmp` or `.backup-` |
 
@@ -144,6 +161,9 @@ shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
 all loaded chunks are written every time, so a smaller `view_distance` or
 a faster disk helps as well.
 
+To estimate how much play you could lose, add the checkpoint and backup
+intervals and the time both take to finish. Failed runs can make the gap
+longer. Check the age of the latest successful generation.
 After two seconds without tick progress the node marks the server locally
 unready. Routing can still use an earlier health observation until it expires.
 With both the node and server updated, an announced periodic checkpoint on
@@ -198,20 +218,65 @@ under the same privacy policy.
 
 ## Restore
 
-Stop Atoll. Preserve the recovery source on separate, preferably read-only
-media. List the candidates offline and verify the chosen generation with
-the matching recovery key. If verification fails, work backwards through
-the listed generations. The offline inventory alone cannot verify the
-encrypted file list. Restore into a new or empty directory without links.
+Stop Atoll and its game servers. Preserve the old installation and a
+separate, preferably read-only copy of the repository. Use a new or empty
+target without symbolic links. **Isolate the first start from players and
+remote nodes.** [Replay later erasures](../architecture/privacy.md) from
+current records before reopening access.
+
+List the available generations offline. Replace `<id>` below with the
+chosen ID. Use the backup from before the change for a downgrade. Check
+the exact generation with its recovery key and confirm the expected number
+of local worlds. If verification fails, work backwards through the list.
+
+For the quickstart, press Ctrl-C and wait for Atoll to exit. If you chose
+another repository, substitute its path below. Continue only if each command succeeds.
 
 ```sh
-atoll restore --list --repository /srv/atoll-backups
-atoll restore --repository /srv/atoll-backups --generation <id> \
+./atoll restore --list --repository "$HOME/.atoll/backups"
+./atoll restore --repository "$HOME/.atoll/backups" --generation '<id>' \
   --recovery-key /media/offline/atoll-recovery.key --verify-only
-atoll restore --repository /srv/atoll-backups --generation <id> \
+./atoll restore --repository "$HOME/.atoll/backups" --generation '<id>' \
   --recovery-key /media/offline/atoll-recovery.key \
-  --target /var/lib/atoll/control-restored
+  --target "$HOME/.atoll/control-restored"
 ```
+
+Check the reported generation and world count. Disconnect the key. Start with
+`./atoll up --data-dir "$HOME/.atoll/control-restored"`. Use the same
+`--data-dir` on later starts and with `./atoll status`.
+
+For the all-in-one systemd unit, restore as the service account. On a fresh
+host, [install the unit](installation.md#install-as-a-systemd-service)
+first and return the repository to its configured path, owned by `atoll`.
+The key belongs to the user who created it. Give the service account a
+private copy in `/run` only for this command. Remove it even if restore
+fails.
+
+```sh
+sudo systemctl stop atoll.service
+sudo -u atoll /usr/local/bin/atoll restore --list --repository /var/lib/atoll/backups
+sudo install -m 0600 -o atoll -g atoll /media/offline/atoll-recovery.key /run/atoll-restore.key
+sudo -u atoll /usr/local/bin/atoll restore --repository /var/lib/atoll/backups \
+  --generation '<id>' --recovery-key /run/atoll-restore.key --verify-only
+sudo -u atoll /usr/local/bin/atoll restore --repository /var/lib/atoll/backups \
+  --generation '<id>' --recovery-key /run/atoll-restore.key \
+  --target /var/lib/atoll/control-restored
+sudo rm /run/atoll-restore.key
+```
+
+After a successful restore, check the generation and world count and
+disconnect the key. If `control` exists, move it aside with the first
+command below, choosing an unused name. Skip that command on a fresh host
+without `control`. Stop if any move fails. The unit always opens `control`.
+
+```sh
+sudo mv -T /var/lib/atoll/control /var/lib/atoll/control-before-restore
+sudo mv -T /var/lib/atoll/control-restored /var/lib/atoll/control
+sudo systemctl enable --now atoll.service
+```
+
+Wait for the ready message in `journalctl -u atoll.service -f`. Then check
+`sudo -u atoll /usr/local/bin/atoll status --data-dir /var/lib/atoll/control`.
 
 Without a generation ID, `backup.verify` and `--verify-only` check the newest
 generation. They report damage even if an older generation passes and name
@@ -226,16 +291,25 @@ parent after the rename can leave a complete installation in place. Inspect
 it before retrying. A later restore to the same target reclaims abandoned
 private data under an exclusive lease.
 
-Do not start an older program on a restored installation because it may
-resume writing to the original backup repository.
-
-Before starting a restored installation, reconcile any later privacy
-erasures. Keep a drill isolated from production. Start the recovered
-installation with `atoll up --data-dir /var/lib/atoll/control-restored`.
-**Backup writing, retention and expiry are suspended after restore.**
+Use a version that honors backup suspension. An older version may resume
+writing to the original repository. **Backup writing, retention and expiry are suspended after restore.**
 Studio and `backup.status` show this state. Once this installation should
 own backups, review and apply a fresh `backup.configure` plan. A separate
 destination keeps the original recovery points out of its retention policy.
+
+### Credentials after a restore
+
+A backup from before a credential rotation restores the old bearer. It
+works again if the delegation is still valid. A later revocation can also
+be undone.
+
+Before reconnecting clients, have each issuer check `token.list` against
+changes since the backup. Revoke credentials that should no longer work.
+For each affected active delegation, plan and confirm `token.rotate` on
+the same ID and update its consumer. If the response is lost, plan a new
+rotation of that ID. Verify the replacement before reopening access.
+
+### Servers after a restore
 
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's
@@ -246,34 +320,55 @@ stay as the backup read them and can be newer. A node on another host is not
 part of the backup. It keeps what it saw last and refuses a control plane that
 went back behind that.
 
-A restored network starts without running servers. `atoll up` starts the lobby
-again. Other servers that ran at the time of the backup usually become
-`failed`, and nothing replaces them by itself. The same holds for a server
-that had used up its restarts. Look for them with `instance.list`, and run
-`group.reconcile` once for each group that has one:
+A restored network starts without running servers. `atoll up` brings back
+the lobby. Once the local node has checked that the old processes are gone,
+it reports its current capacity and asks to restart servers that were
+running at the time of the backup. Lost servers that were serving players
+restart one at a time. The lobby takes priority over other local
+preparations. Each restart keeps the same host, port and data. The usual
+capacity checks, rollout rules and restart limits apply.
+
+Sign in again and check `instance.list`. Use the network ID from
+`atoll status --json` on the restored data directory. For a group with a
+`failed` server, check the reason first.
+If the server ran out of retries, correct the cause and review a new plan
+with its group ID. For a persistent world, confirm that the replacement
+will use the host and data you restored before typing `apply`.
 
 ```sh
+atoll auth login --server http://127.0.0.1:8080
 atoll ops call instance.list --input '{"network_id":"<network>"}'
-atoll ops call group.reconcile --plan \
+atoll ops call group.reconcile --review \
   --input '{"network_id":"<network>","group_id":"<group>"}'
 ```
 
-Apply each plan.
 
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
 resource reservation". See
 [Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
-Writes after the chosen snapshot are lost. A 15-minute interval is a
-scheduling target. Measure the age of the last successful snapshot to
-check the recovery point. A world goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
-that generation. The automated
-restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
-in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,
-restores it, starts it and compares accounts, audit history, blobs and world
-checkpoints, and prints the measured time against the provisional 30 minute
-recovery time.
+### Run a recovery drill
+
+The provisional targets are 15 minutes of lost writes and 30 minutes to
+recover. Check both on hardware like yours. The store goes back to the
+snapshot in the selected backup. A world goes back further, to its
+[last checkpoint](#how-current-a-world-in-a-backup-is) in that generation.
+Allow for both intervals, the time the backup takes and any failed runs.
+
+From a source checkout, run the automated drill with
+
+```sh
+cargo test -p atoll --test up restore_drill_recovers_a_playable_survival_world -- --nocapture
+```
+
+A bot changes a survival world before and after a scheduled backup. The
+test kills the network, removes its data, restores into an empty folder
+and rejoins. It checks accounts, audit history and blobs, then checks a
+block, the whole chest, the player's inventory and a placed piece of
+furniture. It prints the seconds from the last recovered change to the
+crash and from starting recovery to playing again. The drill uses short
+checkpoint intervals and checks consistency without a time threshold.
 
 ## Upgrade
 
@@ -325,23 +420,62 @@ key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
 Atoll's backups hold both; if you copy files by hand, copy both. See
 [the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
 
+### Before an irreversible upgrade
+
+Pause writable group rollouts, including automatic deployments from Kraken.
+Upgrade the control plane first, then the node agents. Wait for a fresh
+`node.health` sample with `world_recovery: true` from every owner before
+resuming writable rollouts. An older agent can supervise other servers but
+cannot start a writer that needs a checkpoint instruction.
+
+**A remote world needs its own backup.** The installation backup covers
+only the local node. Stop admissions and drain the remote writers before
+taking the installation backup. Save each remote node's data and ownership
+records at the same recovery point, including its cursor and each world's
+checkpoint. Keep the writers stopped until the copies are complete. Test
+recovering the installation and those nodes together in isolation before
+upgrading. A node refuses a controller behind its cursor. Never delete the
+cursor to force a remote node to accept an older assignment.
+
 ### Steps
 
-1. Download and verify the new archive as in the [quickstart](quickstart.md).
-2. Run `atoll ops call backup.create --plan`, apply it, and wait until
-   `backup.status` shows the new generation. Check its `last_success.id` with
-   `atoll ops call backup.verify --input '{"generation":"<id>"}'`. Proceed
-   only if that generation has no problems.
+1. Download, verify and unpack the new archive in a separate folder as in
+   the [quickstart](quickstart.md). Keep the old archive and executables.
+2. With the old version running, [set up backups](#back-up) if needed.
+   Record the current `last_success.id` from `atoll ops call backup.status`.
+   Run `atoll ops call backup.create --review`, read the plan and type
+   `apply`. Wait for a new ID in `backup.status`. Save that ID and check it
+   with `atoll ops call backup.verify --input '{"generation":"<id>"}'`.
+   Make a separate copy of the repository so retention cannot remove this
+   generation during the upgrade. The online check verifies stored objects.
+   For this upgrade and any irreversible change, **check the copy with the recovery key**
+   on an isolated host. Use the new archive's executable and replace the
+   path and ID with the separate copy and the ID you saved.
+
+   ```sh
+   ./atoll restore --repository /mnt/offline/atoll-backups \
+     --generation '<id>' --recovery-key /media/offline/atoll-recovery.key \
+     --verify-only
+   ```
+
+   Continue only on success with the exact `generation`, an empty
+   `problems` list and the expected number of persistent local `worlds`.
+   The keyed check decrypts files and checks each current world against
+   its checkpoint. It does not check a separate rollout copy against
+   the digest in the rollout plan. Disconnect the recovery key.
 3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
    checkpoint.
-4. Replace the executable. Under systemd, copy the new `atoll`,
+4. For the quickstart, change to the new unpacked folder and run
+   `./atoll up` with the same data directory and options as before. Skip
+   account creation. Under systemd, copy the new `atoll`,
    `atoll-proxy` and `systemd/*.service` files as in the
    [installation guide](installation.md#install-as-a-systemd-service), keep
-   `/etc/atoll` and run `systemctl daemon-reload`.
-5. Start Atoll. `atoll --version` prints the version, source revision and
-   build target.
+   `/etc/atoll` and run `sudo systemctl daemon-reload` followed by
+   `sudo systemctl start atoll.service`.
+5. Check `atoll status` with the same data directory. `atoll --version`
+   prints the version, source revision and build target.
 
 ### After the upgrade: save a local model provider again
 
@@ -395,33 +529,77 @@ approvals given before the upgrade. Look through them with
 `menu.actions.list` and take back with `menu.actions.revoke` what players
 should not start there.
 
+### After the upgrade: bind old service secrets to a network
+
+Before granting a secret, update the template's pinned server executable to a build that
+accepts secrets on its startup pipe. The agent advertises `service_secrets`
+in its heartbeat. A node without that signal cannot take a revision with
+grants. The signal covers the agent only. An older pinned executable can
+still reject the startup message.
+
+An installation-wide `secret.list` shows `network_id` as `null` for older
+credentials and ones set before the first network existed. No server gets
+these entries. [Set the credential again](make-a-game.md#give-a-game-a-service-secret)
+in its intended network, then remove the old entry with `secret.delete`
+from the installation scope using `"unbound": true` and no `network_id`.
+When several networks exist, select one for each change.
+
+The store holds ciphertext. Keep the control host's separate `secrets.key`
+with the protected backup. Restoring the store alone leaves values unreadable.
+
 ### Store versions and migrations
 
 | Check | What happens |
 | --- | --- |
 | Store format | The store records its on-disk format. A binary refuses to open a store written in a newer format and changes nothing. |
 | Table schemas | Each table records its schema version. A table upgrade runs in one transaction; a table newer than the binary is refused. |
-| Store migrations | Larger upgrades run in batches. Each batch commits with its progress, so an interrupted upgrade resumes where it stopped when Atoll starts again. A store that records a migration this binary does not know is refused. |
+| Store migrations | Each batch commits with its progress. Start the new version again to finish an interrupted migration. Until it finishes, the old version refuses to start. |
 
-Every store migration declares how to go back:
+Each migration declares how to go back. Stop the new version first.
 
 | Declaration | Going back to the previous version |
 | --- | --- |
-| `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
-| `requires_restore` | Recover the data from before the migration. Keep the original installation for a rollback. |
+| `rollback` | After the migration finishes, start the previous executable on the same data directory. The data stays in place. Upgrading again skips the completed migration. |
+| `requires_restore` | Use the untouched pre-upgrade installation and matching executable. If only a backup remains, [restore](#restore) the verified generation from step 2 with a version that honors backup suspension. Keep the old program isolated from the original repository. Changes since the backup are lost. |
 
-This version contains one store migration:
+The final batch of a `rollback` migration records the exact ordered list of
+migrations the previous reader must know. Only that reader can open the
+store with one extra completed migration. If you skipped several migrations,
+the declaration is missing, the old executable predates this check or the
+format or table checks fail, use the backup. You can also restore if the
+new version cannot finish the upgrade.
+
+This version records two store migrations. Even if Discord links were
+already removed, the previous controller refuses the new recovery records.
+To downgrade, restore the verified generation from step 2.
 
 | Migration | Declaration | Effect |
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
+| `control.world-recovery-v1` | `requires_restore` | Protects restored writer states and the history of incompatible server revisions from older controllers. |
 
-Persistent worlds follow the same rule: a rollout that changes a world
-irreversibly needs the checkpoint recorded before the upgrade to go back.
+### Go back after a world upgrade
 
-To roll back, stop Atoll and use an untouched pre-upgrade installation
-with its matching executable. If only a backup remains, follow
-[Restore](#restore) with a version that honors backup suspension.
+For a compatible change the old template can use the current world. For
+an irreversible change (`restore_required`), a failed rollout or a request
+to go back halts the rollout and stops the upgraded writers.
+The way back through this checkpoint ends when the next rollout of this group starts, including an automatic content rollout.
+Read `rollout.recovery` in `group.get`. Follow the
+[world recovery steps](../../crates/atoll-control/README.md#recover-a-halted-world-rollout).
+Requesting the stop and applying the restore each require `ops.production`
+approval, even in development. The node restores each affected world's
+verified pre-upgrade checkpoint and starts the old template with its own
+service secrets. If a name is missing, set it again in the original network,
+environment and group, then plan `group.rollout.rollback` again. The saved
+checkpoint stays in place. If the original
+writer failed during its final save, the plan asks to use its last verified
+local checkpoint instead. **Later changes to those worlds are lost.**
+
+If a checkpoint or its host is lost, or the next rollout has already begun,
+recover from the backups taken [before the upgrade](#before-an-irreversible-upgrade).
+For a remote world, recover the matching node and controller together,
+with all other writers fenced. Restoring the installation alone can discard
+unrelated changes and cannot recover that remote world.
 
 ### Changes for scripts
 

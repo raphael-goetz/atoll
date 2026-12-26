@@ -87,6 +87,28 @@ pub mod __private {
 /// WIT package version implemented by these bindings.
 pub const WIT_VERSION: &str = "0.1.0";
 
+/// A service credential. Keep its contents out of messages, logs and results.
+pub struct Secret(String);
+
+impl Secret {
+    /// Access the credential for use in memory.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret([redacted])")
+    }
+}
+
+/// Read a credential declared in the game manifest and granted by the template.
+/// A missing grant or name returns `HostError::Denied`.
+pub fn secret(name: &str) -> Result<Secret, HostError> {
+    bindings::atoll::game::secrets::read(name).map(Secret)
+}
+
 /// Export a type implementing [`Game`] as this component's callbacks. Use it
 /// once per component.
 #[macro_export]

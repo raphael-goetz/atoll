@@ -72,7 +72,17 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
+    discord::DROP_UNVERIFIED,
+    // Existing networks need no rewrite. Before storing a restored slot or
+    // incompatible reader history, fence binaries that could drop either.
+    atoll_store::StoreMigration {
+        id: "control.world-recovery-v1",
+        summary: "Record world recovery states and incompatible server revisions",
+        reversibility: atoll_store::Reversibility::RequiresRestore,
+        batch: |_, _| Ok(None),
+    },
+];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -535,8 +545,16 @@ impl Registry {
         // data either. What a click runs has an audit row of its own.
         // Studio asks for the step of a running turn every second. The turn
         // itself is recorded when it ends, unless its connection broke before.
+        // A successful secret handoff already committed its audit row in the
+        // transaction that checked the current assignment and pinned versions.
         if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
-            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
+            || ([
+                control::NODE_LIVE,
+                control::NODE_SECRETS,
+                assistant::PROGRESS,
+            ]
+            .contains(&name)
+                && result.is_ok())
         {
             return result.map_err(|error| ctx.annotate(error));
         }

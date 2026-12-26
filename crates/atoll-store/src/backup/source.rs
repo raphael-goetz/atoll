@@ -35,7 +35,7 @@ mod item;
 
 use std::{
     fs::{self, File},
-    io::ErrorKind,
+    io::{self, ErrorKind, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -154,23 +154,62 @@ impl TreeHash {
     }
 }
 
-/// Name a directory as a server would name it as a checkpoint. For tests that
-/// build world fixtures without a server.
-#[doc(hidden)]
+/// Compute the server's digest of an immutable checkpoint. Read each file
+/// incrementally and refuse anything that cannot be restored as a normal
+/// file or directory. The caller must keep the tree stable during the read.
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
-    let mut items = Vec::new();
-    walk_all(directory, "", &mut items)?;
+    world_digest_unless(directory, false, &|| false)
+}
+
+/// Check a stopped world's data against a checkpoint, excluding only the
+/// top-level control directory as the engine does. Hold the world lease
+/// while comparing the digest and acting on it.
+pub fn live_world_digest(directory: &Path) -> Result<String, BackupError> {
+    world_digest_unless(directory, true, &|| false)
+}
+
+/// Hash a checkpoint or stopped live world, checking for withdrawal between
+/// entries and chunks. Only a live world has a control directory to skip.
+pub fn world_digest_unless(
+    directory: &Path,
+    live: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, BackupError> {
+    if !fs::symlink_metadata(directory)?.is_dir() {
+        return Err(BackupError::DamagedSource(
+            "expected a checkpoint directory".into(),
+        ));
+    }
     let mut tree = TreeHash::default();
-    for item in items {
+    let mut buffer = vec![0; 128 * 1024];
+    walk_all(directory, "", live, &mut |item| {
+        if cancelled() {
+            return Err(io::Error::from(ErrorKind::Interrupted).into());
+        }
         let content = if item.directory {
             None
         } else {
             let mut hash = blake3::Hasher::new();
-            hash.update_reader(item.open()?)?;
+            let mut input = item.open()?;
+            loop {
+                if cancelled() {
+                    return Err(io::Error::from(ErrorKind::Interrupted).into());
+                }
+                match input.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        hash.update(&buffer[..n]);
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            item.check(&input)?;
             Some(hash.finalize())
         };
         tree.add(&item.relative, content);
-    }
+        Ok(())
+    })?;
     Ok(tree.finish())
 }
 
@@ -198,6 +237,17 @@ pub(crate) fn open_blob(root: &Path, id: crate::BlobId) -> Result<File, BackupEr
     Item::listed(relative, path)?.open()
 }
 
+// A retained save is an immutable tree, not another running world.
+pub(super) fn retained(path: &str) -> bool {
+    path.starts_with("node/")
+        && path.contains("/data/rollout-checkpoint")
+        && matches!(
+            path.split('/').collect::<Vec<_>>().as_slice(),
+            ["node", "instances", _, "data", "rollout-checkpoint", ..]
+                | ["node", _, "instances", _, "data", "rollout-checkpoint", ..]
+        )
+}
+
 fn persistent_world(prefix: &str, names: &[String]) -> bool {
     // A managed instance's shared data/world is persistent even when its
     // entire control directory is missing. Other writers can choose any
@@ -218,6 +268,14 @@ fn walk(
     items: &mut Vec<Listed>,
     required: &Required,
 ) -> Result<(), BackupError> {
+    // Even temporary-looking names inside a retained checkpoint
+    // contribute to the digest that the old writer will verify.
+    if prefix.ends_with("/rollout-checkpoint") && retained(prefix) {
+        return walk_all(dir, prefix, false, &mut |item| {
+            items.push(Listed::Item(item));
+            Ok(())
+        });
+    }
     let (metadata, names) = sorted_names(dir)?;
     if persistent_world(prefix, &names) {
         items.push(Listed::World(World {
@@ -331,11 +389,11 @@ pub(crate) fn world(world: &World) -> Result<Held, BackupError> {
         Item::listed(checkpoint_prefix.clone(), checkpoint.clone())?,
     ];
     // A checkpoint is immutable once published, so walk all of it.
-    let start = items.len();
-    walk_all(&checkpoint, "", &mut items)?;
-    for item in &mut items[start..] {
+    walk_all(&checkpoint, "", false, &mut |mut item| {
         item.relative = join(&checkpoint_prefix, &item.relative);
-    }
+        items.push(item);
+        Ok(())
+    })?;
     Ok(Held {
         items,
         hold,
@@ -343,21 +401,29 @@ pub(crate) fn world(world: &World) -> Result<Held, BackupError> {
     })
 }
 
-fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {
+fn walk_all(
+    dir: &Path,
+    prefix: &str,
+    live: bool,
+    visit: &mut impl FnMut(Item) -> Result<(), BackupError>,
+) -> Result<(), BackupError> {
     let (_, names) = sorted_names(dir)?;
     for name in names {
-        if prefix.is_empty() && name == ".atoll" {
-            return Err(BackupError::DamagedSource(
-                "a checkpoint contains reserved world metadata".into(),
-            ));
-        }
         let relative = join(prefix, &name);
         let path = dir.join(name);
         let item = Item::listed(relative.clone(), path.clone())?;
         let directory = item.directory;
-        items.push(item);
+        if relative == ".atoll" {
+            if live && directory {
+                continue;
+            }
+            return Err(BackupError::DamagedSource(
+                "a checkpoint contains reserved world metadata".into(),
+            ));
+        }
+        visit(item)?;
         if directory {
-            walk_all(&path, &relative, items)?;
+            walk_all(&path, &relative, false, visit)?;
         }
     }
     Ok(())
