@@ -210,7 +210,10 @@
         "hash": "21c8ef660ebefa23c4cb5af85f1ed76b8b6f150319cc40b83b8ebaca96e48a32"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -234,7 +237,10 @@
         "hash": "3fac27a9cda3b4fde0efd2bf66e9093b44cc2aa63eff89b21080c7b579faa4f7"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -258,7 +264,10 @@
         "hash": "a823e2d56ec13d42a75bb22dcb07605f3d41c0ae9ff7ab008df79fd3e3011908"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -282,7 +291,10 @@
         "hash": "21a24d235f39d3844c81cd5603ae4b7ba9332153ebc0b5d2d126cec44e103164"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -306,7 +318,10 @@
         "hash": "518f6ba3d356814e5db93d621c5a5f03b4c92762ef0df34bf01e29bd0d4349ac"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -330,7 +345,10 @@
         "hash": "3974cab5662cb820329811f6bc50e05b8039b13d41675521112a8b052fa776e9"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -354,7 +372,10 @@
         "hash": "fa7bef980bf567c6b959ddddf31f074ab21b3317604181afb10cd316e0e7d00f"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -378,7 +399,10 @@
         "hash": "e1ba606f3164ab016997dc1b7e36de14ae1797f1fb9c730e4049e4af9959b56a"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -402,7 +426,10 @@
         "hash": "015ce616f9d564c1d9a5532df1b04f8b9f640fd930fd4a058f8b3d8a9b5e0f33"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
@@ -426,7 +453,10 @@
         "hash": "f4be9cfedf52dd37ccea3679b9c2106af67f9c55b586fa05437962671cde3f0f"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
       },
       "fallback": {
         "material": "minecraft:paper",
