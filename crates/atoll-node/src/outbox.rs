@@ -180,11 +180,13 @@ mod tests {
             outcome: RoundEnd::Finished,
             winner: None,
             winner_player: None,
+            result_at: None,
             sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![
                 GameStat {
+                    since: None,
                     player: "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a".into(),
                     stat: "falls".into(),
                     delta: 1,

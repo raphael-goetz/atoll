@@ -1233,6 +1233,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             outcome: RoundEnd::Finished,
             winner: Some(winner.into()),
             winner_player: None,
+            result_at: None,
             sealed_at: None,
             summary: format!("{winner} was fastest"),
             placements: (1..)
@@ -1246,6 +1247,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             stats: players
                 .iter()
                 .map(|(player, delta)| GameStat {
+                    since: None,
                     player: (*player).into(),
                     stat: "best_ticks".into(),
                     delta: *delta,

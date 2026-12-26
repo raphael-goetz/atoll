@@ -84,7 +84,8 @@ pub(crate) struct MatchData {
     /// Statistic totals of the match.
     pub(crate) stats: BTreeMap<(Uuid, String), i64>,
     /// Statistic changes since the current round started.
-    pub(crate) round_stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
+    pub(crate) round_stats: BTreeMap<u32, crate::StatSession>,
+    pub(crate) result_at: Option<std::time::SystemTime>,
     /// Result committed for the current round.
     pub(crate) result: Option<RoundResult>,
     /// Last known positions by handle, set by the engine adapter each tick.
@@ -459,19 +460,20 @@ impl kits::Host for MatchState {
 impl stats::Host for MatchState {
     fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
         self.call(Some(Capability::Stats))?;
-        let player = self.member(player)?;
+        let handle = player;
+        let player = self.member(handle)?;
         Self::name(&stat, 32)?;
         let key = (player, stat);
         if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
             return Err(HostError::LimitExceeded);
         }
-        let changed = self.data.round_stats.get(&player);
-        if !changed.is_some_and(|stats| stats.contains_key(&key.1))
+        let changed = self.data.round_stats.get(&handle);
+        if !changed.is_some_and(|session| session.changes.contains_key(&key.1))
             && self
                 .data
                 .round_stats
                 .values()
-                .map(BTreeMap::len)
+                .map(|s| s.changes.len())
                 .sum::<usize>()
                 >= MAX_ROUND_STATS
         {
@@ -483,8 +485,13 @@ impl stats::Host for MatchState {
         let round = self
             .data
             .round_stats
-            .entry(player)
-            .or_default()
+            .entry(handle)
+            .or_insert_with(|| crate::StatSession {
+                player,
+                since: std::time::SystemTime::now(),
+                changes: BTreeMap::new(),
+            })
+            .changes
             .entry(key.1)
             .or_insert(0);
         *round = round.saturating_add(delta);
@@ -533,6 +540,7 @@ impl results::Host for MatchState {
             let first = matching.next()?;
             matching.next().is_none().then_some(first.uuid)
         });
+        self.data.result_at = Some(std::time::SystemTime::now());
         self.data.result = Some(RoundResult {
             winner: result.winner,
             winner_player,
@@ -599,9 +607,25 @@ mod tests {
         // one left no trace.
         let again = stats::Host::add_stat(&mut state, 1, "s0".into(), 1);
         assert!(matches!(again, Ok(2)));
-        let held: usize = state.data.round_stats.values().map(BTreeMap::len).sum();
+        let held: usize = state
+            .data
+            .round_stats
+            .values()
+            .map(|s| s.changes.len())
+            .sum();
         assert_eq!(held, MAX_ROUND_STATS);
         assert_eq!(state.data.stats.len(), MAX_ROUND_STATS);
+    }
+
+    #[test]
+    fn result_contributions_stay_separate_across_roster_sessions() {
+        let mut state = state(1);
+        assert!(stats::Host::add_stat(&mut state, 1, "hits".into(), 5).is_ok());
+        let member = state.data.roster.remove(&1).unwrap();
+        state.data.roster.insert(2, member);
+        assert!(stats::Host::add_stat(&mut state, 2, "hits".into(), 3).is_ok());
+        assert_eq!(state.data.round_stats[&1].changes["hits"], 5);
+        assert_eq!(state.data.round_stats[&2].changes["hits"], 3);
     }
 
     #[test]
