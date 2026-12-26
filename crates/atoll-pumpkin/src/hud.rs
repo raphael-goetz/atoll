@@ -449,24 +449,32 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
         );
         return;
     }
+    let connected = crate::scenes::connected(player);
     let mut line = None;
-    if let Some(viewers) = &mut viewers {
-        let Some(viewer) = viewers.get_mut(&id) else {
-            return;
-        };
-        if viewer.game_action != Some(owner) {
+    if let Some(viewers) = &mut viewers
+        && let Some(viewer) = viewers.get_mut(&id)
+    {
+        // The HUD service might have been installed after the game wrote
+        // directly to this player. Leave any new owner's line alone.
+        if viewer.game_action.is_some_and(|active| active != owner)
+            || (viewer.game_action.is_none() && viewer.sent.action_bar.is_some())
+        {
             return;
         }
         viewer.game_action = None;
-        line = viewer
-            .top(&[HudSurface::Notice, HudSurface::ActionBar])
-            .map(|s| s.component.clone());
+        if connected {
+            line = viewer
+                .top(&[HudSurface::Notice, HudSurface::ActionBar])
+                .map(|s| s.component.clone());
+        }
         viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
         if viewer.scopes.is_empty() && viewer.shown.is_empty() {
             viewers.remove(&id);
         }
     }
-    send(player, &CActionBar::new(&line.unwrap_or_else(empty)));
+    if connected {
+        send(player, &CActionBar::new(&line.unwrap_or_else(empty)));
+    }
 }
 
 fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<&TextComponent>) {
@@ -496,6 +504,9 @@ pub(crate) fn restore_title(huds: Option<&Huds>, player: &Player, owner: Uuid, k
     }
     if !keep_claim {
         *current = None;
+    }
+    if !crate::scenes::connected(player) {
+        return;
     }
     send(player, &CClearTitle::new(true));
     if let Some(viewer) = viewers.as_ref().and_then(|v| v.get(&player.gameprofile.id))
@@ -761,7 +772,10 @@ impl Huds {
         let now = Instant::now();
         let ids: Vec<_> = self.viewers().keys().copied().collect();
         for id in ids {
-            let Some(player) = server.get_player_by_uuid(id) else {
+            let Some(player) = server
+                .get_player_by_uuid(id)
+                .filter(|p| crate::scenes::connected(p))
+            else {
                 continue;
             };
             let mut viewers = self.viewers();

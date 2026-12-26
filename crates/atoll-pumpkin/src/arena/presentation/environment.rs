@@ -156,7 +156,9 @@ impl Bolt {
     }
 
     pub(super) fn clear(&mut self, player: &Player) {
-        if let Some((id, _)) = self.0.take() {
+        if let Some((id, _)) = self.0.take()
+            && crate::scenes::connected(player)
+        {
             player.try_send_client_packet(&CRemoveEntities::new(&[VarInt(id)]));
         }
     }

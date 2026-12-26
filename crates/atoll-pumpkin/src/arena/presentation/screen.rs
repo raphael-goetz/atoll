@@ -90,7 +90,9 @@ impl Screen {
             return false;
         };
         let Some(value) = value else {
-            if let Some((id, _)) = current.take() {
+            if let Some((id, _)) = current.take()
+                && crate::scenes::connected(player)
+            {
                 player.try_send_client_packet(&CBossEvent::new(&id, BosseventAction::Remove));
             }
             return true;
