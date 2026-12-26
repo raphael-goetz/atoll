@@ -73,8 +73,9 @@ omits generation dispatch and its pools, the AI driver and goal registration,
 automatic spawners, optional redstone and fluid behaviors, tick dispatch,
 light propagation and the region write worker. It retains shared entity and
 chunk types, generator metadata, collision, region readers and temporary
-level initialization. Arena also includes light propagation. Build includes the three optional environmental systems
-so builders can enable them independently, subject to the dependencies below.
+level initialization. Arena also includes light propagation. Build includes
+the three optional environmental systems so builders can enable them
+independently, subject to the dependencies below.
 All Atoll artifacts omit Pumpkin's native loader and watcher dependencies.
 Velocity forwarding replaces direct authentication when configured. The
 listener, authentication policy, MOTD and data directory require a restart.
@@ -473,7 +474,7 @@ Each match propagates block changes on its own tick budget. Players watching
 the affected chunks receive changed light sections after the block updates.
 Large changes can take several ticks. Kept chunks retain their light, about
 2 KiB per nonuniform section per layer. Reset opens the original map again.
-See [P210 and P212](../../vendor/PATCHES.md) and the
+See [P210–P212](../../vendor/PATCHES.md) and the
 [Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
@@ -736,6 +737,9 @@ with line tables. Use the results for comparison on this host. Release builds
 under load are measured in [Benchmarks per distro](benchmarks.md#server-distros).
 
 ### Specialized binaries
+
+The Arena measurement in this table predates the addition of `dynamic-light`
+to the specialized binary.
 
 | Distro | Disk size (MiB) | First launch (ms) | Warm startup (ms) | Idle RSS (MiB) |
 |---|---:|---:|---:|---:|
