@@ -300,7 +300,9 @@ impl Change for StartProfile {
         now: Timestamp,
     ) -> Result<Prepared<DevCommand>, ApiError> {
         self.target
-            .request(DevAction::Start { seconds })
+            .request(DevAction::Start {
+                seconds: self.seconds,
+            })
             .preview(tx, store, scope, now)
     }
 }
