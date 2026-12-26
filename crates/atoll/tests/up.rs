@@ -4395,7 +4395,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         .await?;
     ensure!(shown.status.success(), "{shown:?}");
     let plan: Value = serde_json::from_slice(&shown.stdout)?;
-    let manifest = |value: &Value| -> Result<String> {
+    let manifest = |value: &Value| -> Result<Value> {
         fn find(value: &Value) -> Option<&Value> {
             match value {
                 Value::Object(map) => map.get("manifest").or_else(|| map.values().find_map(find)),
@@ -4405,10 +4405,10 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         }
         Ok(find(value)
             .with_context(|| format!("no manifest in {value}"))?
-            .to_string())
+            .clone())
     };
     for (surface, value) in [("REST", &rest), ("MCP", &mcp), ("CLI", &plan)] {
-        ensure!(manifest(value)? == studio.to_string(), "{surface}: {value}");
+        ensure!(manifest(value)? == studio, "{surface}: {value}");
     }
 
     let written = cli(&["ops", "call", "game.scaffold", "--input"])
