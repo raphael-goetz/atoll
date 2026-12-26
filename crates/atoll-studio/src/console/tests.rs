@@ -160,6 +160,29 @@ fn schema_fields_keep_json_types_and_omit_empty_options() {
 }
 
 #[test]
+fn multiline_secret_pastes_are_refused_before_password_input_normalization() {
+    for text in [
+        Some("line one\nline two"),
+        Some("multiple\rlines"),
+        Some("trailing\r\n"),
+        None,
+    ] {
+        let issue = schema::check_secret_paste(text).unwrap_err();
+        assert!(
+            issue.contains("secret.set") && issue.contains("stdin") && issue.contains("--input -")
+        );
+    }
+    assert!(schema::check_secret_paste(Some("one line")).is_ok());
+    let html = render(|| {
+        let form = Form::new(
+            &json!({"properties":{"value":{"type":"string","format":"password","writeOnly":true}}, "required":["value"]}),
+        );
+        rsx! { Control { field: form.fields[0].clone(), service_secret: true, disabled: false, on_edit: |_| {}, on_validate: |_| {} } }
+    });
+    assert!(html.contains("type=\"password\"") && html.contains("op-value"));
+}
+
+#[test]
 fn schema_drives_controls_and_validation_feedback() {
     let html = render(|| {
         let mut form = Form::new(
