@@ -203,8 +203,25 @@ impl Store {
         input: impl BufRead,
     ) -> Result<(Self, DumpSummary)> {
         let data = data.as_ref();
-        if data.join(embedded::DATABASE).try_exists()? {
-            return Err(Error::Corrupt("the target already holds a database"));
+        // Reserve the name before opening redb, which initializes an empty
+        // file in place. The database is private from its first byte.
+        std::fs::create_dir_all(data)?;
+        let mut options = std::fs::File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options
+            .write(true)
+            .create_new(true)
+            .open(data.join(embedded::DATABASE))
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::Corrupt("the target already holds a database"));
+            }
+            Err(error) => return Err(error.into()),
         }
         let store = Self::open(data)?;
         let mut summary = DumpSummary::default();

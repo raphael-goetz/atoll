@@ -4,14 +4,15 @@ pub(in crate::backup) mod directory;
 mod identity;
 mod objects;
 mod order;
+mod restore;
 mod space;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io::{self, BufReader, ErrorKind, Read, Seek, Write},
+    fs::File,
+    io::{self, BufReader, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,6 @@ const CONFIG: &str = "atoll-backup.json";
 const FORMAT: u32 = 1;
 const CHUNK: usize = 4 * 1024 * 1024;
 const STORE_ENTRY: &str = "store snapshot";
-const DUMP_FILE: &str = ".backup-store-dump";
 const CHUNK_AAD: &[u8] = b"atoll.backup.chunk.v1";
 const CHUNK_CONTEXT: &[u8] = b"atoll backup v1 chunk key\0";
 const NONCE: [u8; 12] = [0; 12];
@@ -853,186 +853,6 @@ impl Repository {
         report.over_limit = policy.max_bytes.is_some_and(|max| report.bytes_held > max);
         Ok(report)
     }
-    /// Restore a generation (the newest when `id` is `None`) into an empty or
-    /// absent directory. Needs no running service. On failure the target is
-    /// emptied again and the error names every damaged object or path.
-    pub fn restore(
-        &self,
-        id: Option<&str>,
-        key: &RecoveryKey,
-        target: &Path,
-    ) -> Result<RestoreReport, BackupError> {
-        let started = Instant::now();
-        let exists = match fs::read_dir(target) {
-            Ok(mut entries) => {
-                if entries.next().is_some() {
-                    return Err(BackupError::TargetNotEmpty);
-                }
-                true
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(error) if error.kind() == ErrorKind::NotADirectory => {
-                return Err(BackupError::TargetNotEmpty);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let id = match id {
-            Some(id) => id.to_owned(),
-            None => self.latest()?.id,
-        };
-        let manifest = self.requested(&id)?;
-        let (_, unreadable) = self.readable()?;
-        // A wrong or missing key fails before anything is written.
-        let body = self.open_body(&manifest, key)?;
-        if !exists {
-            create_private_dir(target)?;
-        }
-        let result = self.restore_into(&manifest, &body, target);
-        match result {
-            Ok(mut report) => {
-                report.unreadable = unreadable;
-                report.elapsed_ms = started.elapsed().as_millis() as u64;
-                Ok(report)
-            }
-            Err(error) => {
-                if let Ok(entries) = fs::read_dir(target) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let _ = if path.is_dir() {
-                            fs::remove_dir_all(path)
-                        } else {
-                            fs::remove_file(path)
-                        };
-                    }
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn restore_into(
-        &self,
-        manifest: &Manifest,
-        body: &Body,
-        target: &Path,
-    ) -> Result<RestoreReport, BackupError> {
-        let objects: BTreeMap<&str, &ObjectRef> = manifest
-            .objects
-            .iter()
-            .map(|o| (o.id.as_str(), o))
-            .collect();
-        // A generation that mixes two checkpoints fails before any write.
-        let (_, mut problems) = self.check_worlds(&objects, body);
-        if !problems.is_empty() {
-            return Err(BackupError::Damaged(problems));
-        }
-        let mut report = RestoreReport {
-            generation: manifest.id.clone(),
-            created_at: manifest.created_at,
-            files: 0,
-            bytes: 0,
-            store: body.store,
-            worlds: 0,
-            unreadable: Vec::new(),
-            elapsed_ms: 0,
-        };
-        let mut directories = Vec::new();
-        let mut worlds = Vec::new();
-        for entry in &body.entries {
-            // Can be newer than the store snapshot, see the `source` module.
-            if entry.kind == Kind::File
-                && (source::node_dir(&entry.path, "cursor.json")
-                    || source::node_dir(&entry.path, "restored"))
-            {
-                continue;
-            }
-            let destination = match entry.kind {
-                Kind::Store => target.join(DUMP_FILE),
-                _ => target.join(safe_relative(&entry.path)?),
-            };
-            if entry.kind == Kind::Directory {
-                fs::create_dir_all(&destination)?;
-                if source::node_dir(&entry.path, "instances") {
-                    let marker = destination.with_file_name("restored");
-                    let mut file = File::create(marker)?;
-                    file.write_all(manifest.id.as_bytes())?;
-                    file.sync_all()?;
-                }
-                directories.push((destination, entry.mode));
-                continue;
-            }
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = File::create_new(&destination)?;
-            let mut hasher = blake3::Hasher::new();
-            let mut failed = false;
-            for chunk in &entry.chunks {
-                match self.chunk_plain(&objects, chunk) {
-                    Ok(plain) => {
-                        hasher.update(&plain);
-                        file.write_all(&plain)?;
-                        report.bytes += plain.len() as u64;
-                    }
-                    Err(problem) => {
-                        problems.push(format!("{}: {problem}", entry.path));
-                        failed = true;
-                        break;
-                    }
-                }
-            }
-            file.sync_all()?;
-            if failed {
-                continue;
-            }
-            if hasher.finalize().to_hex().as_str() != entry.digest {
-                problems.push(format!("{}: content digest mismatch", entry.path));
-                continue;
-            }
-            if let Some(name) = blob_name(&entry.path)
-                && name != entry.digest
-            {
-                problems.push(format!("{}: blob digest mismatch", entry.path));
-            }
-            set_mode(&destination, entry.mode)?;
-            if entry.kind == Kind::File {
-                report.files += 1;
-                if world_of(entry).is_some() {
-                    worlds.push(entry.path.clone());
-                }
-            }
-        }
-        if !problems.is_empty() {
-            return Err(BackupError::Damaged(problems));
-        }
-        let dump = target.join(DUMP_FILE);
-        let (store, summary) = Store::import_snapshot(target, BufReader::new(File::open(&dump)?))?;
-        store.suspend_backups()?;
-        drop(store);
-        fs::remove_file(&dump)?;
-        if summary != body.store {
-            return Err(BackupError::Damaged(vec![
-                "store snapshot counts differ from the manifest".into(),
-            ]));
-        }
-        for current in worlds {
-            let control = target.join(safe_relative(&current)?);
-            let Some(world) = control.parent().and_then(Path::parent) else {
-                continue;
-            };
-            let text = fs::read_to_string(&control)?;
-            let digest = source::current_checkpoint(&text).ok_or_else(|| {
-                BackupError::Damaged(vec![format!("{current}: invalid manifest")])
-            })?;
-            copy_tree(&world.join(".atoll/checkpoints").join(digest), world)?;
-            report.worlds += 1;
-        }
-        // Read-only directories are restored last so files could be written.
-        for (directory, mode) in directories.into_iter().rev() {
-            set_mode(&directory, mode)?;
-        }
-        Ok(report)
-    }
 }
 
 /// The generations a policy keeps, given one more created at `incoming`.
@@ -1062,60 +882,6 @@ fn object_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-fn safe_relative(path: &str) -> Result<PathBuf, BackupError> {
-    let relative = Path::new(path);
-    let safe = !path.is_empty()
-        && relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-    if !safe {
-        return Err(BackupError::Damaged(vec![format!("unsafe path {path:?}")]));
-    }
-    Ok(relative.to_owned())
-}
-
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
-    }
-    #[cfg(not(unix))]
-    fs::create_dir_all(path)
-}
-
-#[cfg(unix)]
-fn set_mode(path: &Path, mode: Option<u32>) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    match mode {
-        Some(mode) => fs::set_permissions(path, fs::Permissions::from_mode(mode)),
-        None => Ok(()),
-    }
-}
-
-#[cfg(not(unix))]
-fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
-    Ok(())
-}
-
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let destination = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            fs::create_dir_all(&destination)?;
-            copy_tree(&entry.path(), &destination)?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), &destination)?;
-        }
-    }
-    Ok(())
 }
 
 struct Writer<'a> {
