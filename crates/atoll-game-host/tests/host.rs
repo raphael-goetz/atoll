@@ -351,6 +351,26 @@ fn dev_reload_keeps_live_matches_and_new_joins_on_valid_builds() -> Result {
     }
 
     let candidate = manifest("fixture", "2").with_reload(ReloadPolicy::BetweenRounds);
+    for mode in ["join-trap", "end-trap"] {
+        assert!(matches!(
+            host.stage_reload(candidate.clone().with_setting("mode", mode), &next),
+            Err(BuildError::Trial(_))
+        ));
+    }
+    let fails_on_restart = host.stage_reload(
+        candidate.clone().with_setting("mode", "restart-trap"),
+        &next,
+    )?;
+    assert!(matches!(
+        fails_on_restart.activate(Some(&mut matches[0])),
+        Err(BuildError::Trial(_))
+    ));
+    assert_eq!(matches[0].build().digest(), initial.digest());
+    assert_eq!(matches[0].round(), 1);
+    assert!(matches[0].round_active());
+    assert_eq!(matches[0].players(), [player]);
+    assert!(matches[0].unsettled().next().is_none());
+    assert!(matches[0].take_effects().is_empty());
     let staged = host.stage_reload(candidate.clone(), &next)?;
     assert_eq!(
         host.create_match(9, 0, "fixture")?.build().digest(),

@@ -54,6 +54,9 @@ impl RawGame for Fixture {
     }
 
     fn round_started(round: u32) {
+        if mode() == "restart-trap" && round > 1 {
+            let _ = host::finish_round(RoundOutcome::Finished);
+        }
         host::log(&format!("round {round} started"));
         if let Err(error) = timers::schedule(2, round) {
             host::log(&format!("timer refused: {}", refused(error)));
@@ -61,6 +64,7 @@ impl RawGame for Fixture {
     }
 
     fn player_joined(player: Player) {
+        assert_ne!(mode(), "join-trap");
         host::log(&format!("joined {}", player.name));
         PLAYERS.with_borrow_mut(|players| players.push(player.id));
         let joins = JOINS.get() + 1;
@@ -137,6 +141,8 @@ impl RawGame for Fixture {
     }
 
     fn round_ended(round: u32, ended: RoundOutcome) {
+        assert_ne!(mode(), "end-trap");
+        assert!(mode() != "restart-trap" || round == 1);
         host::log(&format!("round {round} ended {}", outcome(ended)));
     }
 }

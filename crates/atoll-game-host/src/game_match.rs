@@ -537,7 +537,6 @@ impl GameMatch {
         }
         self.switch(next).map_err(BuildError::Trial)?;
         self.pending = None;
-        self.settle();
         Ok(())
     }
 
@@ -574,6 +573,7 @@ impl GameMatch {
             })
             .map_err(|reason| reason.to_string())?;
         }
+        let mut finished = None;
         if restart {
             let round = self.round.checked_add(1).ok_or("round limit reached")?;
             store.data_mut().data.round_active = true;
@@ -581,7 +581,17 @@ impl GameMatch {
                 game.atoll_game_callbacks().call_round_started(store, round)
             })
             .map_err(|reason| reason.to_string())?;
-            // Only a successful restart may abort the previous round.
+            // A guest may finish on start. Run that callback while the old
+            // guest, its outbox and the published build are still untouched.
+            finished = store.data_mut().data.finish.take();
+            if let Some(outcome) = finished {
+                store.data_mut().data.round_active = false;
+                run(&mut store, &instance, "round-ended", |game, store| {
+                    game.atoll_game_callbacks()
+                        .call_round_ended(store, round, outcome.into())
+                })
+                .map_err(|reason| reason.to_string())?;
+            }
             self.seal_round(RoundOutcome::Aborted);
             self.round = round;
         }
@@ -595,6 +605,9 @@ impl GameMatch {
         self.instance = Some(instance);
         self.build = Arc::clone(next);
         self.reloads = self.reloads.saturating_add(1);
+        if let Some(outcome) = finished {
+            self.seal_round(outcome);
+        }
         Ok(())
     }
 

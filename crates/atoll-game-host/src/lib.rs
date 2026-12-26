@@ -466,8 +466,8 @@ impl GameHost {
         Ok(self.publish(build))
     }
 
-    /// Validate a development replacement, including an isolated start and
-    /// first tick. Neither its effects nor its results reach a real match.
+    /// Validate a development replacement with a join, a tick and a complete
+    /// round. Neither its effects nor its results reach a real match.
     pub fn stage_reload(
         &self,
         mut manifest: GameManifest,
@@ -486,8 +486,10 @@ impl GameHost {
             None,
         )
         .map_err(|error| BuildError::Trial(error.to_string()))?;
+        probe.player_joined(Uuid::from_u128(1), "Trial");
         probe.start_round();
         probe.tick();
+        probe.end_round(RoundOutcome::Finished);
         if let MatchStatus::Ended(reason) = probe.status() {
             return Err(BuildError::Trial(reason.to_string()));
         }
