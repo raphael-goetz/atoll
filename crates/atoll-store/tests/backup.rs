@@ -799,8 +799,8 @@ fn the_latest_list_cannot_silently_clear_a_generation_kept_only_on_a_copy() -> T
     };
     let expiry = Some(Expiry { revision });
     assert_eq!(
-        repo.inventory()?.plan(&retention, expiry).kept,
-        [clean.clone()]
+        repo.inventory()?.plan(&retention, expiry).kept.as_slice(),
+        std::slice::from_ref(&clean)
     );
     assert_eq!(repo.prune(&retention, expiry)?.kept, [clean.id]);
     store.sync_erasures(&repo)?;
