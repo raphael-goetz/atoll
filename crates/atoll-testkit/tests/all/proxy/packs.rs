@@ -941,6 +941,93 @@ async fn declining_during_play_keeps_the_old_pack_or_enters_limbo() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_hud_icons_return_on_each_viewers_own_pack_confirmation() -> Result {
+    use atoll_content::{HudCommand, HudHandle, HudHandleId};
+    use atoll_pumpkin::{HudContent, HudScope};
+    use atoll_wire::hud::HudPacket;
+
+    use crate::hud::{ACTION, COIN, registry, view};
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish(&store, true, "updated", None)?;
+        let (edge, mut directory, _) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let content = HudContent {
+            release: Some(before),
+            registry: Arc::new(registry()?),
+            direct_pack: false,
+        };
+        let huds = server.install_huds(content.clone())?;
+        let mut fast = Bot::connect(edge.addr, script("Early", vec![vec![Status::Loaded]])).await?;
+        let mut slow = Bot::connect(edge.addr, script("Late", vec![vec![Status::Loaded]])).await?;
+        let icon = |e: &BotEvent| {
+            matches!(e, BotEvent::Hud(HudPacket::ActionBar(t)) if t.contains(COIN) && t.contains("Coins 2"))
+        };
+        let mut handles = Vec::new();
+        for bot in [&mut fast, &mut slow] {
+            gate(server, bot, |g| g.base_usable(before)).await?;
+            let viewer = PlayerId(bot.uuid());
+            let handle = HudHandle {
+                viewer,
+                scope: huds.open_scope(viewer, HudScope::Server)?,
+                id: HudHandleId::generate(),
+            };
+            huds.apply(HudCommand::Create {
+                handle,
+                view: view(before, ACTION, "en", 2),
+            })?;
+            bot.wait_for(icon, WAIT).await?;
+            handles.push(handle);
+        }
+
+        // The server switches first. Neither player has the next font yet.
+        let running = huds.clone();
+        server
+            .commands()
+            .try_enqueue(move |_| {
+                running.replace(HudContent {
+                    release: Some(after),
+                    ..content
+                });
+            })?
+            .wait()
+            .await?;
+        for bot in [&mut fast, &mut slow] {
+            bot.wait_for(
+                |e| matches!(e, BotEvent::Hud(HudPacket::ActionBar(t)) if t == "Coins 2"),
+                WAIT,
+            )
+            .await?;
+        }
+
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, after)])?)?;
+        let early = push(&mut fast, true).await?;
+        let late = push(&mut slow, true).await?;
+        fast.respond_pack(early.uuid, Status::Loaded).await?;
+        fast.wait_for(icon, WAIT).await?;
+        assert_eq!(huds.shown(PlayerId(slow.uuid()))[0].text, "Coins 2");
+        slow.respond_pack(late.uuid, Status::Loaded).await?;
+        slow.wait_for(icon, WAIT).await?;
+        for handle in handles {
+            assert_eq!(huds.shown(handle.viewer)[0].handle, handle);
+        }
+        fast.disconnect().await?;
+        slow.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actors_require_the_optional_base_on_each_connection() -> Result {
     use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig, rig::Rig};
     use atoll_pumpkin::actors::ActorSpec;
