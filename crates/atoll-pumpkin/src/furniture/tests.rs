@@ -1401,9 +1401,10 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
     Ok(())
 }
 
-/// Players read every refusal, so none may be empty and no two the same.
+/// Players read the refusals of the furniture itself. None of those texts is
+/// empty, no two are the same, and four are triggered here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn every_refusal_says_what_was_wrong() -> Result {
+async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
     let dir = tempfile::tempdir()?;
     let world = Fixture::start(dir.path()).await?;
     let engine = &world.engine;
