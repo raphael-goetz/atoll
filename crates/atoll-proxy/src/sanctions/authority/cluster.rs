@@ -79,6 +79,10 @@ pub(crate) struct Inventory {
     pub player: PlayerId,
     pub epoch: SessionEpoch,
     pub occupied: Option<ReservationId>,
+    /// The player is between two worlds, or waits for this authority. The
+    /// connection is alive, and the seat and the epoch may just be changing.
+    #[serde(default)]
+    pub moving: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -429,16 +433,23 @@ impl Cluster {
         let mut stale = Vec::new();
         for record in records {
             let Ok(lease) = state.current(proxy, record.player, record.epoch) else {
-                stale.push((record.player, record.epoch));
+                if !record.moving {
+                    stale.push((record.player, record.epoch));
+                }
                 continue;
             };
-            if record.occupied != lease.occupied.as_ref().map(|c| c.reservation) {
+            if !record.moving && record.occupied != lease.occupied.as_ref().map(|c| c.reservation) {
                 continue;
             }
             if lease.until <= now
                 && let Some(claim) = &lease.occupied
                 && self.seats.status(claim)? != Status::Occupied
             {
+                continue;
+            }
+            if record.moving {
+                // The time to prepare a destination is longer than a lease.
+                lease.until = lease.until.max(until);
                 continue;
             }
             lease.queued = record.occupied.is_none();

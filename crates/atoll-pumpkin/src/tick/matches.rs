@@ -39,6 +39,10 @@ pub struct MatchPlayer {
 /// Read only already loaded terrain and never keep a retired world alive.
 struct Loaded(Weak<World>);
 
+pub(crate) fn view(world: &Arc<World>) -> Arc<dyn WorldView> {
+    Arc::new(Loaded(Arc::downgrade(world)))
+}
+
 impl WorldView for Loaded {
     fn kit_item(&self, name: &str) -> bool {
         game_kit_item(name)
@@ -89,14 +93,36 @@ pub fn game_passable(state: u16) -> bool {
 impl TickContext<'_> {
     /// Access the current world and its game-owned state for this boundary.
     pub fn game_actions(&self, id: MatchId) -> Option<crate::MatchActions<'_>> {
+        if let Some((slot, actions)) = &self.pinned {
+            return (*slot == id).then(|| actions.clone());
+        }
         self.arena?.game_actions(id)
     }
 
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
-        Some(Arc::new(Loaded(Arc::downgrade(&self.match_world(id)?))))
+        Some(view(&self.match_world(id)?))
     }
-    fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+
+    /// Read the completed reset count and pin all match actions to that world.
+    /// A concurrent reset cannot redirect the rest of a batch.
+    pub fn pin_match(&self, id: MatchId) -> Option<(u64, Self)> {
+        let actions = self.arena?.game_actions(id)?;
+        Some((
+            actions.generation,
+            Self {
+                server: self.server,
+                arena: None,
+                pinned: Some((id, actions)),
+                tick: self.tick,
+            },
+        ))
+    }
+
+    pub(super) fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+        if let Some((slot, actions)) = &self.pinned {
+            return (*slot == id).then(|| Arc::clone(&actions.world));
+        }
         self.arena?.world(id).ok()
     }
 

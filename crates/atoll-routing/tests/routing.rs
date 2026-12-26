@@ -293,6 +293,47 @@ fn games_fill_the_fullest_waiting_instance_that_fits_and_fallback_uses_its_own_r
     );
 }
 
+/// The server of a round says `waiting` until the last player has arrived.
+#[test]
+fn an_ordinary_login_never_enters_a_server_that_belongs_to_one_round() {
+    let policy = CompiledPolicy::default();
+    let entries = [
+        lobby("hub", 1, 1),
+        Replica {
+            lobby: false,
+            group: "duels".into(),
+            phase: Some("waiting".into()),
+            exclusive: true,
+            ..lobby("duel", 2, 1)
+        },
+    ];
+    let login = policy.evaluate(&RouteRequest::default(), &entries, 1);
+    assert_eq!(login.outcome, Outcome::NoDestination);
+    let mut reasons: Vec<_> = login
+        .rejected
+        .iter()
+        .map(|r| (r.target.replica.as_str(), r.reason))
+        .collect();
+    reasons.sort_by_key(|(replica, _)| *replica);
+    assert_eq!(
+        reasons,
+        [("duel", Rejection::Phase), ("hub", Rejection::Full)]
+    );
+    for request in [
+        RouteRequest {
+            group: Some("duels".into()),
+            ..RouteRequest::default()
+        },
+        RouteRequest {
+            instance: Some("duel".into()),
+            ..RouteRequest::default()
+        },
+    ] {
+        let named = policy.evaluate(&request, &entries, 1);
+        assert_eq!(named.selected.unwrap().replica, "duel");
+    }
+}
+
 #[test]
 fn direct_and_automatic_routes_never_relax_health_or_capacity_checks() {
     let policy = CompiledPolicy::default();

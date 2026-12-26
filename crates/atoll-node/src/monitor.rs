@@ -619,6 +619,8 @@ struct Health {
     last: Option<Instant>,
     /// The disk operation under way and how much of it was already excused.
     disk: Option<(Instant, Duration)>,
+    /// How much was excused since the last answered probe.
+    excused: Duration,
 }
 
 impl Health {
@@ -633,7 +635,14 @@ impl Health {
             started: now,
             last: None,
             disk: None,
+            excused: Duration::ZERO,
         }
+    }
+
+    /// The server answered a probe.
+    fn seen(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.excused = Duration::ZERO;
     }
 
     /// Begin a turn. A stall of the monitor counts neither towards the health
@@ -652,24 +661,27 @@ impl Health {
 
     /// Leave out the time in which the disk is blocked. The server may wait
     /// for the same disk, on its only thread, and then reports nothing. One
-    /// operation excuses at most as much as a server waits for its monitor.
+    /// silence is excused for at most as long as a server waits for its monitor,
+    /// however many slow operations follow each other in it.
     fn excuse_disk(&mut self, now: Instant, busy: Option<Instant>) {
         let Some(since) = busy else {
             self.disk = None;
             return;
         };
-        let blocked = now.duration_since(since).min(runtime::PATIENCE);
+        let blocked = now.duration_since(since);
         if blocked < Self::STALL {
             return;
         }
-        let excused = match self.disk {
-            Some((start, excused)) if start == since => excused,
+        let counted = match self.disk {
+            Some((start, counted)) if start == since => counted,
             _ => Duration::ZERO,
         };
         self.disk = Some((since, blocked));
-        self.last = self
-            .last
-            .map(|last| (last + blocked.saturating_sub(excused)).min(now));
+        let more = blocked
+            .saturating_sub(counted)
+            .min(runtime::PATIENCE.saturating_sub(self.excused));
+        self.excused += more;
+        self.last = self.last.map(|last| (last + more).min(now));
     }
 
     fn lost(&self, now: Instant) -> bool {
@@ -797,7 +809,7 @@ impl Watch<'_> {
                         {
                             return Ok("limits_failed");
                         }
-                        health.last = Some(now);
+                        health.seen(now);
                     }
                     changed |= ready != self.state.ready;
                     self.state.ready = ready;
@@ -1158,9 +1170,25 @@ pub(crate) mod tests {
         let until = |end| move |now| (1_000..end).contains(&now).then(|| at(1_000));
         assert_eq!(ended(&until(21_000)), Some(25_000 - 25));
         assert_eq!(ended(&until(u64::MAX)), Some(35_000));
-        // Blocked again and again, with a second in between.
+        // Blocked again and again, with a second in between. The seconds add up.
         let again = |now: u64| (now % 10_000 >= 1_000).then(|| at(now / 10_000 * 10_000 + 1_000));
-        assert!(ended(&again).is_some_and(|end| (25_000..60_000).contains(&end)));
+        assert_eq!(ended(&again), Some(31_925));
+        // Every write is slow, and there is hardly a pause: 30 seconds in all.
+        let slow = |now: u64| (now % 3_000 >= 25).then(|| at(now / 3_000 * 3_000 + 25));
+        assert_eq!(ended(&slow), Some(35_000));
+
+        // A server that answers in between has its 30 seconds again.
+        let mut health = Health::new(start);
+        health.seen(start);
+        let first = (0..120_000).step_by(25).find(|&millis| {
+            if millis == 30_000 {
+                health.seen(at(millis));
+            }
+            health.turn(at(millis));
+            health.excuse_disk(at(millis), again(millis));
+            health.lost(at(millis))
+        });
+        assert_eq!(first, Some(61_925));
     }
 
     /// A monitor thread over a stand-in for the server, with a disk whose

@@ -2,7 +2,14 @@
 //! the control plane's store. Neither a busy store nor a death in that moment
 //! may cost the connection.
 
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use atoll_control::{self as control, RuntimePhase, RuntimeReport, admission::Authority};
 use atoll_proxy::{
@@ -11,12 +18,19 @@ use atoll_proxy::{
 };
 use atoll_pumpkin::{Engine, ManagedArrival, RunningEngine};
 use atoll_store::{Storage, Store};
-use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
-use serde_json::json;
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::IntoResponse,
+};
+use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep, timeout},
 };
@@ -39,10 +53,19 @@ struct Fixture {
     loaded: mpsc::UnboundedReceiver<()>,
     /// While false, the server keeps its proofs to itself.
     prove: watch::Sender<bool>,
+    /// While false, the control plane answers no request of the proxy.
+    answer: watch::Sender<bool>,
+    /// The next transfer is carried out and answered after the proxy's limit.
+    late: Arc<AtomicBool>,
     _root: tempfile::TempDir,
 }
 
 async fn network(login: Duration) -> Result<Fixture> {
+    network_with(login, Duration::from_secs(10)).await
+}
+
+/// `freshness` is how long the proxy trusts its copy of the network's rules.
+async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let node = Node::with_group(
@@ -98,6 +121,30 @@ async fn network(login: Duration) -> Result<Fixture> {
         ..Default::default()
     })?;
     let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
+    let answer = watch::Sender::new(true);
+    let open = answer.subscribe();
+    let late = Arc::new(AtomicBool::new(false));
+    let delay = late.clone();
+    let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let (open, delay) = (*open.borrow(), delay.clone());
+        async move {
+            if !open {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            let (parts, body) = request.into_parts();
+            let Ok(bytes) = to_bytes(body, 256 * 1024).await else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let transfer = serde_json::from_slice::<Value>(&bytes)
+                .is_ok_and(|request| request["transfer"].is_object());
+            let request = Request::from_parts(parts, Body::from(bytes));
+            let response = next.run(request).await;
+            if transfer && delay.swap(false, Ordering::SeqCst) {
+                sleep(Duration::from_secs(4)).await;
+            }
+            response
+        }
+    }));
     let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let endpoint = format!("http://{}", control.local_addr()?);
     let api = tokio::spawn(async move { axum::serve(control, router).await });
@@ -128,7 +175,7 @@ async fn network(login: Duration) -> Result<Fixture> {
         endpoint,
         token,
         data_dir: root.path().join("edge"),
-        freshness: Duration::from_secs(10),
+        freshness,
         address_key: [31; 32],
         channels: Default::default(),
     })
@@ -142,6 +189,8 @@ async fn network(login: Duration) -> Result<Fixture> {
         api,
         loaded,
         prove,
+        answer,
+        late,
         _root: root,
     })
 }
@@ -221,6 +270,138 @@ async fn a_player_who_dies_while_arriving_respawns_and_keeps_the_seat() -> Resul
         WAIT,
     )
     .await?;
+    chat_echo(&mut bot, "still here").await?;
+    bot.disconnect().await?;
+    network.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_a_server_that_never_takes_the_player_is_reported_as_lost() -> Result {
+    let mut network = network(Duration::from_secs(20)).await?;
+    network.prove.send_replace(false);
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Early")).await?;
+    timeout(WAIT, network.loaded.recv())
+        .await?
+        .ok_or("no arrival")?;
+    bot.chat("said to nobody").await?;
+    // Give the proxy time to read it before the server goes away.
+    sleep(Duration::from_millis(500)).await;
+    timeout(WAIT, network.server.shutdown()).await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text == "Message not delivered. Send it again."),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.api.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_leaves_while_the_store_is_busy_is_noticed() -> Result {
+    let network = network(LOGIN).await?;
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Leaver")).await?;
+    network.seated(&mut bot).await?;
+    let (taken, busy) = oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let store = network.store.clone();
+    let writer = spawn_blocking(move || {
+        store.write(|_| {
+            let _ = taken.send(());
+            let _ = released.recv();
+            Ok(())
+        })
+    });
+    timeout(WAIT, busy).await??;
+    timeout(WAIT, network.server.shutdown()).await??;
+    let id = bot.uuid();
+    assert!(network.edge.switches.identity(id).is_some());
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while network.edge.switches.identity(id).is_some() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    release.send(())?;
+    writer.await??;
+    network.api.abort();
+    Ok(())
+}
+
+/// Silence is not a ban. The player waits for the answer and stays connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Result {
+    // The copy is outdated as well before the answer comes.
+    let network = network_with(LOGIN, Duration::from_secs(2)).await?;
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Unverified")).await?;
+    network.seated(&mut bot).await?;
+    network.answer.send_replace(false);
+    timeout(WAIT, network.server.shutdown()).await??;
+    let kicked = bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Disconnect { .. }),
+            Duration::from_secs(4),
+        )
+        .await;
+    assert!(matches!(kicked, Err(BotError::Timeout(_))), "{kicked:?}");
+    network.answer.send_replace(true);
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        Duration::from_secs(15),
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.api.abort();
+    Ok(())
+}
+
+/// The control plane has moved the player and its answer was too late. The proxy
+/// asks again and does not take the player for somebody else's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_whose_answer_comes_too_late_does_not_end_the_player() -> Result {
+    let network = network(Duration::from_secs(20)).await?;
+    network.late.store(true, Ordering::SeqCst);
+    let options = BotOptions {
+        connect_timeout: Duration::from_secs(20),
+        ..BotOptions::named("Twice")
+    };
+    let mut bot = Bot::connect(network.edge.addr, options).await?;
+    assert!(!network.late.load(Ordering::SeqCst), "no transfer was late");
+    // The server gave up in the meantime, so the way leads over the queue.
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        Duration::from_secs(15),
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.stop().await
+}
+
+/// The player stands in the world and only the seat is missing. An outdated
+/// copy of the sanctions delays the seat and does not end the player.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seat_waits_until_the_control_plane_answers() -> Result {
+    let mut network = network_with(Duration::from_secs(20), Duration::from_secs(2)).await?;
+    network.prove.send_replace(false);
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Seatless")).await?;
+    timeout(WAIT, network.loaded.recv())
+        .await?
+        .ok_or("no arrival")?;
+    network.answer.send_replace(false);
+    // Longer than the copy may be old.
+    sleep(Duration::from_secs(3)).await;
+    network.prove.send_replace(true);
+    let kicked = bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Disconnect { .. }),
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(matches!(kicked, Err(BotError::Timeout(_))), "{kicked:?}");
+    assert_eq!(network.seats.inspect()?.occupied, 0);
+    network.answer.send_replace(true);
+    network.seated(&mut bot).await?;
     chat_echo(&mut bot, "still here").await?;
     bot.disconnect().await?;
     network.stop().await

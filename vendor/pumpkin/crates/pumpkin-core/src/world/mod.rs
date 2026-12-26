@@ -327,6 +327,22 @@ struct PendingPortalTeleport {
     transition: portal::TeleportTransition,
 }
 
+/// Entities of the running world whose records a save put into a chunk that is not live.
+#[derive(Default)]
+struct Lent {
+    entities: FxHashSet<uuid::Uuid>,
+    /// Written by the save under way, which still has to flush them.
+    current: bool,
+}
+
+impl Lent {
+    fn holds(&self, record: &NbtCompound) -> bool {
+        record
+            .get_uuid("UUID")
+            .is_some_and(|id| self.entities.contains(&id))
+    }
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -407,6 +423,13 @@ pub struct World {
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Entities of the running world that a save wrote into a chunk that is not live. The
+    /// world owns them, so their records only count until the next save or activation.
+    /// Locked after the records of the chunk.
+    lent_records: std::sync::Mutex<FxHashMap<Vector2<i32>, Lent>>,
+    /// Set before the last save. A chunk that hands its records to the world later would be
+    /// written without them.
+    closing: std::sync::atomic::AtomicBool,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -660,6 +683,8 @@ impl World {
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            lent_records: std::sync::Mutex::default(),
+            closing: std::sync::atomic::AtomicBool::new(false),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -1283,12 +1308,19 @@ impl World {
         if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return Ok(());
         }
+        self.closing.store(true, Ordering::Release);
         let forced = self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        forced.and(self.write_dimension_data(true).await)
+        let result = forced.and(self.write_dimension_data(true).await);
+        if result.is_err() {
+            // An unload that fails leaves the world in use.
+            self.closing.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub(crate) async fn close_storage(&self) -> Result<(), String> {
+        self.closing.store(true, Ordering::Release);
         if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return self.level.shutdown_result().await;
         }
@@ -1378,13 +1410,21 @@ impl World {
 
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
     /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
-    /// even when nothing is left in them; a chunk that never went live keeps its records.
+    /// even when nothing is left in them; a chunk that never went live keeps its records,
+    /// except those that an earlier save lent it. `scope` limits which of these chunks are
+    /// looked at: `entities` must hold every entity that is saved in them.
+    ///
+    /// Returns the chunks whose stored records cannot be read. They have no cached chunk that
+    /// a later flush would write, so their entities are not saved.
+    #[must_use = "the entities of the returned chunks exist only in memory"]
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
+        scope: Option<&FxHashSet<Vector2<i32>>>,
         unloading: bool,
-    ) {
+    ) -> FxHashSet<Vector2<i32>> {
+        let mut unsaved = FxHashSet::default();
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
@@ -1406,8 +1446,18 @@ impl World {
             groups.entry(pos).or_default().0 = true;
         }
 
+        let lent: FxHashSet<_> = self
+            .lent_records()
+            .keys()
+            .filter(|pos| scope.is_none_or(|scope| scope.contains(pos)))
+            .copied()
+            .collect();
+        for pos in &lent {
+            groups.entry(*pos).or_default();
+        }
+
         for (pos, (was_live, records)) in groups {
-            let chunk = if records.is_empty() {
+            let chunk = if records.is_empty() && !lent.contains(&pos) {
                 let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                     continue;
                 };
@@ -1420,17 +1470,47 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let live = chunk.live.load(Relaxed);
-            if !live && records.is_empty() {
+            if !live && records.is_empty() && !self.lent_records().contains_key(&pos) {
                 continue;
+            }
+            chunk.mark_dirty(true);
+            // The chunk is dirty and its records are locked, so nothing can evict it now.
+            if !self
+                .level
+                .get_entity_chunk_sync(&pos)
+                .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk))
+            {
+                unsaved.insert(pos);
+                continue;
+            }
+            // Whoever left since the last save must not come back from its record.
+            if let Some(gone) = self.lent_records().remove(&pos)
+                && !live
+            {
+                data.retain(|record| !gone.holds(record));
+            }
+            if !live && !unloading && !records.is_empty() {
+                let ids = records.iter().filter_map(|record| record.get_uuid("UUID"));
+                let lent = Lent {
+                    entities: ids.collect(),
+                    current: true,
+                };
+                self.lent_records().insert(pos, lent);
             }
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
-            chunk.mark_dirty(true);
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
             }
         }
+        unsaved
+    }
+
+    fn lent_records(&self) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, Lent>> {
+        self.lent_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -5249,6 +5329,10 @@ impl World {
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport(position, yaw, pitch);
 
+        // The client answers this position with "loaded", and nothing is read from it
+        // before this function returns. From here on packets only join the queue:
+        // waiting for the writer would wait for a slow client's download.
+
         // Flush the center batch and initial position before pairing the
         // joining client with every other player on a busy static map.
         let waits_for_chunks = client.version.load() >= JavaMinecraftVersion::V_1_20_2;
@@ -5367,7 +5451,7 @@ impl World {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
             debug!("Sending waiting chunks to {}", player.gameprofile.name);
             client
-                .send_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+                .enqueue_client_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
                 .await;
         }
 
@@ -5397,7 +5481,7 @@ impl World {
         };
 
         client
-            .send_packet(&CPlayerSpawnPosition::new(
+            .enqueue_client_packet(&CPlayerSpawnPosition::new(
                 spawn_block_pos,
                 yaw,
                 pitch,
@@ -5460,14 +5544,10 @@ impl World {
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
             let settings_packet = CRecipeBookSettings::default_closed();
-            if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
-            }
+            java_client.enqueue_client_packet(&settings_packet).await;
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
-            }
+            java_client.enqueue_client_packet(&add_packet).await;
         }
         self.announce_player_join(player, server).await;
     }
@@ -6240,13 +6320,21 @@ impl World {
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if chunk.live.load(Ordering::Acquire) {
+        if chunk.live.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire) {
             return None;
         }
 
-        let entity_nbts = std::mem::take(&mut *data);
+        let mut entity_nbts = std::mem::take(&mut *data);
+        // The world has these already, or somebody picked them up since they were saved.
+        let lent = self
+            .lent_records()
+            .remove(&Vector2::new(chunk.x, chunk.z))
+            .unwrap_or_default();
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
+            if lent.holds(entity_nbt) {
+                continue;
+            }
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -6280,6 +6368,11 @@ impl World {
         chunk.live.store(true, Ordering::Release);
         // An in-flight save may still need the dormant records or be flushing them.
         if self.dimension_data_save_lock.try_lock().is_err() {
+            // What an earlier save lent is out of date. If this save still finds these
+            // entities in the world, it writes them itself.
+            if !lent.current {
+                entity_nbts.retain(|record| !lent.holds(record));
+            }
             *data = entity_nbts;
         }
         Some(entities)
@@ -7406,8 +7499,31 @@ impl World {
             new_entities
         });
 
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
+        let unsaved = self
+            .save_entities_by_chunk(
+                &entities_to_remove,
+                chunks_set.iter().copied(),
+                Some(&chunks_set),
+                true,
+            )
             .await;
+        if !unsaved.is_empty() {
+            // Memory holds the only copy. The next sweep or checkpoint tries again.
+            let kept: Vec<_> = entities_to_remove
+                .extract_if(.., |entity| {
+                    unsaved.contains(&saved_chunk_pos(entity.as_ref()))
+                })
+                .collect();
+            self.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.extend(
+                    kept.iter()
+                        .filter(|entity| !entity.get_entity().is_removed())
+                        .cloned(),
+                );
+                new_entities
+            });
+        }
         drop(save_guard);
 
         for entity in entities_to_remove {
@@ -10483,6 +10599,9 @@ impl World {
         if !save_all_entities && arena.is_empty() {
             return Ok(());
         }
+        for lent in self.lent_records().values_mut() {
+            lent.current = false;
+        }
         let positions: FxHashSet<_> = arena.iter().copied().collect();
         let live_chunks = || -> FxHashSet<_> {
             if save_all_entities {
@@ -10522,18 +10641,28 @@ impl World {
             tokio::task::yield_now().await;
         };
 
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
+        let unsaved = if save_all_entities {
+            self.save_entities_by_chunk(&entities, live, None, false)
+                .await
         } else {
             let arena_entities: Vec<_> = entities
                 .iter()
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&arena_entities, live, false)
-                .await;
+            self.save_entities_by_chunk(&arena_entities, live, Some(&positions), false)
+                .await
+        };
+        if unsaved.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut chunks: Vec<_> = unsaved.iter().map(|pos| (pos.x, pos.y)).collect();
+        chunks.sort_unstable();
+        chunks.truncate(8);
+        Err(format!(
+            "Entities were not saved in {} chunk(s) whose stored entities cannot be read: {chunks:?}",
+            unsaved.len()
+        ))
     }
 
     async fn snapshot_dragon_fight(
@@ -10584,7 +10713,11 @@ impl World {
     }
 
     async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        self.write_dimension_data(save_all_entities).await?;
+        let written = self.write_dimension_data(save_all_entities).await;
+        written.and(self.check_dragon_fight())
+    }
+
+    fn check_dragon_fight(&self) -> Result<(), String> {
         if self.dragon_fight.is_none()
             && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
         {
@@ -10595,6 +10728,11 @@ impl World {
 
     async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
+        self.write_dimension_data_locked(save_all_entities).await
+    }
+
+    /// The caller holds `dimension_data_save_lock`.
+    async fn write_dimension_data_locked(&self, save_all_entities: bool) -> Result<(), String> {
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock
@@ -10648,11 +10786,17 @@ impl World {
         }
         // Attempt every flush. Events and successful replies must wait for all
         // of them, including any unloads already queued ahead of the checkpoint.
-        self.save_forced_chunks()
-            .await
-            .and(self.save_dimension_data(true).await)
+        let forced = self.save_forced_chunks().await;
+        // Held until the regions are written. A chunk that is activated in between would
+        // hand its records to the world and be written without them.
+        let saving = self.dimension_data_save_lock.lock().await;
+        let dimension = self.write_dimension_data_locked(true).await;
+        forced
+            .and(dimension)
+            .and(self.check_dragon_fight())
             .and(self.save_auxiliary_data())
             .and(self.level.checkpoint().await)?;
+        drop(saving);
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
@@ -11294,6 +11438,13 @@ mod tests {
                 .await
                 .is_some()
         );
+        // The last save has ended, and the next login gets its place.
+        previous
+            .player()
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let successor = spawn_player().await?;
         assert_eq!(
             previous.player().gameprofile.id,
@@ -13128,6 +13279,58 @@ mod tests {
             matches!(&world.entities.load()[..], [entity] if entity.get_entity().entity_uuid == uuid)
         );
         assert!(world.activate_entity_chunk(&chunk).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// The next save has begun and has not reached the chunk when somebody comes near.
+    #[tokio::test]
+    async fn a_chunk_that_wakes_up_during_a_save_does_not_bring_back_an_entity_that_left()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = |world: &std::sync::Arc<super::World>| {
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::COW,
+            ));
+            world.spawn_entity_non_save(cow.clone());
+            cow
+        };
+        let (gone, stays) = (cow(&world), cow(&world));
+        let pos = gone.get_entity().chunk_pos.load();
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.level.spawn_entity_generation(pos);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let records = || chunk.data.lock().map_or(0, |records| records.len());
+
+        world.snapshot_entities(true, &[]).await?;
+        assert_eq!(records(), 2);
+        world.remove_entity(gone.as_ref());
+        {
+            let _next = world.dimension_data_save_lock.lock().await;
+            for lent in world.lent_records().values_mut() {
+                lent.current = false;
+            }
+            assert!(world.activate_entity_chunk(&chunk).is_some());
+            assert_eq!(records(), 0);
+            world.snapshot_entities(true, &[]).await?;
+        }
+        let saved: Vec<_> = chunk
+            .data
+            .lock()
+            .map_err(|_| "records")?
+            .iter()
+            .filter_map(|record| record.get_uuid("UUID"))
+            .collect();
+        assert_eq!(saved, [stays.get_entity().entity_uuid]);
         world.level.shutdown().await;
         Ok(())
     }

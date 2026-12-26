@@ -43,11 +43,13 @@ pub(super) struct Node {
 impl Node {
     fn new(store: Store) -> Result<Self> {
         let game = store.blobs().put(b"game component")?;
+        let manifest = store.blobs().put(br#"{"game":"duel","version":"1"}"#)?;
         let node = Self::with_group(
             store,
             "duel",
             "arena",
-            json!({"distro":"arena","game":game,"capacity":{"players":1,"matches":1}}),
+            json!({"distro":"arena","game":game,"game_manifest":manifest,
+                "capacity":{"players":1,"matches":1}}),
         )?;
         let group = node.poll()?.assignments.remove(0).assignment.group_id;
         apply::<SetQueueSettings>(

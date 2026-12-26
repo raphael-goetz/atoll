@@ -81,6 +81,9 @@ pub struct Backend {
     pub lease_until: Option<u64>,
     /// Gameplay phase reported by the runtime.
     pub phase: Option<String>,
+    /// The process belongs to one round and takes no ordinary login.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
     /// Capabilities reported by this generation.
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -132,6 +135,7 @@ impl Backend {
             spectator_pending: 0,
             lease_until: None,
             phase: None,
+            exclusive: false,
             capabilities: Vec::new(),
             release: None,
             hosted: false,
@@ -185,6 +189,7 @@ impl Backend {
             spectator_pending: replica.spectator_pending,
             lease_until: replica.lease_until,
             phase: replica.phase,
+            exclusive: replica.exclusive,
             release: replica.release,
             capabilities: Vec::new(),
             hosted: false,
@@ -220,6 +225,7 @@ impl Backend {
             spectator_pending: self.spectator_pending,
             lease_until: self.lease_until,
             phase: self.phase.clone(),
+            exclusive: self.exclusive,
             release: self.release.clone(),
         }
     }

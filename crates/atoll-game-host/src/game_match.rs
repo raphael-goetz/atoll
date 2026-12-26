@@ -55,8 +55,8 @@ pub struct GameMatch {
     outbox: VecDeque<RoundRecord>,
 }
 
-/// Sealed rounds a match keeps while its sink refuses them.
-const OUTBOX: usize = 64;
+/// Pause new rounds at this many waiting records. Open rounds can still finish.
+pub const MAX_PENDING_ROUNDS: usize = 128;
 
 const INPUT_CALLBACK: &str = "on-input";
 
@@ -500,8 +500,9 @@ impl GameMatch {
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
         let data = self.data_mut();
-        let result = data.result.take();
-        let result_at = data.result_at.take();
+        let finished = outcome == RoundOutcome::Finished;
+        let result = data.result.take().filter(|_| finished);
+        let result_at = data.result_at.take().filter(|_| finished);
         let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
             .into_values()
             .collect();
@@ -528,15 +529,6 @@ impl GameMatch {
             result,
             stats,
         };
-        if self.outbox.len() >= OUTBOX
-            && let Some(dropped) = self.outbox.pop_front()
-        {
-            tracing::error!(
-                match_id = self.id,
-                round = dropped.round,
-                "round record outbox full, oldest dropped"
-            );
-        }
         self.outbox.push_back(record);
         self.retry_settlement();
     }
@@ -685,10 +677,23 @@ impl GameMatch {
         self.settle();
     }
 
-    /// Start the next round.
-    pub fn start_round(&mut self) {
-        if self.status != MatchStatus::Running || self.data().round_active {
-            return;
+    /// Start the next round. Returns false if the guest stopped or results
+    /// must be saved before another round can start.
+    pub fn start_round(&mut self) -> bool {
+        if self.status != MatchStatus::Running {
+            return false;
+        }
+        if self.data().round_active {
+            return true;
+        }
+        if self.outbox.len() >= MAX_PENDING_ROUNDS && self.retry_settlement() >= MAX_PENDING_ROUNDS
+        {
+            tracing::warn!(
+                match_id = self.id,
+                waiting = self.outbox.len(),
+                "save waiting results before starting another round"
+            );
+            return false;
         }
         self.round = self.round.saturating_add(1);
         self.data_mut().round_active = true;
@@ -697,6 +702,7 @@ impl GameMatch {
             game.atoll_game_callbacks().call_round_started(store, round)
         });
         self.settle();
+        self.status == MatchStatus::Running
     }
 
     /// Advance one match tick: deliver `tick`, then due timers in order.
@@ -808,6 +814,14 @@ impl GameMatch {
             || !self.round_active()
         {
             return Err(BuildError::Manifest("choose a running round of this game"));
+        }
+        // A restart seals the old round and can finish the new one on start.
+        if self.outbox.len() + 1 >= MAX_PENDING_ROUNDS
+            && self.retry_settlement() + 1 >= MAX_PENDING_ROUNDS
+        {
+            return Err(BuildError::Manifest(
+                "save waiting results before restarting",
+            ));
         }
         self.switch(next).map_err(BuildError::Trial)?;
         self.pending = None;
@@ -991,4 +1005,55 @@ fn shared_fuel_defers_the_tail_without_a_trap_or_a_reconnect_leak()
     assert!(game.ready_for_input_batch());
     assert!(game.take_effects().is_empty());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Capability, GameHost, GameManifest, HostPolicy,
+        bindings::atoll::game::{host, results},
+        testing,
+    };
+
+    #[test]
+    fn abort_discards_a_committed_winner() -> Result<(), Box<dyn std::error::Error>> {
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .ok_or("target directory")?
+            .join("tmp");
+        let bytes = std::fs::read(testing::fixtures(&target)?.first)?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("fixture", "1").with_capability(Capability::Results),
+            &bytes,
+        )?;
+        let mut game = host.create_match(1, 1, "fixture")?;
+        for outcome in [RoundOutcome::Aborted, RoundOutcome::Finished] {
+            game.start_round();
+            let state = game.store.data_mut();
+            let result = results::RoundResult {
+                winner: Some("red".into()),
+                placements: Vec::new(),
+                summary: "red won".into(),
+            };
+            assert!(results::Host::commit(state, result).is_ok());
+            assert!(host::Host::finish_round(state, outcome.into()).is_ok());
+            game.settle();
+            let records = game.take_unsettled();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].outcome, outcome);
+            assert_eq!(
+                records[0].result_at.is_some(),
+                outcome == RoundOutcome::Finished
+            );
+            assert_eq!(
+                records[0].result.is_some(),
+                outcome == RoundOutcome::Finished
+            );
+        }
+        Ok(())
+    }
 }

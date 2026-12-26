@@ -245,6 +245,15 @@ impl Change for SetScalingPolicy {
         s.dirty = group.policy != self.policy || group.counter != self.counter;
         group.policy = self.policy;
         group.counter.clone_from(&self.counter);
+        if !crate::queues::settings(tx, self.network_id)?
+            .policy
+            .accepts_counter(group)
+        {
+            return Err(invalid(
+                "counter.unit",
+                "Choose a counter that measures the attached queue",
+            ));
+        }
         let previous = group.dev_idle_seconds;
         group.dev_idle_seconds = self.dev_idle_seconds.or(previous);
         group.configure_idle()?;

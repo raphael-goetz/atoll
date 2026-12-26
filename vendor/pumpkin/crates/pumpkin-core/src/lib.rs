@@ -235,8 +235,10 @@ pub fn stop_or_exit_server() {
 /// Runs one Java connection from handshake to disconnect: login, configuration, play, and the
 /// player save when they leave.
 pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConnection) {
-    // Stop waiting on a pending login once this server stops
+    // Stop waiting on a pending login once this server stops. One that waits for its last
+    // session notices the stop by itself and still says so.
     let login_result = select! {
+        biased;
         result = pending.handle_login_sequence(&server) => result,
         () = server.stop_token.cancelled() => PacketHandlerResult::Stop,
     };
@@ -249,6 +251,15 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
             let mut java_client =
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
             java_client.start_outgoing_packet_task();
+
+            // Somebody who comes back at once meets their own last save. A session that
+            // plays on is not waited for, and `add_player` then refuses this login.
+            if server
+                .get_player_by_uuid(profile.id)
+                .is_none_or(|old| old.client.closed())
+            {
+                server.wait_for_session_end(&profile.id).await;
+            }
 
             if let Some((player, world)) = server.add_player(
                 Arc::new(ClientPlatform::Java(java_client)),

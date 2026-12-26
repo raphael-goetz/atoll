@@ -7,10 +7,11 @@ use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::{
+    collections::HashSet,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -27,9 +28,46 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
+    sessions: Arc<Mutex<HashSet<uuid::Uuid>>>,
+}
+
+/// The place of one player on this server, from before their data is read until
+/// their last save is on the disk. Dropping it lets the next login read.
+pub(crate) struct Session {
+    open: Arc<Mutex<HashSet<uuid::Uuid>>>,
+    player: uuid::Uuid,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.player);
+    }
 }
 
 impl ServerPlayerData {
+    /// Takes the place of a player. `None` while another session has it.
+    pub(crate) fn open_session(&self, player: uuid::Uuid) -> Option<Session> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(player)
+            .then(|| Session {
+                open: self.sessions.clone(),
+                player,
+            })
+    }
+
+    /// Whether a session of this player is open or still being saved.
+    pub(crate) fn has_session(&self, player: &uuid::Uuid) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(player)
+    }
+
     /// Creates a new `ServerPlayerData` with specified configuration.
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
         Self::with_base(data_path, save_interval, enabled, None)
@@ -47,6 +85,7 @@ impl ServerPlayerData {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled).with_base(base)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
+            sessions: Arc::default(),
         }
     }
 
@@ -147,38 +186,9 @@ impl ServerPlayerData {
         Ok(())
     }
 
-    /// Loads player data and applies it to a player.
-    ///
-    /// This function loads a player's data and applies it to their Player instance.
-    /// For new players, it creates default data without errors.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player to load data for and apply to.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
+    /// Reads a player's saved data. `None` is a player without data. Data that
+    /// cannot be read is an error, and nobody may play and be saved over it.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        match self.read_data(uuid) {
-            Ok(data) => Ok(data),
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(None)
-            }
-        }
-    }
-
-    /// [`Self::load_data`] that tells a player without data from one whose data
-    /// cannot be read.
-    pub fn read_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let (found, data) = self.storage.load_player_data(uuid)?;
         Ok(found.then_some(data))
     }

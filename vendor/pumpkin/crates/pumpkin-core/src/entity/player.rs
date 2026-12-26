@@ -863,6 +863,8 @@ pub struct Player {
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting_simulated: AtomicBool,
+    /// Keeps the next login of this player waiting until this one is saved.
+    pub(crate) session: Mutex<Option<crate::data::player_server::Session>>,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1100,6 +1102,7 @@ impl Player {
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
+            session: Mutex::default(),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1636,6 +1639,14 @@ impl Player {
         )
     }
 
+    /// Lets the next login of this player read their data.
+    pub(crate) fn end_session(&self) {
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     async fn disconnect_simulated(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -1658,7 +1669,7 @@ impl Player {
         self.remove().await;
         let result = if persist {
             let kills = std::mem::take(&mut *self.pending_kills.write().await);
-            self.save_with_kills(server, kills).await
+            self.save_for_the_last_time(server, kills).await
         } else {
             Ok(())
         };
@@ -1670,13 +1681,65 @@ impl Player {
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
-        if let Err(error) = self.save_with_kills(server, pending).await {
+        if let Err(error) = self.save_for_the_last_time(server, pending).await {
             server
                 .player_data_storage
                 .failed
                 .store(true, Ordering::Release);
             tracing::error!("Failed to save player on disconnect: {error}");
         }
+    }
+
+    /// Tries again for about two seconds. After this save the next login reads the file, and
+    /// everything since the save before would be lost.
+    async fn save_for_the_last_time(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        kills: PendingKills,
+    ) -> Result<(), String> {
+        let mut result = self.save_with_kills(server, kills).await;
+        for wait in [100, 400, 1_500] {
+            let Err(error) = &result else { break };
+            warn!("The last save of a player failed and is tried again: {error}");
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            result = self.save_with_kills(server, PendingKills::default()).await;
+        }
+        result
+    }
+
+    /// Loads the saved advancements. False if the file is there but cannot be
+    /// read. Advancements of another game version are only set aside: they are
+    /// intact, no save replaces them, and nothing is awarded until they can be loaded.
+    pub(crate) fn load_advancements(&self) -> bool {
+        let mut advancements = self
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Err(error) = advancements.load() else {
+            return true;
+        };
+        // No path, which names the player, and no text of the parser, which quotes the file.
+        match error {
+            advancement::AdvancementDataError::Version(version) => {
+                warn!(
+                    version,
+                    "A player's advancements are of another version: not loaded, not saved, no rewards"
+                );
+                return true;
+            }
+            advancement::AdvancementDataError::Io(error) => {
+                tracing::error!("Cannot read a player's advancements: {error}");
+            }
+            advancement::AdvancementDataError::Json(error) => {
+                let (line, column) = (error.line(), error.column());
+                tracing::error!(
+                    line,
+                    column,
+                    "Cannot read a player's advancements: damaged file"
+                );
+            }
+        }
+        false
     }
 
     async fn save_with_kills(

@@ -50,7 +50,7 @@ use wasmtime::{
 use wasmtime_wasi::p2::DynPollable;
 
 pub use atoll_types::play::{self, MatchInput, PlayerAction, Presentation, WorldView};
-pub use game_match::{GameMatch, MatchStatus};
+pub use game_match::{GameMatch, MAX_PENDING_ROUNDS, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{

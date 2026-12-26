@@ -224,6 +224,20 @@ impl Processes {
                 if required != expected {
                     return Err(Error::Assignment);
                 }
+                // The bundled dedicated runtime has no independent game
+                // phase. Its exclusive lease controls access until the last
+                // arrival. Keep the phase stable across the first connection.
+                if work.manifest.runtime_digest == atoll_store::BlobId::digest(crate::LOCAL_RUNTIME)
+                    && matches!(work.manifest.distro.as_str(), "game" | "minigame")
+                    && work.manifest.capacity.exclusive_rounds == 1
+                    && work.manifest.game.is_none()
+                    && let Some(report) = &mut s.runtime
+                    && report.phase.accepting()
+                    && report.arena.is_none()
+                    && report.game_phase.is_none()
+                {
+                    report.game_phase = Some("waiting".into());
+                }
             } else {
                 // Retain ownership of pre-link children for orderly retirement.
                 // Their log-based readiness and unverified saves cannot resume.
@@ -844,6 +858,44 @@ mod tests {
             exit(&processes, &stopping)?.as_deref(),
             Some("graceful_stop")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_exclusive_round_stays_open_during_the_party_handoff() -> Outcome {
+        use atoll_control::{RuntimePhase, RuntimeReport};
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut job = work()?;
+        job.manifest.distro = "game".into();
+        job.manifest.runtime_digest = BlobId::digest(crate::LOCAL_RUNTIME);
+        job.manifest.capacity.exclusive_rounds = 1;
+        let directory = processes.directory(&job);
+        fs::create_dir_all(&directory)?;
+        let launch = launch(&job, std::env::current_exe()?, &config);
+        publish(&directory.join("launch.json"), &launch)?;
+        let lock = File::create(directory.join("monitor.lock"))?;
+        lock.lock()?;
+        let mut status = Status::new(&launch);
+        for (connections, phase, expected) in [
+            (0, None, "waiting"),
+            (1, None, "waiting"),
+            (2, Some("playing"), "playing"),
+        ] {
+            status.runtime = Some(RuntimeReport {
+                phase: if connections == 0 {
+                    RuntimePhase::Ready
+                } else {
+                    RuntimePhase::Serving
+                },
+                connections: Some(connections),
+                game_phase: phase.map(str::to_owned),
+                ..Default::default()
+            });
+            publish(&directory.join("status.json"), &status)?;
+            let report = processes.status(&job)?.unwrap().runtime.unwrap();
+            assert_eq!(report.game_phase.as_deref(), Some(expected));
+        }
         Ok(())
     }
 

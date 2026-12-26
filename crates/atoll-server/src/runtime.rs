@@ -8,7 +8,7 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, DEV_CAPABILITY, DevAction,
     DevReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
-use atoll_game_host::{HostPolicy, RoundOutcome};
+use atoll_game_host::HostPolicy;
 use atoll_node::{ArenaMap, RuntimeLink};
 use atoll_pumpkin::{
     Distro, Engine, EngineConfig, ManagedArrival, MatchId, MatchTemplate, MissingChunkPolicy,
@@ -130,6 +130,10 @@ fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The time between the end of the grace and the end of this process that game results may
+/// use. The rest of the three seconds that the node leaves is for the last report.
+const RESULTS_RESERVE: Duration = Duration::from_secs(2);
+
 // Keep the runtime link responsive while preparing maps or importing models.
 async fn preparing<T>(
     link: &mut RuntimeLink,
@@ -193,7 +197,7 @@ async fn serve(
         .map(|active| (active.view.clone(), active.release));
     let revision = required.map;
     let writable = required.writable;
-    let dev_game = required.development && required.game;
+    let game_required = required.game;
     let prepared = preparing(
         link,
         report,
@@ -246,8 +250,8 @@ async fn serve(
         None
     };
     ensure!(
-        !dev_game || games.is_some(),
-        "the development game is missing from this generation"
+        !game_required || games.is_some(),
+        "the assigned game is missing from this generation"
     );
     let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
@@ -353,13 +357,23 @@ async fn serve(
         signal,
         map.as_ref(),
         &mut services,
+        grace,
     )
     .await;
-    if let Some(driver) = driver {
-        driver.abort();
-        let _ = driver.await;
-    }
+    // Counted from the stop itself: an arena operation may have run since.
+    let started = *serving.as_ref().unwrap_or(&time::Instant::now());
     engine.close_admission();
+    // Poll only when the grace period ends, or immediately on a broken link.
+    let finish_games = async move {
+        if let Some(driver) = driver {
+            driver.abort();
+            let _ = driver.await;
+        }
+        if let Some(games) = services.games {
+            save_results(&games, started + grace + RESULTS_RESERVE).await?;
+        }
+        anyhow::Ok(())
+    };
     if let Some(sounds) = &sounds {
         let work = sounds.work();
         info!(
@@ -371,7 +385,11 @@ async fn serve(
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
         // final flush immediately and preserve the original engine diagnosis.
-        if engine.shutdown().await.is_err() {
+        let (settlement, shutdown) = tokio::join!(finish_games, engine.shutdown());
+        if let Err(error) = settlement {
+            warn!(%error, "could not save game results after server failure");
+        }
+        if shutdown.is_err() {
             warn!("Engine did not confirm shutdown after failure");
         }
         return Err(error);
@@ -380,7 +398,6 @@ async fn serve(
     report.phase = RuntimePhase::Draining;
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
-    let started = time::Instant::now();
     let mut connected = sample(
         &engine,
         link,
@@ -403,20 +420,17 @@ async fn serve(
         }
     }
     report.phase = RuntimePhase::Saving;
-    if connected {
-        connected = link.report(report).await.is_ok();
-    }
-    let settlement = if dev_game && let Some(games) = services.games {
-        tokio::task::spawn_blocking(move || games.close_all())
+    let save = async {
+        if connected {
+            connected = link.report(report).await.is_ok();
+        }
+        engine
+            .drain(Duration::ZERO)
             .await
-            .context("closing development games")?
-    } else {
-        Ok(())
+            .context("final checkpoint")
     };
-    let outcome = engine
-        .drain(Duration::ZERO)
-        .await
-        .context("final checkpoint")?;
+    let (settlement, outcome) = tokio::join!(finish_games, save);
+    let outcome = outcome?;
     settlement?;
     report.phase = RuntimePhase::Stopped;
     report.outcome = Some(match outcome {
@@ -455,7 +469,9 @@ async fn supervise(
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
     services: &mut Services,
-) -> Result<()> {
+    grace: Duration,
+) -> Result<time::Instant> {
+    let mut stopped = None;
     let Services {
         console,
         actors,
@@ -486,7 +502,7 @@ async fn supervise(
                 result.context("engine shutdown")?;
                 bail!("engine stopped without a drain request");
             }
-            result = &mut signal => return result.context("listening for shutdown signal"),
+            result = &mut signal => return result.map(|()| time::Instant::now()).context("listening for shutdown signal"),
             _ = interval.tick() => {
                 if let Some(dev) = &mut report.dev {
                     dev.build = games.and_then(|g| g.active_build());
@@ -508,7 +524,7 @@ async fn supervise(
                             if let Err(error) = sampled.await {
                                 warn!(%error, "Last sample before the shutdown failed");
                             }
-                            return result.context("listening for shutdown signal");
+                            return result.map(|()| time::Instant::now()).context("listening for shutdown signal");
                         }
                     }
                 }
@@ -560,6 +576,18 @@ async fn supervise(
                         dev.profile = engine.profile();
                     }
                 }
+                // A developer replaces the game of such a match instead.
+                if let Some(games) = games
+                    && report.dev.is_none()
+                    && !link.draining()
+                {
+                    let closing = close_dead_matches(engine, games);
+                    preparing(link, report, async {
+                        closing.await;
+                        Ok(())
+                    })
+                    .await?;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -573,6 +601,12 @@ async fn supervise(
                         tokio::select! {
                             result = &mut operation => break result,
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
+                        }
+                        // The results of the other matches need the time after the grace.
+                        if link.draining()
+                            && stopped.get_or_insert_with(time::Instant::now).elapsed() >= grace
+                        {
+                            break Err(anyhow::anyhow!("the server stops"));
                         }
                     };
                     if result.is_err() {
@@ -588,7 +622,41 @@ async fn supervise(
             }
         }
     }
-    Ok(())
+    Ok(stopped.unwrap_or_else(time::Instant::now))
+}
+
+/// Close every round that is still open and save all results. A disk that refuses them is
+/// tried again each second until `deadline`, shortly before the monitor ends this process.
+async fn save_results(games: &Arc<MatchGames>, deadline: time::Instant) -> Result<()> {
+    loop {
+        let closing = Arc::clone(games);
+        let saved = tokio::task::spawn_blocking(move || closing.close_all())
+            .await
+            .context("closing match games")?;
+        let next = time::Instant::now() + Duration::from_secs(1);
+        if saved.is_ok() || next > deadline {
+            return saved;
+        }
+        time::sleep_until(next).await;
+    }
+}
+
+/// Close the running matches whose guest stopped, so that nobody waits in a round that
+/// cannot end. A proxy sends their players on.
+async fn close_dead_matches(engine: &RunningEngine, games: &MatchGames) {
+    for id in games.stopped() {
+        if !engine
+            .match_info(id)
+            .is_ok_and(|info| info.state == atoll_pumpkin::MatchState::Running)
+        {
+            continue;
+        }
+        warn!(match_id = id.0, "closing a match whose game stopped");
+        match engine.close_match(id).await {
+            Ok(()) => games.detach(id),
+            Err(error) => warn!(match_id = id.0, %error, "could not close the match"),
+        }
+    }
 }
 
 fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
@@ -616,18 +684,13 @@ async fn apply_match(
             Ok(engine.create_match(match_template(map, revision)).await?.id)
         }
         ArenaAction::Start { match_id } => {
-            let id = engine.start_match(MatchId(match_id))?.id;
-            if let Some(games) = games {
-                games.start_round(id);
-            }
-            Ok(id)
+            MatchGames::start_match(engine, MatchId(match_id), games.map(Arc::as_ref))
         }
         ArenaAction::Reset { match_id } => {
-            // The round end before the reset is the game's safe point.
-            if let Some(games) = games {
-                games.end_round(MatchId(match_id), RoundOutcome::Aborted);
-            }
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
+            if let Some(games) = games {
+                games.reset(info.id, info.resets);
+            }
             Ok(info.id)
         }
         ArenaAction::Close { match_id } => {
@@ -824,6 +887,306 @@ mod tests {
         }
         let empty = match_template(None, 3);
         assert_eq!((empty.map.as_str(), empty.map_id), ("empty", None));
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    async fn fixture() -> Result<std::path::PathBuf> {
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests =
+            tokio::task::spawn_blocking(move || atoll_game_host::testing::fixtures(&target))
+                .await?
+                .map_err(anyhow::Error::msg)?;
+        Ok(guests.first)
+    }
+
+    #[cfg(feature = "arena")]
+    async fn arena_game(
+        root: &Path,
+        mode: &str,
+    ) -> Result<(RunningEngine, Arc<MatchGames>, MatchId)> {
+        use atoll_game_host::{Capability, GameManifest};
+
+        let games = MatchGames::new(HostPolicy::default())?;
+        let manifest = GameManifest::new("fixture", "1")
+            .with_capability(Capability::Blocks)
+            .with_setting("mode", mode);
+        games
+            .host()
+            .activate(manifest, &std::fs::read(fixture().await?)?)?;
+        games.results().set_dir(
+            root.join("results"),
+            (atoll_types::InstanceId::generate(), 1),
+        );
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine.create_match(match_template(None, 1)).await?.id;
+        games.attach(id, 1, "fixture")?;
+        Ok((engine, games, id))
+    }
+
+    #[cfg(feature = "arena")]
+    fn command(action: ArenaAction) -> ArenaCommand {
+        ArenaCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            action,
+        }
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_reset_keeps_playing_the_original_round() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        engine.start_match(id)?;
+        games.start_round(id);
+        let matches = std::fs::read_dir(root.path().join("arena"))?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|entry| entry.path().join(".atoll-matches"))
+            .find(|dir| dir.is_dir())
+            .context("arena scratch directory")?;
+        // A regular file prevents the next world from opening its storage.
+        let obstacle = matches.join(format!("{id}.1"));
+        std::fs::write(&obstacle, [])?;
+        let reset = || command(ArenaAction::Reset { match_id: id.0 });
+        assert!(
+            apply_match(&engine, reset(), None, Some(&games))
+                .await
+                .is_err()
+        );
+        let info = engine.match_info(id)?;
+        assert_eq!(info.state, atoll_pumpkin::MatchState::Running);
+        assert_eq!(info.resets, 0);
+        assert_eq!(games.with(id, |game| game.round_active()), Some(true));
+        assert!(!root.path().join("results").exists());
+        std::fs::remove_file(obstacle)?;
+        games.signal(id, "block", "");
+        apply_match(&engine, reset(), None, Some(&games)).await?;
+        assert_eq!(games.with(id, |game| game.round_active()), Some(false));
+        games.step(&engine.commands()).await?;
+        games.step(&engine.commands()).await?;
+        assert_eq!(engine.match_block(id, [3, -61, 3]).await?, 0);
+        let ended = games.with(id, |game| {
+            game.log()
+                .iter()
+                .filter(|line| line.as_str() == "round 1 ended aborted")
+                .count()
+        });
+        assert_eq!(ended, Some(1));
+        games.start_round(id);
+        // A late observation of the same swap must not end the next round.
+        games.reset(id, engine.match_info(id)?.resets);
+        assert_eq!(games.with(id, |game| game.round_active()), Some(true));
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sibling_keeps_ticking_during_a_slow_write() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        let sibling = engine.create_match(match_template(None, 1)).await?.id;
+        games.attach(sibling, 2, "fixture")?;
+        games.start_round(id);
+        let writing = Arc::new(tokio::sync::Notify::new());
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let started = writing.clone();
+        let limit = Duration::from_secs(10);
+        assert!(
+            games
+                .results()
+                .before_write
+                .set(Box::new(move || {
+                    started.notify_one();
+                    let _ = wait.lock().unwrap().recv_timeout(limit * 2);
+                }))
+                .is_ok()
+        );
+        let driver = games.spawn(engine.commands());
+        let finisher = games.clone();
+        let ended = tokio::task::spawn_blocking(move || {
+            finisher.end_round(id, atoll_game_host::RoundOutcome::Finished)
+        });
+        time::timeout(limit, writing.notified()).await?;
+        let observer = games.clone();
+        let tick = tokio::task::spawn_blocking(move || {
+            let ticks = || observer.with(sibling, |game| game.tick_count());
+            let before = ticks();
+            let deadline = std::time::Instant::now() + limit;
+            while ticks() == before && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_ne!(ticks(), before);
+        });
+        let progressed = time::timeout(limit, tick).await;
+        release.send(())?;
+        ended.await?;
+        progressed.context("storage stopped the sibling match")??;
+        games.flush_results().await?;
+        assert_eq!(games.pending_results(), 0);
+        driver.abort();
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_match_closes_when_its_game_stops_in_a_round() -> Result<()> {
+        use atoll_pumpkin::MatchState;
+
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "trap").await?;
+        // Neither a match without a game nor a healthy one is touched.
+        let plain = engine.create_match(match_template(None, 1)).await?.id;
+        engine.start_match(plain)?;
+        let healthy = healthy_match(&engine, &games).await?;
+        for id in [id, healthy] {
+            apply_match(
+                &engine,
+                command(ArenaAction::Start { match_id: id.0 }),
+                None,
+                Some(&games),
+            )
+            .await?;
+        }
+        close_dead_matches(&engine, &games).await;
+        assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        games.step(&engine.commands()).await?;
+        close_dead_matches(&engine, &games).await;
+        assert!(engine.match_info(id).is_err());
+        assert_eq!(games.status(id), None);
+        for id in [plain, healthy] {
+            assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        }
+        // The aborted round is still recorded.
+        assert_eq!(games.pending_results(), 1);
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// The disk works again while the server still has time.
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn results_are_saved_when_the_disk_recovers_during_the_shutdown() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        assert!(games.start_round(id));
+        // A file stands where the directory of the results belongs.
+        let results = root.path().join("results");
+        std::fs::write(&results, [])?;
+        let late = time::Instant::now();
+        assert!(save_results(&games, late).await.is_err());
+        assert_eq!(games.pending_results(), 1);
+        let (saved, freed) = tokio::join!(
+            save_results(&games, time::Instant::now() + Duration::from_secs(30)),
+            async {
+                time::sleep(Duration::from_millis(300)).await;
+                std::fs::remove_file(&results)
+            }
+        );
+        freed?;
+        saved?;
+        assert_eq!(games.pending_results(), 0);
+        assert_eq!(std::fs::read_dir(&results)?.count(), 1);
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// The limit counts for the whole server. A new match hears of it before anyone
+    /// is seated.
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_match_gets_no_game_while_128_results_wait() -> Result<()> {
+        use atoll_game_host::{MAX_PENDING_ROUNDS, RoundOutcome};
+
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        let next = engine.create_match(match_template(None, 1)).await?.id;
+        let build = games
+            .with(id, |game| game.build().digest())
+            .context("no game")?
+            .parse()?;
+        let assign = || {
+            command(ArenaAction::Game {
+                match_id: next.0,
+                build,
+            })
+        };
+        for _ in 0..MAX_PENDING_ROUNDS {
+            assert!(games.start_round(id));
+            games.end_round(id, RoundOutcome::Finished);
+        }
+        assert_eq!(games.pending_results(), MAX_PENDING_ROUNDS);
+        assert!(!games.start_round(id));
+        assert!(
+            apply_match(&engine, assign(), None, Some(&games))
+                .await
+                .is_err()
+        );
+        assert_eq!(games.status(next), None);
+        games.flush_results().await?;
+        apply_match(&engine, assign(), None, Some(&games)).await?;
+        let start = command(ArenaAction::Start { match_id: next.0 });
+        apply_match(&engine, start, None, Some(&games)).await?;
+        assert_eq!(games.with(next, |game| game.round_active()), Some(true));
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    async fn healthy_match(engine: &RunningEngine, games: &MatchGames) -> Result<MatchId> {
+        let id = engine.create_match(match_template(None, 1)).await?.id;
+        games.host().activate(
+            atoll_game_host::GameManifest::new("healthy", "1"),
+            &std::fs::read(fixture().await?)?,
+        )?;
+        games.attach(id, 2, "healthy")?;
+        Ok(id)
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_refuses_a_guest_that_trapped_before_the_round() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "trap").await?;
+        games.step(&engine.commands()).await?;
+        assert!(matches!(
+            games.status(id),
+            Some(atoll_game_host::MatchStatus::Ended(_))
+        ));
+        let start = command(ArenaAction::Start { match_id: id.0 });
+        assert!(
+            apply_match(&engine, start, None, Some(&games))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            engine.match_info(id)?.state,
+            atoll_pumpkin::MatchState::Ready
+        );
+        let healthy = healthy_match(&engine, &games).await?;
+        let start = command(ArenaAction::Start {
+            match_id: healthy.0,
+        });
+        apply_match(&engine, start, None, Some(&games)).await?;
+        assert_eq!(
+            engine.match_info(healthy)?.state,
+            atoll_pumpkin::MatchState::Running
+        );
+        engine.shutdown().await?;
         Ok(())
     }
 

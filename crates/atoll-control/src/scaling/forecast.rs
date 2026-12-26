@@ -308,6 +308,9 @@ fn assess(
                 load.active |= pending.is_some();
                 let observed = match f.unit.as_str() {
                     "matches" | "exclusive_rounds" => runtime.arena.as_ref().map(|arena| {
+                        // Do not count declared slots that the serving arena
+                        // cannot supply. During a rollout use the smaller limit.
+                        f.limit = f.limit.min(u32::from(arena.capacity).max(1));
                         let starting = pending.is_some_and(|cmd| {
                             matches!(cmd.action, crate::ArenaAction::Create { .. })
                         });

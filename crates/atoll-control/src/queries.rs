@@ -141,6 +141,9 @@ pub struct Instance {
     /// Replaced by a rollout and finishing its active match. Closed to new admissions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retiring: bool,
+    /// The process hosts one round at a time. A login without a named target never enters it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
@@ -261,6 +264,7 @@ impl ListInstances {
                         .rollout
                         .as_ref()
                         .is_some_and(|r| r.retiring(a)),
+                    exclusive: manifest.is_some_and(|m| m.capacity.exclusive_rounds == 1),
                     spectator_limit: manifest
                         .and_then(|manifest| manifest.capacity.custom.get("spectators").copied()),
                     phase: a.phase(&s.observed),

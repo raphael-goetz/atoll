@@ -469,6 +469,7 @@ pub(super) fn play(
     digest.update(format!("{records:?}").as_bytes());
     let winner = records
         .first()
+        .filter(|record| record.outcome == atoll_game_host::RoundOutcome::Finished)
         .and_then(|record| record.result.as_ref())
         .and_then(|result| result.winner.clone());
     let text = match &winner {

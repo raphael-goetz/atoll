@@ -173,22 +173,13 @@ impl Change for SetQueueSettings {
                 .iter()
                 .find(|r| r.group == id)
                 .and_then(|r| r.matchmaking.as_ref());
-            let unit = group
-                .counter
-                .as_ref()
-                .map_or("players", |counter| counter.unit.as_str());
             if (lobby && group.kind != GroupKind::Lobby)
                 || (!lobby
                     && !matches!(
                         group.kind,
                         GroupKind::Game | GroupKind::Arena | GroupKind::Dev
                     ))
-                || (unit != "players"
-                    && (mode.is_none()
-                        || !matches!(
-                            (group.kind, unit),
-                            (GroupKind::Arena, "matches") | (GroupKind::Game, "exclusive_rounds")
-                        )))
+                || !self.policy.accepts_counter(group)
                 || mode.is_some_and(|r| {
                     r.seats() > group.capacity.players
                         || (matches!(group.kind, GroupKind::Arena | GroupKind::Dev)

@@ -88,10 +88,17 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperJava<W> {
     define_write_number_be!(write_f64, f64);
 
     fn write_string(&mut self, value: &str) -> Result<()> {
-        let java_string = crate::cesu8::to_java_cesu8(value);
-        let len = java_string.len();
+        let mut java_string = crate::cesu8::to_java_cesu8(value);
+        let mut len = java_string.len();
         if len > u16::MAX as usize {
-            return Err(Error::LargeLength(len));
+            // Vanilla also writes an empty text here. An error would end the document in
+            // the middle, or let one item block every later save of its owner.
+            tracing::error!(
+                bytes = len,
+                "A text is too long to be stored and is left empty"
+            );
+            java_string = crate::cesu8::to_java_cesu8("");
+            len = 0;
         }
 
         self.write_string_len(len as u16)?;

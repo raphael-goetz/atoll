@@ -349,6 +349,14 @@ impl Manifest {
         network: NetworkId,
     ) -> Result<atoll_world::ReleaseRuntime, ApiError> {
         let distro = self.check_profile()?;
+        // An arena refuses to start without it. Groups that already use such a template
+        // can still be planned, so this is no part of the profile.
+        if self.game.is_some() && self.game_manifest.is_none() {
+            return Err(invalid(
+                "manifest.game_manifest",
+                "Pin a manifest for the game",
+            ));
+        }
         let mut registry = None;
         let mut verified = HashSet::new();
         let mut verify = |path, pin| {
@@ -592,6 +600,15 @@ mod tests {
             let error = invalid.validate(&store, network).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidInput);
             assert_eq!(error.field_paths(), [format!("manifest.{field}")]);
+        }
+        for distro in ["arena", "game"] {
+            let mut input = json!(manifest);
+            input["distro"] = json!(distro);
+            input["capacity"]["matches"] = json!(1);
+            input["game"] = json!(manifest.configuration);
+            let game: Manifest = serde_json::from_value(input).unwrap();
+            let error = game.validate(&store, network).unwrap_err();
+            assert_eq!(error.field_paths(), ["manifest.game_manifest"], "{distro}");
         }
         let mut invalid = manifest;
         invalid.capacity.custom.insert("players".into(), 1);

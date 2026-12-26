@@ -168,16 +168,23 @@ impl Nbt {
     #[must_use]
     pub fn write(self) -> Bytes {
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperJava::new(&mut bytes);
-        if writer.write_u8(COMPOUND_ID).is_ok()
-            && NbtTag::String(self.name.into())
-                .serialize_data(&mut writer)
-                .is_ok()
-        {
-            let _ = self.root_tag.serialize_content(&mut writer);
-        }
-
+        let _ = self.write_java(&mut bytes);
         bytes.into()
+    }
+
+    /// [`Self::write`] for data that is stored: a document that cannot be written whole
+    /// is an error, not a shorter document.
+    pub fn try_write(self) -> Result<Bytes, Error> {
+        let mut bytes = Vec::new();
+        self.write_java(&mut bytes)?;
+        Ok(bytes.into())
+    }
+
+    fn write_java(self, bytes: &mut Vec<u8>) -> Result<(), Error> {
+        let mut writer = NbtWriteHelperJava::new(bytes);
+        writer.write_u8(COMPOUND_ID)?;
+        NbtTag::String(self.name.into()).serialize_data(&mut writer)?;
+        self.root_tag.serialize_content(&mut writer)
     }
 
     /// Serializes this document using the Bedrock network NBT representation.
@@ -198,8 +205,8 @@ impl Nbt {
 
     /// Writes this document in the Java Edition representation.
     pub fn write_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
-        writer.write_all(&self.write())?;
-        Ok(())
+        let bytes = self.try_write().map_err(io::Error::other)?;
+        writer.write_all(&bytes)
     }
 
     /// Writes this document in the Bedrock network representation.

@@ -347,6 +347,7 @@ impl Instance {
             phase: runtime
                 .filter(|_| game)
                 .and_then(|report| report.game_phase.clone()),
+            exclusive: self.exclusive && self.group_kind == Some(GroupKind::Game),
             capacity: runtime.map_or(0, |report| report.connection_limit),
             connections: runtime.and_then(|report| report.connections),
             participant_limit: runtime.map(|report| report.participant_limit),

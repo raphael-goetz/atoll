@@ -125,7 +125,10 @@ The stock client stops all instances of that pair together.
 A trap, exhausted fuel or a memory overrun ends only that match. The host
 drops the instance, clears the roster and timers and keeps the `EndReason`
 (`FuelExhausted`, `MemoryLimit`, `Trap` with a bounded diagnostic, or
-`Closed`). Other matches in the same process keep running. Fuel makes the
+`Closed`). Other matches in the same process keep running. A managed server
+closes the arena slot of a match whose guest stops during a round, and the
+proxy sends its players on. On a development server the slot stays, so that
+another build can replace the game. Fuel makes the
 budget deterministic, so a replay of the same inputs ends at the same point.
 
 ## Effects and the tick
@@ -138,7 +141,9 @@ actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
 
 1. submits one command to the pre-tick queue. At the next tick boundary it
    applies the effects of the previous step, using `TickContext` actions that
-   only reach the named match's world, and reads each match's players and inputs,
+   only reach the world that produced them, and reads each match's players and inputs.
+   The roster and its effects carry the completed reset count. A reset
+   discards stale batches, even when the match number stays the same.
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then the active round's inputs, `tick` and due timers in due-tick and
    insertion order, and keeps the effects for the next step.
@@ -253,10 +258,14 @@ When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord`: match, game, build digest, round,
 outcome, the committed result (none on abort) and the round's statistic
 changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
-record the sink refuses stays in the match outbox in order, at most 64, until
-`GameMatch::retry_settlement` or the next round end succeeds; without a sink
-records wait there for `take_unsettled`. `RoundRecord::key` names the round
-within one process; a sink that shares storage adds the process to it. The guest never reaches storage itself.
+refused record stays in order for `GameMatch::retry_settlement` or the next
+round end. Without a sink, records wait for `take_unsettled`. At 128 waiting
+records the host pauses new rounds until there is room. Open rounds can still
+finish. A server that has 128 results waiting for its disk also refuses the
+game of a new match, and the queue names this group's game as unavailable. At
+shutdown the server tries to save the results every second until shortly
+before the monitor ends it. `RoundRecord::key` names the round within one process. A shared sink
+adds the process to the key. Guests never reach storage.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
@@ -320,14 +329,17 @@ that is being replaced.
 `MatchGames` maps arena match IDs to game matches. `attach` runs the active
 build of a game in a match, `start_round`, `end_round` and `signal` forward
 the arena lifecycle, and `detach` closes the game with the arena match. The
-arena profile can reset a match between rounds: end the round first so the
-reset is a safe point.
+arena opens the replacement world before ending the old round. A failed
+reset leaves the round running. A successful swap aborts an unfinished round
+once and releases the old roster before the next world receives a tick.
 
 The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance
 data directory at startup. An arena or disposable development server with at
 least one valid staged build creates the Wasmtime engine and the per-tick
-driver. Servers without staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
+driver. When a template requires a game, startup fails before the server
+advertises seats if no build was loaded. Servers without a game pin can
+start without a game host. The runtime forwards `start`, `reset` and `close` commands
 to `MatchGames`. The control plane assigns a build to one match with the
 `arena.match.game` operation (`network.scale`): it checks that the component
 digest is in the blob store and queues `ArenaAction::Game`. The server
@@ -335,6 +347,12 @@ resolves the digest among loaded builds. A match without a game starts it at
 once; a running game switches at its next safe point (`GameMatch::assign`),
 whatever the build's reload policy. A game assigned after the previous one
 ended continues its round number, so result keys never repeat in a match.
+
+A rollout first retires a replica so active matches can finish on the old
+revision. A drain closes admission and keeps ticking games until the players
+leave or the configured grace period ends. The server then aborts each
+unfinished round once and flushes results before acknowledging shutdown.
+A failed flush fails the save. The monitor still owns the hard stop deadline.
 
 ## Delivery and durable results
 
@@ -350,9 +368,15 @@ build at startup and fails the start if one is rejected, so a generation
 never opens without the game it was assigned. `arena.match.game` runs the
 build in a match by its digest.
 
-The arena driver gives the game host a `ResultFiles` sink: each sealed
-`RoundRecord` becomes one JSON file in the instance's `data/results`, written
-to a temporary file, synced and renamed. The node agent submits them with
+The arena owns a queue across all matches. A blocking worker writes files
+without holding the match lock. Replacing or closing a game leaves
+its sealed records in that queue. A storage failure logs a warning and the
+driver retries even with no matches. At 128 waiting records the arena pauses
+new rounds across the server. Records wait in memory until the file and
+directory are synced. A crash before that point can lose them.
+
+`ResultFiles` writes each sealed round to a temporary file, syncs it and
+renames it into the instance's `data/results`. The node agent submits them with
 `node.results` (reporting grant), one report per instance and tick with up to
 32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a
@@ -362,10 +386,14 @@ instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
-stores nothing new. It refuses a key that names another instance than the
-reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins, or that is pinned with a
-`game_manifest` of another game name.
+stores nothing new. A changed record under a stored key is refused. Control
+checks the generation, slot, assigned component, game name and version.
+For queued matches it records the confirmed roster when sending Start.
+On direct arenas the operator's `game place` and `game start` commands
+authorize the roster. Control cannot independently verify attendance there.
+Pending results need that start history. A match that already ran under a
+version without it gets its record at the first step of the queue after the
+upgrade, but a result that arrives earlier is refused.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
@@ -392,7 +420,12 @@ of a matchmaking room creates a match on an arena whose template revision
 has `manifest.game`, the lease sends `ArenaAction::Game` with that build
 after the creation acknowledgement and seats nobody until the arena
 acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
-the start begins the game's round. If the arena refuses the build, or does
+the start begins the game's round. A guest that stopped before or during
+start leaves the slot ready and the server refuses the command. Storing the
+final result closes the leased match even while players are connected. The
+proxy then sends them to a lobby, also when they joined by the address of the
+mode. Only when no lobby has room do they wait, first in the queue of that
+mode and, if it refuses them, in the line for a lobby. If the arena refuses the build, or does
 not answer within the room's `prepare_seconds`, the lease records the reason
 on its match (`matches[].reason` in `queue.inspect`), closes the match and
 returns the tickets with `Preparation`, which the proxy shows as "Game
@@ -413,8 +446,9 @@ To run a game from a queue by hand:
    operations put a component there.
 2. `template.create`, then `template.publish` with `distro = "arena"`,
    `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
-   without `game_manifest` publishes, but the arena stages no build and
-   refuses it. The configuration needs `[server.arena]` and
+   without `game_manifest` publishes for an arena, but its server fails
+   startup because the node cannot stage the pair. The configuration needs
+   `[server.arena]` and
    `[server.forwarding]`. A remote node reads the proxy's forwarding key from
    `forwarding.secret` in the instance's data directory.
 3. `group.create` with `kind = "arena"` and that template revision. A later

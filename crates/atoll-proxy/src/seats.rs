@@ -302,17 +302,23 @@ impl Seat {
 
     /// Keep the refusal: only an ineligible destination can become eligible
     /// again, with the server's next report.
-    pub(super) async fn confirm(&self, epoch: SessionEpoch) -> Result<(), SeatError> {
-        let claim = self.claim.clone();
-        self.seats
-            .request(
-                || Operation::Confirm {
-                    claim: self.claim.clone(),
-                    epoch,
-                },
-                move |authority| authority.confirm(&claim, epoch),
-            )
-            .await
+    pub(super) fn confirm(
+        &self,
+        epoch: SessionEpoch,
+    ) -> impl Future<Output = Result<(), SeatError>> + use<> {
+        let (seats, claim) = (self.seats.clone(), self.claim.clone());
+        async move {
+            let remote = claim.clone();
+            seats
+                .request(
+                    || Operation::Confirm {
+                        claim: remote,
+                        epoch,
+                    },
+                    move |authority| authority.confirm(&claim, epoch),
+                )
+                .await
+        }
     }
 
     pub(super) fn established(&mut self) {

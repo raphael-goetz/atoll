@@ -195,7 +195,7 @@ answers do not wait for the disk. These limits apply:
 | --- | --- |
 | A server in play waits for a late answer of its monitor | 30 seconds. Then it saves and ends. It ends sooner if the monitor process is gone |
 | A server that is draining, saving or was told to stop waits for an answer | 2 seconds |
-| The server itself waits for the disk and does not report | The time in which the monitor sees the disk blocked does not count towards the five-second probe window, up to 30 seconds for each blocked operation. New players can still be sent there until the limit of the node below is over |
+| The server itself waits for the disk and does not report | The time in which the monitor sees the disk blocked does not count towards the five-second probe window, up to 30 seconds in all until the server answers again. New players can still be sent there until the limit of the node below is over |
 | The node trusts the last state that the monitor wrote to disk | 30 seconds. After that the server gets no new players until a newer state arrives |
 | Log lines of a server wait in memory | 1 MiB for each output stream. Later lines are left out, and the log says how many |
 
@@ -561,7 +561,11 @@ cursor to force a remote node to accept an older assignment.
    The keyed check decrypts files and checks each current world against
    its checkpoint. It does not check a separate rollout copy against
    the digest in the rollout plan. Disconnect the recovery key.
-3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
+3. Let running game rounds end and wait until their results appear in
+   `atoll ops call game.results.list`. Versions that did not record who started
+   a round leave results behind that the new version refuses. The node keeps a
+   refused result in the server's `data/refused` folder.
+   Then stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
    checkpoint.

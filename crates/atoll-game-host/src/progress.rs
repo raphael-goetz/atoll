@@ -104,7 +104,7 @@ pub struct RoundRecord {
     pub round: u32,
     /// How the round ended.
     pub outcome: RoundOutcome,
-    /// The committed result, none if the game committed none (for example on abort).
+    /// The committed result of a finished round. Aborted rounds have none.
     pub result: Option<RoundResult>,
     /// Statistic changes during the round, by player and statistic.
     pub stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
@@ -122,7 +122,8 @@ impl RoundRecord {
     }
 }
 
-/// Durable storage for sealed rounds, for example the server's store.
+/// Accept sealed rounds for storage. A buffering sink owns accepted records
+/// until their writes are durable, even after the match is gone.
 ///
 /// `commit` must be idempotent per [`RoundRecord::key`]: after a crash or an
 /// error the host offers the same record again.

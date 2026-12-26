@@ -443,6 +443,112 @@ async fn attaching_during_a_step_preserves_the_new_games_initial_block() -> Resu
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_edits_follow_the_world_that_produced_them() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    games.host().activate(
+        manifest("fixture").with_capability(Capability::Blocks),
+        &fs::read(guests.first)?,
+    )?;
+    let template = MatchTemplate {
+        map: "duel".into(),
+        map_id: None,
+        revision: 1,
+        snapshot: None,
+    };
+    let reset = server.create_match(template.clone()).await?.id;
+    let sibling = server.create_match(template).await?.id;
+    let pos = [3, -61, 3];
+    for id in [reset, sibling] {
+        assert_eq!(server.match_block(id, pos).await?, 0);
+        games.attach(id, 1, "fixture")?;
+        games.start_round(id);
+        games.signal(id, "block", "");
+    }
+    let commands = server.commands();
+    games.step(&commands).await?;
+    server.reset_match(reset).await?;
+    let report = games.step(&commands).await?.ok_or("no games")?;
+    assert_eq!(server.match_block(sibling, pos).await?, 1);
+    assert_eq!(server.match_block(reset, pos).await?, 0);
+    assert_eq!(report.dropped, 2, "both the edit and its announcement");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sealed_rounds_survive_replacement_and_close_until_disk_recovers() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let results = root.path().join("results");
+    fs::write(&results, [])?;
+    games
+        .results()
+        .set_dir(results.clone(), (InstanceId::generate(), 1));
+    games
+        .host()
+        .activate(manifest("fixture"), &fs::read(guests.first)?)?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "duel".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    games.attach(id, 1, "fixture")?;
+    games.start_round(id);
+    games.end_round(id, RoundOutcome::Finished);
+    games.attach(id, 2, "fixture")?;
+    games.start_round(id);
+    games.detach(id);
+    assert!(games.flush_results().await.is_err());
+    assert_eq!(games.pending_results(), 2);
+    fs::remove_file(&results)?;
+
+    // No match remains to prompt a retry.
+    let driver = games.spawn(server.commands());
+    let mut records = tokio::time::timeout(WAIT, async {
+        loop {
+            let mut records = Vec::new();
+            if results.is_dir() {
+                for entry in fs::read_dir(&results)? {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        records.push(serde_json::from_slice::<atoll_control::GameRecord>(
+                            &fs::read(path)?,
+                        )?);
+                    }
+                }
+            }
+            if records.len() >= 2 {
+                return Result::Ok(records);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    records.sort_by_key(|r| r.round);
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (records[0].round, records[0].outcome),
+        (1, atoll_control::RoundEnd::Finished)
+    );
+    assert_eq!(
+        (records[1].round, records[1].outcome),
+        (2, atoll_control::RoundEnd::Aborted)
+    );
+    driver.abort();
+    server.shutdown().await?;
+    Ok(())
+}
+
 fn capture_manifest() -> GameManifest {
     [
         Capability::Messages,
@@ -582,6 +688,7 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
     assert_eq!(captures, Some(Some(3)));
 
     // The sealed round is in the durable outbox, with winner and statistics.
+    games.flush_results().await?;
     let files: Vec<_> = fs::read_dir(&results)?.collect::<std::result::Result<_, _>>()?;
     assert_eq!(files.len(), 1);
     let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(files[0].path())?)?;
@@ -639,6 +746,7 @@ async fn a_game_assigned_again_after_a_failure_does_not_repeat_result_keys() -> 
     games.end_round(id, RoundOutcome::Finished);
     assert_eq!(games.with(id, |game| game.unsettled().count()), Some(0));
 
+    games.flush_results().await?;
     let mut keys = Vec::new();
     for entry in fs::read_dir(&results)? {
         let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(entry?.path())?)?;

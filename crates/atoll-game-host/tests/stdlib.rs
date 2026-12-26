@@ -50,6 +50,29 @@ impl ProgressSink for Store {
     }
 }
 
+#[test]
+fn retry_preserves_every_round_in_a_long_outage() -> Result {
+    let store = Arc::new(Store::default());
+    store.down.store(true, Ordering::Relaxed);
+    let host = GameHost::new(HostPolicy::default())?.with_progress(store.clone());
+    host.activate(manifest(), &skirmish()?)?;
+    let mut game = host.create_match(4, 1, "skirmish")?;
+    let limit = atoll_game_host::MAX_PENDING_ROUNDS;
+    assert!(limit >= 65);
+    for _ in 0..limit {
+        assert!(game.start_round());
+        game.end_round(RoundOutcome::Finished);
+    }
+    assert!(!game.start_round());
+    assert!(!game.round_active());
+    store.down.store(false, Ordering::Relaxed);
+    assert_eq!(game.retry_settlement(), 0);
+    let rounds: Vec<_> = store.records().iter().map(|record| record.round).collect();
+    assert_eq!(rounds, (1..=u32::try_from(limit)?).collect::<Vec<_>>());
+    assert!(game.start_round());
+    Ok(())
+}
+
 fn skirmish() -> Result<Vec<u8>> {
     let fixtures = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
     Ok(fs::read(fixtures.skirmish)?)
