@@ -49,5 +49,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         writeln!(table, "]")?;
     }
+    if cfg!(feature = "embed-games") {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/games");
+        println!("cargo::rerun-if-changed={}", dir.display());
+        let mut table = File::create(Path::new(&env::var("OUT_DIR")?).join("games.rs"))?;
+        writeln!(table, "&[")?;
+        for name in ["capture", "ring", "parkour"] {
+            let path = dir.join(format!("{name}.wasm"));
+            let bytes = std::fs::read(&path)
+                .map_err(|_| "Run `cargo xtask games` before building with embed-games")?;
+            let digest = blake3::hash(&bytes).to_hex();
+            writeln!(
+                table,
+                "({name:?}, {:?}, include_bytes!({path:?})),",
+                digest.as_str()
+            )?;
+        }
+        writeln!(table, "]")?;
+    }
     Ok(())
 }

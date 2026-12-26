@@ -107,9 +107,10 @@ fn run<R>(
                 limit: store.data().budget.memory_bytes,
             }
         } else {
+            // The cause first: a long backtrace would push it out of the bound.
             EndReason::Trap {
                 callback,
-                message: bounded(&format!("{error:#}")),
+                message: bounded(&format!("{}: {error:#}", error.root_cause())),
             }
         }
     })

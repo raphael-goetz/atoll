@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, FURNITURE, FURNITURE_VERSION, Furniture, GAME, GROUPS, Game,
-    INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC, NetworkSettings,
-    Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, FURNITURE, FURNITURE_VERSION, Furniture, GAME, GROUPS, Game, HOLOGRAM,
+    Hologram, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC,
+    NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -61,7 +61,7 @@ pub(super) fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> 
 pub(crate) fn supported(id: &str) -> bool {
     matches!(
         id,
-        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | FURNITURE
+        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM | FURNITURE
     )
 }
 
@@ -75,28 +75,6 @@ pub fn check(
     targets: &Targets,
     allows: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Dependency>, Problem> {
-    let (payload, edges) = authored(schema, payload, allows)?;
-    resolved(&schema.id, &payload, &edges, targets)?;
-    Ok(edges)
-}
-
-/// Like [check] for a gameplay or network definition whose references are not
-/// pinned yet. Returns them, and the caller checks that each names a live
-/// entry of its family. Uses the action and binding catalogs in `schema`, so
-/// pass the definition a network has stored.
-pub fn check_unpinned(
-    schema: &Schema,
-    payload: &Json,
-    allows: &dyn Fn(&str) -> bool,
-) -> Result<Vec<Dependency>, Problem> {
-    authored(schema, payload, allows).map(|(_, edges)| edges)
-}
-
-fn authored(
-    schema: &Schema,
-    payload: &Json,
-    allows: &dyn Fn(&str) -> bool,
-) -> Result<(Json, Vec<Dependency>), Problem> {
     let bytes = canonical_json(payload).map_err(|_| Problem::new("", "cannot encode payload"))?;
     let payload =
         serde_json::from_slice(&bytes).map_err(|_| Problem::new("", "cannot decode payload"))?;
@@ -107,7 +85,8 @@ fn authored(
         )
     })?;
     let edges = local(schema, &payload, allows)?;
-    Ok((payload, edges))
+    resolved(&schema.id, &payload, &edges, targets)?;
+    Ok(edges)
 }
 
 fn catalog<T: DeserializeOwned>(schema: &Schema, key: &str) -> Result<T, Problem> {
@@ -146,6 +125,11 @@ pub(crate) fn local(
             allows,
         ),
         FURNITURE => decode::<Furniture>(payload)?.validate(&catalog(schema, ACTIONS)?, allows),
+        HOLOGRAM => decode::<Hologram>(payload)?.validate(
+            &catalog(schema, ACTIONS)?,
+            &catalog(schema, BINDINGS)?,
+            allows,
+        ),
         _ => Err(Problem::new(
             "/schema",
             "select a gameplay or network definition",
@@ -157,7 +141,8 @@ pub(crate) fn local(
 /// of every earlier one stay valid.
 fn newest(schema: &str) -> u32 {
     match schema {
-        MENU | NPC => INTERACTION_VERSION,
+        MENU => INTERACTION_VERSION,
+        NPC => NPC_VERSION,
         FURNITURE => FURNITURE_VERSION,
         _ => VERSION,
     }
@@ -188,6 +173,7 @@ fn resolved(
         MENU => decode::<Menu>(payload)?.check_resolved(targets),
         NPC => decode::<Npc>(payload)?.check_resolved(targets),
         FURNITURE => decode::<Furniture>(payload)?.check_resolved(targets),
+        HOLOGRAM => decode::<Hologram>(payload)?.check_resolved(targets),
         _ => Ok(()),
     }
 }
@@ -261,8 +247,8 @@ mod native {
             resolved(&row.schema, &target.payload, &row.dependencies, &targets)
                 .map_err(|problem| problem.api(row.id))?;
         }
-        crate::builtin::check_items(&targets).map_err(|(id, problem)| problem.api(id))?;
-        Ok(())
+        crate::builtin::check_places(&targets).map_err(|(id, problem)| problem.api(id))?;
+        crate::builtin::check_items(&targets).map_err(|(id, problem)| problem.api(id))
     }
 }
 

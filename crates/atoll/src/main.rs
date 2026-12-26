@@ -5,6 +5,7 @@ mod bootstrap;
 #[cfg(test)]
 mod documented;
 mod friendly;
+mod games;
 mod mcp;
 mod node;
 mod remote;
@@ -29,6 +30,16 @@ async fn main() -> anyhow::Result<ExitCode> {
     // pipe as it does to the standalone atoll-server binary.
     if std::env::var_os("ATOLL_RUNTIME_LINK").is_some() {
         atoll_server::run().await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The game lab starts this executable again for every foreign component.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|name| name == games::probe::COMMAND)
+        && let Some(dir) = args.next()
+    {
+        games::probe::run(std::path::Path::new(&dir)).await?;
         return Ok(ExitCode::SUCCESS);
     }
     let registry = atoll_auth::registry().context("building operation registry")?;
@@ -248,6 +259,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(backup::command())
         .subcommand(backup::restore_command())
         .subcommand(remote::options(ops, &remote::OPTIONS))
+        .subcommand(games::project::command())
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
@@ -298,6 +310,9 @@ async fn execute(
     }
     if let Some(args) = matches.subcommand_matches("restore") {
         return backup::restore(args);
+    }
+    if let Some(result) = games::project::run(matches).await {
+        return result;
     }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {

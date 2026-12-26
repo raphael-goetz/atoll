@@ -12,6 +12,7 @@ mod config;
 mod console;
 mod distro;
 mod edits;
+mod figures;
 pub mod furniture;
 mod hud;
 mod instance;
@@ -65,8 +66,13 @@ pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, UnknownBlock, block_of_state, canonical_entity, export_display, import_display,
-    same_block, same_display, state_from_name, state_name, state_with, states_with, turn_state,
+    EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
+    import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
+    turn_state,
+};
+pub use figures::{
+    Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
+    FigureStats, Figures, MAX_CHOICES, MAX_FIGURES,
 };
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
@@ -186,10 +192,11 @@ impl Engine {
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
         let lobby = config.lobby;
+        let seed = basic.seed;
         let storage = Arc::new(
             tokio::task::spawn_blocking(move || {
                 if let Some(policy) = lobby {
-                    storage_config.open_static(&root, policy.spawn)
+                    storage_config.open_static(&root, policy.spawn, seed)
                 } else {
                     storage_config.open(&root)
                 }
@@ -225,6 +232,9 @@ impl Engine {
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let items = items::install(&server);
+        if let Some(policy) = lobby {
+            lobby::install_rescue(&server, policy);
+        }
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }

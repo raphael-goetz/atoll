@@ -199,6 +199,26 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
     }
 
     fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
+        self.holds(
+            network,
+            account,
+            &["moderation.read", "moderation.sanction"],
+        )
+    }
+
+    fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
+        self.holds(network, account, &["support.read", "support.respond"])
+    }
+}
+
+impl crate::Authenticator {
+    // Whether an active account holds all of these grants in the network now.
+    fn holds(
+        &self,
+        network: NetworkId,
+        account: AccountId,
+        wanted: &[&str],
+    ) -> Result<bool, ApiError> {
         Ok(self.store.read(|tx| {
             let Some(row) = tx.get(ACCOUNTS, &account)? else {
                 return Ok(false);
@@ -208,9 +228,7 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
             }
             let scope = Scope::Network(network);
             let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
-            Ok(["moderation.read", "moderation.sanction"]
-                .iter()
-                .all(|grant| grants.contains(*grant)))
+            Ok(wanted.iter().all(|grant| grants.contains(*grant)))
         })?)
     }
 }
@@ -362,7 +380,7 @@ impl Change<AssignRole> for Service {
         );
         if input.role == roles::DISCORD_INTEGRATION && !input.remove {
             result.impact.warnings.push(
-                "integration.discord is for the account that issues the integration's token, not for staff.".into(),
+                "integration.discord is retired and holds no Discord grant. Players link with a signed interaction, set up with discord.configure.".into(),
             );
         }
         Ok(result)

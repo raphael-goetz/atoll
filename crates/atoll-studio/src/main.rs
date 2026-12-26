@@ -6,7 +6,9 @@ mod auth;
 mod console;
 mod content;
 mod control;
+mod games;
 mod instances;
+mod integrations;
 mod kraken;
 mod library;
 mod live;
@@ -28,6 +30,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use integrations::IntegrationSettings;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
@@ -89,6 +92,11 @@ enum Route {
     },
     #[route("/queues?:network")]
     Queues { network: Option<String> },
+    #[route("/games?:network&:game")]
+    Games {
+        network: Option<String>,
+        game: Option<String>,
+    },
     #[route("/support?:network&:case")]
     Support {
         network: Option<String>,
@@ -98,6 +106,8 @@ enum Route {
     PlayerStats { network: Option<String> },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
+    #[route("/settings/integrations?:network")]
+    IntegrationSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -147,11 +157,13 @@ impl Route {
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
+            | Self::Games { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
             | Self::PlayerStats { network }
             | Self::TernSettings { network }
+            | Self::IntegrationSettings { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -187,6 +199,7 @@ impl Route {
         match self {
             Self::Overview { .. } => Self::overview(id),
             Self::Queues { .. } => Self::queues(id),
+            Self::Games { .. } => Self::games(id, None),
             Self::Players { .. } => Self::players(id),
             Self::Chat { .. } => Self::chat(id),
             Self::Support { .. } => Self::Support {
@@ -197,6 +210,7 @@ impl Route {
                 network: id.map(|id| id.to_string()),
             },
             Self::TernSettings { .. } => assistant::settings::route(id),
+            Self::IntegrationSettings { .. } => integrations::route(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
@@ -289,6 +303,11 @@ fn Overview(network: Option<String>) -> Element {
 #[component]
 fn Queues(network: Option<String>) -> Element {
     rsx! { queues::QueuesScreen {} }
+}
+
+#[component]
+fn Games(network: Option<String>, game: Option<String>) -> Element {
+    rsx! { games::GamesScreen { game } }
 }
 
 #[component]

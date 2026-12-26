@@ -270,6 +270,7 @@ fn remote_options_are_listed_exactly_where_they_work() {
             "atoll auth login: server",
             "atoll auth logout: server",
             "atoll auth status: server",
+            "atoll game push: server token scope",
             "atoll ops call: server token scope",
             "atoll ops describe: server token scope",
             "atoll ops import-world: server token scope",

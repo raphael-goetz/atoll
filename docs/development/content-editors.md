@@ -14,14 +14,66 @@ explorer. Below the fields, the editor shows:
   `Furniture::analyze` in `crates/atoll-content`) in the browser on every edit.
   Each finding appears next to the field its JSON Pointer names and in the
   list beside the form. A draft with errors cannot be saved.
-- **A live 3D preview.** Choose the definition's `.bbmodel` under
-  **Preview model**. The browser imports it with `atoll-model`, bakes it for
-  the pinned Java target and draws the result with embedded textures. The
-  file stays in the browser. Studio compares its BLAKE3 digest with
-  `model.hash` and says whether they match. For furniture, the preview
-  applies the display transform and draws collision boxes, interaction
-  boxes and seats as labelled guides, updating as you edit them. A one-block
-  floor grid gives scale.
+- **A live 3D preview.** It loads the model that the entry binds from the
+  asset library. Choose a local file under **Preview model** to compare: it
+  stays in the browser, and Studio says whether its BLAKE3 digest matches
+  `model.hash`. The browser imports the file with `atoll-model`, bakes it for
+  the pinned Java target and draws the result with its textures. The first
+  view of a Java block model has the angle of the game's inventory: the north
+  side, which is the front, on the right, the east side on the left. For
+  furniture, the preview applies the display transform and draws collision
+  boxes, interaction boxes and seats as labelled guides, updating as you edit
+  them. A one-block floor grid gives scale.
+- **Block variants.** For a block with variants, **Appearance** selects the
+  default or one variant. The preview uses that variant's model, or the
+  default one, and turns it by its rotation as the blockstate does: X first,
+  then Y, around the center of the block. While a local file is chosen under
+  **Preview model**, every appearance shows that file, turned. The line under
+  the picture names the variant and both angles.
+- **The preview as text.** A table next to the picture gives the width,
+  height and depth in pixels (sixteenths of a block) and in blocks, the
+  number of elements and bones, every texture with its size, and the problems
+  the importer found, such as a missing texture. It reads the imported model
+  that is drawn (`crates/atoll-studio/src/content/facts.rs`). A file that
+  cannot be imported, for example with a texture above 8192 pixels, shows the
+  reason and its place in the file instead.
+- **Give it to a player** (items and blocks), described below.
+
+The preview and the pack take these model files:
+
+| Content | Blockbench project `.bbmodel` | Java model `.json` |
+|---|---|---|
+| Item | Preview and pack | Preview and pack |
+| Block | Preview only | Preview and pack |
+
+The pack compiler refuses a `.bbmodel` as the model of a block, and the editor
+warns about it. Export the Java block model from Blockbench and bind that.
+
+A Java model names its textures instead of containing them. The preview takes
+them from the entry's **Textures** field first and then from the asset library,
+by the rule of the pack compiler: `demo:block/crate` is the file
+`demo:textures/block/crate.png`. A texture that the library does not have is
+drawn as a checkerboard and named under the picture as an error: Kraken would
+publish the entry, but no pack can be built, so servers keep the old release.
+The game's own textures (`minecraft:`) are never in the library. They are drawn
+as a checkerboard too, and the pack does not need them.
+
+A `.bbmodel` can also take textures from the library, for an item or a rig.
+The preview finds them like the pack compiler: a texture under **Textures**
+replaces the embedded one with that variable, and a texture that the project
+only links to is searched next to the model and under `textures/`. It loads at
+most 64 of them. A local file is drawn with its embedded textures only.
+
+One Java model can have at most 2048 elements and 64 different textures in the
+preview. A larger one is refused with the limit.
+
+The importer (`crates/atoll-model/src/java.rs`) reads a model with its own
+`elements`, or one of these full cubes as `parent`: `block/cube`, `cube_all`,
+`cube_column`, `cube_bottom_top`, `cube_top`, `orientable`,
+`orientable_with_bottom` and `orientable_vertical`. It knows no other parent,
+neither of the game (such as `item/generated` or stairs) nor from your library.
+The preview then refuses the model and names the parent. Such a model can still
+be published. Tints, `display` and animated textures are not shown.
 
 The preview is drawn by a small rasterizer in Rust
 (`crates/atoll-studio/src/content/raster.rs`) onto a 2D canvas, so it needs
@@ -29,6 +81,32 @@ no GPU or JavaScript library. Drag or use the arrow keys to orbit, use the
 wheel or + and − to zoom, and press 0 or **Reset view** to frame the model
 again. If the browser has no 2D canvas, the page says so and the form keeps
 working.
+
+### Give it to a player
+
+Under the preview, enter the name of an online player and an amount, then
+press **Give to player**. Studio looks up the UUID with `player.resolve`,
+plans and applies [`item.deliver`](../guide/publish-content.md#hand-it-to-a-player)
+and shows the refusal or, from `item.delivery.get`, what the server did. The
+amount cannot exceed one stack of the published item. The player gets the
+published item, without the unsaved or unpublished edits on the page. If the
+host does not answer, the form says that the item may have been given.
+
+The form appears only if a running server of a group that follows an
+environment (`group.content.set`) has a release with this entry. Otherwise
+the editor names the missing step: save, let a group follow, publish (with a
+link to the publish page) or wait for the server. If the host could not move
+the group to the release, the editor shows the host's reason and links to the
+pack check. The pack is only one of the possible reasons. With several groups,
+each one has its own reason.
+
+The form needs the permissions `content.read`, `content.write` and
+`network.read`. Looking up a name also needs `players.identity`; without it,
+enter the player's UUID.
+
+A block is given as the item in its **Item** field, which places the block.
+No operation puts a block without an item into an inventory or the world, and
+the editor says so.
 
 ### Furniture
 
@@ -48,12 +126,19 @@ readable, but they cannot be released. Create them again with an item.
 ## Models and mobs
 
 **Kraken → Models** (`/operations/kraken?screen=models`) is the workbench
-for rigs:
+for rigs and the mobs that stand on them:
 
+- **Mob entry.** Choose an `atoll.mob` entry of the network. The page reads the
+  entry, its rig (`atoll.rig`) and the model from the asset library. The list
+  has published entries. A mob that is only in a draft is not in it. The page
+  shows the newest published revision, and a server can run an older one. A
+  local file chosen at the same time takes the place of the library's model,
+  so you can try a new export under the same hitboxes.
 - **Upload.** Choose a `.bbmodel`, or **Load generated sample** for a
-  two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import and bake findings appear with
-  their JSON Pointer into the file, for example `/elements/3` for a polygon
-  mesh. A rejected file shows every finding at once.
+  two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import
+  and bake findings appear with their JSON Pointer into the file, for example
+  `/elements/3` for a polygon mesh. A rejected file shows every finding at
+  once.
 - **Rig inspector.** The bone tree lists every bone with its cube count.
   Select one to see its UUID, parent-relative pivot, rest rotation, locators
   and its world position at the playhead.
@@ -61,10 +146,37 @@ for rigs:
   posed with `Motion::Clip` and the linear easing the server uses, so a
   scrubbed frame matches the game at the same clip time. **Blend with**
   mixes a second clip by weight, interpolating the two server samples per bone.
-- **Preview in game.** Enter a running development instance (group,
-  instance and generation from `instance.list`), a published release and the
-  rig's content ID, then **Spawn actor**. Studio plans `actor.spawn`, shows
-  the plan and applies it after confirmation. **Play clip** sends the
-  timeline's clip through `actor.play`, and **Remove actor** cleans up.
+  If the system asks for reduced motion, the clip does not run: **Next step**
+  takes the place of **Play** and moves it by 100 ms per press.
+- **The preview as text.** Size, elements, bones, textures with their size,
+  clips with their length and the problems found.
+- **Hitboxes** (mob only). Pink boxes in the pose of the timeline, and a table
+  with bone, size, offset and damage factor. They are resolved by the server's
+  own code. A bone or clip that the model does not have is an error, because
+  no pack can be built with it.
+- **Behavior** (mob only). Stats, goals in their order, drops and spawn rules,
+  to read. Change them in the entry editor.
+- **Preview in game.** Enter a running instance (group, instance and
+  generation from `instance.list`) and a published release. Every button plans
+  its operation, says what it will do and where, and applies it after
+  confirmation. Until then nothing on the page can change the plan. A refusal
+  is shown in the server's words. An accepted order is only queued: the
+  instance log says if the server refuses it. If the answer is lost, the plan
+  stays, and **Confirm** sends the same order again instead of a second one.
 
-A Tern draft for an item links to the item editor once it is staged.
+| Button | For | Operation |
+| --- | --- | --- |
+| **Spawn actor** | The rig with the content ID you enter | `actor.spawn` |
+| **Play clip** | That actor, with the timeline's clip | `actor.play` |
+| **Remove actor** | That actor | `actor.remove` |
+| **Spawn** and the mob's key | The chosen mob entry, with health and goals | `mob.spawn` |
+| **Remove every** and the mob's key | All mobs of that entry, for good | `mob.clear` |
+
+The two mob buttons appear once a mob entry is chosen, and only with the
+permission `instance.console`. Removing mobs also needs `ops.production`.
+
+A Tern draft for an item links to the item editor once it is staged. A menu
+or a mob links to the entry editor, which shows and changes every field of
+the draft. The Models page has a mob only once it is published. Until then,
+choose the `.bbmodel` file there to look at the model, and use **Verify** in
+Tern to find a wrong bone, clip or reference.

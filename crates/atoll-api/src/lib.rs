@@ -2,6 +2,7 @@
 //! Bind [Api::router] with socket connect info so login limits use the real peer.
 
 mod access;
+mod discord;
 mod events;
 mod mcp;
 mod openapi;
@@ -88,6 +89,7 @@ pub struct Api {
     pack_observations: Option<PackObservations>,
     chat_history: Option<atoll_chat::evidence::History>,
     builds: Option<atoll_ops::build::Builds>,
+    games: Option<atoll_ops::games::Lab>,
     pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
@@ -111,6 +113,7 @@ impl Api {
             pack_observations: None,
             chat_history: None,
             builds: None,
+            games: None,
             pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
@@ -158,6 +161,12 @@ impl Api {
         self
     }
 
+    /// Let the game operations check and test components on this host.
+    pub fn with_games(mut self, games: atoll_ops::games::Lab) -> Self {
+        self.games = Some(games);
+        self
+    }
+
     /// Override upload size limits, quotas and expiry for this host. The
     /// registry's background sweep uses the same limits.
     pub fn with_upload_limits(self, limits: atoll_ops::uploads::UploadLimits) -> Self {
@@ -176,6 +185,9 @@ impl Api {
         }
         if let Some(builds) = &self.builds {
             ctx = ctx.with_service(builds.clone());
+        }
+        if let Some(games) = &self.games {
+            ctx = ctx.with_service(games.clone());
         }
         if let Some(observations) = &self.pack_observations {
             ctx = ctx.with_service(observations.clone());
@@ -230,7 +242,10 @@ impl Api {
             atoll_pack::host::PackHost::new(api.store.clone()),
             api.pack_limits,
         );
-        routes.with_state(api).merge(downloads)
+        // Discord signs its requests instead. Without a configured application
+        // this route answers 404 for every network.
+        let interactions = discord::router(api.auth.clone());
+        routes.with_state(api).merge(downloads).merge(interactions)
     }
 }
 

@@ -2,6 +2,8 @@
 //! router: the item and furniture editors and the model workbench.
 #![cfg(test)]
 
+mod mob;
+
 use super::*;
 
 #[tokio::test]

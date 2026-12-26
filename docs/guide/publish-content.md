@@ -8,7 +8,7 @@ lobby on its own. You never type a release ID or a hash.
 
 Once per network, install the schemas: `kraken.schema.install_packs` for
 items, blocks, furniture, fonts, HUDs, mobs and sounds, and
-`kraken.schema.install_interactions` for menus and NPCs. Repeating a call is
+`kraken.schema.install_interactions` for menus, NPCs and holograms. Repeating a call is
 safe.
 
 1. In Studio, open Kraken and create a draft in `dev`, or call
@@ -37,7 +37,12 @@ release a server is assigned under `content_release` and the one it runs
 under `runtime.release`. On a local test host the new lobby was listed
 about eight seconds after the publication, and the old one as `stopped`.
 Connected players move over without a disconnect. They get an offer only if
-the pack changed; new players get it when they join. A release with
+the pack changed; new players get it when they join. A player on a replaced
+lobby moves to one that already runs the release, also when another old lobby
+is emptier. An old lobby takes the player when the new ones are full, refuse
+the player or are not ready at that moment. The player then moves again when
+that lobby is replaced. A client keeps a pack it has
+downloaded and does not fetch it again when the player comes back. A release with
 server-side content only, such as messages, needs no pack.
 
 Menus, kits, rewards, games and NPCs can refer to your items, blocks,
@@ -56,6 +61,12 @@ writable world, such as survival. The lobby has none. See
 
 ## Hand it to a player
 
+In Studio, open the published item or block and use **Give it to a player**
+under the preview. Enter the player and an amount, and choose a server if
+several run the release. A player's name needs the grant `players.identity`.
+Without it, enter the UUID.
+
+From a script or the CLI, use the operations.
 `item.deliver` puts one stack into the inventory of an online player. It
 takes the network, group, instance, its `generation`, the `release`, the
 player's UUID as `player`, the item's permanent ID as `id` and a `count`.
@@ -73,6 +84,8 @@ player's UUID as `player`, the item's permanent ID as `id` and a `count`.
 `menu.open` opens a menu for an online player. It takes the same instance
 fields without the release, the UUID as `player` and the menu's permanent ID
 as `menu`. The items that the menu uses as icons must be in the same release.
+The answer says `queued`, not opened: a refusal by the server is a warning in
+`instance.logs`. A player who is not on that instance is refused at once.
 
 ### Find the player's UUID
 
@@ -146,14 +159,27 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
 6. Take `instance_id`, `generation` and `runtime.release` of a lobby from
    `instance.list` and call `mob.spawn` with the release, the mob's `entry_id`
    and a `position` on solid ground, for example `[0.5, 65, 8.5]`.
-   The bundled lobby has no floor, so a mob falls out of view there. Use a
-   server with a map or a flat world.
+   The bundled lobby has only a platform of 9 by 9 blocks around `[0, 63, 0]`,
+   and a mob beside it falls out of view. Use a server with a map or a flat
+   world.
    `mob.clear` removes your mobs again, for good. Its plan says how many.
+
+To look at a published mob in Studio, open **Kraken → Models** and choose it
+under **Mob entry**: its hitboxes on the moving model, and its goals and drops
+as a table. **Preview in game** on the same page spawns it on a server and
+removes it again, in place of the calls in step 6.
 
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read
 the instance log: it says why the server refused. Players see mobs only with
 the resource pack of the release. Mobs on a read-only map, such as the bundled
 lobby, are gone after a restart. In a writable world they are saved with it.
+
+Tern in Studio can draft the mob for you: choose **Draft**, the kind **Mob**,
+the model from step 3 and the items it may drop, then describe the mob. The
+model entry must be released first. Name a bone or clip in the description if
+the mob should use it. **Verify** in Tern checks a draft before you request
+review and names the entry and field of each problem. Do this for a mob: a
+review request does not notice a wrong bone or clip.
 
 Mobs can also appear by themselves with `spawn_rules`, but only on the
 survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the
@@ -210,7 +236,9 @@ the details.
 ## More servers on one machine
 
 The first start reserves two loopback ports for game servers, one lobby
-and its replacement. Add a range before you create more groups:
+and its replacement. Add a range before you create more groups or scale the
+lobby to two: without a free port for the replacement the lobbies stay on
+their release, and `group.get` says so under `content.blocked`.
 
 ```sh
 atoll up --game-ports 25600-25631

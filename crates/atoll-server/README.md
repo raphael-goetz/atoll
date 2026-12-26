@@ -49,8 +49,10 @@ See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 Direct Java logins use one [public chat pipeline](../atoll-pumpkin/src/chat.rs)
 per running engine. Pumpkin validates each message first. The engine respects
 cancelled events, restricted recipients, hidden players, disabled chat and
-isolated match worlds. It sends approved text as unsigned chat and masks it
-for players who request text filtering. The [standard defaults](../../docs/architecture/chat.md)
+isolated match worlds. It sends approved text as unsigned chat. Only a `mask`
+rule below masks a message, as a whole and for every player alike. A client that
+[asks for filtered text](../../docs/architecture/chat.md#text-filtering-requested-by-the-client)
+gets the same text. The [standard defaults](../../docs/architecture/chat.md)
 include duplicate detection, sender and channel quotas, and a 15-minute,
 64 MiB rolling public buffer. A trusted host can obtain the network and
 history with `RunningEngine::chat_history`.
@@ -68,7 +70,8 @@ The same table accepts `limits` and `public_window` using the
 identifies the loaded rules. Player references, quotas and evidence last
 for the engine lifetime. Standalone dispatch covers public chat, `/me`,
 `/say` and `/teammsg` from players and sends in a player's name, which share
-one quota and one history. Other commands remain with Pumpkin, and there is
+one quota and one history. Other commands remain with Pumpkin, including
+`/msg`, `/tell` and `/w`, which the rules do not filter, and there is
 no network sanctions or social authority for direct logins. Forwarded servers reject a local chat table
 and leave dispatch to the proxy.
 
@@ -100,7 +103,7 @@ loopback stream carries proof back to the proxy for the authority to commit.
 Failed or expired confirmations close the connection. Standalone servers
 keep their existing Java handshake.
 
-For a pinned Kraken release, provision the SDK's verified offline cache at
+For a pinned content release, provision the SDK's verified offline cache at
 `data_dir/kraken-cache-v1` and include the following top-level table in the
 template configuration. Use the grant's projection fingerprint and the
 identity of an entry required by this runtime.
@@ -343,7 +346,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
+| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens a map in place. Without one it puts a platform under the spawn. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 The arena distro hosts several disposable matches in one process, each in

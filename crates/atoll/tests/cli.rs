@@ -594,6 +594,45 @@ fn stdio_session(path: &std::path::Path, token: &str) {
 }
 
 #[tokio::test]
+async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
+    use atoll_ops::STORE_MIGRATIONS;
+    use atoll_store::{Reversibility, Store, StoreMigration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (_, _, token) = issue(data, "agent", json!({"namespace":"build"})).await;
+    let profile = data.join("client.toml");
+    let settings = format!(
+        "audience = \"agent\"\ntoken_env = \"ATOLL_FIXTURE_TOKEN\"\n\
+         scope = {{ namespace = \"build\" }}\ndata_dir = {data:?}"
+    );
+    std::fs::write(&profile, settings).unwrap();
+    stdio_session(&profile, &token);
+    let store = Store::open(data).unwrap();
+    let states = store.migration_status(STORE_MIGRATIONS).unwrap();
+    assert!(states.iter().all(|state| state.done));
+
+    let mut plan = STORE_MIGRATIONS.to_vec();
+    plan.push(StoreMigration {
+        id: "test.from-a-newer-version",
+        summary: "Synthetic",
+        reversibility: Reversibility::RequiresRestore,
+        batch: |_, _| Ok(None),
+    });
+    store.run_migrations(&plan).unwrap();
+    drop(store);
+    let refused = command()
+        .args(["mcp", "--stdio", "--profile"])
+        .arg(&profile)
+        .env("ATOLL_FIXTURE_TOKEN", &token)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+}
+
+#[tokio::test]
 async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();

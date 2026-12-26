@@ -6,6 +6,8 @@ mod appeals;
 mod chat;
 #[path = "sanctions/relay.rs"]
 mod relay;
+#[path = "sanctions/support.rs"]
+mod support;
 
 use std::{
     collections::BTreeMap,
@@ -690,6 +692,82 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         listener.disconnect().await?;
         edge.stop().await;
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_banned_player_who_stalled_never_reads_a_general_reason() -> Result {
+    use tokio::{io::copy_bidirectional, net::TcpSocket};
+
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let edge = Gateway::start(config, &key, vec![route("lobby", server)]).await?;
+        // The player connects through a relay that can stop reading.
+        let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let login = tokio::spawn(Bot::connect(
+            relay.local_addr()?,
+            BotOptions::named("Stalled"),
+        ));
+        let (mut client, _) = relay.accept().await?;
+        let socket = TcpSocket::new_v4()?;
+        socket.set_recv_buffer_size(16 * 1024)?;
+        let mut proxy = socket.connect(edge.addr).await?;
+        let mut bot = tokio::select! {
+            result = login => result??,
+            result = copy_bidirectional(&mut client, &mut proxy) => {
+                result?;
+                return Err("relay closed before play".into());
+            }
+        };
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+
+        // A backlog at the server shows that the proxy waits for its client.
+        let mut bytes = [0; 8192];
+        getrandom::fill(&mut bytes).map_err(|_| "random bytes")?;
+        let text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let commands = server.commands();
+        let mut stalled = false;
+        for _ in 0..16 {
+            let message = text.clone();
+            commands
+                .try_enqueue(move |ctx| {
+                    for _ in 0..64 {
+                        ctx.broadcast(message.clone());
+                    }
+                })?
+                .wait()
+                .await?;
+            commands.try_enqueue(|_| ())?.wait().await?;
+            if server.sample_runtime_metrics().await?.outbound_queue_bytes >= 64 * 1024 {
+                stalled = true;
+                break;
+            }
+        }
+        assert!(stalled, "the proxy never waited for its client");
+
+        control
+            .issue(decision(player, 0, SanctionKind::Ban, "Access suspended"))
+            .await?;
+        edge.synced(1).await?;
+        // The first attempt to give the reason ends after 250 ms, the second
+        // one 250 ms later. Read on in between.
+        sleep(Duration::from_millis(300)).await;
+        let resumed = tokio::spawn(async move {
+            let _ = copy_bidirectional(&mut client, &mut proxy).await;
+        });
+        let event = bot
+            .wait_for(|event| matches!(event, BotEvent::Disconnect { .. }), WAIT)
+            .await?;
+        // On a slow machine the connection may close without any reason.
+        if let BotEvent::Disconnect { reason } = event {
+            assert!(!reason.contains("was interrupted"), "{reason}");
+            println!("read: {reason}");
+        }
+        resumed.abort();
+        edge.stop().await;
+        control.stop().await
     })
     .await
 }

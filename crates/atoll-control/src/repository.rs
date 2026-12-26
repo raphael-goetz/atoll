@@ -93,6 +93,11 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// shows them and stays valid when they change.
     const REPORTED: &'static [&'static str] = &[];
 
+    /// Whether servers may start a game component because of this change.
+    fn component(&self) -> bool {
+        false
+    }
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(
@@ -120,6 +125,27 @@ pub struct Prepared<T> {
     pub(crate) results: Option<Box<crate::results::PendingResults>>,
     output: T,
     snapshot: Snapshot,
+}
+
+impl<T> Prepared<T> {
+    /// The same effects with another public answer.
+    #[must_use]
+    pub fn map<U>(self, answer: impl FnOnce(T) -> U) -> Prepared<U> {
+        Prepared {
+            impact: self.impact,
+            observed: self.observed,
+            sample: self.sample,
+            arena_activity: self.arena_activity,
+            routing: self.routing,
+            limits: self.limits,
+            queues: self.queues,
+            scaling: self.scaling,
+            console: self.console,
+            results: self.results,
+            output: answer(self.output),
+            snapshot: self.snapshot,
+        }
+    }
 }
 
 impl<T: Clone> Prepared<T> {

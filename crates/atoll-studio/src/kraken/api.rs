@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::Cms;
 
-pub(super) async fn collect(
+pub(crate) async fn collect(
     client: &Client,
     name: &str,
     mut input: Value,

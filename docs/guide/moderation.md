@@ -17,11 +17,8 @@ timed sanctions of at most 30 days, every kind, the whole network. Permanent
 sanctions additionally need `moderation.permanent`, which only the owner
 role holds.
 
-The built-in role `integration.discord` is not for the team. It belongs to the
-account that issues the API token of your Discord integration. Moderators and
-supporters cannot confirm Discord links;
-[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link)
-explains why and how to set the integration up.
+Notifications in Discord and linked Discord accounts are optional. See
+[Discord](discord.md).
 
 ## Handle a player
 
@@ -32,6 +29,11 @@ explains why and how to set the integration up.
 3. Issue the sanction against that case: `sanction.issue` with `case_id`,
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
+
+## Support conversations
+
+Moderators read, assign and escalate [support conversations](support.md). To
+answer players as well, they need the role `supporter` in addition.
 
 ## When a moderator leaves
 

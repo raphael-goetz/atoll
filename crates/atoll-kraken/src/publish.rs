@@ -433,6 +433,7 @@ pub(crate) fn commit(
     item: &Draft,
     proposal: &Candidate,
     publisher: AccountId,
+    drop_guard: bool,
 ) -> Result<()> {
     let current = draft(tx, network, item.id)?;
     if current != *item {
@@ -440,9 +441,16 @@ pub(crate) fn commit(
     }
     let env = environment(tx, network, &item.environment)?;
     check_approved(tx, network, item, proposal, &env)?;
-    crate::distribution::check_rollout(tx, network, proposal)?;
+    crate::distribution::check_rollout(tx, network, proposal, publisher, drop_guard)?;
     crate::operations::materialize(tx, network, item)?;
     deploy(tx, network, current, proposal, publisher, None)
+}
+
+/// Why the guard of a rollout publishes its baseline again.
+#[derive(Clone, Copy)]
+pub(crate) struct GuardRecovery {
+    /// Distinct rejecting consumers, if they were the reason.
+    pub(crate) rejections: Option<usize>,
 }
 
 // Both reviewed publications and preauthorized canary recovery use the
@@ -453,17 +461,21 @@ pub(crate) fn deploy(
     mut item: Draft,
     proposal: &Candidate,
     publisher: AccountId,
-    automatic_rejections: Option<usize>,
+    recovery: Option<GuardRecovery>,
 ) -> Result<()> {
     let mut all = environments(tx, network)?;
+    if !all.contains_key(&item.environment) {
+        return Err(unknown_environment(&all));
+    }
     let env = all
         .get_mut(&item.environment)
-        .ok_or_else(unknown_environment)?;
+        .ok_or_else(|| conflict("environment changed"))?;
     check_target(proposal, env)?;
     let manifest = &proposal.manifest;
     let release = manifest.release;
     let audit = ReleaseAudit {
-        automatic_rejections,
+        guard_recovery: recovery.is_some(),
+        automatic_rejections: recovery.and_then(|recovery| recovery.rejections),
         network,
         release,
         environment: env.name.clone(),
@@ -573,12 +585,12 @@ impl<S: Storage> Kraken<S> {
         kind: ReleaseKind,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<()> {
-        use crate::builtin::{FONT, FURNITURE, GAME, ITEM, MENU, NPC};
+        use crate::builtin::{FONT, FURNITURE, GAME, HOLOGRAM, ITEM, MENU, NPC};
         if matches!(kind, ReleaseKind::Rollback(_))
             || !manifest
                 .content
                 .values()
-                .any(|r| matches!(r.schema.as_str(), MENU | NPC | FURNITURE | GAME))
+                .any(|r| matches!(r.schema.as_str(), MENU | NPC | HOLOGRAM | FURNITURE | GAME))
         {
             return self.verify(manifest);
         }
@@ -592,7 +604,7 @@ impl<S: Storage> Kraken<S> {
         if let Some(previous) = &parent {
             let before = &previous.content;
             for row in manifest.content.values() {
-                if matches!(row.schema.as_str(), MENU | NPC | FURNITURE)
+                if matches!(row.schema.as_str(), MENU | NPC | HOLOGRAM | FURNITURE)
                     && before.get(&row.id) == Some(row)
                     && row.dependencies.iter().all(|edge| {
                         matches!(edge.schema.as_str(), ITEM | FONT)
@@ -723,7 +735,7 @@ impl<S: Storage> Kraken<S> {
             if let DraftStatus::Published(release) = item.status {
                 return Ok(Some(release));
             }
-            commit(tx, network, &item, &proposal, publisher)?;
+            commit(tx, network, &item, &proposal, publisher, false)?;
             let mut who = self.attribution.by(publisher);
             who.approvals.extend(item.votes().0);
             if matches!(item.kind, ReleaseKind::Rollback(_)) {

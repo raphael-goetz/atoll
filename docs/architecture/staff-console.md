@@ -30,6 +30,12 @@ session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer
 matches and the action is refused without changing anything.
 
+## Support inbox
+
+`support.list` (capability `support.read`) is also a live subscription. Its
+events name only the network. Studio reads the list and the open conversation
+again after each one. See [live support](../guide/support.md).
+
 ## Chat stream
 
 `chat.stream` (capability `moderation.chat`) pages through delivered
@@ -76,7 +82,8 @@ builds with its rights. Links from before that sentence existed still serve
 for observing. `/build` refuses them until the same character has confirmed a
 new code. The player can end the link at any time with
 `/link remove`, which also ends a running observation. Staff with
-`players.links` can use `player.unlink`.
+`players.links` can use `player.unlink`. Players link a Discord account with
+`/link discord`, which is [a separate link](moderation-integrations.md#linking-a-minecraft-player-to-discord).
 
 ### Who carries out the steps
 

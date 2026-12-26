@@ -119,7 +119,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     let store = bootstrap::open_store(args)?;
     let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
+    let games = crate::games::lab(&store)?;
     let mut api = Api::new(registry.clone(), store.clone())
+        .with_games(games.clone())
         .with_authenticator(auth.clone())
         .with_origin(browser_origin.clone());
     if args.get_flag("mcp") {
@@ -156,7 +158,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
         () = rollouts(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Rollout worker stopped")),
         () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Menu click worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result?,
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result?,
     }
     Ok(Value::Null)
 }
@@ -169,8 +171,16 @@ pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
         ["network.write"],
     ));
     let mut previous = std::collections::BTreeSet::new();
+    let mut gates = atoll_ops::environments::Gates::default();
+    if let Err(error) = atoll_ops::environments::sync(&context).await {
+        tracing::warn!(code=?error.code, "Cannot open content environments for existing deployment environments");
+    }
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        // A gate on a content release must not wait for a decision forever.
+        if let Err(error) = gates.pass(&context).await {
+            tracing::warn!(code=?error.code, "Content rollout pass failed, retrying");
+        }
         // Groups that follow a Kraken environment get its current release
         // as a new revision and a rolling deploy, which the pass below drives.
         match atoll_ops::follow::follow_content(registry, &context).await {

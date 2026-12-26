@@ -199,6 +199,7 @@ pub(crate) struct Peer {
     // A terminal live denial may cancel a pending write. In that case the
     // only safe action is to close, never append to a partial frame.
     interrupted: bool,
+    dismissed: bool,
     frames: tokio::sync::mpsc::Receiver<Batch>,
     pending: Batch,
     reader: tokio::task::JoinHandle<()>,
@@ -272,6 +273,7 @@ impl Peer {
         let reader = tokio::spawn(read_batches(input, phase, cache, sender));
         Self {
             interrupted: false,
+            dismissed: false,
             pending: Batch::new(),
             frames,
             reader,
@@ -340,6 +342,18 @@ impl Peer {
         self.output.write(packet).await?;
         self.interrupted = false;
         Ok(())
+    }
+
+    /// Send the packet that ends this connection with a reason.
+    pub(crate) async fn dismiss(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        self.send(packet).await?;
+        self.dismissed = true;
+        Ok(())
+    }
+
+    /// Whether the player was sent a reason for the end of this connection.
+    pub(crate) fn dismissed(&self) -> bool {
+        self.dismissed
     }
 
     /// Only a live disconnect may finish a cancelled frame. A lost

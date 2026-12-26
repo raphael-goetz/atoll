@@ -20,8 +20,10 @@ pub mod chat;
 mod context;
 pub mod control;
 mod decode;
-pub mod discord;
+mod discord;
+pub mod environments;
 pub mod follow;
+pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
@@ -38,12 +40,14 @@ mod mutation;
 mod octopus;
 mod packs;
 pub(crate) mod plans;
+mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
 mod sealing;
 pub mod secrets;
 pub mod social;
+pub mod support;
 mod system;
 pub mod uploads;
 
@@ -65,7 +69,7 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -211,12 +215,18 @@ pub struct Registry {
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
     uploads: uploads::Uploads,
+    turns: assistant::Turns,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Assistant turns in flight, shared by every transport.
+    pub(crate) fn turns(&self) -> &assistant::Turns {
+        &self.turns
     }
 
     /// Upload policy and in-flight accounting shared by every transport and
@@ -250,13 +260,14 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        support::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
         build::register(&mut registry)?;
-        discord::register(&mut registry)?;
         assist::register(&mut registry)?;
+        games::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -454,6 +465,7 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| appeals::audit_target(name, &call.input))
+            .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
             .or_else(|| mutation::observation_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
@@ -517,8 +529,10 @@ impl Registry {
         // a response, a request or a console line belong in the audit trail.
         // Current values and handed-over clicks are no access to protected
         // data either. What a click runs has an audit row of its own.
+        // Studio asks for the step of a running turn every second. The turn
+        // itself is recorded when it ends, unless its connection broke before.
         if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
-            || (name == control::NODE_LIVE && result.is_ok())
+            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
         {
             return result.map_err(|error| ctx.annotate(error));
         }

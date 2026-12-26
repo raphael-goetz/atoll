@@ -215,6 +215,19 @@ interface results {
     commit: func(outcome: round-result) -> result<_, host-error>;
 }
 
+/// Capability `figures`: NPCs and holograms of the release on this match's map.
+interface figures {
+    use types.{host-error};
+
+    /// Show an NPC or hologram in this match's world, at the places its entry
+    /// names for this map. `entry` is its content ID. An entry without a place
+    /// on this map has no effect.
+    show: func(entry: string) -> result<_, host-error>;
+
+    /// Remove an NPC or hologram from this match's world. Other matches keep it.
+    remove: func(entry: string) -> result<_, host-error>;
+}
+
 /// Lifecycle callbacks exported by every game, called in match order.
 interface callbacks {
     use types.{match-info, player, player-id, game-event, round-outcome};
@@ -253,5 +266,6 @@ world game {
     import kits;
     import stats;
     import results;
+    import figures;
     export callbacks;
 }

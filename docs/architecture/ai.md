@@ -138,7 +138,7 @@ transaction boundaries.
 | `atoll://v1/networks`, `nodes`, `groups`, `instances`, `templates`, `environments`, `queues` | Network state. Views of one network use the network of the session scope |
 | `atoll://v1/groups/{group_id}` | Desired state of one group |
 | `atoll://v1/maps`, `atoll://v1/maps/{map}/releases`, `atoll://v1/maps/{map}/releases/{release}` | Maps, candidates, channels and releases |
-| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and Kraken release history |
+| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and content release history |
 | `atoll://v1/plans/{plan_id}` | Pending plan, expiry, effects and approval status |
 | `atoll://v1/jobs` and `atoll://v1/jobs/{job_id}` | Authorized jobs, progress and terminal diagnostics |
 | `atoll://v1/reads/{operation}{?input}` | Any visible read, with URL-encoded JSON input |
@@ -316,7 +316,7 @@ Three capabilities gate the assistant, and the built-in roles carry them:
 
 | Capability | Built-in roles | Covers |
 | --- | --- | --- |
-| `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.stage` |
+| `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.progress`, `assistant.cancel`, `assistant.stage` |
 | `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets; `assistant.test` |
 | `assistant.private` | `owner` of the whole installation | `assistant.configure` with a loopback or private address |
 
@@ -382,7 +382,8 @@ charged the same way when it starts again, before it serves any request.
 A turn sends this to the provider, and nothing else:
 
 - Tern's fixed instructions and the user's prompt.
-- In Draft mode the JSON Schema of the content kind.
+- In Draft mode the JSON Schema of the content kind. For a mob it leaves out
+  `model`, because the person chooses that.
 - In a repair round, the model's earlier answers of the same turn and the
   reason each was rejected.
 - In an item draft, the names, BLAKE3 hashes and kinds of up to 40
@@ -394,8 +395,13 @@ A turn sends this to the provider, and nothing else:
 - In a menu draft, the IDs and keys of up to 40 released items, only to a
   local provider. A remote provider learns no more than the item IDs the
   author writes in the prompt, whatever `share_library` says. A prompt
-  without one is refused before anything is sent. A mob draft treats rigged
-  model entries the same way.
+  without one is refused before anything is sent.
+- In a mob draft, the key of the chosen model entry, to a remote provider only
+  with `share_library`. Its ID, file, hash, bones and clips are never sent.
+  Also the IDs of the items the person chose as drops, and to a local provider
+  their keys.
+
+Verify mode sends nothing to the provider.
 
 A remote provider also receives the API key in the `Authorization` header.
 Moderation assist uses the same provider and has its own
@@ -431,14 +437,17 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
 | Operation | Grant | Effect |
 | --- | --- | --- |
 | `assistant.status` | `assistant.use` | Provider, limits and usage, never the key |
-| `assistant.turn` | `assistant.use` | One bounded turn in `ask`, `draft` or `operate` mode |
+| `assistant.turn` | `assistant.use` | One bounded turn in `ask`, `draft`, `operate` or `verify` mode |
+| `assistant.progress` | `assistant.use` | The step a running turn of the caller is in |
+| `assistant.cancel` | `assistant.use` | End a running turn of the caller without a result |
 | `assistant.stage` | `assistant.use` | Revalidate a draft proposal and plan `kraken.draft.add` |
 | `assistant.test` | `assistant.manage` | One small request to the saved provider, explained in plain words |
 
 - **Ask** returns a text answer and calls no operation.
 - **Draft** needs the grant for `kraken.draft.create`, `content.read`, an
   existing environment, the content schema of this build and, for a menu, a
-  released item to show as an icon. All are checked before the model is
+  released item to show as an icon, or for a mob a released `atoll.rig`
+  entry. All are checked before the model is
   called, so a turn that could not end in a draft costs nothing. Studio offers Draft only to roles
   that may create drafts, so not to `builder`. It turns a brief into an item, mob or menu proposal. The answer is
   decoded against the content type (`atoll.item`, `atoll.mob`, `atoll.menu`)
@@ -448,7 +457,7 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   and open questions, is planned as `kraken.draft.create`. After the user
   applies it, `assistant.stage` plans `kraken.draft.add` in that draft. The
   draft then follows the normal Kraken review. Tern never requests review
-  or release. Studio offers the Item and Menu kinds. An item proposal may leave
+  or release. Studio offers the Item, Menu and Mob kinds. An item proposal may leave
   out `model` and keeps the look of its base material, or use the exact path
   and hash of a model in the network's asset library. The prompt lists up to
   40 library files; any other reference is rejected, in the turn and again
@@ -458,16 +467,69 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   stored, and every item, menu or other entry it names must exist, so a
   mistake is repaired in the turn. Studio links a staged menu to the entry
   editor.
-- **Studio does not offer mobs yet.** A mob names a rigged model entry
-  (`atoll.rig`), which staff add with `kraken.draft.add` from a `.bbmodel` in
-  the asset library ([guide](../guide/publish-content.md#publish-a-custom-mob)).
-  Step 73 (model and mob editor) brings the editor. The API accepts `mob` and
-  refuses it before the model is called while the network has no such entry.
+- **A mob draft** needs a rigged model that a person brings. Tern cannot make
+  a model file. Upload the `.bbmodel`, add an `atoll.rig` entry for it and
+  have it released ([guide](../guide/publish-content.md#publish-a-custom-mob)).
+  `model` in `assistant.turn` names that entry. With one entry in the network
+  it can be left out; with several, Tern asks the person to choose and does
+  not guess. `items` lists up to 16 released items the mob may drop. Tern
+  fills in health, speed, damage, body, hitboxes, goals, drops of those items
+  and spawn rules, within the [limits of a mob](mobs.md). It uses the name of
+  a bone or an animation clip only if the prompt contains exactly that name,
+  because only the pack build notices a wrong one. An answer
+  outside these limits is refused with its field. Studio links the staged mob to the entry
+  editor. Once published, the mob is on the Models page
+  ([models and mobs](../development/content-editors.md#models-and-mobs)) like
+  one made by hand.
+- **What the checks of a draft cannot see.** The turn and `assistant.stage`
+  apply the rules of `kraken.draft.add`. When a proposal is staged, each entry
+  it names must be released or staged in the same draft, so a mob can be
+  staged next to its model. Rules that need the content of the named entry
+  are checked later. A review request finds a menu background that names no
+  bitmap glyph of its font. Only Verify mode or `pack.check` names a bone or
+  clip that the model lacks, or drops above the stack limit for items with
+  small stacks. Review and publication do not look for them, so check a mob
+  before you request review. An entry that was released after the draft was
+  opened, or only in another environment, can be named too: a review request
+  adds its current version to the release.
 - **Operate** plans one mutation the model proposes. Applying it ends the
   exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential
   exchanges, `plan.approve` and Tern's own operations are refused. A
   denied operation ends the turn without a repair.
+- **Verify** takes a `draft_id` and runs two reads: `pack.check` builds the
+  resource pack as a test, and `kraken.draft.validate` runs the checks of
+  `kraken.review.request` without the request. It returns each problem under
+  `findings`, as a sentence with its entry and field. Warnings of a build that
+  succeeded, such as scaled geometry, are `notes`. They are no problems and
+  may be about an entry that was released earlier. The pack check looks at
+  the release the draft was opened on. If the draft names an entry that is
+  not in it, but is released by now, Verify says that bones and clips were not
+  checked. The findings come from the checks. No model is asked and nothing is spent, but
+  a provider must be configured, as for every mode. Verify can call only these
+  two reads, so it never stages, plans or changes anything.
+  `kraken.draft.validate` stops at its first problem, so check again after a
+  fix. No finding does not replace the review.
+
+A caller that gives a turn its own `turn_id` can follow and cancel it. Studio
+does: it shows whether Tern asks the provider, checks the answer or prepares
+the plan, with the mode, kind and environment the request was sent with, for
+a check also the name of the draft, and
+a **Cancel** button. A cancelled turn returns no proposal and no plan, so
+nothing can be staged from it. If the provider had the request already, its
+reservation stays charged and counts under `uncertain_micros`, the same rule
+as for moderation assist. This also applies when the connection of the caller
+breaks; such a turn has no audit row of its own. Nested calls that ended before have one.
+Cancelling while Studio stages an entry drops that plan; the draft
+that was opened before stays empty.
+
+Some traces of a cancelled turn stay for a while. A turn that was cancelled
+while it prepared a plan deletes that plan. If the connection breaks at that
+moment, or the answer was already on its way to the browser, the plan stays
+until it expires, at most five minutes. A protected plan is then still in the
+reviewers' list, but nobody can apply it without its token. The test build of
+a cancelled check runs to its end, and until then the next check answers
+"Another pack is compiling. Retry when it finishes."
 
 Tern issues every plan through the registry on the `assistant` agent
 surface, exactly like MCP. Each plan returns a single-use `approval_token`
@@ -485,15 +547,15 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
-   `kraken.schema.install_interactions` installs `atoll.menu` and
-   `atoll.npc` with the default action catalog. Both are buttons in the
-   content explorer of Kraken CMS: **Install pack schemas** and **Install
-   menu and NPC schemas**.
+   `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
+   and `atoll.hologram` with the default action catalog. **Install built-in
+   types** in the content explorer of Kraken CMS installs both sets and all other types.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.
-4. Open **Tern** in the header, choose Draft, the Item or Menu kind and the
-   environment, and describe the content. A menu needs a released item for
+4. Open **Tern** in the header, choose Draft, the kind and the environment,
+   and describe the content. A mob needs a released model entry: choose it
+   under **Model** and tick the items it may drop. A menu needs a released item for
    its icons, so draft and release an item first. With a remote provider,
    also write the ID of each item in the prompt: it starts with `cnt_` and is
    in the address of the item's editor page. Review the plan, apply it, then apply the
@@ -507,8 +569,6 @@ covering them.
 
 | ID | Missing |
 | --- | --- |
-| AI-027 | Verify mode. Ask, Draft and Operate exist |
-| AI-028 | Running-step progress and cancellation next to the editor |
 | AI-030 | Search and pinning of approved assets before generating |
 | AI-031 | Seeded Blockbench model generation |
 | AI-034 | Semantic diff, target preview and checks in the assistant panel |

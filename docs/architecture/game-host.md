@@ -20,7 +20,9 @@ The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
 per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
-`positions`, `kits`, `stats` and `results`. `positions` answers a player's
+`positions`, `kits`, `stats`, `results` and `figures`. `figures` shows and
+removes [NPCs and holograms](hud-menu-runtime.md#npcs-holograms-and-dialogues)
+of the release in the world of the match. `positions` answers a player's
 position at the start of the current tick from the roster the arena driver
 reads at the tick boundary.
 Players are match-scoped `u32` handles issued on join and never reused within
@@ -224,11 +226,15 @@ of the group runs the game. A game pinned by a template whose group is not an
 arena never gets a match and is reported the same way. The server logs why it
 refused a command.
 
-To run a game from a queue:
+`game.scaffold`, `game.build.push` and `game.deploy` do steps 1 to 3 below
+for a game made from a template. See
+[Make a game](../guide/make-a-game.md) and [Trials](#trials).
+
+To run a game from a queue by hand:
 
 1. Put the component, its `GameManifest` JSON and the arena's server
-   configuration (TOML) into the control blob store.
-   No operation, command or Studio page does this yet.
+   configuration (TOML) into the control blob store. Only the `game.*`
+   operations put a component there.
 2. `template.create`, then `template.publish` with `distro = "arena"`,
    `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
    without `game_manifest` publishes, but the arena stages no build and
@@ -250,14 +256,76 @@ managed arena that has no proxy in front: `game place <match> <uuid>...`
 places players into a match before they join, and `game start <match>`
 starts the match and the next round of its game.
 
+## Trials
+
+`game.test` and `game.build.push` run foreign code through the `GameLab` trait
+of `atoll-ops`. Its implementation (`crates/atoll/src/games`) starts the
+executable again with the arguments `game-probe <directory>`, one test at a
+time. The child gets a temporary directory with the component, the job and an exported
+copy of the map. It gets no environment and no path of the installation, and
+it ends when the host ends. It is an ordinary process of the same user, not an
+operating system sandbox: the boundary against the component is Wasmtime.
+
+| Limit | Value |
+| --- | --- |
+| One callback | the budget of `HostPolicy`: fuel, memory, calls, effects, timers |
+| Simulated round | 250 000 ticks |
+| Round on the server | twice the simulated time and a minute, at most 12 minutes |
+| Whole test, one component check | 20 minutes, 45 seconds |
+| Component | 8 MiB, compiled on one thread |
+| Resident memory of the child | 2 GiB, looked at five times a second |
+| Output | 1 MiB, of which a report keeps 240 lines of 160 characters |
+
+The child simulates the scenario first, without a server: the objective, the
+failure path, and each of them again with the same seed. The effects, the
+result and the tick of the end must be equal, and no timer may outlive the
+round. Then an arena on a loopback port loads the map and bots play the
+objective. Results go to the temporary directory.
+
+What ends differs. A callback over its budget ends its match, or gets a refusal
+from the call it made. A round ends at its tick limit. The host ends the child
+at the limits of time, memory and total output, and the report names the limit.
+Longer timelines and lines are cut. The host also ends a child whose job was
+cancelled, or whose job has not asked for it for two minutes. If the host
+itself is killed, the child ends with it and its temporary directory stays
+behind.
+
+The budget counts 64 MiB for each linear memory, and Wasmtime allows a
+component several memories, so one match can use more than 64 MiB. A callback
+that sleeps or waits traps: waiting uses no fuel, and the clocks of a match
+stand still during a callback.
+
+A report belongs to one candidate: the digests of the entries, component, map,
+guest manifest and scenario, the launch contract of the runtime, the version of
+Atoll, the suite version and the seed. The version contains the revision of a
+release build, and the digest of the executable for a build from source.
+`game.publish`, `kraken.release.publish` and `kraken.rollout.schedule` compute
+the candidate of every scaffolded game in the release again. A game passes if
+the release now active in the target environment has it with the same entries,
+or if a kept report for exactly this candidate passed. `game.test` with a
+`draft_id` tests a game as that draft would release it, for a restore or for a
+change to a kit in another draft.
+
+`game.scaffold` and `game.build.push` approve and publish a map release, and
+`game.deploy` and `game.rollback` start a component. The plan of a token for
+any of them waits for the confirmation of a staff session, whose account is
+then the reviewer of the map. The same holds for `template.publish` and
+`map.template.publish` with a `game` in the manifest, so no token alone brings
+a component to a server. A later rollout only moves a group between template
+revisions that a person has seen. When a group follows a Kraken environment,
+Atoll itself publishes the serving component again with the newer content and
+asks nobody. A refused apply stores neither component nor world. A deployment
+runs the game as `dev.<key>`, so its results stay apart, and is refused in an
+environment marked as production.
+
 ## Not yet covered
 - Synchronous decisions for cancellable actions (GM-005), engine events from
   items and rigs, and scoreboard rendering.
 - Placement into matches and round starts in a managed arena without the
   proxy use console lines (`game place`, `game start`).
-- Game settings come from the staged JSON manifest only. Nothing turns a
-  published Kraken game definition (typed settings, kit, map and locale
-  references) into those settings yet.
+- `game.deploy` turns the Kraken definition of a scaffolded game into the
+  settings of its manifest. Locale references are not used, and a game that was
+  not scaffolded keeps the settings of its staged manifest.
 - Live state migration between builds (GM-009).
 - Results have no retention period, and a round still on a node while a player
   is erased arrives later with the player in it. See

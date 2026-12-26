@@ -577,7 +577,7 @@ pub(super) fn confirm_link(
 /// at its next step, because the account no longer controls the character.
 pub(super) fn remove_link(tx: &mut WriteTx, subject: Subject) -> Result<String, ApiError> {
     withdraw_offer(tx, subject)?;
-    if !links::unlink_staff(tx, subject)? {
+    if !links::unlink(tx, subject, links::LOCAL_PROVIDER)? {
         return Ok("This character is not linked to a staff account.".into());
     }
     super::record(tx, subject, "player.unlink.staff")?;
@@ -878,6 +878,22 @@ impl Authenticator {
             });
         }
         Ok(work)
+    }
+
+    /// The game identity behind a network-local reference. `None` for an
+    /// unknown or erased player.
+    pub fn player_identity(
+        &self,
+        network: NetworkId,
+        reference: PlayerRef,
+    ) -> Result<Option<PlayerId>, ApiError> {
+        match self.store.read(|tx| Ok(resolve(tx, network, reference)?)) {
+            Ok(subject) => Ok(Some(subject.player)),
+            Err(error) => match ApiError::from(error) {
+                error if error.code == ErrorCode::NotFound => Ok(None),
+                error => Err(error),
+            },
+        }
     }
 
     /// Whether any observation in the network is unfinished.

@@ -27,12 +27,13 @@ pub const CLICKS_PER_EXCHANGE: usize = 64;
 /// A click older than this many milliseconds is no longer carried out.
 pub const CLICK_LIFETIME_MS: u64 = 10_000;
 
-/// [`MenuClick::slot`] of a click on a placed piece of furniture itself.
+/// [`MenuClick::slot`] of a click on an NPC, a hologram or a placed piece of
+/// furniture itself.
 pub const DIRECT_CLICK: u8 = u8::MAX;
 
-/// One click on a menu slot or a piece of furniture whose action needs the
-/// control plane. It names the place only: the control plane reads the action
-/// from the release.
+/// One click on a menu slot, an NPC, a hologram or a piece of furniture whose
+/// action needs the control plane. It names the place only: the control plane
+/// reads the action from the release.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MenuClick {
@@ -45,11 +46,12 @@ pub struct MenuClick {
     pub sequence: u64,
     /// Player who clicked.
     pub player: PlayerId,
-    /// Menu or furniture in the server's release.
+    /// Menu, NPC, hologram or furniture in the server's release.
     pub menu: ContentId,
-    /// Zero-based page.
+    /// Zero-based page of a menu, or node of an NPC's dialogue.
     pub page: u8,
-    /// Slot on that page, or 255 for the piece of furniture itself.
+    /// Slot on that page, zero-based reply of that node, or 255 for the NPC,
+    /// the hologram or the piece of furniture itself.
     pub slot: u8,
     /// When the player clicked, by the clock of the server's host.
     pub at: Timestamp,

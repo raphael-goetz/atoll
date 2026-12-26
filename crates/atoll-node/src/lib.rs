@@ -401,6 +401,8 @@ impl Agent {
             }
         }
         self.processes.reap()?;
+        self.processes
+            .reconcile(&snapshot.assignments, &self.config)?;
         let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
         // Release confirmed exits before admitting any new starts.
         for work in snapshot

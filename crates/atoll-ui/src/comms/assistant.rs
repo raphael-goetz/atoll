@@ -12,16 +12,32 @@ use crate::{
 };
 
 /// What the assistant may do in the next turn.
-pub const ASSISTANT_MODES: [(&str, &str); 3] =
-    [("ask", "Ask"), ("draft", "Draft"), ("operate", "Operate")];
+pub const ASSISTANT_MODES: [(&str, &str); 4] = [
+    ("ask", "Ask"),
+    ("draft", "Draft"),
+    ("operate", "Operate"),
+    ("verify", "Verify"),
+];
 
 /// Content families the assistant can draft to completion on a host today.
 ///
 /// A kind in this list must be able to end in a staged, valid draft with what
 /// a staff member can do in the product. A menu may first need its schema or
-/// a released item; the host then says so before the model is called. Mobs
-/// are not offered until a drafted mob was seen on a running network.
-pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu")];
+/// a released item, and a mob a released rigged model; the host then says so
+/// before the model is called.
+pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu"), ("mob", "Mob")];
+
+/// The request that runs now, with the scope it was sent with. Later changes
+/// to the form do not change it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantRun {
+    /// What was asked for and where, such as `Draft · Mob · dev`.
+    pub scope: String,
+    /// The current step in plain words.
+    pub step: String,
+    /// Cancelled, and waiting for the host to end it.
+    pub cancelling: bool,
+}
 
 /// A validated content proposal, shown before it is staged.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +71,16 @@ pub enum AssistantReply {
         operation: String,
         /// The model's one-line reason.
         summary: String,
+    },
+    /// What the test build and the checks of a review request say about a
+    /// draft. No model wrote this.
+    Findings {
+        /// Name of the checked draft.
+        draft: String,
+        /// One sentence for each problem, with its entry and field.
+        findings: Vec<String>,
+        /// One sentence for each warning of the pack build. No problem.
+        notes: Vec<String>,
     },
     /// The turn ended without a result.
     Failed {
@@ -110,7 +136,7 @@ pub struct AssistantUsage {
     pub uncertain: bool,
 }
 
-fn choices(list: &[(&str, &str)]) -> Vec<Choice> {
+fn labelled(list: &[(&str, &str)]) -> Vec<Choice> {
     list.iter()
         .map(|(id, label)| Choice::new(*id, *label))
         .collect()
@@ -146,9 +172,21 @@ pub fn AssistantPanel(
     /// The signed-in role lacks `assistant.use`: say so instead of the controls.
     #[props(default)]
     denied: bool,
+    /// Further choices for the next turn, shown below the mode, such as the
+    /// model of a mob.
+    #[props(default)]
+    choices: Option<Element>,
     /// Offer Draft mode. Off for a role that may not create content drafts.
     #[props(default = true)]
     can_draft: bool,
+    /// Offer Verify mode. The owner shows the draft to check, and the button
+    /// that starts it, in `choices`. That mode has no prompt.
+    #[props(default)]
+    can_verify: bool,
+    /// The request that runs now. Shows its step and a Cancel button.
+    #[props(default)]
+    run: Option<AssistantRun>,
+    #[props(default)] on_cancel: EventHandler<()>,
     /// The exact input of the plan under review, pretty-printed. Shown
     /// behind a "Show raw input" disclosure under the plan's fields.
     #[props(default)]
@@ -167,10 +205,14 @@ pub fn AssistantPanel(
         };
     }
     let drafting = mode == "draft" && can_draft;
-    let modes: Vec<Choice> = choices(&ASSISTANT_MODES)
+    let modes: Vec<Choice> = labelled(&ASSISTANT_MODES)
         .into_iter()
         .zip(ASSISTANT_MODES)
-        .filter(|(_, (id, _))| can_draft || *id != "draft")
+        .filter(|(_, (id, _))| match *id {
+            "draft" => can_draft,
+            "verify" => can_verify,
+            _ => true,
+        })
         .map(|(choice, _)| choice)
         .collect();
     let disabled_reason = usage
@@ -202,12 +244,13 @@ pub fn AssistantPanel(
                 selected: mode.clone(), on_select: move |m| on_mode.call(m) }
             if drafting {
                 div { class: "ui-assistant-context ui-row",
-                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: choices(ASSISTANT_KINDS),
+                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: labelled(ASSISTANT_KINDS),
                         on_select: move |k| on_kind.call(k) }
                     TextField { id: "{id}-environment", label: "Environment", value: environment.clone(),
                         on_edit: move |e| on_environment.call(e), required: true }
                 }
             }
+            {choices}
             if usage.is_none() {
                 div { class: "ui-assistant-setup", role: "note",
                     if let Some(setup) = setup {
@@ -223,6 +266,17 @@ pub fn AssistantPanel(
                         p { class: "ui-assistant-prompt", span { class: "ui-caption", "You · {exchange.mode}" } "{exchange.prompt}" }
                         Reply { reply: exchange.reply.clone() }
                     }
+                }
+            }
+            if let Some(run) = run {
+                div { class: "ui-assistant-run ui-row", role: "group", aria_label: "Running request",
+                    div {
+                        p { class: "ui-caption", "{run.scope}" }
+                        p { id: "{id}-step", role: "status", "{run.step}" }
+                    }
+                    Button { id: "{id}-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
+                        on_press: move |_| on_cancel.call(()),
+                        pending: run.cancelling.then(|| "Cancelling".to_string()) }
                 }
             }
             if let Some(plan) = plan {
@@ -265,8 +319,10 @@ pub fn AssistantPanel(
             if let Some(error) = error {
                 Banner { tone: AlertTone::Danger, title: "{ASSISTANT_NAME} could not finish", body: error }
             }
-            Composer { id: "{id}-prompt", value: prompt, on_edit, on_send, limit: 4000, pending,
-                disabled_reason }
+            if mode != "verify" {
+                Composer { id: "{id}-prompt", value: prompt, on_edit, on_send, limit: 4000, pending,
+                    disabled_reason }
+            }
         }
     }
 }
@@ -280,6 +336,30 @@ fn Reply(reply: AssistantReply) -> Element {
         AssistantReply::Answer(text) => rsx! { p { class: "ui-assistant-answer", "{text}" } },
         AssistantReply::Operation { operation, summary } => rsx! {
             p { class: "ui-assistant-answer", "Proposed {operation}. {summary}" }
+        },
+        AssistantReply::Findings {
+            draft,
+            findings,
+            notes,
+        } => rsx! {
+            div { class: "ui-assistant-answer",
+                match findings.len() {
+                    0 => rsx! { p { "The checks found no problem in {draft}. A reviewer still decides about its release." } },
+                    1 => rsx! { p { "The checks found 1 problem in {draft}." } },
+                    count => rsx! { p { "The checks found {count} problems in {draft}." } },
+                }
+                if !findings.is_empty() {
+                    ul { for finding in findings.iter() { li { "{finding}" } } }
+                }
+                match notes.len() {
+                    0 => rsx! {},
+                    1 => rsx! { p { "The pack build has 1 note. It does not stop a release." } },
+                    count => rsx! { p { "The pack build has {count} notes. They do not stop a release." } },
+                }
+                if !notes.is_empty() {
+                    ul { for note in notes.iter() { li { "{note}" } } }
+                }
+            }
         },
         AssistantReply::Failed { message, reason } => rsx! {
             div { class: "ui-assistant-answer", role: "alert",
@@ -311,6 +391,8 @@ pub(super) const CSS: &str = r#"
 .ui-assistant-log { display:grid; gap:var(--space-3); margin:0; padding:0; list-style:none }
 .ui-assistant-exchange { display:grid; gap:var(--space-2) }
 .ui-assistant-prompt { display:grid; gap:var(--space-1); margin:0; padding:var(--space-2) var(--space-3); background:var(--surface); border-inline-start:var(--stroke-strong) solid var(--accent) }
+.ui-assistant-run { justify-content:space-between; padding:var(--space-2) var(--space-3); background:var(--card); border:var(--stroke-hairline) solid var(--card-edge) }
+.ui-assistant-run p { margin:0 }
 .ui-assistant-setup { display:grid; gap:var(--space-2) }
 .ui-assistant-raw { display:grid; gap:var(--space-2) }
 .ui-assistant-answer { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
@@ -397,8 +479,10 @@ mod tests {
 
     #[test]
     fn only_kinds_that_can_finish_are_offered() {
-        // A mob needs a rigged model entry, which has no editor yet.
-        assert_eq!(ASSISTANT_KINDS, [("item", "Item"), ("menu", "Menu")]);
+        assert_eq!(
+            ASSISTANT_KINDS,
+            [("item", "Item"), ("menu", "Menu"), ("mob", "Mob")]
+        );
     }
 
     #[test]
@@ -446,6 +530,85 @@ mod tests {
         assert!(!html.contains("tern-mode-option-draft"));
         assert!(html.contains("tern-mode-option-ask") && html.contains("tern-mode-option-operate"));
         assert!(panel(None, Some(usage()), "draft").contains("tern-mode-option-draft"));
+    }
+
+    #[test]
+    fn a_running_request_shows_its_scope_its_step_and_cancel() {
+        let page = |cancelling: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |cancelling: bool| {
+                    let run = AssistantRun {
+                        scope: "Draft · Mob · dev".into(),
+                        step: "Asking the provider".into(),
+                        cancelling,
+                    };
+                    rsx! {
+                        AssistantPanel { id: "tern", usage: Some(usage()), mode: "ask", on_mode: |_| {},
+                            kind: "item", on_kind: |_| {}, environment: "production",
+                            on_environment: |_| {}, prompt: "", on_edit: |_| {}, on_send: |_| {},
+                            plan: None, on_apply: |_| {}, on_discard: |_| {}, pending: true, run }
+                    }
+                },
+                cancelling,
+            );
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = page(false);
+        for text in [
+            "Draft · Mob · dev",
+            "Asking the provider",
+            "tern-cancel",
+            ">Cancel<",
+        ] {
+            assert!(html.contains(text), "{text} missing in {html}");
+        }
+        assert!(page(true).contains("Cancelling"));
+        assert!(!panel(None, Some(usage()), "ask").contains("tern-cancel"));
+    }
+
+    #[test]
+    fn verify_has_no_prompt_and_lists_each_finding() {
+        let page = |findings: Vec<String>, notes: Vec<String>, mode: &str| {
+            let mut dom = VirtualDom::new_with_props(
+                |(findings, notes, mode): (Vec<String>, Vec<String>, String)| {
+                    let reply = AssistantReply::Findings {
+                        draft: "Wolves".into(),
+                        findings,
+                        notes,
+                    };
+                    rsx! {
+                        AssistantPanel { id: "tern", usage: Some(usage()), mode, on_mode: |_| {}, kind: "item",
+                            on_kind: |_| {}, environment: "dev", on_environment: |_| {}, prompt: "",
+                            on_edit: |_| {}, on_send: |_| {}, plan: None, on_apply: |_| {},
+                            on_discard: |_| {}, can_verify: true,
+                            exchanges: vec![AssistantExchange { prompt: "Check Wolves".into(),
+                                mode: "verify".into(), reply }] }
+                    }
+                },
+                (findings, notes, mode.to_owned()),
+            );
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = page(
+            vec!["demo:wolf, field /model: Unknown.".into()],
+            vec![],
+            "verify",
+        );
+        assert!(html.contains("found 1 problem in Wolves"));
+        assert!(html.contains("demo:wolf, field /model: Unknown."));
+        assert!(html.contains("tern-mode-option-verify") && !html.contains("textarea"));
+        assert!(!html.contains("The pack build has"));
+        // A warning is no problem and has a count of its own.
+        let html = page(vec![], vec!["demo:rig: Scaled.".into()], "verify");
+        assert!(html.contains("found no problem in Wolves"));
+        assert!(html.contains("The pack build has 1 note. It does not stop a release."));
+        assert!(html.contains("demo:rig: Scaled."));
+        let html = page(vec![], vec![], "ask");
+        assert!(html.contains("found no problem in Wolves") && html.contains("textarea"));
+        // Only a page that can run the checks offers them.
+        assert!(!panel(None, Some(usage()), "ask").contains("tern-mode-option-verify"));
     }
 
     #[test]

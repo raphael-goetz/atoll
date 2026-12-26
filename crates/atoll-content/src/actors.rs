@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AssetRef, ContentId, DropEntry, Inspect, Key, Kind, RichText};
+use crate::{AssetRef, ContentId, DropEntry, Inspect, Key, Kind};
 
 /// X, Y and Z in blocks relative to the owning object's origin.
 pub type Vec3 = [f32; 3];
@@ -527,30 +527,27 @@ impl Mob {
     }
 }
 
-/// A non-player character with localized dialogue and an optional operation binding.
+/// The look of a non-player character, compiled from its authored entry. The
+/// text, places and actions stay with that entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Npc {
-    /// Permanent ID of a [`Rig`].
-    pub model: ContentId,
-    /// Nameplate text.
-    pub display_name: RichText,
-    /// Dialogue lines in authored order.
+    /// Skin image of 64 by 64 pixels. Absent for a default look.
+    pub skin: Option<AssetRef>,
+    /// The skin has slim arms.
     #[serde(default)]
-    pub dialogue: Vec<RichText>,
-    /// Registered operation invoked when the player interacts.
-    pub on_interact: Option<String>,
+    pub slim: bool,
 }
 
 impl Npc {
+    /// Name of a skin in the pack, as the client's profile names a texture.
+    pub fn texture(skin: &AssetRef) -> String {
+        format!("atoll:npc/{}", skin.hash)
+    }
+
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
-        cx.reference("/model", self.model, Kind::Rig);
-        cx.rich_text("/display_name", &self.display_name);
-        for (i, line) in self.dialogue.iter().enumerate() {
-            cx.rich_text(&format!("/dialogue/{i}"), line);
-        }
-        if let Some(action) = &self.on_interact {
-            cx.operation("/on_interact", action);
+        if let Some(skin) = &self.skin {
+            cx.asset("/skin", skin);
         }
     }
 }

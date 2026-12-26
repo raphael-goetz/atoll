@@ -1,7 +1,8 @@
 // Shared body of the fixture game. The `mode` setting selects a behavior:
 // `lifecycle` (default) reports every callback through `host::log`, `spin`
-// loops forever on its first tick, `bomb` allocates until memory runs out and
-// `trap` panics.
+// loops forever on its first tick, `bomb` allocates until memory runs out,
+// `leak` ends its round with a timer that still runs, `sleep` waits for a
+// minute and `trap` panics.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,8 +10,8 @@ use std::{
 };
 
 use atoll_game_sdk::{
-    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3, blocks, host,
-    messages, scores, teleport, timers,
+    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3,
+    blocks, figures, host, messages, scores, teleport, timers,
 };
 
 thread_local! {
@@ -89,9 +90,15 @@ impl RawGame for Fixture {
             "bomb" => {
                 let mut hoard: Vec<Vec<u8>> = Vec::new();
                 loop {
-                    hoard.push(black_box(vec![1_u8; 1 << 20]));
+                    // Not written to: that would use up the fuel first.
+                    hoard.push(black_box(Vec::with_capacity(1 << 20)));
                 }
             }
+            "leak" => {
+                let _ = timers::schedule(10_000, 1);
+                let _ = host::finish_round(RoundOutcome::Finished);
+            }
+            "sleep" => std::thread::sleep(std::time::Duration::from_secs(60)),
             "trap" => panic!("fixture trap on tick {tick}"),
             _ => host::log(&format!("tick {tick} build {VERSION}")),
         }
@@ -117,6 +124,8 @@ impl RawGame for Fixture {
                     ),
                     ("block", _) => blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1),
                     ("finish", _) => host::finish_round(RoundOutcome::Finished),
+                    ("show", _) => figures::show(&signal.payload),
+                    ("remove", _) => figures::remove(&signal.payload),
                     ("stale", _) => messages::send(9_999, "nobody"),
                     _ => Ok(()),
                 };

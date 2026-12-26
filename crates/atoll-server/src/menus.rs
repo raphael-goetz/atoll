@@ -3,6 +3,8 @@
 //! viewer's values in bound text, paging controls and the click actions.
 //! Actions outside the game go to the control plane, see [`crate::network`].
 
+mod cast;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
@@ -28,8 +30,9 @@ use atoll_ops::{
 };
 use atoll_pack::compiler::{release_hud_registry, release_registries};
 use atoll_pumpkin::{
-    EMIT_PERMISSION, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView,
-    MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, RunningEngine, TRANSFER_PERMISSION,
+    EMIT_PERMISSION, FigureEvent, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack,
+    MenuView, MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, RunningEngine,
+    TRANSFER_PERMISSION,
     furniture::FurnitureUse,
     items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
@@ -39,6 +42,8 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::{games::MatchGames, network::Network};
+use cast::Cast;
+pub(crate) use cast::Site;
 
 /// Paging action IDs, above every slot index.
 const PREVIOUS: u32 = 100;
@@ -101,8 +106,8 @@ enum Signal {
 }
 
 /// Where an action was clicked, as the control plane finds it in the release:
-/// a slot of a menu page, or the piece of furniture itself with
-/// [`DIRECT_CLICK`].
+/// a slot of a menu page, a reply of an NPC's dialogue node, or the figure or
+/// piece of furniture itself with [`atoll_control::DIRECT_CLICK`].
 #[derive(Clone, Copy)]
 struct Source {
     entry: ContentId,
@@ -181,6 +186,7 @@ struct State {
     /// When each player got a kit with a waiting time.
     given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
+    cast: Cast,
 }
 
 /// Menu runtime of one managed generation.
@@ -403,6 +409,7 @@ impl State {
             network,
             given: HashMap::new(),
             open: BTreeMap::new(),
+            cast: Cast::default(),
         }
     }
 
@@ -413,7 +420,8 @@ impl State {
             .context("menu not in the active release")
     }
 
-    /// Open the first page for a player who used an item or furniture.
+    /// Open the first page for a player who used an item or furniture, or talked
+    /// to an NPC.
     fn open_for(&mut self, menus: &Menus, player: PlayerId, menu: ContentId) -> Result<()> {
         ensure!(
             menus.allows(player, OPEN_PERMISSION),
@@ -794,7 +802,7 @@ async fn give(
     Ok(())
 }
 
-/// Start the menu runtime for the pinned release. Item icons and window
+/// Start the menus, NPCs and holograms of the pinned release. Item icons and window
 /// backgrounds come from the release's registry artifact, or from `staged`,
 /// the verified registry of its Java build.
 pub(crate) fn install(
@@ -803,7 +811,7 @@ pub(crate) fn install(
     staged: Option<&[u8]>,
     games: Option<Arc<MatchGames>>,
     network: Network,
-    furniture: Option<mpsc::Receiver<FurnitureUse>>,
+    mut site: Site<'_>,
 ) -> Result<Commands> {
     let Some((view, release)) = active else {
         return Ok(Commands::default());
@@ -840,17 +848,25 @@ pub(crate) fn install(
             .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
             .collect(),
     };
-    let state = State::new(content, items, huds, Some(*release), network);
-    Ok(start(engine, state, games, furniture))
+    let mut state = State::new(content, items, huds, Some(*release), network);
+    let furniture = site.furniture.take();
+    let (cast, clicks) = cast::install(engine, view, *release, site)?;
+    state.cast = cast;
+    Ok(start(engine, state, games, clicks, furniture))
 }
 
 fn start(
     engine: &RunningEngine,
     state: State,
     games: Option<Arc<MatchGames>>,
+    clicks: Option<mpsc::UnboundedReceiver<FigureEvent>>,
     furniture: Option<mpsc::Receiver<FurnitureUse>>,
 ) -> Commands {
-    // Without furniture nothing ever arrives here.
+    if let (Some(games), Some(switch)) = (&games, state.cast.switch()) {
+        games.set_figures(switch);
+    }
+    // Without figures or furniture nothing ever arrives here.
+    let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
     let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
     let (requests, mut uses) = mpsc::unbounded_channel();
@@ -884,10 +900,18 @@ fn start(
             let (player, result) = tokio::select! {
                 event = events.recv() => {
                     let Some(event) = event else { return };
-                    let player = event.player;
                     let signal = lock(&shared).event(&pump, event);
                     let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
-                    (player, result.context("menu action"))
+                    (event.player, result.context("menu action"))
+                }
+                Some(event) = figures.recv() => {
+                    let signal = lock(&shared).figure(&pump, event);
+                    let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
+                    let (FigureEvent::Paired(player, _)
+                    | FigureEvent::Unpaired(player, _)
+                    | FigureEvent::Clicked(player, _)
+                    | FigureEvent::Answered(player, ..)) = event;
+                    (player, result.context("NPC or hologram action"))
                 }
                 Some(used) = pieces.recv() => {
                     if !pump.admit(used.player) {
@@ -906,6 +930,7 @@ fn start(
                     state.network.read();
                     state.answers(&pump);
                     state.refresh(&pump);
+                    state.refresh_cast(&pump);
                     continue;
                 }
                 _ = answers.tick() => {
@@ -1014,6 +1039,8 @@ mod tests {
 
     use super::*;
     use crate::content::{self, support};
+
+    mod cast;
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -1203,7 +1230,7 @@ mod tests {
                 staged,
                 None,
                 Network::default(),
-                None,
+                Site::default(),
             )?;
             let (_, state) = commands.runtime.as_ref().context("no menu runtime")?;
             let state = state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1339,7 +1366,7 @@ mod tests {
             Some(&*pack.registry),
             None,
             Network::default(),
-            None,
+            Site::default(),
         )?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -1428,7 +1455,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let mut commands = start(&engine, state(only(menus)), None, None);
+        let mut commands = start(&engine, state(only(menus)), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -1556,7 +1583,7 @@ mod tests {
         ]))?;
         menu.opened_by = vec![compass, pass];
         let menus = BTreeMap::from([(shop, menu)]);
-        let _commands = start(&engine, state(only(menus)), None, None);
+        let _commands = start(&engine, state(only(menus)), None, None, None);
         let (sender, mut used) = mpsc::unbounded_channel();
         engine.subscribe_items(Arc::new(Uses(sender)));
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
@@ -1677,7 +1704,9 @@ mod tests {
         config.simulation_distance = 2;
         let engine = Engine::start(config).await?;
         let games = MatchGames::new(HostPolicy::default())?;
-        let manifest = GameManifest::new("fixture", "1").with_capability(Capability::Messages);
+        let manifest = GameManifest::new("fixture", "1")
+            .with_capability(Capability::Messages)
+            .with_capability(Capability::Figures);
         let component = games.host().activate(manifest, &bytes)?.0.digest();
         let template = MatchTemplate {
             map: "duel".into(),
@@ -1720,7 +1749,28 @@ mod tests {
             games: BTreeMap::from([(game, definition)]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), Some(Arc::clone(&games)), None);
+        // Every player of the match starts at the same point.
+        engine.place_player(offline_uuid("Probe"), played)?;
+        let probe = Bot::connect(engine.local_addr(), BotOptions::named("Probe")).await?;
+        let [x, y, z] = probe.position();
+        probe.disconnect().await?;
+        online(&engine, 0).await;
+        let guide = ContentId::generate();
+        let npc = serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "name": {"translations": {}, "packaged": "Guide"}, "dialogue": [], "hidden": true,
+            "on_click": emit("greet"),
+            "placements": [{"place": {"kind": "map", "map": "duel"}, "position": [x, y, z + 2.]}]
+        }))?;
+        let (cast, clicks) = Cast::of(
+            &engine,
+            atoll_types::TemplateId::generate(),
+            BTreeMap::from([(guide, npc)]),
+            BTreeMap::new(),
+        )?;
+        let mut state = state(content);
+        state.cast = cast;
+        let mut commands = start(&engine, state, Some(Arc::clone(&games)), Some(clicks), None);
         engine.place_player(offline_uuid("Alpha"), played)?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
         let deadline = Instant::now() + WAIT;
@@ -1752,6 +1802,49 @@ mod tests {
         engine.set_player_permission(bot.uuid(), EMIT_PERMISSION, true);
         press(&mut bot, window, 0).await?;
         assert!(game_text(&mut bot).await?.contains("greet ok"));
+
+        // The hidden NPC stands there once the game shows it. Its click is an
+        // event for the same game, which then takes it away.
+        use atoll_wire::figures::FigurePacket;
+        bot.move_to(x, y, z).await?;
+        bot.look(0., 0.).await?;
+        games.signal(played, "show", &guide.to_string());
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Figure(FigurePacket::Spawned { .. })),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::Figure(FigurePacket::Spawned { entity, .. }) = event else {
+            unreachable!()
+        };
+        // Its name arrives after the server knows that the bot sees it.
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Data { data, .. }) if data.name.is_some()),
+            WAIT,
+        )
+        .await?;
+        // Somebody in the lobby is not shown it and cannot click it. Clicks before the server has
+        // the client loaded do not count, so the bot repeats them.
+        let lobby = Bot::connect(engine.local_addr(), BotOptions::named("Lobby")).await?;
+        let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
+        let refusals = || lock(shared).cast.stats().refused;
+        let (before, deadline) = (refusals(), Instant::now() + WAIT);
+        while refusals() == before {
+            assert!(Instant::now() < deadline, "click from the lobby counted");
+            lobby.interact(entity).await?;
+            sleep(Duration::from_millis(250)).await;
+        }
+        lobby.disconnect().await?;
+        assert_eq!(lock(shared).cast.stats().accepted, 0);
+        bot.interact(entity).await?;
+        assert!(game_text(&mut bot).await?.contains("greet ok"));
+        games.signal(played, "remove", &guide.to_string());
+        bot.wait_for(
+            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity)),
+            WAIT,
+        )
+        .await?;
         driver.abort();
         bot.disconnect().await?;
         engine.shutdown().await?;
@@ -1985,7 +2078,7 @@ mod tests {
             ..Content::default()
         };
         let state = State::new(content, None, None, None, Network::open(&data, link)?);
-        let mut commands = start(&engine, state, None, None);
+        let mut commands = start(&engine, state, None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let player = PlayerId(bot.uuid());
@@ -2112,7 +2205,7 @@ mod tests {
             ]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), None, None);
+        let mut commands = start(&engine, state(content), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {
@@ -2164,7 +2257,7 @@ mod tests {
                     {"translations": {}, "packaged": "<server_online:int> online"}}]}
         ]))?;
         let content = only(BTreeMap::from([(shop, menu)]));
-        let mut commands = start(&engine, state(content), None, None);
+        let mut commands = start(&engine, state(content), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {

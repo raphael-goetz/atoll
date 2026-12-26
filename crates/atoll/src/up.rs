@@ -164,6 +164,18 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    // A new network can hold every kind of content at once. Later runs add the
+    // types that this build brings and leave installed ones alone.
+    atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
+    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
+    // The proxy runs the same content environment as the bundled lobby.
+    let (consumer, content) = atoll_proxy::content::follow(atoll_proxy::content::FollowConfig {
+        store: store.clone(),
+        network: seed.network_id,
+        environment: seed::ENVIRONMENT.into(),
+        consumer: format!("proxy.{proxy_id}"),
+        cache: seed.proxy_dir.join("content"),
+    });
     let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
     if let Some(&range) = args.get_one::<PortRange>("game-ports") {
         seed::add_ports(&registry, &auth, &seed, range).await?;
@@ -173,12 +185,13 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
+    let games = crate::games::lab(&store)?;
     let router = service
         .with_builds(atoll_ops::build::Builds(builds.clone()))
+        .with_games(games.clone())
         .with_chat_history(chat.history())
         .router()
         .merge(studio);
-    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
     let (authority, token) =
         local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
     let router = router
@@ -218,6 +231,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     .await
     .map_err(proxy_error)?
     .with_authority(seats)
+    .with_content(content)
     .with_local_commands(Arc::new(build::Commands(builds.clone())));
     players.attach(proxy.switches());
     let proxy = match packs {
@@ -253,10 +267,11 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
+        () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,
         result = builds.clone().serve() => result.map_err(|error| {
             tracing::error!(%error, "the build worlds stopped");

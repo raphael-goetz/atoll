@@ -130,6 +130,14 @@ fn destinations(
             },
         );
     }
+    if network.is_some() && crate::games::available(catalog) {
+        links.push(Destination {
+            name: "Games".into(),
+            href: Route::games(network, None).to_string(),
+            icon: Glyph::Play,
+            count: None,
+        });
+    }
     crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
@@ -148,6 +156,7 @@ fn destinations(
         });
     }
     crate::assistant::settings::navigation(network, catalog, &mut links);
+    crate::integrations::navigation(network, catalog, &mut links);
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
@@ -257,6 +266,7 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Games { .. } => ("Games", Route::games(network, None)),
         Route::Players { .. } => ("Live players", Route::players(network)),
         Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Support { .. } | Route::PlayerStats { .. } => {
@@ -265,6 +275,7 @@ pub(super) fn Workspace(
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
+        Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
             ("Server groups", Route::groups(network))
         }
@@ -281,7 +292,7 @@ pub(super) fn Workspace(
     let mut scope = session.scope();
     if let Route::Kraken { environment, .. } = &route {
         scope.environment =
-            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev")).into();
+            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev"));
     }
     scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
@@ -293,11 +304,13 @@ pub(super) fn Workspace(
         Route::Overview { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Games { .. }
             | Route::Players { .. }
             | Route::Chat { .. }
             | Route::Support { .. }
             | Route::PlayerStats { .. }
             | Route::TernSettings { .. }
+            | Route::IntegrationSettings { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

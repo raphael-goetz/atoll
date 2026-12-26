@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::{CompiledPack, Diagnostic, PackLayer, PackManifest, Target};
 
+pub(crate) use delivery::push_id;
 pub use delivery::{Delivery, DeliveryPack, PublicBaseUrl};
 
 /// Maximum ZIP bytes read from disk at once. A one-chunk pack has the ZIP's own blob ID.
@@ -33,10 +34,10 @@ pub enum HostError {
     #[error("invalid public pack base URL")]
     InvalidBase,
     /// No matching release within this scope.
-    #[error("pack release not found")]
+    #[error("no pack for this content release")]
     NotFound,
     /// A release/target pin is immutable.
-    #[error("pack release already bound to another build")]
+    #[error("this content release already has another pack build")]
     Conflict,
     /// A compiler artifact failed verification.
     #[error("invalid pack build")]
@@ -55,8 +56,14 @@ pub enum HostError {
 impl From<HostError> for ApiError {
     fn from(error: HostError) -> Self {
         match error {
-            HostError::NotFound => ApiError::new(ErrorCode::NotFound, "Pack release not found"),
-            HostError::Conflict => ApiError::new(ErrorCode::Conflict, "Pack release pin changed"),
+            HostError::NotFound => ApiError::new(
+                ErrorCode::NotFound,
+                "This content release has no published pack. Build it with pack.build and publish it with pack.publish",
+            ),
+            HostError::Conflict => ApiError::new(
+                ErrorCode::Conflict,
+                "This content release already has another pack build",
+            ),
             HostError::InvalidBase | HostError::InvalidBuild(_) => ApiError::new(
                 ErrorCode::InvalidInput,
                 "Invalid pack configuration or build",
