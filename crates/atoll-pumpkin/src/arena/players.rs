@@ -63,6 +63,9 @@ impl Actor {
     }
 
     fn restore(self, world: &World, player: &Arc<Player>) {
+        if self.inactive() {
+            items::sync_selected(player);
+        }
         if self.down {
             // The round can end before the guest answers the down.
             view::return_to_spawn(world, player);
@@ -489,6 +492,7 @@ impl PlayerPolicy for GamePlayers {
                 state.inputs.reserve(player, attacker, damage);
                 drop(state);
                 victim.stop_interacting();
+                victim.close_handled_screen();
             }
             return true;
         }

@@ -3,8 +3,41 @@ use pumpkin_data::{item::Item, packet::serverbound::play as server};
 use pumpkin_inventory::Inventory as _;
 use pumpkin_protocol::{
     VarInt,
-    java::server::play::{SUseItem, SUseItemOn},
+    java::server::play::{SSetHeldItem, SUseItem, SUseItemOn},
 };
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn down_closes_the_container_and_revive_corrects_the_predicted_hotbar_slot() -> Result {
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    let select = |slot| bot.input(&f.server, server::SET_CARRIED_ITEM, SSetHeldItem { slot });
+    select(2)?;
+    let window = bot.player.open_ender_chest().ok_or("no chest")?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(bot.player.damage_generic(32.));
+    select(5)?;
+    assert_eq!(bot.player.inventory.get_selected_slot(), 2);
+    assert_eq!(
+        lock(&bot.player.current_screen_handler)
+            .lock()
+            .unwrap()
+            .sync_id(),
+        0
+    );
+    assert!(bot.read().await?.closed.contains(&i32::from(window)));
+    f.apply(PlayerAction::Revive {
+        player: bot.id(),
+        at: [4., 65., 4.],
+    });
+    assert_eq!(bot.read().await?.selected, [2]);
+    bot.input(
+        &f.server,
+        server::SET_CARRIED_ITEM,
+        SSetHeldItem { slot: 5 },
+    )?;
+    assert_eq!(bot.player.inventory.get_selected_slot(), 5);
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locked_hotbar_and_equipment_survive_the_death_and_respawn_passes() -> Result {

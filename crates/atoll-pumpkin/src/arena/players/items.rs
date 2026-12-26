@@ -12,11 +12,21 @@ use pumpkin_core::{
     world::player_policy::PlayerPolicy,
 };
 use pumpkin_data::{item::Item, item_stack::ItemStack};
-use pumpkin_protocol::{VarInt, java::client::play::CItemCooldown};
+use pumpkin_inventory::screen_handler::InventoryPlayer;
+use pumpkin_protocol::{
+    VarInt,
+    java::client::play::{CItemCooldown, CSetSelectedSlot},
+};
 use pumpkin_util::{Hand, math::position::BlockPos};
 
 use super::{BACKLOG, GamePlayers};
 use crate::items::game_item_name;
+
+/// Slot changes are predicted locally while the server ignores interactions.
+pub(super) fn sync_selected(player: &Player) {
+    let slot = player.inventory.get_selected_slot();
+    player.enqueue_set_held_item_packet(&CSetSelectedSlot::new(slot as i8));
+}
 
 struct Cooldown {
     previous_until: Option<i32>,

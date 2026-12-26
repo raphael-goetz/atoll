@@ -33,6 +33,9 @@ impl Watching {
             return None;
         }
         player.stop_interacting();
+        if !down {
+            player.close_handled_screen();
+        }
         if saved.listed {
             player.set_tab_list_listed(false);
         }
@@ -237,6 +240,9 @@ impl GamePlayers {
                     .downs
                     .retain(|down| down.player != player.gameprofile.id);
             }
+        }
+        if !enabled && (down || watching || !restore_place) {
+            super::items::sync_selected(player);
         }
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(player.entity_id()) {
             tracked.update_players(&world.players.load(), world);
