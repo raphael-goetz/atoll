@@ -10566,7 +10566,11 @@ impl World {
     }
 
     async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        self.write_dimension_data(save_all_entities).await?;
+        let written = self.write_dimension_data(save_all_entities).await;
+        written.and(self.check_dragon_fight())
+    }
+
+    fn check_dragon_fight(&self) -> Result<(), String> {
         if self.dragon_fight.is_none()
             && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
         {
@@ -10577,6 +10581,11 @@ impl World {
 
     async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
+        self.write_dimension_data_locked(save_all_entities).await
+    }
+
+    /// The caller holds `dimension_data_save_lock`.
+    async fn write_dimension_data_locked(&self, save_all_entities: bool) -> Result<(), String> {
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock
@@ -10630,11 +10639,17 @@ impl World {
         }
         // Attempt every flush. Events and successful replies must wait for all
         // of them, including any unloads already queued ahead of the checkpoint.
-        self.save_forced_chunks()
-            .await
-            .and(self.save_dimension_data(true).await)
+        let forced = self.save_forced_chunks().await;
+        // Held until the regions are written. A chunk that is activated in between would
+        // hand its records to the world and be written without them.
+        let saving = self.dimension_data_save_lock.lock().await;
+        let dimension = self.write_dimension_data_locked(true).await;
+        forced
+            .and(dimension)
+            .and(self.check_dragon_fight())
             .and(self.save_auxiliary_data())
             .and(self.level.checkpoint().await)?;
+        drop(saving);
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );

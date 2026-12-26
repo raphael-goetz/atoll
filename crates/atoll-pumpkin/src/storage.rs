@@ -923,6 +923,88 @@ mod tests {
         check_entity_retry(true).await
     }
 
+    /// An item that lies in the world, over a chunk whose entities nobody loaded.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    fn lay_down(
+        world: &Arc<pumpkin_core::world::World>,
+        at: f64,
+    ) -> (uuid::Uuid, pumpkin_util::math::vector2::Vector2<i32>) {
+        use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
+
+        let entity = Entity::new(
+            Arc::clone(world),
+            pumpkin_util::math::vector3::Vector3::new(at, 96.0, at),
+            &pumpkin_data::entity::EntityType::ITEM_DISPLAY,
+        );
+        let (id, pos) = (entity.entity_uuid, entity.chunk_pos.load());
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        assert!(world.spawn_entity(ItemDisplayEntity::new(entity)));
+        (id, pos)
+    }
+
+    /// The entities of a chunk in the region file of a world folder.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    fn stored(
+        folder: &Path,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> Result<Vec<uuid::Uuid>> {
+        use pumpkin_world::chunk::{
+            ChunkEntityData,
+            format::{anvil::SingleChunkDataSerializer, pump::PumpFile},
+            io::{RegionFile, region_chunk_index, region_of},
+        };
+
+        let region = region_of(pos);
+        let file = folder.join(PumpFile::file_name(region));
+        let Some(raw) =
+            PumpFile::open_read_only(&file, region)?.read_chunk(region_chunk_index(pos))?
+        else {
+            return Ok(Vec::new());
+        };
+        let chunk = ChunkEntityData::from_bytes(&PumpFile::decode_chunk(raw)?, pos)?;
+        let records = chunk.data.into_inner().map_err(|_| "poisoned records")?;
+        Ok(records.iter().filter_map(|r| r.get_uuid("UUID")).collect())
+    }
+
+    /// The snapshot is taken and the region is not written yet when somebody
+    /// comes near and the chunk hands its records to the world.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_chunk_that_is_activated_during_a_save_is_written_with_its_entities() -> Result {
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let world = Arc::clone(&owner.server.worlds.load()[0]);
+        let entities = world.level.level_folder.entities_folder.clone();
+        let (id, pos) = lay_down(&world, 2048.5);
+        let regions = world.level.freeze_regions().await?;
+        let saving = tokio::spawn({
+            let world = Arc::clone(&world);
+            async move { world.save().await }
+        });
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while world
+                .level
+                .get_entity_chunk_sync(&pos)
+                .is_none_or(|chunk| chunk.data.lock().map_or(true, |records| records.is_empty()))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let near = tokio::spawn({
+            let world = Arc::clone(&world);
+            async move { world.load_held_entity_chunk(pos).await }
+        });
+        // Either it waits for the save, or it has taken the records by now.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(regions);
+        saving.await??;
+        assert!(near.await?);
+        assert_eq!(stored(&entities, pos)?, [id]);
+        owner.shutdown().await?;
+        Ok(())
+    }
+
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     async fn check_entity_retry(unload: bool) -> Result {
         use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
