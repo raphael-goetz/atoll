@@ -1,0 +1,456 @@
+//! A followed release can change the instruction without changing the
+//! process. The durable assignment stays on the last **acknowledged** pin.
+//! Only the owning node sees the target while the switch is outstanding.
+
+use super::*;
+use atoll_kraken::{
+    Kraken, ReleaseManifest, RevisionMetadata,
+    builtin::{
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MENU, MESSAGE, MOB, SOUND,
+        SOUND_EMITTER,
+    },
+};
+use atoll_types::ReleaseId;
+
+use crate::{Desired, RELOAD_CAPABILITY};
+
+/// Decide once, against both complete, retained inputs. Unknown schema
+/// changes are deliberately conservative. A failed read is an error, never
+/// permission to retire a working server.
+pub(super) fn replacement_reason(
+    env: &Env<'_, impl ReadTransaction>,
+    group: &Group,
+    request: &BeginRollout,
+    before: &Manifest,
+    after: &Manifest,
+    instances: &BTreeMap<InstanceId, Instance>,
+) -> Result<Option<String>, ApiError> {
+    let (Some(source), Some(target)) = (before.content_release, after.content_release) else {
+        return Ok(Some(
+            "Adding or removing the first content snapshot requires a new server.".into(),
+        ));
+    };
+    if matches!(group.kind, GroupKind::Game | GroupKind::Arena) || before.game.is_some() {
+        return Ok(Some(
+            "Each match keeps its starting release and resource pack.".into(),
+        ));
+    }
+    let mut repinned = before.clone();
+    repinned.content_release = Some(target);
+    if &repinned != after
+        || crate::maps::has_binding(
+            env.tx,
+            request.network_id,
+            group.template_id,
+            group.revision,
+        )?
+        || crate::maps::has_binding(
+            env.tx,
+            request.network_id,
+            group.template_id,
+            request.revision,
+        )?
+    {
+        return Ok(Some(
+            "Server settings, launch files or map bindings need a new server.".into(),
+        ));
+    }
+    let cms = Kraken::new(env.store.clone(), request.network_id);
+    if let Some(environment) = &request.following
+        && cms.followed_release(environment)? != Some(target)
+    {
+        return Err(conflict(
+            "The followed release changed while preparing this update",
+        ));
+    }
+    let (old, next) = (cms.release(source)?, cms.release(target)?);
+    if let Some(reason) = incompatible(&cms, &old, &next)? {
+        return Ok(Some(reason));
+    }
+    for instance in instances.values().filter(|i| !i.phase.terminal()) {
+        if !instance.serving_runtime(env.now).is_some_and(|runtime| {
+            runtime.release == Some(source)
+                && runtime.capabilities.contains(RELOAD_CAPABILITY)
+                && next
+                    .compatibility
+                    .required_capabilities
+                    .is_subset(&runtime.capabilities)
+        }) {
+            return Ok(Some(
+                "A running server does not support live updates for this release.".into(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+fn incompatible(
+    cms: &Kraken,
+    old: &ReleaseManifest,
+    next: &ReleaseManifest,
+) -> Result<Option<String>, ApiError> {
+    if old.compatibility.allocation != next.compatibility.allocation {
+        return Ok(Some(
+            "The block state allocation changed. Clients need to join again.".into(),
+        ));
+    }
+    if old.environment != next.environment
+        || old.compatibility != next.compatibility
+        || old.artifacts != next.artifacts
+    {
+        return Ok(Some(
+            "The environment, runtime requirements or launch artifacts changed.".into(),
+        ));
+    }
+    // Visit additions, removals and revisions. The server compiles the sealed
+    // graph, so a change to even one unsupported family concerns the whole set.
+    let ids = old
+        .content
+        .keys()
+        .chain(next.content.keys())
+        .collect::<BTreeSet<_>>();
+    for id in ids {
+        let (a, b) = (old.content.get(id), next.content.get(id));
+        if a == b {
+            continue;
+        }
+        let row = a.or(b).ok_or_else(|| missing("Missing release entry"))?;
+        if let (Some(a), Some(b)) = (a, b)
+            && (a.schema != b.schema || a.schema_version != b.schema_version)
+        {
+            return Ok(Some(format!("The schema of {} changed.", row.key)));
+        }
+        let payload = |pin: &RevisionMetadata| {
+            cms.get(pin.id, Some(pin.revision))?
+                .filter(|row| row.digest == pin.digest)
+                .map(|row| row.payload)
+                .ok_or_else(|| missing("Missing pinned content revision"))
+        };
+        let reason = match row.schema.as_str() {
+            MENU | MESSAGE | FONT | HUD | SOUND | SOUND_EMITTER => continue,
+            ITEM => {
+                if let (Some(a), Some(b)) = (a, b)
+                    && payload(a)?["material"] != payload(b)?["material"]
+                {
+                    "The item's base material changed."
+                } else {
+                    continue;
+                }
+            }
+            BLOCK => "A custom block changed. Clients need its block states at join.",
+            MOB | FURNITURE => {
+                if let (Some(a), Some(b)) = (a, b)
+                    && a.key == b.key
+                    && mutable_fields(&row.schema, row.schema_version, payload(a)?, payload(b)?)
+                {
+                    continue;
+                }
+                "Only furniture seat heights and mob drops can change on existing objects."
+            }
+            _ => "This content type needs a new server.",
+        };
+        return Ok(Some(format!(
+            "{reason} Changed entry {} ({})",
+            row.key, row.schema
+        )));
+    }
+    Ok(None)
+}
+
+// Normalize only the explicitly replaceable fields, then require *all*
+// remaining fields to match, including any introduced by a future schema.
+fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -> bool {
+    for payload in [&mut old, &mut next] {
+        match schema {
+            MOB => {
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("drops");
+                }
+            }
+            FURNITURE if version == FURNITURE_VERSION => {
+                if let Some(seats) = payload
+                    .pointer_mut("/shape/seats")
+                    .and_then(Value::as_array_mut)
+                {
+                    for seat in seats {
+                        if let Some(height) = seat.pointer_mut("/position/1") {
+                            *height = Value::Null;
+                        }
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    old == next
+}
+
+/// Node instructions and artifact authorization follow the exact same pin.
+pub(crate) fn instruction(desired: &Desired, a: &Assignment) -> Result<Assignment, ApiError> {
+    let mut instruction = a.clone();
+    if let Some(rollout) = desired.group(a.group_id)?.rollout.as_ref()
+        && rollout.strategy == Strategy::Live
+        && rollout.running()
+        && rollout
+            .slots
+            .iter()
+            .any(|slot| slot.new.is_some_and(|new| new.matches(a)))
+    {
+        instruction.revision = rollout.target();
+    }
+    Ok(instruction)
+}
+
+impl Rollout {
+    fn target(&self) -> u64 {
+        if self.status == RolloutStatus::RollingBack {
+            self.from
+        } else {
+            self.to
+        }
+    }
+
+    // A prior heartbeat can still be in flight when an operator asks to roll
+    // back. Keep both inputs authorized until the node has processed that
+    // instruction and confirmed the original snapshot.
+    fn accepts(&self, a: &Assignment, revision: u64, cursor: u64) -> bool {
+        self.strategy == Strategy::Live
+            && self.running()
+            && self.slots.iter().any(|slot| {
+                slot.state == SlotState::Replacing && slot.new.is_some_and(|new| new.matches(a))
+            })
+            && ((revision == self.target() && self.cursor.is_some_and(|start| cursor >= start))
+                || (self.status == RolloutStatus::RollingBack && revision == self.to))
+    }
+}
+
+/// Only two releases can be valid, and only while this lifetime has a live
+/// instruction. Other runtime requirements stay those of the same process.
+pub(crate) fn validate_pin(
+    desired: &Desired,
+    a: &Assignment,
+    release: Option<ReleaseId>,
+    cursor: u64,
+) -> Result<Option<u64>, ApiError> {
+    let Some(rollout) = desired.group(a.group_id)?.rollout.as_ref() else {
+        return Ok(None);
+    };
+    for revision in [rollout.from, rollout.to] {
+        if rollout.accepts(a, revision, cursor)
+            && desired.manifest(a.template_id, revision)?.content_release == release
+        {
+            return Ok(Some(revision));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn next_cursor(s: &Snapshot) -> Result<u64, ApiError> {
+    s.generation()?
+        .checked_add(1)
+        .ok_or_else(|| conflict("Assignment cursor exhausted"))
+}
+
+/// Persist a successful boundary in the same transaction as the authenticated
+/// heartbeat. A later sample gap must not temporarily route on the other pin.
+pub(super) fn observe(
+    s: &mut Snapshot,
+    health: &crate::InstanceHealth,
+    cursor: u64,
+) -> Result<Option<Value>, ApiError> {
+    let Some(report) = health.runtime.as_ref().filter(|_| health.ready) else {
+        return Ok(None);
+    };
+    let Some(a) = s.desired.assignments.get(&health.instance_id) else {
+        return Ok(None);
+    };
+    let id = a.group_id;
+    let lifetime = Lifetime::of(a);
+    let Some(rollout) = s
+        .desired
+        .group(id)?
+        .rollout
+        .as_ref()
+        .filter(|r| r.strategy == Strategy::Live && r.running())
+    else {
+        return Ok(None);
+    };
+    let target = rollout.target();
+    let current = rollout.cursor.is_some_and(|start| cursor >= start);
+    let Some(index) = rollout
+        .slots
+        .iter()
+        .position(|slot| slot.state == SlotState::Replacing && slot.new == Some(lifetime))
+    else {
+        return Ok(None);
+    };
+    let pin = s.desired.manifest(a.template_id, target)?.content_release;
+    let rejecting = current
+        && report
+            .reload_failure
+            .as_ref()
+            .is_some_and(|failure| pin == Some(failure.release) && report.release != pin);
+    let revision = validate_pin(&s.desired, a, report.release, cursor)?;
+    let rollback = rollout.status == RolloutStatus::RollingBack;
+    if let Some(revision) = revision
+        && let Some(a) = s.desired.assignments.get_mut(&health.instance_id)
+        && a.revision != revision
+    {
+        a.revision = revision;
+        s.dirty = true;
+    }
+    let rollout = group_mut(s, id)?
+        .rollout
+        .as_mut()
+        .ok_or_else(|| missing("Missing live rollout"))?;
+    if rejecting {
+        let reason = report.reload_failure.as_ref().map(|f| f.message.clone());
+        if rollout.reason != reason {
+            rollout.reason = reason;
+            s.dirty = true;
+        }
+        if !rollback {
+            return roll_back(s, id, GateFailure::Reload, Some(lifetime)).map(Some);
+        }
+    } else if current && revision == Some(target) {
+        rollout.slots[index].state = SlotState::Done;
+        s.dirty = true;
+    }
+    Ok(None)
+}
+
+/// Reissue the previous immutable release to *every* started slot, including
+/// one whose final success may still be on the wire. No process drains.
+pub(super) fn reverse(
+    s: &mut Snapshot,
+    group_id: GroupId,
+    mut rollout: Rollout,
+    gate: GateFailure,
+    lifetime: Option<Lifetime>,
+) -> Result<Value, ApiError> {
+    rollout.cursor = Some(next_cursor(s)?);
+    rollout.switching_since = None;
+    rollout.failure = Some(RolloutFailure { gate, lifetime });
+    for slot in &mut rollout.slots {
+        if slot.new.is_some() {
+            slot.state = if exited(s, slot.old) {
+                SlotState::Done
+            } else {
+                SlotState::Replacing
+            };
+        }
+    }
+    rollout.status = if rollout
+        .slots
+        .iter()
+        .any(|slot| slot.state == SlotState::Replacing)
+    {
+        RolloutStatus::RollingBack
+    } else {
+        RolloutStatus::RolledBack
+    };
+    let summary = json!({
+        "status": rollout.status, "failure": rollout.failure, "reason": rollout.reason,
+        "revision": rollout.from,
+    });
+    group_mut(s, group_id)?.rollout = Some(rollout);
+    s.dirty = true;
+    Ok(summary)
+}
+
+/// A live batch is complete only after every participating generation has
+/// confirmed the exact requested release. A timeout starts with this batch,
+/// not with the process that may have been running for weeks.
+pub(super) fn advance(
+    s: &mut Snapshot,
+    env: &Env<'_, impl ReadTransaction>,
+    group: &Group,
+    observed: &BTreeMap<InstanceId, Instance>,
+    rollout: &mut Rollout,
+    effects: &mut Effects,
+) -> Result<(), ApiError> {
+    let rollback = rollout.status == RolloutStatus::RollingBack;
+    let budget =
+        std::time::Duration::from_secs(u64::from(rollout.settings.limits.max_startup_seconds));
+    let expired = rollout
+        .switching_since
+        .and_then(|start| env.now.duration_since(start))
+        .is_some_and(|elapsed| elapsed >= budget);
+    let mut waiting = false;
+    for slot in &rollout.slots {
+        let Some(lifetime) = slot.new else { continue };
+        let active = observed
+            .get(&lifetime.instance)
+            .filter(|i| lifetime.matches(&i.assignment) && !i.phase.terminal());
+        if rollback {
+            waiting |= active.is_some() && slot.state != SlotState::Done;
+            continue;
+        }
+        let gate = match active {
+            None => Some(GateFailure::Exited),
+            Some(i) if i.assignment.intent != Intent::Run => Some(GateFailure::Interrupted),
+            Some(i) if slot.state != SlotState::Done || i.serving_runtime(env.now).is_none() => {
+                waiting = true;
+                expired.then_some(GateFailure::Startup)
+            }
+            Some(_) => None,
+        };
+        if let Some(gate) = gate {
+            let summary = roll_back(s, group.id, gate, Some(lifetime))?;
+            effects.events.push(json!({"rollback": summary}));
+            *rollout = s
+                .desired
+                .group(group.id)?
+                .rollout
+                .clone()
+                .ok_or_else(|| missing("Missing live rollout"))?;
+            return Ok(());
+        }
+    }
+    if waiting {
+        return Ok(());
+    }
+    if !rollback {
+        rollout.batch += 1;
+        if (rollout.batch as usize) < rollout.batches.len() {
+            return start_batch(s, env, group.id, rollout, effects);
+        }
+    }
+    rollout.cursor = None;
+    rollout.switching_since = None;
+    rollout.status = if rollback {
+        RolloutStatus::RolledBack
+    } else {
+        RolloutStatus::Completed
+    };
+    let revision = if rollback { rollout.from } else { rollout.to };
+    group_mut(s, group.id)?.revision = revision;
+    effects
+        .events
+        .push(json!({"status": rollout.status, "revision": revision}));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seat_height_does_not_authorize_other_shape_edits() {
+        let piece = |x, y| json!({"shape":{"seats":[{"position":[x,y,0.5],"yaw":0}]}});
+        let change = |next| mutable_fields(FURNITURE, FURNITURE_VERSION, piece(0.5, 0.5), next);
+        assert!(change(piece(0.5, 0.75)));
+        assert!(!change(piece(0.75, 0.75)));
+        assert!(!change(json!({"shape":{"seats":[]}})));
+    }
+
+    #[test]
+    fn mob_drops_can_change_without_replacing_the_actor_or_spawn_rules() {
+        let mob = |health, drops| json!({"stats":{"max_health":health},"drops":[{"max":drops}]});
+        assert!(mutable_fields(MOB, 1, mob(20, 1), mob(20, 2)));
+        assert!(!mutable_fields(MOB, 1, mob(20, 1), mob(30, 2)));
+        let mut next = mob(20, 2);
+        next["spawn_rules"] = json!([]);
+        assert!(!mutable_fields(MOB, 1, mob(20, 1), next));
+    }
+}

@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod recovery;
+pub(crate) mod reload;
 
 /// How a writable world's data relates to the previous revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -230,6 +231,12 @@ pub struct Rollout {
     /// Why an automatic update needs replacement or failed to activate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// First node cursor that includes the current live instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
+    /// Start of the current live batch's activation budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_since: Option<Timestamp>,
     /// Settings supplied at the start.
     pub settings: RolloutSettings,
     /// Slot indexes per batch, canary first. Batches alternate between hosts.
@@ -472,6 +479,11 @@ impl Effects {
             "steps": self.events,
             "plans": self.plans,
         });
+        // The budget starts at commit time, so that timestamp is never a
+        // prerequisite for applying the same reviewed actions.
+        if let Some(fields) = self.impact.changes["rollout"].as_object_mut() {
+            fields.remove("switching_since");
+        }
         self.impact
     }
 }
@@ -765,6 +777,9 @@ pub(crate) fn roll_back(
         .filter(Rollout::running)
         .ok_or_else(|| conflict("No running rollout"))?;
     group.revision = rollout.from;
+    if rollout.strategy == Strategy::Live {
+        return reload::reverse(s, group_id, rollout, gate, lifetime);
+    }
     // A writer that already opened its world on the new revision cannot go
     // back without its checkpoint when the migration is not reversible.
     let restore = rollout.strategy == Strategy::InPlace
@@ -853,6 +868,13 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
+        if let Some(summary) = reload::observe(s, health, heartbeat.generation)? {
+            rolled_back.push(summary);
+            continue;
+        }
+        let Some(a) = s.desired.assignments.get(&health.instance_id) else {
+            continue;
+        };
         let failure = s
             .desired
             .groups
@@ -957,7 +979,7 @@ impl Change for BeginRollout {
         }
         let before = s.desired.manifest(group.template_id, group.revision)?;
         let after = s.desired.manifest(group.template_id, self.revision)?;
-        let strategy = compatible(&group, before, after, self.settings)?;
+        let mut strategy = compatible(&group, before, after, self.settings)?;
         let repinned = before.content_release != after.content_release;
         // Both the rollback and the upgrade inputs must stay verifiable.
         before.validate_runtime(store, self.network_id)?;
@@ -979,11 +1001,21 @@ impl Change for BeginRollout {
             ));
         }
         let (slots, batches) = schedule(&serving, self.settings);
+        let env = Env { tx, store, now };
+        let mut reason = None;
+        if self.following.is_some() && repinned && !slots.is_empty() {
+            reason = reload::replacement_reason(&env, &group, self, before, after, &observed)?;
+            if reason.is_none() {
+                strategy = Strategy::Live;
+            }
+        }
         let mut rollout = Rollout {
             from: group.revision,
             to: self.revision,
             strategy,
-            reason: None,
+            reason,
+            cursor: None,
+            switching_since: None,
             settings: self.settings,
             batches,
             slots,
@@ -992,7 +1024,6 @@ impl Change for BeginRollout {
             failure: None,
         };
         let mut effects = Effects::new(&s, &group)?;
-        let env = Env { tx, store, now };
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         effects.reserve_maps(&mut s, &env)?;
         if rollout.batches.is_empty() {
@@ -1057,6 +1088,10 @@ fn start_batch(
     let Some(batch) = rollout.batches.get(rollout.batch as usize).cloned() else {
         return Ok(());
     };
+    if rollout.strategy == Strategy::Live {
+        rollout.cursor = Some(reload::next_cursor(s)?);
+        rollout.switching_since = Some(env.now);
+    }
     for index in batch {
         let slot = rollout
             .slots
@@ -1165,6 +1200,14 @@ impl Change for AdvanceRollout {
         let observed = instances(tx, &s, self.group_id, now)?;
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
+        if rollout.strategy == Strategy::Live {
+            reload::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
+            let g = group_mut(&mut s, self.group_id)?;
+            g.rollout = Some(rollout);
+            let output = g.clone();
+            s.dirty |= output != group;
+            return Ok(s.prepare(output.clone(), effects.finish(output.rollout.as_ref())));
+        }
         if rollout.status == RolloutStatus::RollingBack {
             recovery::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
             effects.reserve_maps(&mut s, &env)?;

@@ -326,7 +326,22 @@ impl Heartbeat {
             }
             if let Some(runtime) = &sample.runtime {
                 let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-                runtime.validate(&RuntimeRequirements::from(&manifest))?;
+                let mut expected = RuntimeRequirements::from(&manifest);
+                if runtime.release != expected.release
+                    && crate::rollout::reload::validate_pin(
+                        &state.desired,
+                        assignment,
+                        runtime.release,
+                        self.generation,
+                    )?
+                    .is_some()
+                {
+                    expected.release = runtime.release;
+                    expected
+                        .required_capabilities
+                        .insert(crate::RELOAD_CAPABILITY.into());
+                }
+                runtime.validate(&expected)?;
             }
             if sample.ready {
                 if !sample.runtime.as_ref().is_some_and(|r| r.phase.accepting()) {

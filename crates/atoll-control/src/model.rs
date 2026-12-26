@@ -188,7 +188,8 @@ pub struct Assignment {
     pub intent: Intent,
     /// Template chosen at assignment time.
     pub template_id: TemplateId,
-    /// Immutable template version chosen at assignment time.
+    /// Immutable template revision. A live rollout keeps this generation
+    /// while changing its release at the acknowledged tick boundary.
     pub revision: u64,
 }
 

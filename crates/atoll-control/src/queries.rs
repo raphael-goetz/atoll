@@ -144,8 +144,8 @@ pub struct Instance {
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
-    /// Content release pinned for this lifetime. A running server reports the
-    /// release it verified as `runtime.release`.
+    /// Assigned release, updated with the heartbeat that acknowledges a live
+    /// activation. A server reports the release it verified as `runtime.release`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_release: Option<atoll_types::ReleaseId>,
     /// Latest matching observation.
@@ -372,13 +372,14 @@ impl Query for Poll {
         if !unchanged {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
+                    let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
                     assignments.push(Work {
                         arena_command: s.desired.arena_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
-                        assignment: a.clone(),
+                        manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
+                        assignment: instruction,
                         map_id: crate::maps::assigned_map(tx, a)?,
-                        manifest: crate::maps::assigned_manifest(tx, &s.desired, a)?,
                         environment: s.desired.group(a.group_id)?.environment.clone(),
                     });
                 }
