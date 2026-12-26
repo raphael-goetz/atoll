@@ -153,14 +153,17 @@ must stay compatible. See [Try a build](../guide/make-a-game.md#try-a-build-with
 The node fetches the two command pins through `node.artifact` into the
 generation's private directory. Both the node and server verify each digest
 and bound the component to 8 MiB and its manifest to 1 MiB. The server
-compiles the replacement outside the roster lock. It starts a probe match,
-starts a round and delivers one tick without forwarding effects or results.
-New matches assigned the template pin use the active build. Running matches
+compiles the replacement outside the roster lock. It tries a player join,
+round start, tick and round end without forwarding effects or results.
+The development queue selects the current default. An explicit digest in
+`arena.match.game` continues to select that exact build. Running matches
 remain pinned even if the replacement manifest requests a between-round swap.
 
-With an explicit `match_id`, the server also instantiates the candidate on a
-copy of the match data and replays its roster. If a round is active, it
-starts a new round on the candidate. A failure during these callbacks leaves
+With an explicit `match_id`, control requires destructive confirmation
+and refuses allocator-owned rounds. After staging, the server rechecks the
+running round, guest digest, reset count and number of players. It instantiates
+the candidate on a copy of the match data and replays its roster. It starts
+a new round and handles any immediate finish. A failure during these callbacks leaves
 both the old guest and the default for new matches intact. Only after success
 does the host seal the old round as aborted and switch guests. The world,
 players, handles and host clock survive. No guest memory or timers migrate.
@@ -343,8 +346,9 @@ a component to a server. A later rollout only moves a group between template
 revisions that a person has seen. When a group follows a Kraken environment,
 Atoll itself publishes the serving component again with the newer content and
 asks nobody. A refused apply stores neither component nor world. A deployment
-runs the game as `dev.<key>`, so its results stay apart, and is refused in an
-environment marked as production.
+runs the game as `dev.<key>` and is refused in an environment marked as
+production. Control excludes development results from the leaderboard by
+the assigning group's kind, regardless of the game's name.
 
 ## Not yet covered
 - Synchronous decisions for cancellable actions (GM-005), engine events from
