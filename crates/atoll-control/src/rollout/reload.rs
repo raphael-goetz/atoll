@@ -603,7 +603,7 @@ mod tests {
             "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
             "text": {"translations": {"en": "Hello"}, "packaged": "Hello"}
         });
-        let publish = |entry: &str, name: &str, bytes: &[u8]| {
+        let publish = |entry: &str, library: bool, name: &str, bytes: &[u8]| {
             let author = AccountId::generate();
             let row = cms
                 .create(entry.parse().unwrap(), MESSAGE, 1, text.clone())
@@ -613,21 +613,26 @@ mod tests {
             let draft = cms
                 .save_draft(draft.id, draft.edit_version, &edits)
                 .unwrap();
-            let artifacts = [(name.to_owned(), store.blobs().put(bytes).unwrap())].into();
-            let candidate = cms
-                .submit_with(draft.id, draft.edit_version, |_| {
+            let artifacts = BTreeMap::from([(name.to_owned(), store.blobs().put(bytes).unwrap())]);
+            let candidate = if library {
+                cms.clone()
+                    .with_release_check(move |_| Ok(Some(artifacts.clone())))
+                    .submit_draft(draft.id, draft.edit_version)
+            } else {
+                cms.submit_with(draft.id, draft.edit_version, |_| {
                     Ok(BuildOutput {
                         artifacts,
                         ..BuildOutput::default()
                     })
                 })
-                .unwrap();
+            }
+            .unwrap();
             cms.publish(draft.id, candidate.digest, author).unwrap()
         };
-        let red = publish("hub:first", "file:hub:textures/coin.png", b"red");
-        let blue = publish("hub:second", "file:hub:textures/coin.png", b"blue");
+        let red = publish("hub:first", true, "hub:textures/coin.png", b"red");
+        let blue = publish("hub:second", true, "hub:textures/coin.png", b"blue");
         assert!(incompatible(&cms, &red, &blue).unwrap().is_none());
-        let map = publish("hub:third", "map", b"map");
+        let map = publish("hub:third", false, "map", b"map");
         assert!(incompatible(&cms, &blue, &map).unwrap().is_some());
     }
 

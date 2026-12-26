@@ -637,7 +637,6 @@ mod tests {
                     artifacts: BTreeMap::from([
                         ("pack".into(), pack),
                         ("registry".into(), registry),
-                        ("file:hub:textures/menu.png".into(), texture),
                     ]),
                     compatibility: atoll_kraken::Compatibility {
                         target: "lobby".into(),
@@ -686,10 +685,25 @@ mod tests {
             ["manifest.pack"]
         );
         // A server does not load the files that its pack was built from.
+        let files = BTreeMap::from([("hub:textures/menu.png".to_owned(), texture)]);
+        let checked = cms
+            .clone()
+            .with_release_check(move |_| Ok(Some(files.clone())));
+        let draft = cms.create_draft("staging", "Files", author).unwrap();
+        let edits = [DraftEdit::Pin(menu.reference())];
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let candidate = checked.submit_draft(draft.id, draft.edit_version).unwrap();
+        let bound = cms.publish(draft.id, candidate.digest, author).unwrap();
+        let mut other = lobby(&store);
+        other.content_release = Some(bound.release);
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());
-        roots.remove(&texture);
+        assert!(roots.remove(&texture));
         store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
+        assert!(store.blobs().verify(texture).is_err());
+        other.validate(&store, network).unwrap();
         manifest.validate(&store, network).unwrap();
         // Simulate an incomplete artifact cache by removing only the registry.
         roots.remove(&registry);

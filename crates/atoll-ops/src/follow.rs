@@ -727,24 +727,36 @@ mod tests {
             [b"output".as_slice(), b"texture"].map(|bytes| store.blobs().put(bytes).unwrap());
         let cms = author(&store, network);
         let creator = AccountId::generate();
-        let draft = cms.create_draft("dev", "Pack", creator).unwrap();
-        let build = atoll_kraken::BuildOutput {
-            artifacts: [
-                ("registry".to_owned(), output),
-                ("file:demo:coin.png".to_owned(), texture),
-            ]
-            .into(),
-            ..Default::default()
+        let publish = |candidate: atoll_kraken::Candidate| {
+            cms.publish(candidate.draft, candidate.digest, creator)
+                .unwrap()
+                .release
         };
-        let candidate = cms
-            .submit_with(draft.id, draft.edit_version, |_| Ok(build))
-            .unwrap();
-        let release = cms
-            .publish(draft.id, candidate.digest, creator)
-            .unwrap()
-            .release;
-        assert!(content_pin(&store, network, release, output).unwrap());
-        assert!(!content_pin(&store, network, release, texture).unwrap());
+        let files = std::collections::BTreeMap::from([("demo:coin.png".to_owned(), texture)]);
+        let checked = cms
+            .clone()
+            .with_release_check(move |_| Ok(Some(files.clone())));
+        let draft = cms.create_draft("dev", "Files", creator).unwrap();
+        let candidate = checked.submit_draft(draft.id, draft.edit_version);
+        let files = publish(candidate.unwrap());
+        let artifacts = cms.release(files).unwrap().artifacts;
+        assert_eq!(artifacts["file:demo:coin.png"], texture);
+        assert!(!content_pin(&store, network, files, texture).unwrap());
+
+        let build = |name: &str| {
+            let artifacts = [(name.to_owned(), output)].into();
+            Ok(atoll_kraken::BuildOutput {
+                artifacts,
+                ..Default::default()
+            })
+        };
+        let draft = cms.create_draft("dev", "Pack", creator).unwrap();
+        let submit = |name| cms.submit_with(draft.id, draft.edit_version, |_| build(name));
+        // No build output can pass for a file of the library.
+        let error = submit("file:demo:coin.png").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let pack = publish(submit("registry").unwrap());
+        assert!(content_pin(&store, network, pack, output).unwrap());
     }
 
     #[test]

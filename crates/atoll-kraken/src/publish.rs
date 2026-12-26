@@ -15,7 +15,7 @@ use crate::{
     graph,
     release::{
         AUDIT, ENVIRONMENTS, RELEASES, conflict, environment, environments, file_artifacts,
-        release, unknown_environment,
+        library_file, release, unknown_environment,
     },
     restore::Mix,
     schema::{invalid, valid_id},
@@ -630,6 +630,15 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<Candidate> {
         self.submit(id, expected, Provider::Caller, |proposed| {
             let output = build(proposed.content)?;
+            if output
+                .artifacts
+                .keys()
+                .any(|name| library_file(name).is_some())
+            {
+                return Err(invalid(
+                    "a build output cannot have a name that starts with file:",
+                ));
+            }
             Ok(Built {
                 output,
                 bound: false,
