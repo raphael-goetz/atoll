@@ -193,7 +193,7 @@ async fn serve(
         .map(|active| (active.view.clone(), active.release));
     let revision = required.map;
     let writable = required.writable;
-    let dev_game = required.development && required.game;
+    let game_required = required.game;
     let prepared = preparing(
         link,
         report,
@@ -246,8 +246,8 @@ async fn serve(
         None
     };
     ensure!(
-        !dev_game || games.is_some(),
-        "the development game is missing from this generation"
+        !game_required || games.is_some(),
+        "the assigned game is missing from this generation"
     );
     let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());

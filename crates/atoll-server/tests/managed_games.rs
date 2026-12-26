@@ -83,6 +83,10 @@ async fn main() -> Result<()> {
         timeout(Duration::from_secs(150), drain_round()).await??;
         println!("drain: the match ran until departure and sealed one abort");
     }
+    if wanted("missing_manifest") {
+        timeout(Duration::from_secs(90), missing_manifest()).await??;
+        println!("missing_manifest: the arena failed before advertising seats");
+    }
     if wanted("capture") {
         timeout(Duration::from_secs(240), capture_round()).await??;
         println!("capture: managed game acceptance passed");
@@ -756,6 +760,17 @@ async fn launch_with_grants(
     access: Access,
     grants: &[&str],
 ) -> Result<(Host, Assignment)> {
+    let (mut host, assignment) = assign_game(component, Some(manifest), access, grants).await?;
+    host.ready(&assignment).await?;
+    Ok((host, assignment))
+}
+
+async fn assign_game(
+    component: &[u8],
+    manifest: Option<&GameManifest>,
+    access: Access,
+    grants: &[&str],
+) -> Result<(Host, Assignment)> {
     let (mut host, runtime) = install(1).await?;
     if !grants.is_empty() {
         host.tick().await?;
@@ -774,7 +789,10 @@ async fn launch_with_grants(
     }
     // The build and its manifest are ordinary content-addressed pins.
     let game = store.blobs().put(component)?;
-    let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
+    let pinned = match manifest {
+        Some(manifest) => Some(store.blobs().put(&serde_json::to_vec(manifest)?)?),
+        None => None,
+    };
     let config = r#"
         [server]
         distro = "arena"
@@ -823,7 +841,6 @@ async fn launch_with_grants(
     if access == Access::Proxy {
         host.place_key(&assignment)?;
     }
-    host.ready(&assignment).await?;
     Ok((host, assignment))
 }
 
@@ -844,6 +861,31 @@ async fn service_credential() -> Result<()> {
     host.arena("arena.match.game", attach).await?;
     host.arena("arena.match.close", target).await?;
     host.finish(Vec::new(), &assignment).await
+}
+
+async fn missing_manifest() -> Result<()> {
+    let bytes = fs::read(fixtures()?.first)?;
+    let (mut host, assignment) = assign_game(&bytes, None, Access::Direct, &[]).await?;
+    let root = host.instance_root(&assignment);
+    host.attempts
+        .push(Attempt(root.join(assignment.generation.to_string())));
+    loop {
+        host.tick().await?;
+        let instance = host.instance().await?;
+        ensure!(
+            !instance
+                .transitions
+                .iter()
+                .any(|t| matches!(t.phase, Phase::Ready | Phase::Allocated)),
+            "an arena without its required build advertised seats"
+        );
+        if instance.phase == Phase::Failed {
+            let last = instance.transitions.last().context("missing failure")?;
+            ensure!(last.outcome == Some(atoll_control::RuntimeOutcome::StartupFailed));
+            return Ok(());
+        }
+        sleep(Duration::from_millis(75)).await;
+    }
 }
 
 fn manifest(name: &str, capabilities: &[Capability], settings: &[(&str, &str)]) -> GameManifest {

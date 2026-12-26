@@ -211,7 +211,9 @@ The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance
 data directory at startup. An arena or disposable development server with at
 least one valid staged build creates the Wasmtime engine and the per-tick
-driver. Servers without staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
+driver. When a template requires a game, startup fails before the server
+advertises seats if no build was loaded. Servers without a game pin can
+start without a game host. The runtime forwards `start`, `reset` and `close` commands
 to `MatchGames`. The control plane assigns a build to one match with the
 `arena.match.game` operation (`network.scale`): it checks that the component
 digest is in the blob store and queues `ArenaAction::Game`. The server
@@ -311,8 +313,9 @@ To run a game from a queue by hand:
    operations put a component there.
 2. `template.create`, then `template.publish` with `distro = "arena"`,
    `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
-   without `game_manifest` publishes, but the arena stages no build and
-   refuses it. The configuration needs `[server.arena]` and
+   without `game_manifest` publishes for an arena, but its server fails
+   startup because the node cannot stage the pair. The configuration needs
+   `[server.arena]` and
    `[server.forwarding]`. A remote node reads the proxy's forwarding key from
    `forwarding.secret` in the instance's data directory.
 3. `group.create` with `kind = "arena"` and that template revision. A later
