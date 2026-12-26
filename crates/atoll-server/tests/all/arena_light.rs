@@ -131,7 +131,7 @@ async fn update(bot: &mut Bot, positions: &[[i32; 3]], expected: u8) -> Result<(
                     return Ok(());
                 }
             }
-            if matches!(&event, BotEvent::SystemMessage(text) if text == "light check") {
+            if matches!(&event, BotEvent::SystemMessage(text) if text.contains("light check")) {
                 anyhow::bail!("light was late at {missing:?}");
             }
             if let BotEvent::Disconnect { reason } = event {
@@ -230,13 +230,17 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
                     !matches!(event, BotEvent::LightUpdate { .. }),
                     "light crossed matches"
                 );
-                matches!(event, BotEvent::SystemMessage(text) if text == "light check")
+                matches!(event, BotEvent::SystemMessage(text) if text.contains("light check"))
             },
             WAIT,
         )
         .await?;
     let (fresh, _) = server.reset_match(a).await?;
     ensure!(fresh.resets == 1);
+    for bot in [&mut first, &mut second] {
+        bot.wait_for(|event| matches!(event, BotEvent::Disconnect { .. }), WAIT)
+            .await?;
+    }
     server.start_match(a)?;
     let rejoined = join(addr, "First").await?;
     rejoined.disconnect().await?;
