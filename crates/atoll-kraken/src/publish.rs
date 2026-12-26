@@ -622,12 +622,20 @@ impl<S: Storage> Kraken<S> {
     /// transaction. The builder receives the entire pinned graph. It must stage
     /// all declared outputs in this store and maintain in-flight GC roots.
     /// Promotions and rollbacks reuse their source verbatim and skip the builder.
+    ///
+    /// Only for a handle without [Self::with_release_check]. That check cannot
+    /// see the outputs of another builder, so nobody could publish them.
     pub fn submit_with(
         &self,
         id: DraftId,
         expected: u64,
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
+        if self.release_check.is_some() {
+            return Err(invalid(
+                "this host builds releases itself, submit the draft without a build of your own",
+            ));
+        }
         self.submit(id, expected, Provider::Caller, |proposed| {
             let output = build(proposed.content)?;
             if output
