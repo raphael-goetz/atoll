@@ -1044,6 +1044,76 @@ mod tests {
     use crate::{Distro, Engine};
     use pumpkin_core::world::scoreboard::ScoreboardBuilder;
 
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kept_match_chunks_retain_light_across_a_seam() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        config.capabilities.dynamic_light = true;
+        let server = Engine::start(config).await?;
+        let id = server
+            .create_match(MatchTemplate {
+                map: "far".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        let world = server.arena()?.world(id)?;
+        // Only the west chunk receives a block edit. Propagation alone must keep the east one.
+        let lamp = BlockPos::new(511, 64, 8);
+        let beside = BlockPos::new(512, 64, 8);
+        let chunks = [lamp.chunk_position(), beside.chunk_position()];
+        let hold = async || -> Result<[ChunkHold; 2], ArenaError> {
+            Ok([
+                ChunkHold::new(&world, chunks[0]).await?,
+                ChunkHold::new(&world, chunks[1]).await?,
+            ])
+        };
+        let sample = || {
+            (
+                [lamp, beside].map(|pos| world.get_block_light_level(&pos)),
+                world.get_sky_light_level(&lamp),
+            )
+        };
+        let loaded = hold().await?;
+        assert_eq!(sample(), ([Some(0), Some(0)], 15));
+        let lit = crate::game_block_state("minecraft:redstone_lamp[lit=true]").ok_or("lamp")?;
+        let (_, previous) = server
+            .commands()
+            .try_enqueue(move |ctx| ctx.set_block_in_match(id, [511, 64, 8], lit))?
+            .wait()
+            .await?;
+        assert_eq!(previous, Some(BlockStateId::AIR.as_u16()));
+        let expected = ([Some(15), Some(14)], 0);
+        tokio::time::timeout(READY_TIMEOUT, async {
+            while sample() != expected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        drop(loaded);
+        tokio::time::timeout(READY_TIMEOUT, async {
+            while chunks.iter().any(|pos| world.level.is_chunk_loaded(pos))
+                || world.level.kept_chunk_count() < 2
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let reloaded = hold().await?;
+        assert_eq!(sample(), expected);
+        drop(reloaded);
+        server.close_match(id).await?;
+        server.shutdown().await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scoreboard_belongs_to_a_single_round() -> Result<(), ArenaError> {
         let root = tempfile::tempdir().map_err(EngineError::from)?;
