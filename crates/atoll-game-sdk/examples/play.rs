@@ -13,7 +13,7 @@ use atoll_game_sdk::{
 
 struct Chase {
     kit: Kit,
-    deadline: Option<u64>,
+    remaining: Option<u64>,
     runner: Option<PlayerId>,
     pursuer: Option<PlayerId>,
     tagged: bool,
@@ -83,7 +83,7 @@ impl Game for Chase {
         let kit = Kit::parse("runner", "sprint=minecraft:stick@0").map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             kit,
-            deadline: None,
+            remaining: None,
             runner: None,
             pursuer: None,
             tagged: false,
@@ -92,7 +92,7 @@ impl Game for Chase {
 
     fn round_started(&mut self, ctx: &Ctx) {
         let duration = ctx.setting_or("round_ticks", 1200_u64).clamp(1, 12000);
-        self.deadline = Some(ctx.tick().saturating_add(duration));
+        self.remaining = Some(duration);
         self.tagged = false;
         self.runner = None;
         self.pursuer = None;
@@ -117,13 +117,19 @@ impl Game for Chase {
     }
 
     fn player_joined(&mut self, ctx: &Ctx, player: PlayerId) {
-        if self.deadline.is_some() {
+        if self.remaining.is_some() {
             self.enter(ctx, player);
         }
     }
 
     fn tick(&mut self, ctx: &Ctx) {
-        if self.deadline.is_some_and(|end| ctx.tick() >= end) {
+        // A replacement build starts with a fresh guest clock while the
+        // host keeps its absolute ticks. Count only ticks of this round.
+        let Some(remaining) = &mut self.remaining else {
+            return;
+        };
+        *remaining = remaining.saturating_sub(1);
+        if *remaining == 0 {
             let result = if self.tagged {
                 Outcome::winner("pursuer")
             } else {
@@ -192,7 +198,7 @@ impl Game for Chase {
     }
 
     fn round_ended(&mut self, _: &Ctx, _: RoundOutcome) {
-        self.deadline = None;
+        self.remaining = None;
     }
 }
 

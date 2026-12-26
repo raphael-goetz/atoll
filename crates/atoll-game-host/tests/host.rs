@@ -617,10 +617,13 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     use atoll_game_host::{MatchInput, PlayerAction, Presentation};
     let host = host()?;
     let bytes = fs::read(fixtures()?.play)?;
-    let mut manifest = GameManifest::new("chase", "1");
+    let mut manifest = GameManifest::new("chase", "1").with_setting("round_ticks", "3");
     manifest.capabilities.extend(Capability::ALL);
     host.activate(manifest.clone(), &bytes)?;
     let mut game = host.create_match(1, 0, "chase")?;
+    for _ in 0..4 {
+        game.tick();
+    }
     let runner = Uuid::from_u128(1);
     let pursuer = Uuid::from_u128(2);
     game.player_joined(runner, "Runner");
@@ -702,6 +705,11 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
         .activate(Some(&mut game))?;
     assert!(!game.accepts_input());
     let after = game.take_effects();
+    game.tick();
+    assert!(
+        game.round_active(),
+        "a replacement should get its full round"
+    );
     assert_eq!(after.first(), Some(&Effect::Clear(None)));
     assert_eq!(
         after
