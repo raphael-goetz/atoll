@@ -1267,6 +1267,20 @@ fn solo_starts_within_five_seconds_with_one_real_seat_and_three_turns() {
         .unwrap();
     assert_eq!(first.text, "You are alone");
     assert_eq!(first.subtitle, "The house is not");
+    assert!(
+        calls
+            .iter()
+            .any(|a| matches!(a, Action::BossBar(None, _, Some(bar))
+        if bar.text.contains("Turns 0/3")))
+    );
+    g.tick(80);
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::ActionBar(Some(1), line)
+        if line.contains("4 shows the way")))
+    );
     g.player_joined(Player {
         id: 2,
         name: "Late".into(),
@@ -1479,4 +1493,19 @@ fn a_close_viewer_does_not_starve_every_fourth_person_of_dust() {
         assert!(draws <= 4);
     }
     assert_eq!(viewers.len(), 16);
+}
+
+#[test]
+fn solo_search_hints_follow_the_players_storey() {
+    let mut g = house_hunt(Kind::Locksmith);
+    for (tick, y, hint) in [
+        (1020, 58., "Go up"),
+        (1040, 64., "Search this floor"),
+        (1060, 69., "Go down"),
+    ] {
+        move_to(&mut g, 0, Vec3 { x: 0., y, z: 0. });
+        g.tick(tick);
+        assert!(g.mock().take().iter().any(|a| matches!(a,
+            Action::ActionBar(Some(1), line) if line.contains(hint))));
+    }
 }

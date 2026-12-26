@@ -147,7 +147,7 @@ pub(super) fn clock(ctx: &Ctx, round: &Round) {
     let ticks = round.deadline.saturating_sub(ctx.tick());
     let seconds = ticks.div_ceil(SECOND);
     let mut text = format!("{label} · {}:{:02}", seconds / 60, seconds % 60);
-    if round.phase == Phase::Hunt {
+    if round.phase == Phase::Hunt || (round.phase == Phase::Hiding && round.hunter.is_some()) {
         let (open, required) = round.locks();
         text.push_str(&format!(" · Turns {open}/{required}"));
     }
@@ -182,15 +182,25 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
         } else if s.ghost {
             "Hunt at zero · Strike with 1 · Right-click 2–5 for powers".into()
         } else if let Some(kind) = s.kind {
+            let task = if kind == abilities::Kind::Locksmith {
+                "Right-click 1 for a trail at zero"
+            } else {
+                "Hide until zero"
+            };
             format!(
-                "{} · Hide now · Find the {} {} at zero",
+                "{} · {task} · {} {}",
                 kind.name(),
                 COLOURS[s.colour].0,
                 if s.found { "lock" } else { "key" }
             )
         } else {
+            let choice = if s.alone {
+                "Right-click a gift · 4 shows the way"
+            } else {
+                "Right-click 1–6 to choose a gift"
+            };
             format!(
-                "Right-click 1–6 to choose a gift · {}s",
+                "{choice} · {}s",
                 round.choice_end.saturating_sub(now).div_ceil(SECOND)
             )
         }
@@ -211,6 +221,22 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
                 "key"
             };
             line.push_str(&format!(" · {} {goal}", COLOURS[s.colour].0));
+            if s.alone && !s.opened {
+                // A lone player has nobody to call out a glint on another
+                // storey. The Locksmith's trail still gives the direction.
+                let y = if s.found {
+                    s.lock_at.y - 1.5
+                } else {
+                    s.key_at.y
+                };
+                line.push_str(if y > s.pos.y + 2.0 {
+                    " · Go up"
+                } else if y < s.pos.y - 2.0 {
+                    " · Go down"
+                } else {
+                    " · Search this floor"
+                });
+            }
         }
         line
     };
