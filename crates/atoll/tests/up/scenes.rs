@@ -4,7 +4,11 @@
 use std::collections::BTreeSet;
 
 use atoll_wire::{
-    effects::Effect, hud::HudPacket, menus::ClickMode, player::PlayerPacket, sounds::SoundPacket,
+    effects::Effect,
+    hud::HudPacket,
+    menus::{ClickMode, WindowPacket},
+    player::PlayerPacket,
+    sounds::SoundPacket,
 };
 
 use super::*;
@@ -298,6 +302,40 @@ impl Viewer {
         self.no_scene_packets(ids)
     }
 
+    // The staff API can see a ready arcade before the proxy does. Retry
+    // only a refused click, using the new revision from that same window.
+    async fn transfer(&mut self, window: i32, initial: i32, camera: i32) -> Result<()> {
+        let revision = |events: &[BotEvent]| {
+            events.iter().rev().find_map(|event| match event {
+                BotEvent::Window(WindowPacket::Content {
+                    window: id, state, ..
+                }) if *id == window => Some(*state),
+                _ => None,
+            })
+        };
+        timeout(WAIT, async {
+            loop {
+                ensure!(self.camera == Some(camera), "scene ended before transfer");
+                let state = revision(&self.seen).unwrap_or(initial);
+                let before = self.seen.len();
+                self.bot
+                    .click_window(window, state, 0, 0, ClickMode::Pickup)
+                    .await?;
+                self.read_until("transfer or refusal", |seen| {
+                    let reply = &seen[before..];
+                    matches!(reply.last(), Some(BotEvent::Reconfigured { .. }))
+                        || (told(reply, "not available right now") && revision(reply).is_some())
+                })
+                .await?;
+                if matches!(self.seen.last(), Some(BotEvent::Reconfigured { .. })) {
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .context("switch while attached")?
+    }
+
     fn no_scene_packets(&mut self, ids: [i32; 2]) -> Result<()> {
         let joined = self
             .seen
@@ -405,7 +443,6 @@ async fn a_private_scene_finishes_skips_reconnects_and_transfers() -> Result<()>
         .studio(&password)
         .await?
         .with_scope(Scope::Network(ready.network_id));
-    change(&staff, "kraken.schema.install_packs", json!({})).await?;
     let arcade = arcade_group(&staff, &ready).await?;
     let (release, ids) = publish(&staff, &arcade).await?;
     let row = ready.serving_release(&staff, &release).await?;
@@ -455,15 +492,7 @@ async fn a_private_scene_finishes_skips_reconnects_and_transfers() -> Result<()>
     on_arrival(&staff, "menu.open", open).await?;
     let (window, state, _) = page(&mut viewer.bot).await?;
     let entities = viewer.start(&staff, &request).await?;
-    viewer
-        .bot
-        .click_window(window, state, 0, 0, ClickMode::Pickup)
-        .await?;
-    viewer
-        .read_until("switch while attached", |seen| {
-            matches!(seen.last(), Some(BotEvent::Reconfigured { .. }))
-        })
-        .await?;
+    viewer.transfer(window, state, entities[0]).await?;
     let login = viewer
         .seen
         .iter()
