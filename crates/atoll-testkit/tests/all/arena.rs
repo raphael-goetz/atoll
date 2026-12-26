@@ -163,6 +163,87 @@ const BELOW: [i32; 3] = [3, -62, 3];
 const AIR: u16 = 0;
 const STONE: u16 = 1;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_arena_keeps_full_brightness_without_light_work() -> Result {
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(EngineConfig {
+        data_dir: root.path().join("arena"),
+        port: 0,
+        online_mode: false,
+        view_distance: 2,
+        ..Distro::Arena.settings()
+    })
+    .await?;
+    assert!(!server.capabilities().dynamic_light);
+    let id = server
+        .create_match(MatchTemplate {
+            map: "void".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    let mut first = None;
+    for name in ["BeforeReset", "AfterReset"] {
+        server.place_player(offline_uuid(name), id)?;
+        let mut bot = Bot::connect(
+            server.local_addr(),
+            BotOptions {
+                observe_chunks: true,
+                ..BotOptions::named(name)
+            },
+        )
+        .await?;
+        let event = bot
+            .wait_for(
+                |e| {
+                    matches!(
+                        e,
+                        BotEvent::Chunk {
+                            position: [0, 0],
+                            ..
+                        }
+                    )
+                },
+                WAIT,
+            )
+            .await?;
+        for section in 0..24 {
+            let light = event.light_at([8, section * 16 - 64, 8], -64)?;
+            assert_eq!((light.sky, light.block), (Some(15), Some(15)));
+        }
+        if let Some(before) = &first {
+            assert_eq!(before, &event, "reset changed the initial chunk bytes");
+        } else {
+            first = Some(event);
+        }
+        let (_, previous) = server
+            .commands()
+            .try_enqueue(move |ctx| ctx.set_block_in_match(id, [8, 64, 8], STONE))?
+            .wait()
+            .await?;
+        assert_eq!(previous, Some(AIR));
+        server
+            .commands()
+            .try_enqueue(|ctx| ctx.broadcast("after edit"))?
+            .wait()
+            .await?;
+        until(&mut bot, system("after edit"), |e| {
+            matches!(e, BotEvent::LightUpdate { .. })
+        })
+        .await?;
+        assert_eq!(server.subsystem_work().light_passes, 0);
+        assert_eq!(server.subsystem_work().stored_relights, 0);
+        bot.disconnect().await?;
+        if name == "BeforeReset" {
+            server.reset_match(id).await?;
+        }
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn matches_share_a_snapshot_but_not_players_changes_or_saves() -> Result {
     let root = tempfile::tempdir()?;
