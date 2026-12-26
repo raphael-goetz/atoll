@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    sync::watch,
     time::timeout,
 };
 use zeroize::Zeroizing;
@@ -66,6 +67,46 @@ pub(crate) fn arena_command(path: &std::path::Path) -> Option<ArenaCommand> {
 
 pub(crate) fn dev_command(path: &std::path::Path) -> Option<DevCommand> {
     instruction(path)
+}
+
+/// The instruction files of one generation, as last read from its directory.
+#[derive(Clone, Default)]
+pub(crate) struct Instructions {
+    arena: Option<ArenaCommand>,
+    dev: Option<DevCommand>,
+    reload: Option<reload::Instruction>,
+}
+
+impl Instructions {
+    pub(crate) fn read(directory: &std::path::Path) -> Self {
+        Self {
+            arena: arena_command(&directory.join(ARENA_FILE)),
+            dev: dev_command(&directory.join(DEV_FILE)),
+            reload: reload::Instruction::read(&directory.join(reload::FILE)),
+        }
+    }
+}
+
+/// Remove an overlay instruction that this report acknowledges.
+pub(crate) fn remove_acknowledged(
+    directory: &std::path::Path,
+    launch: &Launch,
+    report: &RuntimeReport,
+) {
+    let path = directory.join(DEV_FILE);
+    if launch.requirements.as_ref().is_some_and(|r| r.development)
+        && report.capabilities.contains(DEV_CAPABILITY)
+        && let Some(dev) = &report.dev
+        && let Some(command) = dev_command(&path)
+        && command.instance_id == launch.instance
+        && command.generation == launch.generation
+        && matches!(command.action, atoll_control::DevAction::Overlay { .. })
+        && command.sequence <= dev.sequence
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(kind = ?error.kind(), "Could not remove acknowledged overlay instruction");
+    }
 }
 
 fn instruction<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
@@ -102,6 +143,10 @@ fn write_instruction(reply: &mut Vec<u8>, kind: u8, command: &impl Serialize) ->
 }
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a healthy server waits for a monitor that is alive but late, for
+/// example on a host whose disk or processor is blocked. A monitor that has
+/// died closes the link, which ends the wait at once.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 // The engine can block a tick in a required flush. Reports announcing a
 // periodic save can defer a restart, but only real ticks renew this budget.
 const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -206,6 +251,7 @@ pub struct RuntimeLink {
     arena: Option<ArenaCommand>,
     reload: Option<reload::Instruction>,
     dev: Option<DevCommand>,
+    hurry: watch::Sender<bool>,
 }
 
 impl RuntimeLink {
@@ -249,8 +295,9 @@ impl RuntimeLink {
             arena: None,
             reload: None,
             dev: None,
+            hurry: watch::Sender::new(false),
         };
-        link.exchange(encode(&registration)?).await?;
+        link.exchange(encode(&registration)?, PATIENCE).await?;
         Ok(Some(link))
     }
 
@@ -295,9 +342,25 @@ impl RuntimeLink {
     /// Send one sample and receive the current instruction. A timeout or any
     /// transport error invalidates this stream. Do not retry on a new socket.
     /// Leaves the mobs out when the sample would not fit into a frame with them.
+    /// A server in play waits up to 30 seconds for a late monitor. A server
+    /// that is ending waits 2 seconds, so that its final save is not held up.
     pub async fn report(&mut self, report: &RuntimeReport) -> io::Result<()> {
         let bytes = report_bytes(report, self.checkpointing && report.phase.accepting())?;
-        self.exchange(bytes).await
+        let patience = if report.phase == RuntimePhase::Preparing || report.phase.accepting() {
+            PATIENCE
+        } else {
+            TIMEOUT
+        };
+        self.exchange(bytes, patience).await
+    }
+
+    /// Call the result when this process was told to stop by its host. From
+    /// then on, also in a report under way, a late monitor gets 2 seconds.
+    pub fn hurry(&self) -> impl Fn() + use<> {
+        let hurry = self.hurry.clone();
+        move || {
+            hurry.send_replace(true);
+        }
     }
 
     /// Operator console lines received since the last call, oldest first.
@@ -335,7 +398,7 @@ impl RuntimeLink {
         self.dev.take()
     }
 
-    async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
+    async fn exchange(&mut self, mut bytes: Vec<u8>, patience: Duration) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
         }
@@ -343,7 +406,8 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines, arena, dev, reload) = timeout(TIMEOUT, async {
+        let mut hurry = self.hurry.subscribe();
+        let reply = async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
             let mut arena = None;
@@ -393,8 +457,18 @@ impl RuntimeLink {
                     command => return Ok((command, lines, arena, dev, reload)),
                 }
             }
-        })
-        .await??;
+        };
+        let (command, lines, arena, dev, reload) = {
+            tokio::pin!(reply);
+            tokio::select! {
+                // After a stall of this process the answer and the end of
+                // the wait can both be due. The answer counts.
+                biased;
+                result = &mut reply => result?,
+                _ = hurry.wait_for(|hurry| *hurry) => timeout(TIMEOUT, &mut reply).await??,
+                () = tokio::time::sleep(patience) => return Err(io::ErrorKind::TimedOut.into()),
+            }
+        };
         self.draining = match command {
             RUN if !self.draining => false,
             DRAIN => true,
@@ -435,9 +509,8 @@ impl Pending {
 /// kill deadline live even if a peer never sends the rest of a frame.
 pub(crate) struct MonitorLink {
     pending: Option<Pending>,
-    pub(crate) arena_file: Option<std::path::PathBuf>,
-    pub(crate) dev_file: Option<std::path::PathBuf>,
-    pub(crate) reload_file: Option<std::path::PathBuf>,
+    /// The current instruction files. It must not wait for the disk.
+    pub(crate) instructions: Box<dyn Fn() -> Instructions + Send>,
     /// Only a pin offered on this stream may replace the active launch pin.
     offered: Option<atoll_types::ReleaseId>,
     active: Option<atoll_types::ReleaseId>,
@@ -458,9 +531,7 @@ impl MonitorLink {
             .map_err(|_| io::Error::other("cannot issue runtime credential"))?;
         let now = Instant::now();
         Ok(Self {
-            arena_file: None,
-            dev_file: None,
-            reload_file: None,
+            instructions: Box::new(Instructions::default),
             offered: None,
             active: launch.requirements.as_ref().and_then(|r| r.release),
             pending: Some(Pending {
@@ -503,6 +574,16 @@ impl MonitorLink {
     /// admission and a disconnected runtime gets no extra time.
     pub(crate) fn saving(&self, now: Instant) -> bool {
         self.peer.is_some() && self.checkpoint_until.is_some_and(|until| now < until)
+    }
+
+    /// Leave out a time in which this monitor did not run and read no report.
+    pub(crate) fn excuse(&mut self, stall: Duration) {
+        for at in [&mut self.last_tick, &mut self.checkpoint_until]
+            .into_iter()
+            .flatten()
+        {
+            *at += stall;
+        }
     }
 
     fn observe_tick(&mut self, now: Instant, advanced: bool, checkpoint: bool) {
@@ -608,15 +689,13 @@ impl MonitorLink {
         };
         let mut reply = Vec::new();
         self.offered = None;
+        let instructions = (self.instructions)();
         if !draining
             && report.phase.accepting()
             && report
                 .capabilities
                 .contains(atoll_control::RELOAD_CAPABILITY)
-            && let Some(request) = self
-                .reload_file
-                .as_deref()
-                .and_then(reload::Instruction::read)
+            && let Some(request) = instructions.reload
             && request.valid_for((launch.instance, launch.generation))
             && Some(request.expected()) == self.active
         {
@@ -636,8 +715,7 @@ impl MonitorLink {
             && report.phase.accepting()
             && report.capabilities.contains(ARENA_CAPABILITY)
             && let Some(arena) = &report.arena
-            && let Some(path) = &self.arena_file
-            && let Some(command) = arena_command(path)
+            && let Some(command) = instructions.arena
             && command.instance_id == launch.instance
             && command.generation == launch.generation
             && arena
@@ -648,28 +726,17 @@ impl MonitorLink {
         {
             write_instruction(&mut reply, ARENA, &command)?;
         }
-        if launch.requirements.as_ref().is_some_and(|r| r.development)
+        if !draining
+            && report.phase.accepting()
+            && launch.requirements.as_ref().is_some_and(|r| r.development)
             && report.capabilities.contains(DEV_CAPABILITY)
             && let Some(dev) = &report.dev
-            && let Some(path) = &self.dev_file
-            && let Some(command) = dev_command(path)
+            && let Some(command) = instructions.dev
             && command.instance_id == launch.instance
             && command.generation == launch.generation
+            && dev.sequence.checked_add(1) == Some(command.sequence)
         {
-            if matches!(command.action, atoll_control::DevAction::Overlay { .. })
-                && command.sequence <= dev.sequence
-            {
-                if let Err(error) = std::fs::remove_file(path)
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    tracing::warn!(kind = ?error.kind(), "Could not remove acknowledged overlay instruction");
-                }
-            } else if !draining
-                && report.phase.accepting()
-                && dev.sequence.checked_add(1) == Some(command.sequence)
-            {
-                write_instruction(&mut reply, DEV, &command)?;
-            }
+            write_instruction(&mut reply, DEV, &command)?;
         }
         let mut offered = 0;
         if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
@@ -745,7 +812,7 @@ fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::monitor::tests::launch;
 
@@ -1071,7 +1138,12 @@ mod tests {
         }
     }
 
-    fn linked_pair() -> io::Result<(Launch, MonitorLink, RuntimeLink, RuntimeReport)> {
+    fn files(directory: &std::path::Path) -> Box<dyn Fn() -> Instructions + Send> {
+        let directory = directory.to_owned();
+        Box::new(move || Instructions::read(&directory))
+    }
+
+    pub(crate) fn linked_pair() -> io::Result<(Launch, MonitorLink, RuntimeLink, RuntimeReport)> {
         let mut launch = launch()?;
         launch.startup_ms = 10_000;
         let mut link = MonitorLink::bind(&launch)?;
@@ -1100,6 +1172,7 @@ mod tests {
             arena: None,
             reload: None,
             dev: None,
+            hurry: watch::Sender::new(false),
         };
         let mut report = RuntimeReport {
             phase: RuntimePhase::Ready,
@@ -1115,7 +1188,7 @@ mod tests {
         let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         let root = tempfile::tempdir()?;
         let path = root.path().join(reload::FILE);
-        link.reload_file = Some(path.clone());
+        link.instructions = files(root.path());
         let next = Reload {
             instance: launch.instance,
             generation: launch.generation,
@@ -1202,8 +1275,7 @@ mod tests {
         runtime.requirements.development = true;
         let root = tempfile::tempdir()?;
         let (offers, commands) = (root.path().join(reload::FILE), root.path().join(DEV_FILE));
-        link.reload_file = Some(offers.clone());
-        link.dev_file = Some(commands.clone());
+        link.instructions = files(root.path());
         let next = Reload {
             instance: launch.instance,
             generation: launch.generation,
@@ -1327,7 +1399,7 @@ mod tests {
         let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         let root = tempfile::tempdir()?;
         let path = root.path().join(ARENA_FILE);
-        link.arena_file = Some(path.clone());
+        link.instructions = files(root.path());
         report.arena = Some(ArenaReport {
             capacity: 1,
             ..Default::default()
@@ -1409,6 +1481,107 @@ mod tests {
         exchange(&mut runtime, &mut link, &launch, &report, true, &mut outbox).await?;
         assert!(runtime.take_commands().is_empty() && runtime.draining());
         assert_eq!(outbox, ["list"]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_in_play_waits_for_a_late_monitor() -> io::Result<()> {
+        let (launch, mut link, mut runtime, report) = linked_pair()?;
+        tokio::time::pause();
+        let previous = report.clone();
+        {
+            let sent = runtime.report(&report);
+            tokio::pin!(sent);
+            for silence in [0, 20] {
+                tokio::time::advance(Duration::from_secs(silence)).await;
+                tokio::select! {
+                    biased;
+                    result = &mut sent => panic!("gave up early: {result:?}"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+            tokio::time::resume();
+            loop {
+                tokio::select! {
+                    result = &mut sent => break result?,
+                    () = tokio::time::sleep(Duration::from_millis(1)) => {
+                        link.poll(&launch, Some(&previous), false, Instant::now(), &mut Vec::new())?;
+                    }
+                }
+            }
+        }
+        // The late answer still belongs to its own report.
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &report,
+            true,
+            &mut Vec::new(),
+        )
+        .await?;
+        assert!(runtime.draining());
+        // A monitor that has died is no late one.
+        drop(link);
+        let error = runtime.report(&report).await.unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::TimedOut);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_answer_that_arrived_during_a_stall_of_the_server_counts() -> io::Result<()> {
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
+        report.phase = RuntimePhase::Draining;
+        tokio::time::pause();
+        // An unordered choice between the two would fail one of these.
+        for _ in 0..32 {
+            let sent = runtime.report(&report);
+            tokio::pin!(sent);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut sent => panic!("no answer yet: {result:?}"),
+                    () = tokio::task::yield_now() => {}
+                }
+                let previous = Some(&report);
+                if link
+                    .poll(&launch, previous, true, Instant::now(), &mut Vec::new())?
+                    .is_some()
+                {
+                    break;
+                }
+            }
+            tokio::time::advance(TIMEOUT * 2).await;
+            sent.await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_silent_monitor_cannot_hold_up_an_ending_server() -> io::Result<()> {
+        for (phase, told, limit) in [
+            (RuntimePhase::Serving, false, PATIENCE),
+            (RuntimePhase::Serving, true, TIMEOUT),
+            (RuntimePhase::Draining, false, TIMEOUT),
+            (RuntimePhase::Saving, false, TIMEOUT),
+            (RuntimePhase::Failed, false, TIMEOUT),
+        ] {
+            let (_launch, _link, mut runtime, mut report) = linked_pair()?;
+            report.phase = phase;
+            if told {
+                runtime.hurry()();
+            }
+            tokio::time::pause();
+            let start = tokio::time::Instant::now();
+            let error = runtime.report(&report).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            let waited = start.elapsed();
+            assert!(
+                waited >= limit && waited < limit + Duration::from_secs(1),
+                "{phase:?} waited {waited:?}"
+            );
+            tokio::time::resume();
+        }
         Ok(())
     }
 
