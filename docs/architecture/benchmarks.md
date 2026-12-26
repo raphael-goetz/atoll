@@ -2,8 +2,10 @@
 
 One command starts every server distro and a proxied network, puts 20 and then
 100 bots on each, and records memory, CPU, tick times and the work done per
-player. This page describes the method and how a new run is checked against the
-committed baseline. [Performance](performance.md) explains where the
+player. Two more commands measure [100 animated figures](#animated-figures) and
+[a whole network on one host](#a-network-on-one-host). This page describes the
+method, [how to repeat every run](#every-run) and how a new run is checked against
+the committed baseline. [Performance](performance.md) explains where the
 CPU time goes and what was done about it.
 
 ```sh
@@ -73,6 +75,161 @@ read-only, the way they serve a real map. The flight check is unchanged.
   all players in its primary world, not several match worlds side by side.
 - They do not mine, craft, open containers or fight mobs. Mobs do attack them.
 
+## Animated figures
+
+`--suite figures` answers whether 100 animated figures with 12 visible bones each
+fit into a tick while 50 bots look at them ([CT-060](../requirements/content.md)).
+The target is a p95 below 5 ms of content work per tick.
+
+It runs two scenarios. `figures` is the lobby profile on the published floor with
+100 figures in a square 18 blocks wide. Every bone turns in every tick. The bots
+walk around them with the load of `lobby`, all within the tracking range of 64
+blocks. `figures-none` is the same server and load without figures.
+
+| Reported | Meaning |
+|---|---|
+| Content p50, p95, p99 | Content commands plus the event at the end of the tick, in which figures and scenes move |
+| Active displays | One per bone and bot that sees it: 60,000 |
+| Updates per display and second | 20 within 16 blocks of a figure, 5 farther away |
+| Figure packets | Packets the figures queued. The total packets and bytes per bot are in the traffic table |
+| Memory, CPU and ticks | As in every scenario |
+
+A record is refused if the bots did not see all 60,000 displays at the start and at
+the end of the window, or if the content time of more than 5 % of the ticks was not
+read.
+
+- A release server places figures only from published content. This server is
+  the benchmark's own program in a process of its own: the same engine and
+  profile, with figures from code. Its memory differs from `atoll-server`, so
+  compare it with `figures-none` only.
+- The engine's own content timer leaves out the figures. The server
+  therefore reads the time of each tick 200 times a second and counts every tick once.
+- Memory allocations are not counted. The figures have no hitboxes, sounds or
+  resource pack, and the bots do not draw them.
+
+## A network on one host
+
+`--suite host` starts one network with `atoll up`, as an operator does, and asks
+how many players it carries on the CPUs of `--server-cpus`
+([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)).
+
+1. **Idle.** The bundled lobby is scaled to zero. After five minutes the resident
+   memory of every process that is left is added up
+   ([CL-047](../requirements/cloud.md#acceptance-and-affordability), target below
+   256 MiB). Control plane, API, Studio, proxy and waiting room are one process,
+   `control`, so the proxy has no number of its own. The node is the second one.
+2. **Setup.** The driver creates two games from the capture template, tests and
+   deploys them, and starts a lobby and a survival server. It uses the
+   operations of the command line, as an operator would.
+3. **Load.** The bots join in steps, by default 50, 100, 150 and 200, to the same
+   processes. The warm-up of the first step begins when both matches have started. After each step the driver compares the targets of
+   [the vision](../vision.md) and stops at the first step that breaks one. The
+   record names the target that broke first in this order: lost or refused bots;
+   for each server 20 ticks per second, a tick p95 below 40 ms and less than 1 %
+   late ticks; 8 GiB for all processes. If one step breaks several, the
+   record lists all of them.
+
+| Bots | What they do |
+|---|---|
+| 32 | Queue for a match, are moved into one of two arenas and fight there, 8 against 8 |
+| 2 | Wait in the queue for a match that has no free server |
+| Two thirds of the rest | Walk, sprint, jump, chat and stand in the lobby |
+| One third of the rest | Stand, look around and chat in survival |
+
+The bots in the lobby and in survival leave for the other server every 60 seconds
+on average, over a new connection. All processes of the tree count: each has a row
+by name, and `all processes` holds the sum.
+
+**What it does not cover of the fixture.**
+
+- An arena holds 16 players here instead of 24, because a match of the
+  template has at most two teams of eight. More bots go to the lobby and survival.
+- Both arenas run the capture template. The ring template and the parkour are not
+  played. The match lasts longer than the run, so no round ends and no
+  result is settled.
+- Moves between the lobby and survival are reconnects. The only switch on an open
+  connection is the one from the queue into a match.
+- There are four groups instead of ten and no scale-to-zero for idle games.
+- No parties, no resource packs, no map rollout or rollback, and no failure of a
+  replica. The load generator runs on the same machine, on other CPUs.
+- Studio has a placeholder bundle, and nobody opens it. Backups do not run.
+- Costs are not calculated.
+
+**What limits the numbers.**
+
+- `atoll up` clears the environment of its servers, so they write no stats file.
+  Tick times come from the server list of the control plane, which holds one tick
+  per report, and a server reports every ten seconds. The p95 is therefore a sample
+  of about twelve ticks in a window of 120 seconds, close to the longest of them. Ticks and late ticks are
+  counters and exact. A late tick is one that ended after the next one was due.
+  The driver reads that list once a second, which the control plane has to answer.
+- The node of `atoll up` has a fixed budget of 2 CPUs and 2 GiB for reservations.
+  The four servers fill it. It is no limit on what a process may use.
+- `all processes` adds up resident memory. Pages that several processes share, such
+  as the program itself, count once in each, so the sum is an upper bound.
+- The lobby is the bundled platform of nine by nine blocks, so all its players see
+  each other. The survival terrain has hills, so the bots stand there.
+
+## Separate CPUs
+
+Bots on the same CPUs take time from what they measure. On Linux, two options keep
+them apart:
+
+```sh
+cargo xtask bench --suite distros --server-cpus 0-3 --bot-cpus 8-15
+```
+
+Every measured process, with everything it starts, runs on the first set and the
+driver with its bots on the second. The driver then uses one thread per CPU of its
+set, eight at most, instead of four. The sets must not overlap. Servers choose their
+thread counts from the CPUs they may use, as on a machine with that many. Both sets
+stand in every record. Records with different sets are never combined, and a
+check does not gate timing against a baseline with other sets. The two sets still
+share the memory bandwidth and, on most processors, the last cache level.
+
+Two CPU numbers can be the two threads of one core. Look at `lscpu -e` first and
+never split a core between the two sets. On the machine above, CPUs 0 to 3 are two
+cores with two threads each, which is also what a small VPS with four virtual CPUs
+usually has.
+
+## Every run
+
+The minutes are calculated from the windows and rounds, without the release build.
+"Step" is the roadmap step that the run answers.
+
+| Run | Command after `cargo xtask bench` | Minutes | Answers | Step |
+|---|---|---|---|---|
+| Distros | `--suite distros --server-cpus 0-3 --bot-cpus 8-15` | 25 | Memory, CPU and ticks per profile at 20 and 100 bots | 30 |
+| Baseline | The same twice, with `--run a --out a` and `--run b --out b` | 50 | The spread between runs, and the committed baseline | 30 |
+| Figures | `--suite figures --server-cpus 0-3 --bot-cpus 8-15` | 10 | The content time of 100 figures in front of 50 bots | 50 |
+| Host | `--suite host --repeat 1 --server-cpus 0-3 --bot-cpus 8-15` | 20 | Idle memory, and the first target that breaks as bots join | 99, and 30 for idle memory |
+| Host, long | `--suite host --bots 100 --repeat 3 --duration 1800 --server-cpus 0-3 --bot-cpus 8-15` | 120 | Whether 100 bots hold for three times 30 minutes | 99 |
+| Comparison | `--scenarios atoll,paper,atoll-proxy,velocity --steps --repeat 3 --warmup 90 --duration 60 --server-cpus 0-7 --bot-cpus 8-15` with the [Java options](performance.md#paper-comparison) | 75 | Atoll against Paper and Velocity | 30 |
+
+`host` also builds `atoll` and the game templates. It uses the ports from
+`--port-base` to 29 above it. The comparison gives both sides eight CPUs, because
+its proxied scenarios run two servers and a proxy at once.
+
+## Plan for the quiet window
+
+Nothing else may run on the machine. Build first, so that the window is not spent on
+it: `cargo xtask bench --suite host --results /dev/null` builds every program and
+measures nothing. Then run in this order. Each command gives a complete answer, so
+the window can end after any of them. Give each its own `--out`, because results are
+appended.
+
+| Order | Command after `cargo xtask bench` | Minutes | Total |
+|---|---|---|---|
+| 1 | `--suite distros --run a --out target/quiet/a --server-cpus 0-3 --bot-cpus 8-15` | 25 | 25 |
+| 2 | `--suite figures --out target/quiet/figures --server-cpus 0-3 --bot-cpus 8-15` | 10 | 35 |
+| 3 | `--suite host --repeat 1 --out target/quiet/host --server-cpus 0-3 --bot-cpus 8-15` | 20 | 55 |
+| 4 | The comparison above with `--out target/quiet/compare` | 75 | 130 |
+| 5 | `--suite distros --run b --out target/quiet/b --server-cpus 0-3 --bot-cpus 8-15` | 25 | 155 |
+| 6 | `--suite host --bots 100 --repeat 3 --duration 1800 --out target/quiet/host-long --server-cpus 0-3 --bot-cpus 8-15` | 120 | 275 |
+
+After 1 and 5, [combine both runs into the baseline](#check-a-run-against-the-baseline).
+A refused record names its reason; repeat only that round with `--rounds`.
+
 ## Method
 
 - **Order.** A round runs every scenario once. Rounds repeat, so a slow phase of
@@ -100,8 +257,9 @@ read-only, the way they serve a real map. The flight check is unchanged.
   and system time divided by the connected bot-seconds. It equals the cores that
   1,000 such players need. In the proxied scenario every process is divided by
   all players.
-- **Ticks** come from the server's `atoll_tick_work_seconds` histogram. A tick
-  has 50 ms. A missed deadline is a tick that finished after the next one was
+- **Ticks** come from the server's `atoll_tick_work_seconds` histogram, whose last
+  bound is 1.95 s. A percentile beyond it is reported as `above`, without a number,
+  and gives no baseline. A tick has 50 ms. A missed deadline is a tick that finished after the next one was
   due. A window has about 240 ticks.
 - **Counters** of a process come from a file that it replaces twice a second,
   with the time of writing. They are divided by the time between two files.
@@ -137,9 +295,10 @@ read-only, the way they serve a real map. The flight check is unchanged.
     window. Paper is asked for `tps` over RCON at the end of the window, and its
     average over the last minute counts. The driver therefore refuses a window
     shorter than 60 seconds for Paper, which would mix in the warm-up. Without
-    an answer the record is refused;
+    an answer the record is refused. In `host`, slow ticks and lost bots are the
+    answer and not a reason to refuse the step that broke a target;
   - the driver was too late for more than 2 % of the bots' ticks, or used more
-    than 80 % of its four threads.
+    than 80 % of its threads.
 
   The summary shows these values for every scenario and bot count. It lists
   refused records with their reasons above the tables and leaves them out of the
@@ -181,7 +340,7 @@ intended.
   tenants share that machine. It starts by hand only, until a baseline is
   committed. Then it can run every night.
 - **Timing** is checked only if the records come from hardware equal to the
-  baseline's. They name it, so it does not matter where they are read. Run it there with nothing else running, best before a release
+  baseline's, with the same CPU sets. They name it, so it does not matter where they are read. Run it there with nothing else running, best before a release
   and after changes to the tick, the network path or the proxy. `--gate timing`
   forces it elsewhere, which is only useful against a baseline from that machine.
 - **On another machine** record your own baseline before the change and check
