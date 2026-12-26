@@ -280,6 +280,26 @@ async fn account_creation_requires_confirmation_and_reserves_the_canonical_handl
 }
 
 #[tokio::test]
+async fn a_scoped_owner_can_be_assigned_without_delegating_installation_backups() {
+    let f = Fixture::new();
+    let (id, password) = f.account("operator").await;
+    let scope = Scope::Network(atoll_types::NetworkId::generate());
+    let mut input = json!({"account_id": id, "role": "owner", "scope": scope});
+    let plan = f.plan(&f.owner, "role.assign", &input).await.unwrap();
+    assert!(!json!(plan).to_string().contains("backups."));
+    f.change(&f.owner, "role.assign", input.clone())
+        .await
+        .unwrap();
+    let scoped = staff(&f.auth, "operator", &password, Some(scope));
+    assert!(scoped.principal.allows("network.write"));
+    for grant in ["backups.read", "backups.run", "backups.manage"] {
+        assert!(!scoped.principal.allows(grant));
+    }
+    input["remove"] = json!(true);
+    f.change(&f.owner, "role.assign", input).await.unwrap();
+}
+
+#[tokio::test]
 async fn scoped_role_removal_invalidates_discovery_and_invocation_on_an_open_session() {
     let f = Fixture::new();
     let (id, password) = f.account("editor").await;
