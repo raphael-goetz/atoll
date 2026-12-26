@@ -227,11 +227,7 @@ impl Record {
 
 /// What only a person may decide. A plan of a token or an agent waits for a staff session.
 fn consent(ctx: &Context) -> Vec<String> {
-    if crate::support::person(ctx) {
-        Vec::new()
-    } else {
-        vec!["Human confirmation".into()]
-    }
+    crate::support::person_consent(ctx).into_iter().collect()
 }
 
 fn records(

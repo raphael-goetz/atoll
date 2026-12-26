@@ -496,9 +496,12 @@ impl Mutation for Template {
     fn apply(
         &self,
         ctx: &Context,
-        _: Self::Input,
+        input: Self::Input,
         tx: &mut WriteTx,
     ) -> Result<MapTemplate, ApiError> {
+        if input.component() {
+            crate::support::person_applies(ctx)?;
+        }
         ctx.service::<TemplateDecision>()?
             .0
             .get()

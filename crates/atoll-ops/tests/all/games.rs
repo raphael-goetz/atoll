@@ -10,6 +10,7 @@ use std::{
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices,
+    assistant::SURFACE,
     games::{
         Check, Finding, GameLab, GuestManifest, Lab, Progress, Runtime, SUITE_VERSION, Template,
         Trial,
@@ -736,6 +737,60 @@ async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
     let back = agent.confirmed(&f, "game.rollback", hill).await;
     assert_eq!(back["revision"], 1);
     assert_eq!(back["component"], first["component"]);
+}
+
+impl Fixture {
+    /// Plan as Tern does for this member of staff. Tern cannot apply the plan,
+    /// the person can.
+    async fn through_tern(&self, name: &str, input: Value) -> Value {
+        let tern = || self.ctx.fresh().with_agent_surface(SURFACE);
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let planned = self.ops.dispatch(&tern(), name, call).await;
+        let planned = planned.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let token = planned["approval_token"].as_str().unwrap();
+        let apply = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(serde_json::from_value(planned["plan_id"].clone()).unwrap()),
+        };
+        let ctx = tern().with_approval_token(token);
+        let refused = self.ops.dispatch(&ctx, name, apply.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden, "{name}");
+        let ctx = self.ctx.fresh().with_approval_token(token);
+        let applied = self.ops.dispatch(&ctx, name, apply).await;
+        applied.unwrap_or_else(|error| panic!("{name}: {error:?}"))
+    }
+}
+
+#[tokio::test]
+async fn a_person_applies_what_tern_planned() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let hill = json!({"key": "hill"});
+    f.through_tern("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.through_tern("game.deploy", hill.clone()).await;
+    let game = f.read("game.get", hill.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+    let bytes = b"component of an author";
+    let upload = f.upload(bytes).await;
+    let input = json!({"key": "hill", "upload": upload, "digest": BlobId::digest(bytes)});
+    f.through_tern("game.build.push", input).await;
+    f.test("hill").await;
+    f.through_tern("game.deploy", hill.clone()).await;
+    let back = f.through_tern("game.rollback", hill).await;
+    assert_eq!(back["revision"], 1);
+
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    let input = json!({"network_id": f.network(), "template_id": templates[0]["id"],
+        "manifest": templates[0]["revisions"]["1"]});
+    f.through_tern("template.publish", input).await;
 }
 
 /// The manifest of the game's first server, and its map selectors.

@@ -196,6 +196,25 @@ pub(crate) fn person(ctx: &Context) -> bool {
     ctx.principal.kind() == PrincipalKind::Staff && ctx.agent_surface().is_none()
 }
 
+/// The approval that a plan needs if only a person may decide about it. It does
+/// not name the surface: Tern plans for a staff member who then applies the
+/// plan in Studio, and a plan whose approvals change is never applied.
+/// [`person_applies`] refuses the agent surface instead.
+pub(crate) fn person_consent(ctx: &Context) -> Option<String> {
+    (ctx.principal.kind() != PrincipalKind::Staff).then(|| "Human confirmation".into())
+}
+
+/// Refuse an apply by something that acts for a member of staff.
+pub(crate) fn person_applies(ctx: &Context) -> Result<(), ApiError> {
+    if ctx.principal.kind() == PrincipalKind::Staff && !person(ctx) {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "A person has to apply this plan")
+                .with_guidance("Apply it in Studio or from a staff session."),
+        );
+    }
+    Ok(())
+}
+
 /// What a change left behind.
 #[derive(Serialize, JsonSchema)]
 #[schemars(rename = "SupportReceipt")]

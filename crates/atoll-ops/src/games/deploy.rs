@@ -166,6 +166,7 @@ impl Mutation for Deploy {
     }
 
     fn apply(&self, ctx: &Context, input: GameRef, tx: &mut WriteTx) -> Result<Build, ApiError> {
+        crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
@@ -443,6 +444,7 @@ impl Mutation for Rollback {
         input: RollbackInput,
         tx: &mut WriteTx,
     ) -> Result<Build, ApiError> {
+        crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let group =

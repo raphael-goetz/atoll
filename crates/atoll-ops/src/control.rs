@@ -194,7 +194,7 @@ pub(crate) fn component_consent(ctx: &Context) -> Option<String> {
     let installation = ctx.principal.kind() == PrincipalKind::Local
         && ctx.principal.credential().is_none()
         && ctx.agent_surface().is_none();
-    (!installation && !crate::support::person(ctx)).then(|| "Human confirmation".into())
+    crate::support::person_consent(ctx).filter(|_| !installation)
 }
 
 struct Read<I>(PhantomData<fn() -> I>);
@@ -281,6 +281,9 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+        if input.component() {
+            crate::support::person_applies(ctx)?;
+        }
         let output = ctx
             .service::<Decision<I::Output>>()?
             .0

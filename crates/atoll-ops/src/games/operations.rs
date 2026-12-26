@@ -599,6 +599,7 @@ impl Mutation for Scaffold {
         input: ScaffoldInput,
         tx: &mut WriteTx,
     ) -> Result<Written, ApiError> {
+        crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let staged = ctx.service::<Arc<Staged>>()?.clone();
         let cms = kraken::service(ctx)?;
@@ -931,6 +932,7 @@ impl Mutation for Push {
         input: PushInput,
         tx: &mut WriteTx,
     ) -> Result<PushOutput, ApiError> {
+        crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
