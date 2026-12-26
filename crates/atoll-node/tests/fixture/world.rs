@@ -237,12 +237,14 @@ async fn rollback_waits_for_the_previous_revisions_secret(
     });
     let plan = owner.plan(ROLLBACK, &host.group).await?;
     change(owner, "secret.delete", credential.clone()).await?;
-    let error = owner
+    let Err(error) = owner
         .clone()
         .confirm(&plan.digest)
         .apply::<Value>(ROLLBACK, &host.group, plan.plan_id, None)
         .await
-        .unwrap_err();
+    else {
+        return Err("restore accepted a deleted service secret".into());
+    };
     assert_eq!(error.code, ErrorCode::NotFound);
     let error = owner.plan(ROLLBACK, &host.group).await.unwrap_err();
     assert!(error.message.contains("database_v1") && error.message.contains("persistent"));
