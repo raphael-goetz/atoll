@@ -352,8 +352,8 @@ fn planned_release(
     }))
 }
 
-/// Write a map release for this world and component, reusing the game's map
-/// when the world is the same.
+/// The map release of this world and component: the recorded one if both are
+/// the same, else a new one, on the game's map when the world is the same.
 fn publish_world(
     tx: &mut WriteTx,
     maps: &MapStore,
@@ -362,7 +362,7 @@ fn publish_world(
     name: &str,
     world: &Prepared,
     profile: &ValidationProfile,
-) -> Result<Option<MapRelease>, ApiError> {
+) -> Result<MapRelease, ApiError> {
     let scope = &ctx.principal.scope;
     let who = &ctx.principal.id;
     let before = profile_before(tx, maps, ctx, known, world.id())?;
@@ -370,8 +370,10 @@ fn publish_world(
         Some(record) => record.map,
         None => maps.create(tx, scope, name, Some("Games"), world)?.id,
     };
-    if before.as_ref().is_some_and(|(_, before)| before == profile) {
-        return Ok(None);
+    if let Some(record) = known
+        && before.as_ref().is_some_and(|(_, before)| before == profile)
+    {
+        return Ok(maps.map_release(tx, scope, who, map, record.map_release)?);
     }
     maps.configure(tx, scope, who, map, before.map(|(id, _)| id), profile)?
         .commit(tx)?;
@@ -392,7 +394,7 @@ fn publish_world(
         .publish(tx, scope, who, key, evidence.digest)?
         .commit(tx)?;
     crate::hooks::events::map_published(tx, scope, map, release.id)?;
-    Ok(Some(release))
+    Ok(release)
 }
 
 fn profile(ctx: &Context, component: BlobId, seed: u64) -> Result<ValidationProfile, ApiError> {
@@ -632,13 +634,9 @@ impl Mutation for Scaffold {
             &input.key,
             known.as_ref(),
             &staged.generated,
-            release.as_ref(),
+            &release,
         )?;
         let draft = written.0;
-        let place = release
-            .map(|r| (r.candidate.map, r.id))
-            .or_else(|| known.as_ref().map(|k| (k.map, k.map_release)))
-            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing map release"))?;
         let manifest = staged.generated.manifest.clone();
         save(
             tx,
@@ -652,8 +650,8 @@ impl Mutation for Scaffold {
                 component: staged.component,
                 pushed: staged.pushed.clone(),
                 draft,
-                map: place.0,
-                map_release: place.1,
+                map: release.candidate.map,
+                map_release: release.id,
                 world: staged.world.id(),
                 reports: known
                     .as_ref()
@@ -681,7 +679,7 @@ fn write_entries(
     key: &str,
     known: Option<&Record>,
     generated: &Generated,
-    release: Option<&MapRelease>,
+    release: &MapRelease,
 ) -> Result<(Option<DraftId>, Vec<WrittenEntry>), ApiError> {
     let draft = open_draft(cms, known)?;
     let batch = DraftBatch::load(tx, cms, draft)?;
@@ -699,19 +697,8 @@ fn write_entries(
     }
     let map_key = content_key(key, "map")?;
     let map_id = content_id(&map_key);
-    let revision = match release {
-        Some(release) => {
-            let payload = crate::encode(cms.project_release(release)?)?;
-            propose(tx, &batch, &mut rows, map_id, map_key, MAP, payload)?
-        }
-        None => match batch.pending().get(&map_id) {
-            Some(row) => row.revision,
-            None => batch
-                .lookup(tx, &map_key)?
-                .map(|row| row.revision)
-                .ok_or_else(|| conflict("The map entry of this game is gone"))?,
-        },
-    };
+    let payload = crate::encode(cms.project_release(release)?)?;
+    let revision = propose(tx, &batch, &mut rows, map_id, map_key, MAP, payload)?;
     let mut game = generated.game.clone();
     game.map.revision = revision;
     let game_key = content_key(key, "game")?;
@@ -966,37 +953,35 @@ impl Mutation for Push {
             &profile(ctx, input.digest, known.seed)?,
         )?;
         let draft = open_draft(&cms, Some(&known))?;
-        let mut entries = Vec::new();
         known.component = input.digest;
         known.pushed = Some(pushed);
         known.draft = draft;
-        if let Some(release) = &release {
-            let rows = current(ctx, tx, &cms, &input.key, &known)?;
-            let game_key = content_key(&input.key, "game")?;
-            let game_id = content_id(&game_key);
-            let mut game = rows
-                .get(&game_id)
-                .ok_or_else(|| conflict("The entry of this game does not exist"))?
-                .payload()
-                .clone();
-            let batch = DraftBatch::load(tx, &cms, draft)?;
-            let mut changes = Rows::new();
-            let map_key = content_key(&input.key, "map")?;
-            let revision = propose(
-                tx,
-                &batch,
-                &mut changes,
-                content_id(&map_key),
-                map_key,
-                MAP,
-                crate::encode(cms.project_release(release)?)?,
-            )?;
-            game["component"] = json!(input.digest);
-            game["map"]["revision"] = json!(revision);
-            propose(tx, &batch, &mut changes, game_id, game_key, GAME, game)?;
-            (known.draft, entries) = save_rows(tx, &cms, attribution(ctx)?, batch, draft, changes)?;
-            known.map_release = release.id;
-        }
+        let rows = current(ctx, tx, &cms, &input.key, &known)?;
+        let game_key = content_key(&input.key, "game")?;
+        let game_id = content_id(&game_key);
+        let mut game = rows
+            .get(&game_id)
+            .ok_or_else(|| conflict("The entry of this game does not exist"))?
+            .payload()
+            .clone();
+        let batch = DraftBatch::load(tx, &cms, draft)?;
+        let mut changes = Rows::new();
+        let map_key = content_key(&input.key, "map")?;
+        let revision = propose(
+            tx,
+            &batch,
+            &mut changes,
+            content_id(&map_key),
+            map_key,
+            MAP,
+            crate::encode(cms.project_release(&release)?)?,
+        )?;
+        game["component"] = json!(input.digest);
+        game["map"]["revision"] = json!(revision);
+        propose(tx, &batch, &mut changes, game_id, game_key, GAME, game)?;
+        let (draft, entries) = save_rows(tx, &cms, attribution(ctx)?, batch, draft, changes)?;
+        known.draft = draft;
+        known.map_release = release.id;
         let output = PushOutput {
             draft_id: known.draft,
             entries,

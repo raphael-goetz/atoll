@@ -459,7 +459,10 @@ pub(super) fn resolve(
 ) -> Result<Result<Definition, Vec<Issue>>, ApiError> {
     let id = content_id(&content_key(key, "game")?);
     let Some(game_row) = rows.get(&id) else {
-        return Err(conflict("The entry of this game does not exist"));
+        return Ok(Err(vec![Issue::new(
+            "",
+            "this game has no entries, because its draft was discarded. Scaffold it again",
+        )]));
     };
     let targets: Targets = rows
         .iter()

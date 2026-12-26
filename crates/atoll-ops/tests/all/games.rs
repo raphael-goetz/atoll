@@ -949,6 +949,46 @@ async fn a_refused_push_leaves_no_component_behind() {
 }
 
 #[tokio::test]
+async fn a_game_goes_on_after_its_draft_was_discarded() {
+    let f = Fixture::new().await;
+    let discard = async |draft: &Value| {
+        let input = json!({"draft_id": draft, "expected": f.version(draft).await});
+        f.change("kraken.draft.discard", input).await;
+    };
+    let hill = json!({"key": "hill"});
+    let first = f.change("game.scaffold", capture(json!({}))).await;
+    discard(&first["draft_id"]).await;
+    let game = f.read("game.get", hill.clone()).await;
+    let problem = game["problems"][0]["message"].as_str().unwrap();
+    assert!(problem.contains("Scaffold it again"), "{game}");
+    assert_eq!(game["releasable"], false);
+
+    let again = f.change("game.scaffold", capture(json!({}))).await;
+    assert_ne!(again["draft_id"], first["draft_id"]);
+    assert_eq!(
+        again["entries"].as_array().unwrap().len(),
+        first["entries"].as_array().unwrap().len()
+    );
+    let game = f.read("game.get", hill.clone()).await;
+    assert_eq!(game["problems"], json!([]));
+    f.test("hill").await;
+    f.change("game.publish", hill.clone()).await;
+
+    // The same build comes back after its draft was discarded.
+    let bytes = b"component of an author";
+    let digest = BlobId::digest(bytes);
+    for _ in 0..2 {
+        let upload = f.upload(bytes).await;
+        let input = json!({"key": "hill", "upload": upload, "digest": digest});
+        let pushed = f.change("game.build.push", input).await;
+        assert_eq!(pushed["entries"].as_array().unwrap().len(), 2, "{pushed}");
+        let game = f.read("game.get", hill.clone()).await;
+        assert_eq!(game["candidate"]["component"], json!(digest));
+        discard(&pushed["draft_id"]).await;
+    }
+}
+
+#[tokio::test]
 async fn an_author_suite_is_named_in_the_plan_the_report_and_the_release() {
     let f = Fixture::new().await;
     f.change("game.scaffold", capture(json!({}))).await;
