@@ -13,6 +13,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atoll_ops::instances::redact;
+
+// Pipe reads and rotations can split a credential at any byte. Hold at most
+// one bounded line, then mask it before a single byte reaches either file.
+const MAX_LINE: usize = 64 * 1024;
+
+#[derive(Default)]
+struct Pending {
+    line: Vec<u8>,
+    oversized: bool,
+}
+
+impl Pending {
+    fn push(&mut self, log: &mut Log, bytes: &[u8], rotations: &AtomicU64) -> io::Result<()> {
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if self.line.len() + part.len() > MAX_LINE {
+                self.oversized = true;
+            } else if !self.oversized {
+                self.line.extend_from_slice(part);
+            }
+            if part.ends_with(b"\n") {
+                self.flush(log, rotations)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, log: &mut Log, rotations: &AtomicU64) -> io::Result<()> {
+        if self.oversized {
+            log.append(b"[redacted]\n", rotations)?;
+        } else if !self.line.is_empty() {
+            let (safe, _) = redact(&String::from_utf8_lossy(&self.line));
+            log.append(safe.as_bytes(), rotations)?;
+        }
+        self.oversized = false;
+        self.line.clear();
+        Ok(())
+    }
+}
+
 struct Log {
     path: PathBuf,
     file: File,
@@ -74,6 +114,7 @@ impl Capture {
         let state = self.clone();
         thread::Builder::new().spawn(move || {
             let mut buf = [0; 8192];
+            let mut pending = Pending::default();
             loop {
                 let count = match pipe.read(&mut buf) {
                     Ok(0) => break,
@@ -85,11 +126,18 @@ impl Capture {
                     }
                 };
                 if let Some(writer) = &mut log
-                    && writer.append(&buf[..count], &state.rotations).is_err()
+                    && pending
+                        .push(writer, &buf[..count], &state.rotations)
+                        .is_err()
                 {
                     state.error.store(true, Relaxed);
                     log = None;
                 }
+            }
+            if let Some(writer) = &mut log
+                && pending.flush(writer, &state.rotations).is_err()
+            {
+                state.error.store(true, Relaxed);
             }
         })
     }
@@ -113,6 +161,25 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn mask_before_rotation_even_when_a_key_straddles_two_reads() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let capture = Arc::new(Capture::default());
+        let mut data = vec![b'x'; 8189];
+        data.extend_from_slice(b" tokeN=marker\n<chat> private words\n");
+        data.extend(vec![b'x'; MAX_LINE + 1]);
+        data.extend_from_slice(b" hidden tail\nlast password=private");
+        let reader = capture.spawn(directory.path(), "out", 8192, Cursor::new(data))?;
+        reader.join().map_err(|_| io::Error::other("reader"))?;
+        assert!(!capture.error.load(Relaxed));
+        let logs = fs::read_to_string(directory.path().join("out.1"))?
+            + &fs::read_to_string(directory.path().join("out"))?;
+        assert!(
+            logs.ends_with(" tokeN=[redacted]\n[redacted]\n[redacted]\nlast password=[redacted]")
+        );
+        Ok(())
+    }
 
     #[test]
     fn log_bytes_cross_read_and_rotation_boundaries() -> io::Result<()> {

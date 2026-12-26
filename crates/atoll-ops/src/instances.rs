@@ -29,7 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use redact::redact;
+pub use redact::{install_panic_hook, redact};
 use relay::Relay;
 
 use crate::{

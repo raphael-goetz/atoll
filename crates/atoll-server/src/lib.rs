@@ -18,6 +18,7 @@ mod sounds;
 
 use std::{
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -187,10 +188,28 @@ async fn reload(args: &Args, engine: &RunningEngine) -> Result<()> {
 const DEFAULT_LOG: &str =
     "warn,atoll_server=info,atoll_pumpkin::mobs=info,pumpkin_core::command::commands::say=info";
 
+// tracing-subscriber writes one complete formatted event at a time. The
+// standalone server must protect stdout even when there is no node monitor.
+struct Diagnostics;
+
+impl Write for Diagnostics {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let (safe, _) = atoll_ops::instances::redact(&String::from_utf8_lossy(bytes));
+        io::stdout().lock().write_all(safe.as_bytes())?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stdout().flush()
+    }
+}
+
 fn init_tracing() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(|| Diagnostics)
         .try_init()
         .map_err(anyhow::Error::from_boxed)
 }

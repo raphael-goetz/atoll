@@ -3,10 +3,10 @@
 //! The scanner works on whitespace-separated words and keeps the separators.
 //! It masks values of credential-like keys (`password=…`, `"token": "…"`,
 //! `rcon.password = …`), bearer credentials, long opaque tokens, e-mail
-//! addresses, IPv4 addresses and UUIDs, which identify Minecraft players.
+//! addresses, IP addresses, chat lines and player UUIDs.
 //! Over-masking an operator log is preferred to disclosing a secret.
 
-const SECRET_KEYS: [&str; 9] = [
+const SECRET_KEYS: [&str; 12] = [
     "password",
     "passwd",
     "secret",
@@ -16,6 +16,9 @@ const SECRET_KEYS: [&str; 9] = [
     "api-key",
     "credential",
     "private_key",
+    "cookie",
+    "atoll_session",
+    "session_key",
 ];
 
 fn secret_key(word: &str) -> bool {
@@ -26,10 +29,6 @@ fn secret_key(word: &str) -> bool {
         && (SECRET_KEYS.iter().any(|s| key.ends_with(s)) || key == "authorization" || key == "auth")
 }
 
-fn is_hex(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 // Mask every 8-4-4-4-12 hex run inside a word.
 fn mask_uuids(word: &str) -> Option<String> {
     let bytes = word.as_bytes();
@@ -37,16 +36,15 @@ fn mask_uuids(word: &str) -> Option<String> {
     let mut last = 0;
     let mut i = 0;
     while i + 36 <= bytes.len() {
-        let candidate = &word[i..i + 36];
-        let parts: Vec<&str> = candidate.split('-').collect();
-        if word.is_char_boundary(i)
-            && word.is_char_boundary(i + 36)
-            && parts.len() == 5
-            && [8, 4, 4, 4, 12]
-                .iter()
-                .zip(&parts)
-                .all(|(len, part)| part.len() == *len && is_hex(part))
-        {
+        // Never slice a string on a byte offset until the entire match is
+        // known to be ASCII. Diagnostic text can contain any UTF-8.
+        if bytes[i..i + 36].iter().enumerate().all(|(j, b)| {
+            if matches!(j, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        }) {
             out.push_str(&word[last..i]);
             out.push_str("[uuid]");
             i += 36;
@@ -61,17 +59,19 @@ fn mask_uuids(word: &str) -> Option<String> {
     })
 }
 
-fn ipv4(word: &str) -> bool {
-    let host = word
-        .trim_matches(|c: char| !c.is_ascii_digit())
-        .split(':')
-        .next()
-        .unwrap_or_default();
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+fn address(word: &str) -> bool {
+    // Include bracketed peers, socket addresses and compact structured fields.
+    word.split([
+        '=', '/', '"', '\'', ',', ';', '[', ']', '(', ')', '<', '>', '{', '}', '%',
+    ])
+    .any(|candidate| {
+        let host = candidate.trim_matches('.');
+        host.parse::<std::net::IpAddr>().is_ok()
+            || host.parse::<std::net::SocketAddr>().is_ok()
+            || host
+                .split(':')
+                .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
+    })
 }
 
 fn email(word: &str) -> bool {
@@ -79,13 +79,11 @@ fn email(word: &str) -> bool {
         return false;
     };
     let local = local.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
-    let domain = domain.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-    !local.is_empty()
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && domain
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    let domain = domain
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-'))
+        .next()
+        .unwrap_or_default();
+    !local.is_empty() && domain.contains('.') && !domain.starts_with('.')
 }
 
 fn opaque(word: &str) -> bool {
@@ -105,10 +103,27 @@ fn assignment(word: &str) -> Option<(&str, &str)> {
     Some((key, &rest[1..]))
 }
 
-/// Return the masked text and whether anything was masked.
+fn chat(word: &str) -> bool {
+    let marker = word.to_ascii_lowercase();
+    marker.contains("<chat>")
+        || marker.contains("[chat]")
+        || marker.split([',', '&', '?', ';', '{']).any(|segment| {
+            assignment(segment).is_some_and(|(key, _)| {
+                matches!(
+                    key.trim_matches(['"', '\'']),
+                    "chat" | "chat_message" | "private_message"
+                )
+            })
+        })
+}
+
+/// Return the masked text and whether it contains protected content.
 pub fn redact(text: &str) -> (String, bool) {
     let mut out = String::with_capacity(text.len());
-    let mut changed = false;
+    // A monitor can already have masked a line before the control host sees it.
+    let mut changed = ["[redacted]", "[email]", "[ip]", "[uuid]", "[token]"]
+        .iter()
+        .any(|marker| text.contains(marker));
     // The previous word named a secret whose value follows.
     let mut value_next = false;
     let mut rest = text;
@@ -122,7 +137,14 @@ pub fn redact(text: &str) -> (String, bool) {
         if word.is_empty() {
             continue;
         }
-        let scheme = matches!(word, "Bearer" | "bearer" | "Basic" | "basic");
+        if chat(word) {
+            out.push_str("[redacted]");
+            changed = true;
+            value_next = false;
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            continue;
+        }
+        let scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
         if value_next && !matches!(word, "=" | ":") {
             if scheme {
                 out.push_str(word);
@@ -130,6 +152,9 @@ pub fn redact(text: &str) -> (String, bool) {
             }
             value_next = false;
             out.push_str("[redacted]");
+            if unclosed_quote(word) {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            }
             changed = true;
             continue;
         }
@@ -138,11 +163,31 @@ pub fn redact(text: &str) -> (String, bool) {
         {
             out.push_str(key);
             out.push_str(&word[key.len()..=key.len()]);
-            if value.trim_matches(|c| c == '"' || c == '\'').is_empty() {
+            if value.trim_matches(|c| c == '"' || c == '\'').is_empty()
+                || value.eq_ignore_ascii_case("bearer")
+                || value.eq_ignore_ascii_case("basic")
+            {
                 value_next = true;
             } else {
                 out.push_str("[redacted]");
+                if unclosed_quote(value) {
+                    rest = rest.find('\n').map_or("", |end| &rest[end..]);
+                }
                 changed = true;
+            }
+            continue;
+        }
+        if let Some((_, value)) = word
+            .split([',', '&', '?', ';', '{'])
+            .skip(1)
+            .filter_map(assignment)
+            .find(|(key, _)| secret_key(key))
+        {
+            out.push_str("[redacted]");
+            changed = true;
+            value_next = value.is_empty();
+            if unclosed_quote(value) {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
             }
             continue;
         }
@@ -153,7 +198,7 @@ pub fn redact(text: &str) -> (String, bool) {
         }
         let masked = if email(word) {
             Some("[email]".to_owned())
-        } else if ipv4(word) {
+        } else if address(word) {
             Some("[ip]".to_owned())
         } else if let Some(masked) = mask_uuids(word) {
             Some(masked)
@@ -173,9 +218,54 @@ pub fn redact(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+fn unclosed_quote(word: &str) -> bool {
+    word.starts_with(['"', '\'']) && !word[1..].contains(&word[..1])
+}
+
+/// Install the binary's crash diagnostic before handling untrusted requests.
+/// A panic payload, thread name and backtrace may all contain user input or
+/// private paths. Keep the source file name, line and column for troubleshooting.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+        let mut err = std::io::stderr().lock();
+        if let Some(location) = info.location() {
+            let file = location
+                .file()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("unknown");
+            let _ = writeln!(
+                err,
+                "Atoll panic at {file}:{}:{}",
+                location.line(),
+                location.column()
+            );
+        } else {
+            let _ = writeln!(err, "Atoll panic");
+        }
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::redact;
+
+    #[test]
+    fn masks_chat_peers_and_quoted_values_without_slicing_unicode() {
+        let unicode = "漢🦀".repeat(12);
+        assert_eq!(redact(&unicode), (unicode.clone(), false));
+        for marker in ["<chat>", "[CHAT]", "chat=", "chat_message:"] {
+            let input = format!("INFO {marker} {unicode} more words\nnext");
+            assert_eq!(redact(&input), ("INFO [redacted]\nnext".into(), true));
+        }
+        let peer = std::net::Ipv6Addr::LOCALHOST;
+        assert_eq!(redact(&format!("peer=[{peer}]:22")), ("[ip]".into(), true));
+        assert_eq!(
+            redact("secret=\"several words\"\nnext"),
+            ("secret=[redacted]\nnext".into(), true)
+        );
+    }
 
     #[test]
     fn credentials_and_personal_identifiers_are_masked() {
