@@ -3,12 +3,6 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hiding_survives_late_pairing_and_a_real_respawn_until_reveal() -> Result {
     let f = Fixture::new().await?;
-    f.world.level_info.rcu(|info| {
-        let mut info = (**info).clone();
-        info.spawn_x = 4;
-        info.spawn_z = 4;
-        info
-    });
     let mut body = f.bot(4.)?;
     let entity = body.player.entity_id();
     let player = body.id();

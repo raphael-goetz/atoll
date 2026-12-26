@@ -47,6 +47,8 @@ impl Fixture {
             default_level_name: dir.path().join("arena").to_string_lossy().into_owned(),
             allow_end: false,
             allow_nether: false,
+            // Only match rules should restrict use in the fixture chunk.
+            spawn_protection: 0,
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
@@ -64,6 +66,15 @@ impl Fixture {
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        // Respawn sends the centre chunk before the teleport. Keep it
+        // inside our one loaded chunk even on a newly seeded world.
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.spawn_x = 4;
+            info.spawn_y = 65;
+            info.spawn_z = 4;
+            info
+        });
         let game = Arc::new(GamePlayers::default());
         game.install(&world, Arc::default());
         assert!(game.tick(&world, Some((1, 0))).is_empty());
@@ -151,6 +162,7 @@ impl Bot {
             },
         )?;
         self.input(server, PLAYER_LOADED, SPlayerLoaded)?;
+        assert_eq!(self.player.position(), Vector3::new(4.5, 65., 4.5));
         assert!(!self.player.is_awaiting_teleport());
         assert!(!self.player.living_entity.is_dead_or_dying());
         assert!(self.player.has_client_loaded());
