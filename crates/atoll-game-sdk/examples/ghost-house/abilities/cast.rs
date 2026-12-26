@@ -32,7 +32,10 @@ fn mend(ctx: &Ctx, seats: &mut [Seat], origin: Vec3) {
     let radius = blocks(ctx, "heal_radius", 5, 16);
     let hp = f32::from(ctx.setting_or("heal_hearts", 4_u8).clamp(1, 10)) * 2.0;
     for ally in seats.iter_mut().filter(|s| s.active() && !s.ghost) {
-        if distance2(ally.pos, origin) <= radius * radius {
+        if ctx.tick() >= ally.resume_at
+            && ally.sample_position(ctx)
+            && distance2(ally.pos, origin) <= radius * radius
+        {
             // Fifteen medics can overlap. Apply the first pulse immediately
             // and combine further pulses into one heal per recipient.
             if ally.power.healed_at.replace(ctx.tick()) != Some(ctx.tick()) {

@@ -89,8 +89,8 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         if !s.active() {
             continue;
         }
-        if let Ok(pos) = ctx.position(s.id) {
-            s.pos = pos;
+        if ctx.tick() > s.resume_at {
+            s.sample_position(ctx);
         }
         if let Ok(hp) = ctx.health(s.id)
             && hp.current > 0.0

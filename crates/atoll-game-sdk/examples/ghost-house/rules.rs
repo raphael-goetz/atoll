@@ -140,6 +140,9 @@ pub(super) struct Seat {
     pub(super) kind: Option<Kind>,
     pub(super) power: Power,
     pub(super) pos: Vec3,
+    // On rejoin the current engine sample still shows the arrival tile.
+    // The teleport back to this seat applies at the next boundary.
+    pub(super) resume_at: u64,
     pub(super) hp: Vitality,
     pub(super) colour: usize,
     pub(super) key_at: Vec3,
@@ -156,6 +159,14 @@ pub(super) struct Seat {
 }
 
 impl Seat {
+    pub(super) fn sample_position(&mut self, ctx: &Ctx) -> bool {
+        let Ok(at) = ctx.position(self.id) else {
+            return false;
+        };
+        self.pos = at;
+        true
+    }
+
     pub(super) fn active(&self) -> bool {
         self.life == Life::Alive && self.until.is_none()
     }
@@ -316,6 +327,7 @@ impl Round {
                     kind: None,
                     power: Power::default(),
                     pos,
+                    resume_at: 0,
                     hp: Vitality {
                         current: maximum,
                         maximum,
@@ -381,6 +393,7 @@ impl Round {
             .position(|s| s.name == name && s.until.is_some_and(|end| now < end))?;
         self.seats[i].id = id;
         self.seats[i].until = None;
+        self.seats[i].resume_at = now + 1;
         Some(i)
     }
 

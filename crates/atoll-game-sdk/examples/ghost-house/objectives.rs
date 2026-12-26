@@ -41,7 +41,7 @@ pub(super) fn use_item(
         return;
     };
     let s = &mut round.seats[i];
-    if !s.active() || !s.equipped || round.phase == Phase::End {
+    if !s.active() || !s.equipped || round.phase == Phase::End || ctx.tick() < s.resume_at {
         return;
     }
     if round.phase == Phase::Hiding {
@@ -54,6 +54,11 @@ pub(super) fn use_item(
             s.equipped = gear.equip(ctx, s, round.phase);
             check(ctx, ctx.send(s.id, kind.name()));
         }
+        return;
+    }
+    // The host samples movement, then dispatches clicks before the next
+    // tick callback. Validate pickup, aim and ability origin at that sample.
+    if !s.sample_position(ctx) {
         return;
     }
     if round.phase == Phase::Hunt && !s.ghost {
@@ -121,6 +126,10 @@ pub(super) fn glint(ctx: &Ctx, s: &Seat) {
 }
 
 pub(super) fn block(ctx: &Ctx, s: &mut Seat, gear: &Gear, at: atoll_game_sdk::BlockPos) {
+    if !s.active() || s.ghost || !s.equipped || ctx.tick() < s.resume_at || !s.sample_position(ctx)
+    {
+        return;
+    }
     let top = Vec3 {
         x: f64::from(at.x) + 0.5,
         y: f64::from(at.y) + 1.0,

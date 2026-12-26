@@ -367,6 +367,42 @@ fn a_stranger_cannot_pick_up_or_turn_another_players_key() {
 }
 
 #[test]
+fn clicks_see_fresh_positions_before_the_tick_callback() {
+    let mut g = hunt(2);
+    let key = state(&g).seats[1].key_at;
+    let start = state(&g).seats[1].pos;
+    move_to(&mut g, 1, key);
+    g.tick(901);
+    move_to(&mut g, 1, start);
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(!state(&g).seats[1].found);
+    move_to(&mut g, 1, key);
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(state(&g).seats[1].has_key());
+    aim(&mut g, 1);
+    turn_key(&mut g, 1);
+}
+
+#[test]
+fn a_returning_player_cannot_teleport_to_a_key_via_the_arrival_tile() {
+    let mut g = hunt(2);
+    let seat = state(&g).seats[1].clone();
+    g.player_left(seat.id);
+    g.mock().positions.insert(90, seat.key_at);
+    g.player_joined(Player {
+        id: 90,
+        name: seat.name,
+    });
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    g.tick(901);
+    assert_eq!(state(&g).seats[1].pos, seat.pos);
+    assert!(!state(&g).seats[1].found);
+    move_to(&mut g, 1, seat.key_at);
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(state(&g).seats[1].has_key());
+}
+
+#[test]
 fn walking_turning_taking_damage_or_using_another_item_interrupts_the_lock() {
     for interrupt in 0..4 {
         let mut g = hunt(2);
