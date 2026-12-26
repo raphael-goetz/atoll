@@ -139,11 +139,11 @@ impl EventRwHandler<PlayerMoveEvent> for Hooks {
 impl EventRwHandler<ServerTickEndEvent> for Hooks {
     fn handle<'a>(
         &'a self,
-        _: &'a Arc<Server>,
+        server: &'a Arc<Server>,
         _: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.0.tick();
+            self.0.tick(server);
             self.0.clear_seats();
         })
     }

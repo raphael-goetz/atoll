@@ -769,6 +769,69 @@ async fn a_player_who_left_during_a_removal_leaves_the_piece_standing() -> Resul
     Ok(())
 }
 
+/// The player cannot be saved for a while. Until it is certain who has the item,
+/// the piece keeps its cells, so that no block is built into it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_change_whose_player_cannot_be_saved_keeps_the_cells_until_it_is_certain() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 2)?;
+    world.place().await??;
+    let players = dir.path().join("world/players/data");
+    let file = players.join(format!("{}.dat", world.owner.player().gameprofile.id));
+    let aside = file.with_extension("aside");
+    let breaks = || -> Result {
+        fs::rename(&file, &aside)?;
+        // A folder in its place cannot be opened as a file.
+        Ok(fs::create_dir(&file)?)
+    };
+    let repair = || -> Result {
+        fs::remove_dir(&file)?;
+        Ok(fs::rename(&aside, &file)?)
+    };
+    let shared = runtime(engine)?;
+    let settled = async || {
+        let shared = Arc::clone(&shared);
+        until(engine, "change settled", &[], move |_| {
+            let state = lock(&shared.state);
+            let mut pieces = state.pieces.values();
+            state.unsaved.is_empty() && pieces.all(|piece| piece.stage == FurnitureStage::Ready)
+        })
+        .await
+    };
+
+    breaks()?;
+    world.change(FurnitureRuntime::remove).await??;
+    for _ in 0..3 * RETRY {
+        on_tick(engine, |_| ()).await?;
+    }
+    let stage = |engine: &RunningEngine| engine.placed_furniture().remove(0).stage;
+    assert!(matches!(stage(engine), FurnitureStage::Removing { .. }));
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+    assert_eq!(world.benches(), 2);
+    // One saved player names one change, so the next one waits.
+    assert_eq!(world.place().await?, Err(Refusal::Storage));
+    repair()?;
+    settled().await?;
+    assert!(engine.placed_furniture().is_empty() && world.solid().await?.is_empty());
+    assert_eq!(world.benches(), 2);
+
+    world.place().await??;
+    world.change(FurnitureRuntime::remove).await??;
+    breaks()?;
+    world.place().await??;
+    assert!(matches!(stage(engine), FurnitureStage::Placing { .. }));
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+    repair()?;
+    settled().await?;
+    assert_eq!(stage(engine), FurnitureStage::Ready);
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+    assert_eq!(world.benches(), 1);
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// Vehicles in the world. The actors of pieces are not entities of the world.
 fn vehicles(world: &Arc<World>) -> usize {
     let entities = world.entities.load();

@@ -31,7 +31,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -351,6 +351,8 @@ struct State {
     actors: HashMap<Uuid, ActorId>,
     /// Pieces that no actor shows, because the engine had no room for one.
     unshown: BTreeSet<Uuid>,
+    /// Pieces whose change waits for a save of its player.
+    unsaved: BTreeSet<Uuid>,
     /// Occupied seats by piece.
     seats: HashMap<Uuid, Vec<Arc<Seat>>>,
 }
@@ -403,6 +405,8 @@ pub(crate) struct FurnitureRuntime {
     /// Counts the writes of the records.
     writes: AtomicU64,
     ticks: AtomicU64,
+    /// Whether [`Self::settle`] runs.
+    settling: AtomicBool,
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
     stop_at: Mutex<Option<Step>>,
@@ -640,8 +644,7 @@ impl FurnitureRuntime {
     /// Change an inventory and save the player with the ID of the change, as
     /// one step for every other save. Refused if the player has left or
     /// `inventory` had nothing to change. False if the player could not be
-    /// saved: the record then keeps its stage, and the next start compares
-    /// again.
+    /// saved: the record then keeps its stage until [`Self::settle`] decides.
     fn pay(
         server: &Server,
         player: &Arc<Player>,
@@ -694,6 +697,65 @@ impl FurnitureRuntime {
             .and_then(|data| data.get_compound(PAID.0))
             .and_then(|data| data.get_string(PAID.1))
             .is_some_and(|saved| saved == change)
+    }
+
+    /// Whether a player paid for this change, once that is certain. A player
+    /// who is still online is saved first.
+    fn decided(server: &Server, player: Uuid, change: &str) -> Option<bool> {
+        let storage = &server.player_data_storage;
+        let _writes = storage.writes.blocking_lock();
+        let Some(online) = server.get_player_by_uuid(player) else {
+            return Some(Self::paid(server, player, change));
+        };
+        storage.extract_data_and_save_player(&online).ok()?;
+        let last = online.get_entity().get_custom_data(PAID.0, PAID.1);
+        Some(matches!(last, Some(NbtTag::String(saved)) if *saved == *change))
+    }
+
+    /// Finish the changes whose player could not be saved at first. Until then
+    /// their cells belong to the piece.
+    fn settle(&self) {
+        let Ok(_changes) = self.begin() else {
+            return;
+        };
+        let Ok((world, server)) = self.place_of_change() else {
+            return;
+        };
+        let open: Vec<FurnitureRecord> = {
+            let state = lock(&self.state);
+            let pieces = state.unsaved.iter();
+            pieces
+                .filter_map(|id| state.pieces.get(id).cloned())
+                .collect()
+        };
+        let mut settled = false;
+        for mut piece in open {
+            let decided = match piece.stage {
+                FurnitureStage::Placing { player } => {
+                    Self::decided(&server, player, &placed(piece.id))
+                }
+                FurnitureStage::Removing { player } => {
+                    Self::decided(&server, player, &removed(piece.id)).map(|paid| !paid)
+                }
+                FurnitureStage::Ready | FurnitureStage::Turning { .. } => Some(true),
+            };
+            let Some(stands) = decided else {
+                continue;
+            };
+            settled = true;
+            lock(&self.state).unsaved.remove(&piece.id);
+            if stands {
+                piece.stage = FurnitureStage::Ready;
+                self.put(&piece);
+                // Tried again on later ticks.
+                let _ = self.show(&piece);
+            } else {
+                self.erase(&world, &piece);
+            }
+        }
+        if settled && let Err(error) = self.persist() {
+            tracing::error!(%error, "cannot save furniture records");
+        }
     }
 
     #[cfg(test)]
@@ -928,6 +990,8 @@ impl FurnitureRuntime {
             record.stage = FurnitureStage::Ready;
             self.put(&record);
             self.persist()?;
+        } else {
+            lock(&self.state).unsaved.insert(id);
         }
         Ok(id)
     }
@@ -1056,6 +1120,8 @@ impl FurnitureRuntime {
         if paid {
             self.erase(world, &record);
             self.persist()?;
+        } else {
+            lock(&self.state).unsaved.insert(id);
         }
         Ok(())
     }
@@ -1269,17 +1335,34 @@ impl FurnitureRuntime {
     }
 
     /// Finish what earlier changes had to leave open.
-    fn tick(&self) {
-        let (compare, show) = {
+    fn tick(self: &Arc<Self>, server: &Server) {
+        let (compare, show, settle) = {
             let state = lock(&self.state);
-            (!state.waiting.is_empty(), !state.unshown.is_empty())
+            (
+                !state.waiting.is_empty(),
+                !state.unshown.is_empty(),
+                !state.unsaved.is_empty(),
+            )
         };
         if compare {
             self.compare();
         }
-        let ticks = self.ticks.fetch_add(1, Ordering::Relaxed);
-        if show && ticks.is_multiple_of(RETRY) {
+        if !self
+            .ticks
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(RETRY)
+        {
+            return;
+        }
+        if show {
             self.show_rest();
+        }
+        if settle && !self.settling.swap(true, Ordering::AcqRel) {
+            let runtime = Arc::clone(self);
+            server.runtime.spawn_blocking(move || {
+                runtime.settle();
+                runtime.settling.store(false, Ordering::Release);
+            });
         }
     }
 
@@ -1606,6 +1689,7 @@ impl RunningEngine {
             turns: Mutex::default(),
             writes: AtomicU64::new(0),
             ticks: AtomicU64::new(0),
+            settling: AtomicBool::new(false),
             clicks: OnceLock::new(),
             #[cfg(test)]
             stop_at: Mutex::new(None),
