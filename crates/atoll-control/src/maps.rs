@@ -83,6 +83,10 @@ pub struct MapTemplate {
 impl Change for PublishMapTemplate {
     type Output = MapTemplate;
 
+    fn component(&self) -> bool {
+        self.template.component()
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,

@@ -73,7 +73,15 @@ impl ArenaMap {
             .collect::<io::Result<Vec<_>>>()?;
         let directory = tempfile::tempdir_in(root)?;
         let spawns = MapStore::restore_arena(revision, bytes, &directory.path().join("world"))
-            .map_err(|_| invalid())?;
+            .map_err(|error| {
+                let mut text = format!("arena map integrity check failed: {error}");
+                let mut cause = std::error::Error::source(&error);
+                while let Some(error) = cause {
+                    text = format!("{text}: {error}");
+                    cause = error.source();
+                }
+                io::Error::new(io::ErrorKind::InvalidData, text)
+            })?;
         Ok(Self {
             directory,
             id,

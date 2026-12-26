@@ -174,13 +174,32 @@ struct User<'a> {
 }
 
 impl User<'_> {
+    /// Every call of these tests goes through here. A process compiles one
+    /// pack at a time and refuses the next, and the other tests of this program
+    /// are threads of the same process. A refused call has changed nothing, so
+    /// it is repeated. A test about the refusal calls the registry itself.
+    async fn dispatch(&self, ctx: &Context, name: &str, call: Call) -> Result<Value, ApiError> {
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let result = self.ops.dispatch(ctx, name, call.clone()).await;
+            match &result {
+                Err(error)
+                    if error.code == ErrorCode::RateLimited
+                        && error.message.starts_with("Another pack is compiling")
+                        && tokio::time::Instant::now() < end => {}
+                _ => return result,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     async fn call(&self, name: &str, mode: Mode, input: Value) -> Result<Value, ApiError> {
         let call = Call {
             input,
             mode,
             plan_id: None,
         };
-        self.ops.dispatch(&self.ctx.fresh(), name, call).await
+        self.dispatch(&self.ctx.fresh(), name, call).await
     }
 
     async fn change(&self, name: &str, input: Value) -> Result<Value, ApiError> {
@@ -190,7 +209,7 @@ impl User<'_> {
             mode: Mode::Apply,
             plan_id: Some(serde_json::from_value(plan["plan_id"].clone()).unwrap()),
         };
-        self.ops.dispatch(&self.ctx.fresh(), name, call).await
+        self.dispatch(&self.ctx.fresh(), name, call).await
     }
 
     /// Apply a plan Tern returned, as the signed-in user, with its token.
@@ -207,8 +226,7 @@ impl User<'_> {
         if let Some(token) = token {
             ctx = ctx.with_approval_token(token);
         }
-        self.ops
-            .dispatch(&ctx, planned["operation"].as_str().unwrap(), call)
+        self.dispatch(&ctx, planned["operation"].as_str().unwrap(), call)
             .await
     }
 

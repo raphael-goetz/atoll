@@ -119,7 +119,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     let store = bootstrap::open_store(args)?;
     let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
+    let games = crate::games::lab(&store)?;
     let mut api = Api::new(registry.clone(), store.clone())
+        .with_games(games.clone())
         .with_authenticator(auth.clone())
         .with_origin(browser_origin.clone());
     if args.get_flag("mcp") {
@@ -156,7 +158,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
         () = rollouts(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Rollout worker stopped")),
         () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Menu click worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result?,
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result?,
     }
     Ok(Value::Null)
 }

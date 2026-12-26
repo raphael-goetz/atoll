@@ -252,6 +252,26 @@ fn a_trap_ends_the_match_with_its_reason() -> Result {
 }
 
 #[test]
+fn a_callback_that_sleeps_ends_the_match_at_once() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(
+        manifest("sleeper", "1").with_setting("mode", "sleep"),
+        &bytes,
+    )?;
+    let mut game = host.create_match(1, 0, "sleeper")?;
+    let before = std::time::Instant::now();
+    game.tick();
+    assert!(before.elapsed() < std::time::Duration::from_secs(30));
+    let MatchStatus::Ended(EndReason::Trap { callback, message }) = game.status() else {
+        panic!("{:?}", game.status());
+    };
+    assert_eq!(*callback, "tick");
+    assert!(message.contains("must not sleep"), "{message}");
+    Ok(())
+}
+
+#[test]
 fn a_hot_reload_takes_effect_at_the_next_safe_point() -> Result {
     let fixtures = fixtures()?;
     let (first, next) = (fs::read(&fixtures.first)?, fs::read(&fixtures.next)?);

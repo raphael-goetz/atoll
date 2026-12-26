@@ -397,10 +397,20 @@ impl Remote {
     ) -> Result<Value, ApiError> {
         let plan = client.plan(name, input).await?;
         if !plan.impact.approvals.is_empty() {
-            return Err(ApiError::new(
+            // An upload in the input stays usable for the confirmed plan.
+            let mut error = ApiError::new(
                 ErrorCode::Forbidden,
-                "This change needs a reviewer. Use ops call with --plan and ask staff to confirm it.",
-            ));
+                "This change needs a reviewer. Ask staff to confirm the plan in the details, then apply it.",
+            );
+            error.details = serde_json::json!({
+                "plan_id": plan.plan_id,
+                "digest": plan.digest,
+                "input": input,
+            });
+            return Err(error.with_guidance(format!(
+                "Staff confirms with atoll ops call plan.approve --review and this plan_id and digest. Then run atoll ops call {name} --apply {} with the input from the details.",
+                plan.plan_id
+            )));
         }
         let client = if self.staff_session {
             client.clone().confirm(&plan.digest)
@@ -450,6 +460,21 @@ impl Remote {
             }
             error
         })
+    }
+
+    /// Upload a component and pin it as the development build of a game.
+    pub(super) async fn push_game(
+        self,
+        component: &std::path::Path,
+        mut input: Value,
+    ) -> Result<Value, ApiError> {
+        let receipt = self
+            .send_file("asset", component, Some("game.wasm"))
+            .await?;
+        input["upload"] = receipt["upload"].clone();
+        // The host starts the component once for the plan and once to apply it.
+        let patient = self.client.clone().with_timeout(FINISH_TIMEOUT);
+        self.change_with(&patient, "game.build.push", &input).await
     }
 
     /// Upload a world ZIP, stage it and import it as a new map.

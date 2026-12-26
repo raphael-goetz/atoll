@@ -27,7 +27,10 @@ impl MapStore {
         let profile = self.pinned_profile(instance, generation, revision)?;
         let objects = self.arena_tree(revision)?;
         self.validate_release(revision, &profile)?;
-        Ok(objects.into_values().collect())
+        // The API pages a long list and compares its digest between pages.
+        let mut objects: Vec<_> = objects.into_values().collect();
+        objects.sort_unstable();
+        Ok(objects)
     }
 
     pub(crate) fn arena_tree(&self, revision: BlobId) -> Result<HashMap<BlobId, Vec<u8>>> {

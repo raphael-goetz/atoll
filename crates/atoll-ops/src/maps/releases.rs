@@ -477,10 +477,14 @@ impl Mutation for Template {
             boundary(ctx)?,
             Timestamp::now(),
         )?;
-        let preview = Preview {
+        let mut preview = Preview {
             impact: decision.impact.clone(),
             observed: decision.observed.clone(),
         };
+        if input.component() {
+            let consent = crate::control::component_consent(ctx);
+            preview.impact.approvals.extend(consent);
+        }
         if let Ok(staging) = ctx.service::<TemplateDecision>() {
             staging.0.set(decision).map_err(|_| {
                 ApiError::new(ErrorCode::Internal, "Repeated map template decision")
@@ -492,9 +496,12 @@ impl Mutation for Template {
     fn apply(
         &self,
         ctx: &Context,
-        _: Self::Input,
+        input: Self::Input,
         tx: &mut WriteTx,
     ) -> Result<MapTemplate, ApiError> {
+        if input.component() {
+            crate::support::person_applies(ctx)?;
+        }
         ctx.service::<TemplateDecision>()?
             .0
             .get()

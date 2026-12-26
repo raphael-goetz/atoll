@@ -8,6 +8,7 @@ mod blocks;
 mod cases;
 mod chat;
 mod control;
+mod games;
 mod hud;
 mod items;
 mod kraken;

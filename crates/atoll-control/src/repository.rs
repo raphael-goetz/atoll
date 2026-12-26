@@ -93,6 +93,11 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// shows them and stays valid when they change.
     const REPORTED: &'static [&'static str] = &[];
 
+    /// Whether servers may start a game component because of this change.
+    fn component(&self) -> bool {
+        false
+    }
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(

@@ -436,6 +436,19 @@ impl crate::Kraken {
         map: atoll_world::MapId,
         release: atoll_world::MapReleaseId,
     ) -> crate::Result<Map> {
+        use atoll_store::Storage;
+
+        let maps = atoll_world::MapStore::new(self.store.clone());
+        let scope = format!("network:{}", self.network);
+        let record = self
+            .store
+            .read(|tx| Ok(maps.map_release(tx, &scope, actor, map, release)?))?;
+        self.project_release(&record)
+    }
+
+    /// Project a release record that the caller read with authority, or that
+    /// it is publishing in the same transaction.
+    pub fn project_release(&self, record: &atoll_world::MapRelease) -> crate::Result<Map> {
         use atoll_store::{BlobId, Storage};
         use atoll_types::{ApiError, ErrorCode};
         use atoll_world::{MapStore, Position, WorldError};
@@ -465,12 +478,10 @@ impl crate::Kraken {
         }
 
         let maps = MapStore::new(self.store.clone());
-        let scope = format!("network:{}", self.network);
-        let record = self
-            .store
-            .read(|tx| Ok(maps.map_release(tx, &scope, actor, map, release)?))?;
+        let map = record.candidate.map;
+        let release = record.id;
         let revision = record.candidate.revision;
-        let profile = record.profile.profile;
+        let profile = record.profile.profile.clone();
         maps.validate_release(revision, &profile).map_err(failure)?;
         let metadata = maps.metadata(revision).map_err(failure)?;
         let game = profile.game.ok_or_else(|| {

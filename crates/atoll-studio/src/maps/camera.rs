@@ -34,7 +34,7 @@ fn element(id: &str) -> Option<web_sys::HtmlElement> {
         .ok()
 }
 
-fn focus(_id: &str) {
+pub(crate) fn focus(_id: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(target) = element(_id) {
         let _ = target.focus();

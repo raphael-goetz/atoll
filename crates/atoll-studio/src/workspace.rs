@@ -130,6 +130,14 @@ fn destinations(
             },
         );
     }
+    if network.is_some() && crate::games::available(catalog) {
+        links.push(Destination {
+            name: "Games".into(),
+            href: Route::games(network, None).to_string(),
+            icon: Glyph::Play,
+            count: None,
+        });
+    }
     crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
@@ -258,6 +266,7 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Games { .. } => ("Games", Route::games(network, None)),
         Route::Players { .. } => ("Live players", Route::players(network)),
         Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Support { .. } | Route::PlayerStats { .. } => {
@@ -295,6 +304,7 @@ pub(super) fn Workspace(
         Route::Overview { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Games { .. }
             | Route::Players { .. }
             | Route::Chat { .. }
             | Route::Support { .. }

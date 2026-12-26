@@ -430,6 +430,10 @@ pub struct PublishTemplate {
 impl Change for PublishTemplate {
     type Output = Revision;
 
+    fn component(&self) -> bool {
+        self.manifest.game.is_some()
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,

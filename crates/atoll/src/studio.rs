@@ -161,6 +161,7 @@ pub(super) fn router(
                 "/",
                 "/overview",
                 "/queues",
+                "/games",
                 "/chat",
                 "/players/live",
                 "/players",

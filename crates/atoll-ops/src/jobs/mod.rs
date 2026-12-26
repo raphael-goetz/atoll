@@ -555,7 +555,13 @@ impl Mutation for Cancel {
         ctx.principal.authorize(Get::CAPABILITY, Some(tx))?;
         ctx.principal.authorize(&record.capability, Some(tx))?;
         match record.job.state {
-            State::Running | State::Queued => record.finish(tx, State::Cancelled)?,
+            State::Running | State::Queued => {
+                if let Some(staged) = tx.get(STAGING, &input.job_id)? {
+                    let checkpoint = &staged.value.checkpoint;
+                    crate::games::cancelled(ctx, &record.job.operation, checkpoint);
+                }
+                record.finish(tx, State::Cancelled)?;
+            }
             State::Committed if !record.job.cancellation_after_commit => {
                 record.job.cancellation_after_commit = true;
                 record.save(tx)?;

@@ -185,8 +185,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
+    let games = crate::games::lab(&store)?;
     let router = service
         .with_builds(atoll_ops::build::Builds(builds.clone()))
+        .with_games(games.clone())
         .with_chat_history(chat.history())
         .router()
         .merge(studio);
@@ -269,7 +271,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,
         result = builds.clone().serve() => result.map_err(|error| {
             tracing::error!(%error, "the build worlds stopped");
