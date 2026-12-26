@@ -266,6 +266,25 @@ impl Control {
         Ok(group["id"].clone())
     }
 
+    /// Wait until players with this request get a server.
+    async fn open(&self, request: Value) -> Result<()> {
+        let request = json!({"network_id": self.network, "request": request});
+        let start = Instant::now();
+        loop {
+            let decision = self.read("routing.simulate", &request).await?;
+            if decision["outcome"] == "selected" {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(60),
+                "no server takes {}: {}",
+                request["request"],
+                decision["rejected"]
+            );
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// Create a game from the capture template, test it and start its server.
     async fn arena(&self, key: &str) -> Result<Value> {
         self.change(
@@ -567,8 +586,7 @@ impl Network {
         manifest["distro"] = json!("survival");
         manifest["world"] = json!("writable");
         let survival = control.group(SURVIVAL, "survival", &manifest).await?;
-        let rules = [(LOBBY, &lobby), (SURVIVAL, &survival)]
-            .map(|(name, group)| json!({"name": name, "when": {"host": name}, "group": group}));
+        let rules = rules(&lobby, &survival);
         control
             .change(
                 "routing.policy.publish",
@@ -596,13 +614,23 @@ impl Network {
                 "queue.settings.set",
                 json!({
                     "network_id": control.network, "expected_revision": 0,
-                    "policy": {"rooms": rooms},
+                    "policy": {"rooms": rooms, "lobby": lobby},
                 }),
             )
             .await?;
         names.extend([(lobby, LOBBY), (survival, SURVIVAL)]);
         let live = control.settled(names.len()).await?;
         self.routed().await?;
+        for host in [LOBBY, SURVIVAL] {
+            control.open(json!({"host": host})).await?;
+        }
+        // What the queue asks before it places a match.
+        for (group, host) in names.iter().filter(|(_, name)| ARENAS.contains(name)) {
+            let team = json!({
+                "host": host, "group": group, "purpose": "party_move", "party_size": SEATS,
+            });
+            control.open(team).await?;
+        }
         Ok(live
             .iter()
             .filter_map(|row| {
@@ -798,6 +826,19 @@ fn broken(limits: &[Value]) -> Option<&str> {
         .filter(|limit| limit["limit"] != "memory without game servers in MiB")
         .find(|limit| limit["broke"] == true)
         .and_then(|limit| limit["limit"].as_str())
+}
+
+/// Who asks for a host gets its server. A player in the waiting room can only go
+/// to a lobby. Without the first rule, one who asked for survival would wait
+/// there forever and hold up everybody behind. The last rule is the one of a new
+/// network. The queue needs it to place a match, whose hosts have no rule.
+fn rules(lobby: &Value, survival: &Value) -> Value {
+    json!([
+        {"name": "waiting", "when": {"purpose": "fallback"}, "group": lobby},
+        {"name": LOBBY, "when": {"host": LOBBY}, "group": lobby},
+        {"name": SURVIVAL, "when": {"host": SURVIVAL}, "group": survival},
+        {"name": "default"},
+    ])
 }
 
 /// How long the queue may take to fill both arenas.
