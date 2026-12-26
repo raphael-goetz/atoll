@@ -130,7 +130,11 @@ impl Viewer {
         let mut input = server.clone();
         input["player"] = json!(self.bot.uuid());
         input["menu"] = menu.clone();
-        relay(staff, "menu.open", input).await?;
+        if let Err(error) = relay(staff, "menu.open", input).await {
+            // Report an intervening disconnect or transfer at its source.
+            self.check_wire(None, false)?;
+            return Err(error).with_context(|| format!("opening the {label} menu"));
+        }
         let (window, _, actual) = page(&mut self.bot).await?;
         ensure!(
             actual == label,
@@ -581,10 +585,19 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     check_live(&world, &staff, &initial, &changed).await?;
     stool.check(&mut fast, 0.75, Some(&visuals)).await?;
     stool.check(&mut slow, 0.75, None).await?;
-    north.collect(&mut fast.bot, &mut slow.bot, fang).await?;
-    south.collect(&mut slow.bot, &mut fast.bot, fang).await?;
+    north
+        .collect(&mut fast.bot, &mut slow.bot, fang)
+        .await
+        .context("first hunter")?;
+    south
+        .collect(&mut slow.bot, &mut fast.bot, fang)
+        .await
+        .context("second hunter")?;
     for viewer in [&mut fast, &mut slow] {
-        viewer.open(&staff, &server, menu, "Pier").await?;
+        viewer
+            .open(&staff, &server, menu, "Pier")
+            .await
+            .context("after the new pack and drops")?;
     }
 
     // New registry, identical ZIP. Check the effective limit on the wire and
@@ -613,7 +626,10 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     ensure!(rejected.code == ErrorCode::InvalidInput, "{rejected:?}");
     for viewer in [&mut fast, &mut slow] {
         viewer.updated(item, "Pass", 12, true, None).await?;
-        viewer.open(&staff, &server, menu, "Pier").await?;
+        viewer
+            .open(&staff, &server, menu, "Pier")
+            .await
+            .context("after the balance change")?;
         viewer.check_wire(None, false)?;
     }
 
@@ -635,7 +651,10 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
         .await?;
     check_live(&world, &staff, &initial, &balanced).await?;
     for viewer in [&mut fast, &mut slow] {
-        viewer.open(&staff, &server, menu, "Pier").await?;
+        viewer
+            .open(&staff, &server, menu, "Pier")
+            .await
+            .context("after the rejected build")?;
         viewer.check_wire(None, false)?;
     }
 
