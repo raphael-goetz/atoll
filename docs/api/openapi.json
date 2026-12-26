@@ -15134,7 +15134,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "description": "Wait for a message, screen text or sound name containing this text\nthat came after the last one waited for.",
                 "properties": {
                   "do": {
                     "const": "hear",
@@ -15169,6 +15169,69 @@
                 "required": [
                   "do",
                   "ticks"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the item in this slot without a block target.",
+                "properties": {
+                  "do": {
+                    "const": "use_item",
+                    "type": "string"
+                  },
+                  "slot": {
+                    "description": "Hotbar slot 0 to 8, or 40 for the off hand.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the block containing a point from the settings.",
+                "properties": {
+                  "at": {
+                    "$ref": "#/components/schemas/game.build.push.Input/$defs/Place",
+                    "description": "Block under the crosshair."
+                  },
+                  "do": {
+                    "const": "use_block",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "do"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Attack another bot once. The target never attacks itself.",
+                "properties": {
+                  "do": {
+                    "const": "hit",
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Bot number, from 1 to the number of bots in this scenario.",
+                    "format": "uint8",
+                    "maximum": 8,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "target"
                 ],
                 "type": "object"
               }
@@ -15281,7 +15344,7 @@
                 "description": "What they do."
               },
               "told": {
-                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "description": "Only bots that received this text in a message, on screen or in a\nsound name, for example their team. Every bot if absent.",
                 "type": [
                   "string",
                   "null"
@@ -16853,6 +16916,36 @@
                 "const": "figure",
                 "description": "An NPC or hologram was shown or removed.",
                 "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "A sound started or stopped.",
+                "type": "string"
+              },
+              {
+                "const": "screen",
+                "description": "A title, action bar or boss bar changed.",
+                "type": "string"
+              },
+              {
+                "const": "particles",
+                "description": "A viewer saw particles.",
+                "type": "string"
+              },
+              {
+                "const": "player",
+                "description": "A player's condition, kit controls, side or visibility changed.",
+                "type": "string"
+              },
+              {
+                "const": "rules",
+                "description": "The match rules or environment changed.",
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "The game received an item, block or combat event.",
+                "type": "string"
               }
             ]
           },
@@ -17716,7 +17809,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "description": "Wait for a message, screen text or sound name containing this text\nthat came after the last one waited for.",
                 "properties": {
                   "do": {
                     "const": "hear",
@@ -17751,6 +17844,69 @@
                 "required": [
                   "do",
                   "ticks"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the item in this slot without a block target.",
+                "properties": {
+                  "do": {
+                    "const": "use_item",
+                    "type": "string"
+                  },
+                  "slot": {
+                    "description": "Hotbar slot 0 to 8, or 40 for the off hand.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the block containing a point from the settings.",
+                "properties": {
+                  "at": {
+                    "$ref": "#/components/schemas/game.scaffold.Output/$defs/Place",
+                    "description": "Block under the crosshair."
+                  },
+                  "do": {
+                    "const": "use_block",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "do"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Attack another bot once. The target never attacks itself.",
+                "properties": {
+                  "do": {
+                    "const": "hit",
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Bot number, from 1 to the number of bots in this scenario.",
+                    "format": "uint8",
+                    "maximum": 8,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "target"
                 ],
                 "type": "object"
               }
@@ -17996,7 +18152,7 @@
                 "description": "What they do."
               },
               "told": {
-                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "description": "Only bots that received this text in a message, on screen or in a\nsound name, for example their team. Every bot if absent.",
                 "type": [
                   "string",
                   "null"
