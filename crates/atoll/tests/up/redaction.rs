@@ -264,7 +264,7 @@ async fn management(
     Ok(())
 }
 
-async fn server(ready: &Ready, owner: &Client, dir: &Path, markers: &Markers) -> Result<()> {
+async fn server(ready: &Ready, owner: &Client, dir: &Path, markers: &mut Markers) -> Result<()> {
     let live = ready.instance(owner, "allocated").await?;
     markers.check("server metrics", &live["runtime"]["metrics"].to_string())?;
     ensure!(live["runtime"]["metrics"]["players"] == 1);
@@ -275,6 +275,13 @@ async fn server(ready: &Ready, owner: &Client, dir: &Path, markers: &Markers) ->
         "instance_id":live["id"], "filter":{}});
     let mut command = target.clone();
     command["generation"] = live["generation"].clone();
+    // Unknown verbs used to be interpolated into the parser's warning. Pick
+    // an ordinary short value that no credential detector would recognize.
+    let verb = OperationId::generate().to_string();
+    command["command"] = json!(format!("game {verb} 1"));
+    markers.protected.push(verb);
+    let rejection = change(owner, "instance.console.send", command.clone()).await?;
+    markers.check("rejected command receipt", &rejection.to_string())?;
     command["command"] = json!(format!("say diagnostic-sentinel {}", markers.line));
     let receipt = change(owner, "instance.console.send", command).await?;
     markers.check("console receipt", &receipt.to_string())?;
@@ -283,7 +290,8 @@ async fn server(ready: &Ready, owner: &Client, dir: &Path, markers: &Markers) ->
         loop {
             let page = owner.read::<Value>("instance.logs", &logs).await?.output;
             markers.check("log download", &page.to_string())?;
-            if page["lines"].to_string().contains("diagnostic-sentinel") {
+            let lines = page["lines"].to_string();
+            if lines.contains("diagnostic-sentinel") && lines.contains("game command rejected") {
                 ensure!(page["redacted"] == true);
                 return anyhow::Ok(());
             }
@@ -367,7 +375,7 @@ async fn protected_input_stays_out_of_diagnostics() -> Result<()> {
     lobby_echo(&ready, &owner, &mut bot, &markers.line).await?;
     exercised.extend(["atoll-proxy", "atoll-testkit"]);
     let (dir, _, monitor, pid) = lobby(data, &ready)?;
-    server(&ready, &owner, &dir, &markers).await?;
+    server(&ready, &owner, &dir, &mut markers).await?;
     exercised.extend(["atoll-node", "atoll-server", "atoll-pumpkin"]);
     coverage(exercised)?;
 

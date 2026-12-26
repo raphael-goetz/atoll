@@ -541,14 +541,14 @@ impl GameMatch {
             .collect();
         store.data_mut().data = data;
         let replay = instantiate(&mut store, &next, &info(self.id, self.seed, &next))
-            .map_err(|error| error.to_string())
+            .map_err(|_| "match-created")
             .and_then(|instance| {
                 for player in &roster {
                     run(&mut store, &instance, "player-joined", |game, store| {
                         game.atoll_game_callbacks()
                             .call_player_joined(store, player)
                     })
-                    .map_err(|reason| reason.to_string())?;
+                    .map_err(|_| "player-joined")?;
                 }
                 Ok(instance)
             });
@@ -565,8 +565,12 @@ impl GameMatch {
                 self.build = next;
                 self.reloads = self.reloads.saturating_add(1);
             }
-            Err(error) => {
-                tracing::warn!(match_id = self.id, %error, "game reload failed, keeping build");
+            Err(callback) => {
+                tracing::warn!(
+                    match_id = self.id,
+                    callback,
+                    "game reload failed, keeping build"
+                );
                 let mut data = std::mem::take(&mut store.data_mut().data);
                 // Effects from the failed instance never reach players.
                 data.effects.clear();
