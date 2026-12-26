@@ -3718,11 +3718,26 @@ async fn backup_status(owner: &Client) -> Result<Value> {
     .context("waiting for the scheduled backup")?
 }
 
-/// Restore drill for CL-039 and CL-041: back up a running installation with
-/// accounts, a network, published content, audit history, blobs and a world
-/// checkpoint; destroy it; restore it offline into a fresh directory; start
-/// it and compare. The limits are the provisional 15 minute recovery point
-/// and 30 minute recovery time.
+// Open only a stopped installation. Verification follows each release back
+// through its revisions and schemas, and checks the bytes at every address.
+fn kraken_digests(
+    data: &Path,
+    network: NetworkId,
+) -> Result<(atoll_store::BlobId, atoll_store::BlobId)> {
+    let cms = atoll_kraken::Kraken::new(Store::open(data)?, network);
+    ensure!(cms.release_history("dev", 2, None)?.items.len() == 2);
+    ensure!(cms.schema("atoll.font", 1)?.is_some());
+    ensure!(!cms.mutation_history(1, None)?.items.is_empty());
+    let archive = cms.export_history()?;
+    archive.verify(network)?;
+    Ok((archive.digest, archive.checksum))
+}
+
+/// Restore drill for CL-039, CL-041 and KR-045. Back up a running installation
+/// with accounts, published content, audit history, blobs and a world checkpoint.
+/// Destroy it, restore it offline into a fresh directory, start it and compare.
+/// The provisional limits are a 15 minute recovery point and a 30 minute
+/// recovery time.
 #[tokio::test]
 async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> Result<()> {
     const RECOVERY_POINT: Duration = Duration::from_secs(15 * 60);
@@ -3738,7 +3753,20 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     let (network, ready) = Network::start_with_args(&data, true, &packs).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
-    publish_lobby_pack(&staff).await?;
+    // Keep an older manifest as well as the active release.
+    publish_entry(
+        &staff,
+        "hub:greeting",
+        "atoll.message",
+        json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Welcome"}, "packaged": "Welcome"},
+        }),
+    )
+    .await?;
+    let pack = publish_lobby_pack(&staff).await?;
+    let release = pack["release"].as_str().context("missing Kraken release")?;
+    ready.serving_release(&staff, release).await?;
     let staff_password = OperationId::generate().to_string();
     change(
         &owner,
@@ -3842,6 +3870,7 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     ensure!(!blobs.is_empty());
     let saved = digests(&checkpoint)?;
     network.shutdown().await?;
+    let (editorial, history) = kraken_digests(&data, ready.network_id)?;
 
     // Destroy the installation.
     fs::remove_dir_all(&data)?;
@@ -3912,6 +3941,12 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     ensure!(digests(&restored_world.join(".atoll/checkpoints").join(&digest))? == saved);
     ensure!(fs::read(restored_world.join("level.dat"))? == b"drill level");
     network.shutdown().await?;
+    let (restored_editorial, restored_history) = kraken_digests(&restored, again.network_id)?;
+    assert_eq!(
+        restored_editorial, editorial,
+        "Kraken schemas, revisions, reviews or releases changed"
+    );
+    assert_eq!(restored_history, history, "Kraken mutation history changed");
 
     let again = atoll()
         .args(["restore", "--json", "--repository"])
