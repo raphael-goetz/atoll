@@ -221,6 +221,25 @@ mod tests {
         collect(&store, now)?;
         assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
         assert!(fs::read_to_string(&save)?.contains(PLAYER));
+
+        // A missing file is not a null receipt. Recover the committed work
+        // when a journal entry is lost before the writer releases its lease.
+        let writer = fs::File::open(instance.join(".atoll.lock"))?;
+        writer.lock()?;
+        let next = JobId::generate();
+        store.write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            (source.erase)(tx, who, &limits, next)?;
+            Ok(())
+        })?;
+        collect(&store, now)?;
+        let id = BlobId::digest(next.to_string().as_bytes());
+        fs::remove_file(instance.join(format!(".atoll-privacy/{id}.json")))?;
+        drop(writer);
+        collect(&store, now)?;
+        assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
+        assert!(!fs::read_to_string(&save)?.contains(PLAYER));
+        assert!(fs::read_to_string(&save)?.contains(PEER));
         Ok(())
     }
 

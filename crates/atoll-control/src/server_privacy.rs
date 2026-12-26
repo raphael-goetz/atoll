@@ -426,7 +426,8 @@ fn stage(
     store: &Store,
     limits: Limits,
     jobs: &[(BlobId, Erasure)],
-) -> io::Result<()> {
+) -> io::Result<HashSet<PathBuf>> {
+    let mut receipts = HashSet::new();
     let fences = store
         .read(|tx| Fences::load(tx, network))
         .map_err(|_| invalid())?;
@@ -436,18 +437,18 @@ fn stage(
         let assigned = |job: &Erasure| {
             job.network == network && (job.hosts.is_empty() || job.hosts.contains(host))
         };
-        let erasing = jobs.iter().any(|(_, job)| assigned(job));
-        let jobs: Vec<_> = jobs
+        let jobs: Vec<_> = jobs.iter().filter(|(_, job)| assigned(job)).collect();
+        let requests: Vec<_> = jobs
             .iter()
-            .filter(|(_, job)| assigned(job) && !job.staged)
+            .filter(|(_, job)| !job.staged)
+            .map(|(_, job)| job)
             .collect();
-        let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
         let mut scan = Scan::default();
         scan.partials(root, limits.now, true)?;
         scan.commands(root, limits.now, None, Some(&requests))?;
         scan.buffers(root, limits, None, Some(&requests))?;
         scan.rounds(root, limits, network, &fences, None, true)?;
-        if erasing && scan.blocked {
+        if !jobs.is_empty() && scan.blocked {
             return Err(invalid());
         }
         if jobs.is_empty()
@@ -467,13 +468,20 @@ fn stage(
         let _guard = journal_lock(&dir)?;
         for (id, job) in &jobs {
             let path = dir.join(format!("{id}.json"));
+            // Staging is not an acknowledgment. A lost journal needs a new
+            // selector even on later passes. Preserve a durable null receipt.
             if !exists(&path, false)? {
                 player_files::publish(&path, &serde_json::to_vec(&job.who)?, None)
                     .map_err(|_| invalid())?;
+            } else if serde_json::from_slice::<Option<Selector>>(&read(&path, 512)?)?
+                .is_some_and(|who| who != job.who)
+            {
+                return Err(invalid());
             }
+            receipts.insert(path);
         }
     }
-    Ok(())
+    Ok(receipts)
 }
 
 /// Retry after drain or a disk error. Only acknowledge jobs that have finished
@@ -483,6 +491,7 @@ fn collect(
     group: &roots::Group,
     now: Timestamp,
     jobs: &[(BlobId, Erasure)],
+    mut receipts: HashSet<PathBuf>,
 ) -> io::Result<HashSet<BlobId>> {
     let mut pending = HashSet::new();
     for root in group.roots.keys() {
@@ -494,6 +503,7 @@ fn collect(
         let _guard = journal_lock(&dir)?;
         apply_pending(root, now, true)?;
         for path in json_files(&dir)? {
+            receipts.remove(&path);
             let id = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -505,6 +515,10 @@ fn collect(
                 remove(&path)?;
             }
         }
+    }
+    // Missing between delivery and inspection. Retry the affected network.
+    if !receipts.is_empty() {
+        return Err(invalid());
     }
     Ok(pending)
 }
@@ -563,7 +577,7 @@ pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io:
             continue;
         }
         let result = stage(network, group, store, limits, jobs)
-            .and_then(|()| collect(group, limits.now, jobs));
+            .and_then(|receipts| collect(group, limits.now, jobs, receipts));
         match result {
             Ok(ids) => pending.extend(ids),
             Err(_) => group.failed = true,
