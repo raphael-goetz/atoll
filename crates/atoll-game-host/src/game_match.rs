@@ -8,6 +8,10 @@ use std::{
     },
 };
 
+use crate::bindings::atoll::game::types::{
+    BlockPos, BlockUse, DownInfo, HitInfo, InputEvent, ItemUse,
+};
+use crate::{Capability, MatchInput, WorldView};
 use uuid::Uuid;
 use wasmtime::{Store, Trap};
 
@@ -129,10 +133,26 @@ fn instantiate(
     store
         .set_fuel(fuel)
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
-    let instance = build
+    // Load the original callback table for every build. The second export
+    // is optional, even when an operator grants events to an older guest.
+    let raw = build
         .pre
+        .instance_pre()
         .instantiate(&mut *store)
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
+    let instance = Game::new(&mut *store, &raw)
+        .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
+    if build.manifest.capabilities.contains(&Capability::Events)
+        && let Some(interface) = raw.get_export_index(&mut *store, None, "atoll:game/events@0.1.0")
+    {
+        let index = raw
+            .get_export_index(&mut *store, Some(&interface), "on-input")
+            .ok_or_else(|| MatchError::Instantiate("events is missing on-input".into()))?;
+        let input = raw
+            .get_typed_func(&mut *store, &index)
+            .map_err(|_| MatchError::Instantiate("events.on-input has the wrong type".into()))?;
+        store.data_mut().input = Some(input);
+    }
     run(store, &instance, "match-created", |game, store| {
         game.atoll_game_callbacks().call_match_created(store, info)
     })
@@ -260,6 +280,86 @@ impl GameMatch {
         }
     }
 
+    /// Install the read-only, non-loading view of this match generation.
+    pub fn set_world(&mut self, view: Arc<dyn WorldView>) {
+        self.data_mut().play.view = Some(view);
+    }
+
+    /// Record the player's look direction and health at the tick boundary.
+    pub fn set_condition(&mut self, player: Uuid, look: [f64; 3], current: f32, maximum: f32) {
+        if self.data().handle(player).is_some() {
+            let play = &mut self.data_mut().play;
+            play.look.insert(player, look);
+            play.health.insert(player, [current, maximum]);
+        }
+    }
+
+    /// Whether this build has both the grant and the optional callback.
+    pub fn accepts_input(&self) -> bool {
+        self.instance.is_some() && self.store.data().input.is_some()
+    }
+
+    /// Deliver an engine observation, never a request for permission. Drop
+    /// inputs for departed players and attackers, and excess work this tick.
+    pub fn input(&mut self, input: MatchInput) -> bool {
+        let Some(callback) = self.store.data().input else {
+            return false;
+        };
+        if !self.round_active() || self.data().play.inputs >= 16 {
+            return false;
+        }
+        let Some(event) = self.resolve_input(input) else {
+            return false;
+        };
+        self.data_mut().play.inputs += 1;
+        let delivered = self.deliver("on-input", |_, store| callback.call(store, (event,)));
+        self.settle();
+        delivered
+    }
+
+    fn resolve_input(&self, input: MatchInput) -> Option<InputEvent> {
+        let handle = |p| {
+            self.data()
+                .handle(p)
+                .filter(|_| !self.data().play.watching.contains(&p))
+        };
+        let source = |p: Option<Uuid>| match p {
+            Some(p) => handle(p).map(Some),
+            None => Some(None),
+        };
+        Some(match input {
+            MatchInput::ItemUsed { player, item, slot } if item.len() <= 128 && slot <= 40 => {
+                InputEvent::ItemUsed(ItemUse {
+                    player: handle(player)?,
+                    item,
+                    slot,
+                })
+            }
+            MatchInput::BlockUsed {
+                player,
+                pos: [x, y, z],
+            } => InputEvent::BlockUsed(BlockUse {
+                player: handle(player)?,
+                pos: BlockPos { x, y, z },
+            }),
+            MatchInput::Hit {
+                player,
+                attacker,
+                damage,
+            } if damage.is_finite() && damage > 0.0 => InputEvent::Hit(HitInfo {
+                player: handle(player)?,
+                attacker: source(attacker)?,
+                damage,
+            }),
+            MatchInput::Down { player, attacker } => InputEvent::Down(DownInfo {
+                player: handle(player)?,
+                // A disconnected attacker cannot strand a downed player.
+                attacker: attacker.and_then(handle),
+            }),
+            _ => return None,
+        })
+    }
+
     /// The kit a player of the match has equipped.
     pub fn loadout(&self, player: Uuid) -> Option<&Loadout> {
         self.data().loadouts.get(&player)
@@ -372,9 +472,11 @@ impl GameMatch {
         let Some(instance) = &self.instance else {
             return false;
         };
+        let queued = self.data().effects.len();
         match run(&mut self.store, instance, callback, call) {
             Ok(()) => true,
             Err(reason) => {
+                self.data_mut().effects.truncate(queued);
                 self.end(reason);
                 false
             }
@@ -393,6 +495,7 @@ impl GameMatch {
             self.seal_round(RoundOutcome::Aborted);
         }
         let data = self.data_mut();
+        data.release(None);
         data.roster.clear();
         data.timers.clear();
         data.loadouts.clear();
@@ -446,6 +549,7 @@ impl GameMatch {
         };
         let data = self.data_mut();
         data.roster.remove(&handle);
+        data.release(Some(uuid));
         data.loadouts.remove(&uuid);
         data.positions.remove(&handle);
         self.deliver("player-left", |game, store| {
@@ -530,6 +634,7 @@ impl GameMatch {
                 .call_round_ended(store, round, outcome.into())
         });
         self.seal_round(outcome);
+        self.data_mut().release(None);
         if delivered {
             self.safe_point();
         }
@@ -587,6 +692,7 @@ impl GameMatch {
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();
         data.timers.clear();
+        data.release(None);
         let restart = data.round_active;
         data.round_active = false;
         if restart {
@@ -651,6 +757,7 @@ impl GameMatch {
         self.reloads = self.reloads.saturating_add(1);
         if let Some(outcome) = finished {
             self.seal_round(outcome);
+            self.data_mut().release(None);
         }
         Ok(())
     }

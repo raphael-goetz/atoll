@@ -227,6 +227,12 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
             .map_or("somebody", |bot| bot.name.as_str())
     };
     match effect {
+        Effect::Present(_) => (MomentKind::Message, "match presentation".into()),
+        Effect::Player(_) => (MomentKind::Message, "player state changed".into()),
+        Effect::Clear(player) => (
+            MomentKind::Message,
+            format!("cleared effects for {}", player.as_ref().map_or("all", who)),
+        ),
         Effect::Broadcast { text } => (MomentKind::Message, format!("to all: {text}")),
         Effect::Message { player, text } => {
             (MomentKind::Message, format!("to {}: {text}", who(player)))

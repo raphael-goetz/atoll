@@ -83,6 +83,18 @@ interface types {
         signal(signal),
     }
 
+    record item-use { player: player-id, item: string, slot: u8 }
+    record block-use { player: player-id, pos: block-pos }
+    record hit-info { player: player-id, attacker: option<player-id>, damage: f32 }
+    record down-info { player: player-id, attacker: option<player-id> }
+    /// Ordered engine observations, delivered outside simulation.
+    variant input-event {
+        item-used(item-use),
+        block-used(block-use),
+        hit(hit-info),
+        down(down-info),
+    }
+
     /// Why the host refused a call. The match keeps running.
     enum host-error {
         /// The manifest did not request this capability or the host does not grant it.
@@ -237,6 +249,108 @@ interface secrets {
     read: func(name: string) -> result<string, host-error>;
 }
 
+/// None for the audience means the match. None for the position means at each listener.
+interface sounds {
+    use types.{player-id, vec3, host-error};
+    enum category { master, music, %record, weather, block, hostile, neutral, player, ambient, voice }
+    record sound {
+        name: string,
+        at: option<vec3>,
+        volume: f32,
+        pitch: f32,
+        channel: category,
+    }
+    play: func(viewer: option<player-id>, clip: sound) -> result<_, host-error>;
+    stop: func(viewer: option<player-id>, name: option<string>, channel: option<category>) -> result<_, host-error>;
+}
+
+interface screen {
+    use types.{player-id, host-error};
+    enum bar-color { pink, blue, red, green, yellow, purple, white }
+    record title-card { text: string, subtitle: string, fade-in: u32, stay: u32, fade-out: u32 }
+    record bar { text: string, color: bar-color, progress: f32 }
+    title: func(viewer: option<player-id>, card: option<title-card>) -> result<_, host-error>;
+    action-bar: func(viewer: option<player-id>, text: string) -> result<_, host-error>;
+    /// Slots 0 through 3 are independent. None removes the bar.
+    boss-bar: func(viewer: option<player-id>, slot: u8, value: option<bar>) -> result<_, host-error>;
+}
+
+interface particles {
+    use types.{player-id, vec3, host-error};
+    /// RGB dust. With an end point, count is the total along the line.
+    record dust { start: vec3, end: option<vec3>, count: u16, spread: f32, color: u32 }
+    show: func(viewer: option<player-id>, cloud: dust) -> result<_, host-error>;
+}
+
+interface condition {
+    use types.{player-id, vec3, host-error};
+    enum status { darkness, blindness, slowness, speed, invisibility, strength, weakness, regeneration, jump-boost, resistance, night-vision }
+    record vitality { current: f32, maximum: f32 }
+    /// Zero ticks removes the effect. Level one is the base strength.
+    effect: func(player: player-id, kind: status, ticks: u32, level: u8) -> result<_, host-error>;
+    health: func(player: player-id) -> result<vitality, host-error>;
+    set-health: func(player: player-id, value: vitality) -> result<_, host-error>;
+    heal: func(player: player-id, amount: f32) -> result<_, host-error>;
+    push: func(player: player-id, velocity: vec3) -> result<_, host-error>;
+    hold: func(player: player-id, still: bool) -> result<_, host-error>;
+}
+
+interface visibility {
+    use types.{player-id, host-error};
+    hide: func(player: player-id, viewer: option<player-id>, hidden: bool) -> result<_, host-error>;
+    glow: func(player: player-id, viewer: player-id, glowing: bool) -> result<_, host-error>;
+}
+
+interface combat {
+    use types.{player-id, host-error};
+    /// Sides 0 through 15. Unassigned players are on side zero.
+    side: func(player: player-id, team: u8) -> result<_, host-error>;
+    allow: func(%from: u8, to: u8, damage: bool) -> result<_, host-error>;
+    /// Also requires events and watching. Wait for watch or revive after a lethal hit.
+    intercept: func(enabled: bool) -> result<_, host-error>;
+}
+
+/// Optional export. The host delivers these only with the events grant.
+interface events {
+    use types.{input-event};
+    on-input: func(input: input-event);
+}
+
+interface watching {
+    use types.{player-id, vec3, host-error};
+    watch: func(player: player-id, enabled: bool) -> result<_, host-error>;
+    revive: func(player: player-id, at: vec3) -> result<_, host-error>;
+}
+
+interface world-view {
+    use types.{player-id, block-pos, vec3, host-error};
+    block: func(pos: block-pos) -> result<u32, host-error>;
+    state: func(name: string) -> result<u32, host-error>;
+    look: func(player: player-id) -> result<vec3, host-error>;
+    free-way: func(start: vec3, direction: vec3, distance: f64) -> result<vec3, host-error>;
+}
+
+interface items {
+    use types.{player-id, host-error};
+    lock: func(player: player-id, slot: u8, locked: bool) -> result<_, host-error>;
+    cooldown: func(player: player-id, item: string, ticks: u32) -> result<_, host-error>;
+}
+
+interface rules {
+    use types.{vec3, host-error};
+    enum weather { clear, rain, thunder }
+    record restrictions {
+        no-hunger: bool,
+        no-healing: bool,
+        no-drops: bool,
+        no-breaking: bool,
+        no-placing: bool,
+    }
+    restrict: func(limits: restrictions) -> result<_, host-error>;
+    sky: func(time: u32, climate: weather) -> result<_, host-error>;
+    lightning: func(at: vec3) -> result<_, host-error>;
+}
+
 /// Lifecycle callbacks exported by every game, called in match order.
 interface callbacks {
     use types.{match-info, player, player-id, game-event, round-outcome};
@@ -277,5 +391,20 @@ world game {
     import results;
     import figures;
     import secrets;
+    import sounds;
+    import screen;
+    import particles;
+    import condition;
+    import visibility;
+    import combat;
+    import watching;
+    import world-view;
+    import items;
+    import rules;
     export callbacks;
+}
+
+world interactive-game {
+    include game;
+    export events;
 }

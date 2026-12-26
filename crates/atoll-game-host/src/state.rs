@@ -10,6 +10,7 @@ use std::{
 };
 
 use uuid::Uuid;
+mod play;
 use wasmtime::{ResourceLimiter, component::ResourceTable};
 use wasmtime_wasi::{
     HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
@@ -69,6 +70,7 @@ pub(crate) struct Member {
 /// The candidate receives a private copy until all replay callbacks succeed.
 #[derive(Clone, Default)]
 pub(crate) struct MatchData {
+    pub(crate) play: play::Play,
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,
     pub(crate) tick: u64,
@@ -112,6 +114,7 @@ impl MatchData {
 
 /// Data of one store: one instance of one build serving one match.
 pub(crate) struct MatchState {
+    pub(crate) input: Option<wasmtime::component::TypedFunc<(types::InputEvent,), ()>>,
     wasi: WasiCtx,
     table: ResourceTable,
     pub(crate) budget: Budget,
@@ -144,6 +147,7 @@ impl MatchState {
             .monotonic_clock(MatchClock(Arc::clone(clock)))
             .build();
         Self {
+            input: None,
             wasi,
             table: ResourceTable::new(),
             budget,
@@ -164,6 +168,7 @@ impl MatchState {
 
     /// Reset the per-callback counters.
     pub(crate) fn begin_callback(&mut self) {
+        self.data.play.begin_callback(self.data.tick);
         self.calls = 0;
         self.effects = 0;
     }
@@ -223,6 +228,9 @@ impl MatchState {
             return Err(HostError::LimitExceeded);
         }
         self.effects += 1;
+        if matches!(effect, Effect::Player(_) | Effect::Present(_)) {
+            self.data.play.owned = true;
+        }
         self.data.effects.push(effect);
         Ok(())
     }
@@ -463,12 +471,16 @@ impl scores::Host for MatchState {
         self.call(Some(Capability::Scores))?;
         let player = self.member(player)?;
         self.name(&objective, 16)?;
-        self.data.scores.insert((objective.clone(), player), value);
+        if self.data.play.watching.contains(&player) {
+            return Err(HostError::Denied);
+        }
         self.effect(Effect::Score {
-            objective,
+            objective: objective.clone(),
             player,
             value,
-        })
+        })?;
+        self.data.scores.insert((objective, player), value);
+        Ok(())
     }
 }
 
@@ -713,7 +725,7 @@ mod tests {
     }
 
     /// A match in a running round with `players` handles counted from one.
-    fn state(players: u32) -> MatchState {
+    pub(super) fn state(players: u32) -> MatchState {
         let budget = Budget {
             calls_per_callback: u32::MAX,
             ..Budget::default()

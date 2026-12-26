@@ -21,7 +21,11 @@ use crate::{invalid, remote};
 const GAME: &str = "game.json";
 
 /// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.
-const SDK: [(&str, &str); 10] = [
+const SDK: [(&str, &str); 11] = [
+    (
+        "sdk/src/play.rs",
+        include_str!("../../../atoll-game-sdk/src/play.rs"),
+    ),
     (
         "sdk/src/lib.rs",
         include_str!("../../../atoll-game-sdk/src/lib.rs"),

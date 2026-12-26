@@ -49,6 +49,7 @@ use wasmtime::{
 };
 use wasmtime_wasi::p2::DynPollable;
 
+pub use atoll_types::play::{self, MatchInput, PlayerAction, Presentation, WorldView};
 pub use game_match::{GameMatch, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
@@ -107,6 +108,12 @@ impl From<RoundOutcome> for bindings::atoll::game::types::RoundOutcome {
 /// resolved from match-scoped handles at call time.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// A match-local change to player state or combat policy.
+    Player(PlayerAction),
+    /// A viewer-scoped cue or an environmental change.
+    Present(Presentation),
+    /// Undo this guest's changes for a departing player or the whole round.
+    Clear(Option<Uuid>),
     /// A system message to every player in the match.
     Broadcast {
         /// Message text.

@@ -14,6 +14,10 @@ use std::{
 /// Paths of the built fixture components.
 #[derive(Clone, Debug)]
 pub struct Fixtures {
+    /// A component built against the contract before the events export.
+    pub legacy: PathBuf,
+    /// A component using each interactive capability.
+    pub play: PathBuf,
     /// First build of the fixture game.
     pub first: PathBuf,
     /// Replacement build with a different version marker.
@@ -59,6 +63,8 @@ pub fn fixtures(target_tmpdir: &Path) -> Result<Fixtures, String> {
     }
     let examples = target.join("wasm32-wasip2/debug/examples");
     let fixtures = Fixtures {
+        legacy: examples.join("legacy.wasm"),
+        play: examples.join("play.wasm"),
         first: examples.join("test_game.wasm"),
         next: examples.join("test_game_next.wasm"),
         skirmish: examples.join("skirmish.wasm"),

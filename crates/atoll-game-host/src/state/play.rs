@@ -1,0 +1,790 @@
+//! Interactive imports. Resolve *both* subject and viewer before enqueueing.
+//! The counters are part of the match, across timers, inputs and reload replay.
+
+use super::{
+    Arc, BTreeMap, BTreeSet, BlockPos, Capability, Effect, HostError, MatchData, MatchState, Uuid,
+    Vec3, identifier,
+};
+use crate::{
+    PlayerAction as Action, Presentation as Cue, WorldView,
+    bindings::atoll::game::{
+        combat, condition, items, particles, rules, screen, sounds, visibility, watching,
+        world_view,
+    },
+    play::{Bar, BarColor, Category, Restrictions, Status, TitleCard, Weather},
+};
+
+type Checked<T = ()> = Result<T, HostError>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Play {
+    pub(super) owned: bool,
+    pub(super) watching: BTreeSet<Uuid>,
+    pub(crate) view: Option<Arc<dyn WorldView>>,
+    pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
+    pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
+    cooldowns: BTreeMap<Uuid, BTreeMap<String, u64>>,
+    tick: u64,
+    callback_work: BTreeMap<Capability, u32>,
+    tick_work: BTreeMap<Capability, u32>,
+    recipients: usize,
+    pub(crate) inputs: u32,
+}
+
+impl Play {
+    pub(super) fn begin_callback(&mut self, tick: u64) {
+        self.callback_work.clear();
+        if self.tick != tick {
+            self.tick = tick;
+            self.tick_work.clear();
+            self.recipients = 0;
+            self.inputs = 0;
+        }
+    }
+
+    fn charge(&mut self, group: Capability, units: u32) -> Checked {
+        let limit = match group {
+            Capability::Rules => 8,
+            Capability::Particles => 128,
+            _ => 64,
+        };
+        let callback = self.callback_work.entry(group).or_default();
+        let tick = self.tick_work.entry(group).or_default();
+        if *callback + units > limit || *tick + units > limit * 2 {
+            return Err(HostError::LimitExceeded);
+        }
+        *callback += units;
+        *tick += units;
+        Ok(())
+    }
+}
+
+impl MatchData {
+    /// Cleanup is host-owned. A guest cannot consume its budget or suppress it.
+    pub(crate) fn release(&mut self, player: Option<Uuid>) {
+        if let Some(uuid) = player {
+            self.play.health.remove(&uuid);
+            self.play.look.remove(&uuid);
+            self.play.watching.remove(&uuid);
+            self.play.cooldowns.remove(&uuid);
+        } else {
+            self.play.watching.clear();
+            self.play.health.clear();
+            self.play.cooldowns.clear();
+        }
+        if self.play.owned {
+            self.effects.push(Effect::Clear(player));
+            if player.is_none() {
+                self.play.owned = false;
+            }
+        }
+    }
+}
+
+fn valid(ok: bool) -> Checked {
+    ok.then_some(()).ok_or(HostError::InvalidArgument)
+}
+
+fn point(v: Vec3) -> Checked<[f64; 3]> {
+    valid(v.x.abs() <= 29_999_984.0 && v.z.abs() <= 29_999_984.0 && (-64.0..320.0).contains(&v.y))?;
+    Ok([v.x, v.y, v.z])
+}
+
+fn vector([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+fn block_pos(p: BlockPos) -> Checked<[i32; 3]> {
+    valid(
+        p.x.unsigned_abs() <= 29_999_984
+            && p.z.unsigned_abs() <= 29_999_984
+            && (-64..320).contains(&p.y),
+    )?;
+    Ok([p.x, p.y, p.z])
+}
+
+impl MatchState {
+    fn group(&mut self, group: Capability) -> Checked {
+        self.call(Some(group))?;
+        self.data.play.charge(group, 1)
+    }
+
+    fn viewer(&mut self, viewer: Option<u32>, packets: usize) -> Checked<Option<Uuid>> {
+        let viewer = viewer.map(|id| self.member(id)).transpose()?;
+        let recipients = viewer.map_or(self.data.roster.len().max(1), |_| 1);
+        let work = recipients.saturating_mul(packets);
+        if work > 1024 - self.data.play.recipients {
+            return Err(HostError::LimitExceeded);
+        }
+        self.data.play.recipients += work;
+        Ok(viewer)
+    }
+
+    fn resource(&self, name: &str, namespaced: bool) -> Checked {
+        valid(
+            identifier(name, namespaced)
+                && !name.contains("..")
+                && !name.contains("//")
+                && !name.starts_with('/')
+                && !name.contains(":/")
+                && !name.ends_with('/')
+                && !name
+                    .split_once(':')
+                    .is_some_and(|(namespace, _)| namespace.contains('/'))
+                && !self.contains_secret(name),
+        )
+    }
+
+    fn player_action(&mut self, action: Action) -> Checked {
+        self.effect(Effect::Player(action))
+    }
+
+    fn present(&mut self, cue: Cue) -> Checked {
+        self.effect(Effect::Present(cue))
+    }
+}
+
+fn channel(category: sounds::Category) -> Category {
+    match category {
+        sounds::Category::Master => Category::Master,
+        sounds::Category::Music => Category::Music,
+        sounds::Category::Record => Category::Record,
+        sounds::Category::Weather => Category::Weather,
+        sounds::Category::Block => Category::Block,
+        sounds::Category::Hostile => Category::Hostile,
+        sounds::Category::Neutral => Category::Neutral,
+        sounds::Category::Player => Category::Player,
+        sounds::Category::Ambient => Category::Ambient,
+        sounds::Category::Voice => Category::Voice,
+    }
+}
+
+impl sounds::Host for MatchState {
+    fn play(&mut self, viewer: Option<u32>, clip: sounds::Sound) -> Checked {
+        self.group(Capability::Sounds)?;
+        self.resource(&clip.name, false)?;
+        valid((0.0..=4.0).contains(&clip.volume) && (0.5..=2.0).contains(&clip.pitch))?;
+        let at = clip.at.map(point).transpose()?;
+        let viewer = self.viewer(viewer, 1)?;
+        self.present(Cue::Play {
+            viewer,
+            name: clip.name,
+            at,
+            volume: clip.volume,
+            pitch: clip.pitch,
+            channel: channel(clip.channel),
+        })
+    }
+
+    fn stop(
+        &mut self,
+        viewer: Option<u32>,
+        name: Option<String>,
+        category: Option<sounds::Category>,
+    ) -> Checked {
+        self.group(Capability::Sounds)?;
+        if let Some(name) = &name {
+            self.resource(name, false)?;
+        }
+        let viewer = self.viewer(viewer, 1)?;
+        self.present(Cue::Stop {
+            viewer,
+            name,
+            channel: category.map(channel),
+        })
+    }
+}
+
+impl screen::Host for MatchState {
+    fn title(&mut self, viewer: Option<u32>, card: Option<screen::TitleCard>) -> Checked {
+        self.group(Capability::Screen)?;
+        let card = card
+            .map(|v| -> Checked<_> {
+                valid(v.fade_in <= 1200 && v.stay <= 12_000 && v.fade_out <= 1200)?;
+                Ok(TitleCard {
+                    text: self.text(v.text)?,
+                    subtitle: self.text(v.subtitle)?,
+                    fade_in: v.fade_in,
+                    stay: v.stay,
+                    fade_out: v.fade_out,
+                })
+            })
+            .transpose()?;
+        let viewer = self.viewer(viewer, 3)?;
+        self.present(Cue::Title { viewer, card })
+    }
+
+    fn action_bar(&mut self, viewer: Option<u32>, text: String) -> Checked {
+        self.group(Capability::Screen)?;
+        let text = self.text(text)?;
+        let viewer = self.viewer(viewer, 1)?;
+        self.present(Cue::ActionBar { viewer, text })
+    }
+
+    fn boss_bar(&mut self, viewer: Option<u32>, slot: u8, value: Option<screen::Bar>) -> Checked {
+        self.group(Capability::Screen)?;
+        valid(slot < 4)?;
+        let value = value
+            .map(|v| -> Checked<_> {
+                valid((0.0..=1.0).contains(&v.progress))?;
+                let color = match v.color {
+                    screen::BarColor::Pink => BarColor::Pink,
+                    screen::BarColor::Blue => BarColor::Blue,
+                    screen::BarColor::Red => BarColor::Red,
+                    screen::BarColor::Green => BarColor::Green,
+                    screen::BarColor::Yellow => BarColor::Yellow,
+                    screen::BarColor::Purple => BarColor::Purple,
+                    screen::BarColor::White => BarColor::White,
+                };
+                Ok(Bar {
+                    text: self.text(v.text)?,
+                    color,
+                    progress: v.progress,
+                })
+            })
+            .transpose()?;
+        let viewer = self.viewer(viewer, 2)?;
+        self.present(Cue::BossBar {
+            viewer,
+            slot,
+            value,
+        })
+    }
+}
+
+impl particles::Host for MatchState {
+    fn show(&mut self, viewer: Option<u32>, cloud: particles::Dust) -> Checked {
+        self.group(Capability::Particles)?;
+        valid(
+            (1..=32).contains(&cloud.count)
+                && (0.0..=8.0).contains(&cloud.spread)
+                && cloud.color <= 0xff_ffff,
+        )?;
+        let start = point(cloud.start)?;
+        let end = cloud.end.map(point).transpose()?;
+        if let Some(to) = end {
+            valid((0..3).map(|i| (start[i] - to[i]).powi(2)).sum::<f64>() <= 128.0_f64.powi(2))?;
+        }
+        self.data
+            .play
+            .charge(Capability::Particles, u32::from(cloud.count) - 1)?;
+        let viewer = self.viewer(
+            viewer,
+            if end.is_some() {
+                usize::from(cloud.count)
+            } else {
+                1
+            },
+        )?;
+        self.present(Cue::Dust {
+            viewer,
+            start,
+            end,
+            count: cloud.count,
+            spread: cloud.spread,
+            color: cloud.color,
+        })
+    }
+}
+
+impl condition::Host for MatchState {
+    fn effect(&mut self, player: u32, kind: condition::Status, ticks: u32, level: u8) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        valid(ticks <= 72_000 && (1..=10).contains(&level))?;
+        let kind = match kind {
+            condition::Status::Darkness => Status::Darkness,
+            condition::Status::Blindness => Status::Blindness,
+            condition::Status::Slowness => Status::Slowness,
+            condition::Status::Speed => Status::Speed,
+            condition::Status::Invisibility => Status::Invisibility,
+            condition::Status::Strength => Status::Strength,
+            condition::Status::Weakness => Status::Weakness,
+            condition::Status::Regeneration => Status::Regeneration,
+            condition::Status::JumpBoost => Status::JumpBoost,
+            condition::Status::Resistance => Status::Resistance,
+            condition::Status::NightVision => Status::NightVision,
+        };
+        self.player_action(Action::Effect {
+            player,
+            kind,
+            ticks,
+            level,
+        })
+    }
+
+    fn health(&mut self, player: u32) -> Checked<condition::Vitality> {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        let [current, maximum] = self
+            .data
+            .play
+            .health
+            .get(&player)
+            .copied()
+            .unwrap_or([20.0, 20.0]);
+        Ok(condition::Vitality { current, maximum })
+    }
+
+    fn set_health(&mut self, player: u32, value: condition::Vitality) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        let condition::Vitality { current, maximum } = value;
+        valid((1.0..=1024.0).contains(&maximum) && current > 0.0 && current <= maximum)?;
+        self.player_action(Action::Health {
+            player,
+            current,
+            maximum,
+        })?;
+        self.data.play.health.insert(player, [current, maximum]);
+        Ok(())
+    }
+
+    fn heal(&mut self, player: u32, amount: f32) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        valid(amount > 0.0 && amount <= 1024.0)?;
+        self.player_action(Action::Heal { player, amount })?;
+        let hp = self.data.play.health.entry(player).or_insert([20.0, 20.0]);
+        hp[0] = (hp[0] + amount).min(hp[1]);
+        Ok(())
+    }
+
+    fn push(&mut self, player: u32, velocity: Vec3) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        let velocity = [velocity.x, velocity.y, velocity.z];
+        valid(velocity.iter().all(|v| v.abs() <= 3.9))?;
+        self.player_action(Action::Push { player, velocity })
+    }
+
+    fn hold(&mut self, player: u32, still: bool) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.member(player)?;
+        self.player_action(Action::Hold { player, still })
+    }
+}
+
+impl visibility::Host for MatchState {
+    fn hide(&mut self, player: u32, viewer: Option<u32>, hidden: bool) -> Checked {
+        self.group(Capability::Visibility)?;
+        let player = self.member(player)?;
+        let viewer = self.viewer(viewer, 1)?;
+        valid(viewer != Some(player))?;
+        self.player_action(Action::Hide {
+            player,
+            viewer,
+            hidden,
+        })
+    }
+
+    fn glow(&mut self, player: u32, viewer: u32, glowing: bool) -> Checked {
+        self.group(Capability::Visibility)?;
+        let player = self.member(player)?;
+        let viewer = self.member(viewer)?;
+        valid(viewer != player)?;
+        self.player_action(Action::Glow {
+            player,
+            viewer,
+            glowing,
+        })
+    }
+}
+
+impl combat::Host for MatchState {
+    fn side(&mut self, player: u32, team: u8) -> Checked {
+        self.group(Capability::Combat)?;
+        let player = self.member(player)?;
+        valid(team < 16)?;
+        self.player_action(Action::Side { player, team })
+    }
+
+    fn allow(&mut self, from: u8, to: u8, damage: bool) -> Checked {
+        self.group(Capability::Combat)?;
+        valid(from < 16 && to < 16)?;
+        self.player_action(Action::Allow { from, to, damage })
+    }
+
+    fn intercept(&mut self, enabled: bool) -> Checked {
+        self.group(Capability::Combat)?;
+        if enabled && self.input.is_none() {
+            return Err(self.refuse(Capability::Events));
+        }
+        if enabled && !self.granted.contains(&Capability::Watching) {
+            return Err(self.refuse(Capability::Watching));
+        }
+        self.player_action(Action::Intercept { enabled })
+    }
+}
+
+impl watching::Host for MatchState {
+    fn watch(&mut self, player: u32, enabled: bool) -> Checked {
+        self.group(Capability::Watching)?;
+        let player = self.member(player)?;
+        self.player_action(Action::Watch { player, enabled })?;
+        if enabled {
+            self.data.play.watching.insert(player);
+        } else {
+            self.data.play.watching.remove(&player);
+        }
+        Ok(())
+    }
+
+    fn revive(&mut self, player: u32, at: Vec3) -> Checked {
+        self.group(Capability::Watching)?;
+        let player = self.member(player)?;
+        let at = point(at)?;
+        self.player_action(Action::Revive { player, at })?;
+        self.data.play.watching.remove(&player);
+        if let Some(hp) = self.data.play.health.get_mut(&player) {
+            hp[0] = hp[1];
+        }
+        Ok(())
+    }
+}
+
+impl items::Host for MatchState {
+    fn lock(&mut self, player: u32, slot: u8, locked: bool) -> Checked {
+        self.group(Capability::Items)?;
+        let player = self.member(player)?;
+        valid(slot <= 40)?;
+        self.player_action(Action::Lock {
+            player,
+            slot,
+            locked,
+        })
+    }
+
+    fn cooldown(&mut self, player: u32, item: String, ticks: u32) -> Checked {
+        self.group(Capability::Items)?;
+        let player = self.member(player)?;
+        self.resource(&item, true)?;
+        valid(ticks <= 72_000)?;
+        let tick = self.data.tick;
+        let active = self.data.play.cooldowns.entry(player).or_default();
+        active.retain(|_, until| *until > tick);
+        if ticks > 0 && active.len() >= 41 && !active.contains_key(&item) {
+            return Err(HostError::LimitExceeded);
+        }
+        self.player_action(Action::Cooldown {
+            player,
+            item: item.clone(),
+            ticks,
+        })?;
+        let active = self.data.play.cooldowns.entry(player).or_default();
+        if ticks == 0 {
+            active.remove(&item);
+        } else {
+            active.insert(item, tick.saturating_add(u64::from(ticks)));
+        }
+        Ok(())
+    }
+}
+
+impl rules::Host for MatchState {
+    fn restrict(&mut self, v: rules::Restrictions) -> Checked {
+        self.group(Capability::Rules)?;
+        self.present(Cue::Restrict(Restrictions {
+            no_hunger: v.no_hunger,
+            no_healing: v.no_healing,
+            no_drops: v.no_drops,
+            no_breaking: v.no_breaking,
+            no_placing: v.no_placing,
+        }))
+    }
+
+    fn sky(&mut self, time: u32, climate: rules::Weather) -> Checked {
+        self.group(Capability::Rules)?;
+        valid(time < 24_000)?;
+        let climate = match climate {
+            rules::Weather::Clear => Weather::Clear,
+            rules::Weather::Rain => Weather::Rain,
+            rules::Weather::Thunder => Weather::Thunder,
+        };
+        self.present(Cue::Sky { time, climate })
+    }
+
+    fn lightning(&mut self, at: Vec3) -> Checked {
+        self.group(Capability::Rules)?;
+        self.present(Cue::Lightning { at: point(at)? })
+    }
+}
+
+impl world_view::Host for MatchState {
+    fn state(&mut self, name: String) -> Checked<u32> {
+        self.group(Capability::WorldView)?;
+        valid(
+            !name.is_empty()
+                && name.len() <= 256
+                && name.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || b"_:/.-[]=,".contains(&c)
+                })
+                && !self.contains_secret(&name),
+        )?;
+        self.data
+            .play
+            .view
+            .as_ref()
+            .and_then(|view| view.state(&name))
+            .map(u32::from)
+            .ok_or(HostError::InvalidArgument)
+    }
+
+    fn block(&mut self, pos: BlockPos) -> Checked<u32> {
+        self.group(Capability::WorldView)?;
+        let pos = block_pos(pos)?;
+        self.data
+            .play
+            .view
+            .as_ref()
+            .and_then(|view| view.block(pos))
+            .map(|(id, _)| u32::from(id))
+            .ok_or(HostError::InvalidArgument)
+    }
+
+    fn look(&mut self, player: u32) -> Checked<Vec3> {
+        self.group(Capability::WorldView)?;
+        let player = self.member(player)?;
+        self.data
+            .play
+            .look
+            .get(&player)
+            .copied()
+            .map(vector)
+            .ok_or(HostError::InvalidHandle)
+    }
+
+    fn free_way(&mut self, start: Vec3, direction: Vec3, distance: f64) -> Checked<Vec3> {
+        self.group(Capability::WorldView)?;
+        let start = point(start)?;
+        let length = direction.x.hypot(direction.y).hypot(direction.z);
+        valid((0.0..=32.0).contains(&distance) && length.is_finite() && length > 0.0)?;
+        self.data.play.charge(Capability::WorldView, 7)?;
+        let world = self
+            .data
+            .play
+            .view
+            .as_ref()
+            .ok_or(HostError::InvalidArgument)?;
+        let unit = [
+            direction.x / length,
+            direction.y / length,
+            direction.z / length,
+        ];
+        let mut previous = start;
+        // Test the whole swept player box, including both ends of each
+        // quarter-block interval. Even clipping a diagonal corner stops us.
+        for step in 1..=128 {
+            let d = (f64::from(step) / 4.0).min(distance);
+            let next = std::array::from_fn(|i| start[i] + d * unit[i]);
+            if !clear(world.as_ref(), previous, next) {
+                break;
+            }
+            previous = next;
+            if d >= distance {
+                break;
+            }
+        }
+        Ok(vector(previous))
+    }
+}
+
+fn clear(world: &dyn WorldView, a: [f64; 3], b: [f64; 3]) -> bool {
+    let span = |i: usize, below: f64, above: f64| {
+        let low = (a[i].min(b[i]) - below).floor() as i32;
+        // An exact face touching the next block does not intersect it.
+        let high = (a[i].max(b[i]) + above).ceil() as i32;
+        low..high
+    };
+    for x in span(0, 0.3, 0.3) {
+        for y in span(1, 0.0, 1.8) {
+            for z in span(2, 0.3, 0.3) {
+                if !(-64..320).contains(&y)
+                    || x.unsigned_abs() > 29_999_984
+                    || z.unsigned_abs() > 29_999_984
+                    || !matches!(world.block([x, y, z]), Some((_, true)))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{scores, tests::state};
+    use super::*;
+    use crate::bindings::atoll::game::types::HostError::*;
+
+    fn interactive() -> MatchState {
+        let mut game = state(2);
+        game.granted.extend(Capability::ALL);
+        game
+    }
+
+    #[test]
+    fn each_interface_checks_its_own_grant_before_resolving_handles() {
+        let mut game = state(1);
+        for result in [
+            sounds::Host::stop(&mut game, Some(99), None, None),
+            screen::Host::title(&mut game, Some(99), None),
+            particles::Host::show(&mut game, Some(99), cloud()),
+            condition::Host::hold(&mut game, 99, true),
+            visibility::Host::glow(&mut game, 99, 1, true),
+            combat::Host::side(&mut game, 99, 1),
+            watching::Host::watch(&mut game, 99, true),
+            world_view::Host::look(&mut game, 99).map(drop),
+            items::Host::lock(&mut game, 99, 0, true),
+            rules::Host::sky(&mut game, 0, rules::Weather::Rain),
+        ] {
+            assert!(matches!(result, Err(Denied)));
+        }
+        assert_eq!(game.data.refusals.len(), 10);
+        assert!(game.data.effects.is_empty());
+    }
+
+    fn cloud() -> particles::Dust {
+        particles::Dust {
+            start: vector([0.0, 64.0, 0.0]),
+            end: None,
+            count: 32,
+            color: 0x11ffff,
+            spread: 0.1,
+        }
+    }
+
+    #[test]
+    fn invalid_arguments_and_stale_viewers_queue_nothing() {
+        let mut g = interactive();
+        assert!(matches!(
+            visibility::Host::hide(&mut g, 1, Some(3), true),
+            Err(InvalidHandle)
+        ));
+        assert!(matches!(
+            visibility::Host::glow(&mut g, 3, 1, true),
+            Err(InvalidHandle)
+        ));
+        assert!(matches!(
+            screen::Host::title(&mut g, Some(3), None),
+            Err(InvalidHandle)
+        ));
+        for result in [
+            condition::Host::heal(&mut g, 1, f32::NAN),
+            condition::Host::push(&mut g, 1, vector([0.0, 0.0, f64::INFINITY])),
+            condition::Host::set_health(
+                &mut g,
+                1,
+                condition::Vitality {
+                    current: 21.0,
+                    maximum: 20.0,
+                },
+            ),
+            items::Host::lock(&mut g, 1, 41, true),
+            items::Host::cooldown(&mut g, 1, "minecraft:../stone".into(), 10),
+            combat::Host::allow(&mut g, 16, 0, false),
+            rules::Host::sky(&mut g, 24000, rules::Weather::Thunder),
+            screen::Host::boss_bar(
+                &mut g,
+                None,
+                0,
+                Some(screen::Bar {
+                    text: "bad".into(),
+                    progress: f32::NAN,
+                    color: screen::BarColor::Blue,
+                }),
+            ),
+            particles::Host::show(
+                &mut g,
+                None,
+                particles::Dust {
+                    color: 1 << 24,
+                    ..cloud()
+                },
+            ),
+            watching::Host::revive(&mut g, 1, vector([0.0, 320.0, 0.0])),
+            sounds::Host::play(
+                &mut g,
+                None,
+                sounds::Sound {
+                    name: "minecraft:test".into(),
+                    channel: sounds::Category::Weather,
+                    at: None,
+                    volume: 1.0,
+                    pitch: f32::INFINITY,
+                },
+            ),
+        ] {
+            assert!(matches!(result, Err(InvalidArgument)));
+        }
+        assert!(matches!(combat::Host::intercept(&mut g, true), Err(Denied)));
+        assert!(g.data.effects.is_empty());
+    }
+
+    #[test]
+    fn callbacks_share_the_tick_limit_but_matches_do_not() {
+        let mut a = interactive();
+        let show = |game: &mut MatchState| particles::Host::show(game, None, cloud());
+        for _ in 0..2 {
+            a.begin_callback();
+            for _ in 0..4 {
+                assert!(show(&mut a).is_ok());
+            }
+            assert!(matches!(show(&mut a), Err(LimitExceeded)));
+        }
+        a.begin_callback();
+        assert!(matches!(show(&mut a), Err(LimitExceeded)));
+        assert!(condition::Host::hold(&mut a, 1, true).is_ok());
+        assert!(show(&mut interactive()).is_ok());
+        a.data.tick += 1;
+        a.begin_callback();
+        assert!(show(&mut a).is_ok());
+    }
+
+    #[test]
+    fn watching_suspends_scoring_and_release_is_idempotent() {
+        let mut g = interactive();
+        assert!(watching::Host::watch(&mut g, 1, true).is_ok());
+        assert!(matches!(
+            scores::Host::set_score(&mut g, "wins".into(), 1, 1),
+            Err(Denied)
+        ));
+        assert!(g.data.scores.is_empty());
+        g.data.release(None);
+        g.data.release(None);
+        assert_eq!(g.data.effects.last(), Some(&Effect::Clear(None)));
+        assert_eq!(g.data.effects.len(), 2);
+        assert!(scores::Host::set_score(&mut g, "wins".into(), 1, 1).is_ok());
+    }
+
+    struct Hall;
+
+    impl WorldView for Hall {
+        fn state(&self, name: &str) -> Option<u16> {
+            (name == "minecraft:stone").then_some(1)
+        }
+        fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
+            let wall = x == 3 && y == 65;
+            (z >= 0).then_some((u16::from(wall), !wall))
+        }
+    }
+
+    #[test]
+    fn steps_stop_at_head_height_and_unloaded_chunks_even_on_a_diagonal() {
+        let mut g = interactive();
+        g.data.play.view = Some(Arc::new(Hall));
+        let walk = |g: &mut MatchState, dir| {
+            world_view::Host::free_way(g, vector([0.5, 64.0, 0.5]), vector(dir), 8.0)
+        };
+        let hit = walk(&mut g, [2.0, 0.0, 1.0]).unwrap();
+        assert!(hit.x > 2.4 && hit.x <= 2.7 && hit.z > 1.0);
+        assert_eq!(walk(&mut g, [0.0, 0.0, -1.0]).unwrap().z, 0.5);
+        assert_eq!(walk(&mut g, [0.0, 0.0, 1.0]).unwrap().z, 8.5);
+        assert!(matches!(walk(&mut g, [0.0; 3]), Err(InvalidArgument)));
+        assert!(matches!(
+            world_view::Host::state(&mut g, "minecraft:stone".into()),
+            Ok(1)
+        ));
+    }
+}

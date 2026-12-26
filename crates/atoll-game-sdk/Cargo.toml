@@ -23,6 +23,14 @@ crate-type = ["cdylib"]
 name = "test_game_next"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "legacy"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "play"
+crate-type = ["cdylib"]
+
 # Uses every part of the standard library; the host's tests play it.
 [[example]]
 name = "skirmish"

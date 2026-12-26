@@ -2,10 +2,13 @@
 
 use std::{collections::BTreeMap, str::FromStr};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::play::Action;
 use crate::{
-    GameEvent, HostError, MatchInfo, Player, PlayerId, RoundOutcome, Vec3, host, messages,
-    teleport, timers,
+    GameEvent, HostError, InputEvent, MatchInfo, Player, PlayerId, RoundOutcome, Vec3, play::call,
 };
+#[cfg(target_arch = "wasm32")]
+use crate::{host, messages, teleport, timers};
 
 /// What every callback of a match can see and do.
 #[derive(Debug)]
@@ -14,6 +17,8 @@ pub struct Ctx {
     tick: u64,
     round: u32,
     roster: BTreeMap<PlayerId, String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mock: crate::play::Mock,
 }
 
 impl Ctx {
@@ -23,6 +28,8 @@ impl Ctx {
             tick: 0,
             round: 0,
             roster: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            mock: crate::play::Mock::default(),
         }
     }
 
@@ -63,7 +70,10 @@ impl Ctx {
 
     /// Read a named credential for this server generation (capability `secrets`).
     pub fn secret(&self, name: &str) -> Result<crate::Secret, HostError> {
-        crate::secret(name)
+        call!(crate::secret(name), {
+            let _ = name;
+            Err(HostError::Denied)
+        })
     }
 
     /// A setting parsed as `T`, or `default` when it is missing or malformed.
@@ -86,54 +96,96 @@ impl Ctx {
 
     /// Write a diagnostic line to the match log.
     pub fn log(&self, line: &str) {
-        host::log(line);
+        call!(host::log(line), {
+            let _ = self.mock.record(Action::Log(line.into()));
+        });
     }
 
     /// Message every player (capability `messages`).
     pub fn broadcast(&self, text: &str) -> Result<(), HostError> {
-        messages::broadcast(text)
+        call!(
+            messages::broadcast(text),
+            self.mock.record(Action::Message(None, text.into()))
+        )
     }
 
     /// Message one player (capability `messages`).
     pub fn send(&self, player: PlayerId, text: &str) -> Result<(), HostError> {
-        messages::send(player, text)
+        call!(
+            messages::send(player, text),
+            self.mock.record(Action::Message(Some(player), text.into()))
+        )
     }
 
     /// Move a player within the match world (capability `teleport`).
     pub fn teleport(&self, player: PlayerId, to: Vec3) -> Result<(), HostError> {
-        teleport::teleport(player, to)
+        call!(
+            teleport::teleport(player, to),
+            self.mock.record(Action::Teleport(player, to))
+        )
     }
 
     /// Where a player is at the start of this tick (capability `positions`).
     pub fn position(&self, player: PlayerId) -> Result<Vec3, HostError> {
-        crate::bindings::atoll::game::positions::position(player)
+        call!(
+            crate::bindings::atoll::game::positions::position(player),
+            self.mock
+                .positions
+                .get(&player)
+                .copied()
+                .ok_or(HostError::InvalidHandle)
+        )
+    }
+
+    /// Equip a kit with the given saved layout (`kits`). The native mock
+    /// records the resolved slots so an author can check their contents.
+    pub fn equip(
+        &self,
+        player: PlayerId,
+        kit: &crate::kits::Kit,
+        saved: &[(&str, u32)],
+    ) -> Result<(), crate::kits::KitError> {
+        call!(kit.equip(player, saved), {
+            self.mock
+                .record(Action::Equip(player, kit.id.clone(), kit.layout(saved)?))
+                .map_err(crate::kits::KitError::Host)
+        })
     }
 
     /// Show an NPC or hologram of the release, by content ID, at its places on
     /// this match's map (capability `figures`).
     pub fn show_figure(&self, entry: &str) -> Result<(), HostError> {
-        crate::bindings::atoll::game::figures::show(entry)
+        call!(
+            crate::bindings::atoll::game::figures::show(entry),
+            self.mock.record(Action::Figure(entry.into(), true))
+        )
     }
 
     /// Remove an NPC or hologram from this match (capability `figures`).
     pub fn remove_figure(&self, entry: &str) -> Result<(), HostError> {
-        crate::bindings::atoll::game::figures::remove(entry)
+        call!(
+            crate::bindings::atoll::game::figures::remove(entry),
+            self.mock.record(Action::Figure(entry.into(), false))
+        )
     }
 
     /// Deliver [`Game::timer`] with `tag` after `ticks` match ticks
     /// (capability `timers`). Returns the timer ID for [`Ctx::cancel`].
     pub fn after(&self, ticks: u32, tag: u32) -> Result<u32, HostError> {
-        timers::schedule(ticks, tag)
+        call!(timers::schedule(ticks, tag), self.mock.after(ticks, tag))
     }
 
     /// Cancel a pending timer. Returns whether it was still pending.
     pub fn cancel(&self, timer: u32) -> Result<bool, HostError> {
-        timers::cancel(timer)
+        call!(timers::cancel(timer), self.mock.cancel(timer))
     }
 
     /// Finish the current round. [`Game::round_ended`] follows this callback.
     pub fn finish_round(&self) -> Result<(), HostError> {
-        host::finish_round(RoundOutcome::Finished)
+        call!(
+            host::finish_round(RoundOutcome::Finished),
+            self.mock.record(Action::FinishRound)
+        )
     }
 }
 
@@ -174,6 +226,13 @@ pub trait Game: Sized + 'static {
     /// The host or an operator sent a named signal.
     fn signal(&mut self, ctx: &Ctx, name: &str, payload: &str) {
         let _ = (ctx, name, payload);
+    }
+
+    /// A player used an item or a block, took a hit or went down.
+    /// The `events` grant enables these notifications. A hit has already
+    /// been decided by the time the game receives it.
+    fn input(&mut self, ctx: &Ctx, input: InputEvent) {
+        let _ = (ctx, input);
     }
 
     /// The round ended. A safe point: the host may switch builds after it.
@@ -221,10 +280,32 @@ impl<G: Game> Runner<G> {
         self.game.tick(&self.ctx);
     }
 
+    /// `on-input`.
+    pub fn on_input(&mut self, input: InputEvent) {
+        self.game.input(&self.ctx, input);
+    }
+
+    /// On a native build, configure the next responses and inspect the calls
+    /// made by this instance. Each game has its own mock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn mock(&mut self) -> &mut crate::play::Mock {
+        &mut self.ctx.mock
+    }
+
+    /// Inspect the game under test.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn game(&self) -> &G {
+        &self.game
+    }
+
     /// `on-event`.
     pub fn on_event(&mut self, event: GameEvent) {
         match event {
-            GameEvent::Timer(timer) => self.game.timer(&self.ctx, timer.tag),
+            GameEvent::Timer(timer) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.ctx.mock.fired(timer.id);
+                self.game.timer(&self.ctx, timer.tag);
+            }
             GameEvent::Signal(signal) => {
                 self.game.signal(&self.ctx, &signal.name, &signal.payload);
             }

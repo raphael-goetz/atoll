@@ -586,3 +586,103 @@ fn an_assigned_build_replaces_the_pinned_one_at_the_next_safe_point() -> Result 
     assert!(host.find(&"0".repeat(64)).is_none());
     Ok(())
 }
+
+#[test]
+fn original_contract_runs_without_the_optional_input_export() -> Result {
+    let host = host()?;
+    host.activate(
+        manifest("legacy", "1").with_capability(Capability::Events),
+        &fs::read(fixtures()?.legacy)?,
+    )?;
+    let mut game = host.create_match(1, 0, "legacy")?;
+    let player = Uuid::from_u128(1);
+    game.player_joined(player, "Runner");
+    game.start_round();
+    assert!(!game.accepts_input());
+    game.tick();
+    assert_eq!(
+        game.take_effects(),
+        [Effect::Message {
+            player,
+            text: "Welcome".into()
+        }]
+    );
+    assert_eq!(game.log(), ["legacy round ended"]);
+    assert!(!game.round_active());
+    Ok(())
+}
+
+#[test]
+fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
+    use atoll_game_host::{MatchInput, PlayerAction, Presentation};
+    let host = host()?;
+    let bytes = fs::read(fixtures()?.play)?;
+    let mut manifest = GameManifest::new("chase", "1");
+    manifest.capabilities.extend(Capability::ALL);
+    host.activate(manifest.clone(), &bytes)?;
+    let mut game = host.create_match(1, 0, "chase")?;
+    let runner = Uuid::from_u128(1);
+    let pursuer = Uuid::from_u128(2);
+    game.player_joined(runner, "Runner");
+    game.player_joined(pursuer, "Pursuer");
+    assert!(game.accepts_input());
+    let click = MatchInput::ItemUsed {
+        player: runner,
+        item: "minecraft:stick".into(),
+        slot: 0,
+    };
+    assert!(!game.input(click.clone()));
+    game.start_round();
+    let effects = game.take_effects();
+    assert!(
+        effects.iter().any(
+            |e| matches!(e,Effect::Present(Presentation::Play { viewer:Some(u),.. }) if *u==runner)
+        ),
+        "{effects:?}"
+    );
+    assert!(game.input(click.clone()));
+    let effects = game.take_effects();
+    assert!(
+        effects.contains(&Effect::Player(PlayerAction::Glow {
+            player: runner,
+            viewer: pursuer,
+            glowing: true
+        })),
+        "{effects:?}"
+    );
+    assert!(game.input(MatchInput::Down {
+        player: runner,
+        attacker: Some(pursuer)
+    }));
+    assert!(!game.input(click.clone()));
+    game.player_left(runner);
+    assert!(!game.input(click.clone()));
+    assert_eq!(
+        game.take_effects().last(),
+        Some(&Effect::Clear(Some(runner)))
+    );
+    manifest.version = "2".into();
+    manifest.capabilities.remove(&Capability::Events);
+    host.stage_reload(manifest, &bytes)?
+        .activate(Some(&mut game))?;
+    assert!(!game.accepts_input());
+    let after = game.take_effects();
+    assert_eq!(after.first(), Some(&Effect::Clear(None)));
+    assert_eq!(
+        after
+            .iter()
+            .filter(|e| matches!(e, Effect::Clear(None)))
+            .count(),
+        1
+    );
+    game.end_round(RoundOutcome::Finished);
+    game.close();
+    assert_eq!(
+        game.take_effects()
+            .iter()
+            .filter(|e| matches!(e, Effect::Clear(None)))
+            .count(),
+        1
+    );
+    Ok(())
+}

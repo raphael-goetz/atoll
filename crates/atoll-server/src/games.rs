@@ -756,6 +756,7 @@ fn apply(
     for (id, effects) in effects {
         for effect in effects {
             let done = match effect {
+                Effect::Present(_) | Effect::Player(_) | Effect::Clear(_) => false,
                 Effect::Broadcast { text } => {
                     ctx.broadcast_to_match(id, text);
                     true
