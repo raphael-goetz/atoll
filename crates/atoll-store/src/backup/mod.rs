@@ -169,6 +169,15 @@ impl From<crate::BlobError> for BackupError {
 /// Set in restored installations until an operator reviews the destination.
 pub const SUSPENDED: crate::Table<(), ()> = crate::Table::new("backup.suspended", 1);
 
+/// Older hosts do not enforce the restore queue or its review period.
+/// Record this compatibility barrier even for backups taken before upgrade.
+pub const REPLAY_MIGRATION: crate::StoreMigration = crate::StoreMigration {
+    id: "privacy.erasure-replay",
+    summary: "Require a host that replays staged erasures before sign-in",
+    reversibility: crate::Reversibility::RequiresRestore,
+    batch: |_, _| Ok(None),
+};
+
 /// A restored installation still needs its first-start review window.
 pub const REVIEW_PENDING: crate::Table<(), ()> = crate::Table::new("backup.review_pending", 1);
 
@@ -177,6 +186,9 @@ impl crate::Store {
         use crate::{ReadTransaction, Storage, Table, WriteTransaction};
 
         const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
+        // The entire restore is still private. Fence pre-replay binaries
+        // before publication, independently of the first host startup.
+        self.migration_batch(&REPLAY_MIGRATION)?;
         self.write(|tx| {
             tx.put(REVIEW_PENDING, &(), &(), None)?;
             if tx.get(CONFIG, &())?.is_some() {

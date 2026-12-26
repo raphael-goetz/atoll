@@ -681,6 +681,15 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
     let copy = tempfile::tempdir()?;
     let first = repo.restore(Some(&old.id), &key, copy.path())?;
     assert_eq!(first.erasures_staged, 1, "no intervening backup required");
+    let marker: Value = serde_json::from_slice(&fs::read(root.path().join("atoll-backup.json"))?)?;
+    assert_eq!(marker["format"], 2);
+    let staged = Store::open(copy.path())?;
+    assert!(matches!(
+        staged.migration_status(&[]),
+        Err(Error::UnknownMigration(_))
+    ));
+    assert!(staged.migration_status(&[atoll_store::backup::REPLAY_MIGRATION])?[0].done);
+    drop(staged);
 
     // A draft after the last published decision needs the original store to
     // reconcile it. Even an override must keep the known deletion and leave

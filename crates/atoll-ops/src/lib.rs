@@ -70,8 +70,11 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] =
-    &[discord::DROP_UNVERIFIED, mutation::PRIVATE_AUDIENCES];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
+    discord::DROP_UNVERIFIED,
+    mutation::PRIVATE_AUDIENCES,
+    atoll_store::backup::REPLAY_MIGRATION,
+];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.

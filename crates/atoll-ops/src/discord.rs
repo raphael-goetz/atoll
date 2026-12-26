@@ -81,7 +81,11 @@ mod tests {
         let ran = store.run_migrations(crate::STORE_MIGRATIONS).unwrap();
         assert_eq!(
             ran,
-            [DROP_UNVERIFIED.id, crate::mutation::PRIVATE_AUDIENCES.id]
+            [
+                DROP_UNVERIFIED.id,
+                crate::mutation::PRIVATE_AUDIENCES.id,
+                atoll_store::backup::REPLAY_MIGRATION.id
+            ]
         );
         store
             .read(|tx| {

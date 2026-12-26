@@ -128,7 +128,7 @@ impl Store {
         Ok(ran)
     }
 
-    fn migration_batch(&self, step: &StoreMigration) -> Result<bool> {
+    pub(crate) fn migration_batch(&self, step: &StoreMigration) -> Result<bool> {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
