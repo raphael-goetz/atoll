@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, PoisonError, RwLock},
 };
 
@@ -68,6 +68,8 @@ pub(super) struct Body {
     down: bool,
     watching: Option<ReturnPoint>,
     held: bool,
+    hidden: bool,
+    hidden_from: BTreeSet<Uuid>,
     selected: u8,
     bars: [Option<(String, Option<u64>)>; 4],
     cooldowns: BTreeMap<String, u64>,
@@ -83,6 +85,8 @@ impl Default for Body {
             down: false,
             watching: None,
             held: false,
+            hidden: false,
+            hidden_from: BTreeSet::new(),
             selected: 0,
             bars: Default::default(),
             cooldowns: BTreeMap::new(),
@@ -171,6 +175,9 @@ impl Arena {
                     None
                 };
                 for bot in bots {
+                    if let Some(viewer) = only {
+                        bot.body.hidden_from.remove(&viewer);
+                    }
                     if only.is_none_or(|id| id == bot.uuid) {
                         bot.watch(false);
                         let mut bars = Default::default();
@@ -220,6 +227,19 @@ impl Arena {
                     bot.goal = None;
                 }
                 Action::Hold { player, still } if player == bot.uuid => body.held = still,
+                Action::Hide {
+                    player,
+                    viewer,
+                    hidden,
+                } if player == bot.uuid => match viewer {
+                    None => body.hidden = hidden,
+                    Some(viewer) if hidden => {
+                        body.hidden_from.insert(viewer);
+                    }
+                    Some(viewer) => {
+                        body.hidden_from.remove(&viewer);
+                    }
+                },
                 Action::Health {
                     player,
                     current,
@@ -318,13 +338,20 @@ impl Arena {
         let Some((before, after)) = bots.split_at_mut_checked(index) else {
             return;
         };
-        let Some((victim, rest)) = after.split_first_mut().filter(|(bot, _)| bot.active()) else {
+        let Some((victim, rest)) = after
+            .split_first_mut()
+            .filter(|(bot, _)| bot.active() && !bot.body.hidden)
+        else {
             return;
         };
         let player = victim.uuid;
         let side = usize::from(victim.body.side);
         for bot in before.iter().chain(rest.iter()) {
-            if !bot.chosen || !bot.active() || self.denied[usize::from(bot.body.side)][side] {
+            if !bot.chosen
+                || !bot.active()
+                || victim.body.hidden_from.contains(&bot.uuid)
+                || self.denied[usize::from(bot.body.side)][side]
+            {
                 continue;
             }
             let attacker = Some(bot.uuid);
@@ -680,6 +707,41 @@ mod tests {
         present(&mut bots, &cue);
         assert!(bots[0].ears.hear("minecraft:block.note_block.pling"));
         assert!(!bots[1].ears.told("pling"));
+    }
+
+    #[test]
+    fn a_scripted_hit_needs_a_visible_target_for_that_attacker() {
+        let mut bots = [Bot::new(0), Bot::new(1), Bot::new(2)];
+        let [player, first, second] = bots.each_ref().map(|bot| bot.uuid);
+        bots[1].chosen = true;
+        bots[2].chosen = true;
+        let hide = |viewer, hidden| Action::Hide {
+            player,
+            viewer,
+            hidden,
+        };
+        let mut arena = Arena::default();
+        let mut inputs = Vec::new();
+        arena.update(&mut bots, 0, &hide(Some(first), true));
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(
+            inputs,
+            [MatchInput::Hit {
+                player,
+                attacker: Some(second),
+                damage: 1.
+            }]
+        );
+        inputs.clear();
+        arena.update(&mut bots, 1, &hide(None, true));
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert!(inputs.is_empty());
+        arena.update(&mut bots, 2, &hide(None, false));
+        arena
+            .apply(&mut bots, 2, &Effect::Clear(Some(first)))
+            .unwrap();
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(inputs.len(), 2);
     }
 
     #[test]
