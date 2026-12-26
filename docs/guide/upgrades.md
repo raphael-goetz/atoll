@@ -41,19 +41,40 @@ the backup is complete.
    }'
    ```
 
-   Apply the plan. The first backup starts within seconds.
+   Read the plan, then apply it. The first backup starts within seconds. The
+   plan shows the retention in words, also when you leave `retention` out and
+   get the default. If it lists generations under `removed`, applying it
+   deletes them and needs the production approval (`ops.production`), as
+   `backup.prune` does.
+
+   A plan for the path that is already configured is refused while that
+   directory holds no repository. Check that its disk or network share is
+   mounted. If its disk has died, you can still switch backups off: send the
+   same `retention` and `recipient` with `"enabled": false`. That plan shows
+   the advice as a warning and creates nothing. A new path gets a new
+   repository. Atoll no longer looks after the
+   old one, and the plan names it: delete its generations by hand, before the
+   deadline of any open privacy erasure.
 
 3. Watch `atoll ops call backup.status`. Its `unsatisfied` list names every
-   unmet policy: not configured, disabled, the latest run failed, the newest
-   backup older than twice the interval, or retained generations above the
-   storage limit.
+   unmet policy:
+
+   | State | What to do |
+   | --- | --- |
+   | Backups are not configured or are disabled | Configure or enable them |
+   | The latest run failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
+   | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
+   | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
+   | Backup manifests cannot be read | Repair the named files in `generations/` or remove them. Until then those generations cannot be restored, are not deleted even after a privacy erasure, and no space is freed |
+   | The repository holds no generation that can be read | Nothing can be restored. Run `backup.create` |
+   | Every generation that can be read is from before a privacy erasure | They are deleted within days. Make sure that a new backup succeeds |
 
 | Operation | Grant | Built-in roles | Effect |
 | --- | --- | --- | --- |
 | `backup.status`, `backup.list`, `backup.verify` | `backups.read` | admin, owner | Inspect settings, generations and object integrity |
 | `backup.create` | `backups.run` | admin, owner | Take a generation now |
-| `backup.configure` | `backups.manage` | owner | Repository, recipient, interval and retention |
-| `backup.prune` | `backups.manage` | owner | Apply retention now |
+| `backup.configure` | `backups.manage`, and `ops.production` if its plan deletes generations | owner | Repository, recipient, interval and retention |
+| `backup.prune` | `backups.manage` and `ops.production` | owner | Delete the generations its plan lists |
 
 Taking and checking backups is routine administration. Where backups go and
 which generations are deleted is an owner decision.
@@ -69,6 +90,38 @@ which generations are deleted is an owner decision.
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | All other files of the data directory | Lock and staging files |
 
+### How current a world in a backup is
+
+A backup holds each persistent world as of its last checkpoint, not its live
+files. A running server takes one every 15 minutes. Set the interval in its
+configuration; `0` leaves only the final checkpoint of a shutdown:
+
+```toml
+[server.storage]
+checkpoint_seconds = 900
+```
+
+A new world gets its first checkpoint after a minute at the latest. A
+checkpoint needs free space for a full copy of the world and a tenth more, and
+the two newest ones are kept. If one fails, the previous one stays current and
+the server logs a warning.
+
+A checkpoint makes the game wait twice, each time within one tick. The log
+line shows both, in `flush_ms` and `stalled_ms`:
+
+| Wait | Limit |
+| --- | --- |
+| The server writes unsaved changes to disk (`flush_ms`, and again at the start of `stalled_ms`) | None. The engine cannot stop halfway through a save |
+| It copies what changed in the last seconds (`settling_ms`, part of `stalled_ms`) | About half a second and 256 MiB. Past either, the checkpoint is given up and the previous one stays current. From the third in a row that is logged as a warning |
+
+The checkpoint at shutdown has neither limit. If the flush takes long, set a
+shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
+all loaded chunks are written every time, so a smaller `view_distance` or
+a faster disk helps as well.
+
+While checkpoints and backups succeed, a world in the newest backup is at most
+as old as both intervals together.
+
 ### Encryption and integrity
 
 Each generation has a random data key. It seals the generation's file list
@@ -83,16 +136,30 @@ without any key and names each missing, truncated or damaged object.
 
 ### Retention and storage limits
 
-After every backup the scheduler keeps the newest generation of each of the
-latest `hourly` hours, `daily` days and `weekly` weeks, plus the newest
-generation, and deletes the rest. Manifests are deleted first; an object is
-deleted only when no surviving generation lists it. A backup that would
-exceed `max_bytes`, or that hits a full disk or any write error, fails and
-removes only the objects it wrote itself; earlier generations stay intact.
+The scheduler keeps the newest generation of each of the latest `hourly`
+hours, `daily` days and `weekly` weeks, plus the newest generation, and
+deletes the rest without asking again. It does so after every backup, every
+hour, and within seconds of a new configuration, also while backups are
+disabled or fail. Manifests are deleted first; an object is deleted only when
+no surviving generation lists it.
+
+A backup that fails removes only the objects it wrote itself. What happens
+when there is no room depends on what ran out:
+
+| No room | What Atoll does |
+| --- | --- |
+| The backup would exceed `max_bytes` | It measures the whole backup. If the generations that this backup replaces under the retention free enough, it deletes them and tries once more. Otherwise it deletes nothing and the run fails |
+| The disk of the repository is full | It deletes the same generations and tries once more. The missing size is unknown, so the second attempt can fail as well, and those generations are gone |
+| The disk of the data directory is full | It deletes nothing and the run fails |
+
+The newest generation is never deleted to make room.
 
 A privacy erasure records a backup deadline. Every generation taken before
 the erasure is deleted one day before that deadline, even if retention would
-keep it.
+keep it. If that would leave no readable generation and backups are enabled,
+Atoll takes a new backup first. While that fails, the last ones stay until
+about two hours before the deadline. Then they are deleted, and nothing can be
+restored until a backup succeeds.
 
 ## Restore
 
@@ -106,7 +173,10 @@ atoll restore --repository /srv/atoll-backups \
 atoll up --data-dir /var/lib/atoll/control-restored
 ```
 
-`--generation <id>` picks an older generation (see `backup.list`).
+Without `--generation`, the newest generation that can be read is restored.
+The report names manifests that cannot be read under `unreadable`; one of them
+may be newer. `--generation <id>` picks another generation (see
+`backup.list`), and one with an unreadable manifest is refused by name.
 `--verify-only` decrypts and checks a generation without writing anything.
 Restore refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
@@ -149,7 +219,9 @@ resource reservation". See
 [Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
 Writes after the newest generation are lost, so the interval bounds the
-recovery point: 15 minutes meets the provisional limit. The automated
+recovery point of the store: 15 minutes meets the provisional limit. A world
+goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
+that generation. The automated
 restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
 in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,
 restores it, starts it and compares accounts, audit history, blobs and world

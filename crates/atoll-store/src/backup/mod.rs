@@ -34,9 +34,12 @@ use std::io;
 
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
-    BackupOptions, GenerationSummary, PruneReport, Repository, RestoreReport, VerifyReport,
+    BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,
+    RestoreReport, VerifyReport,
 };
 pub use retention::Retention;
+#[doc(hidden)]
+pub use source::checkpoint_digest;
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]
@@ -78,7 +81,7 @@ pub enum BackupError {
     LimitReached {
         /// Configured limit in bytes.
         limit: u64,
-        /// Bytes the repository would hold with this generation.
+        /// Bytes the repository would hold with this whole generation.
         needed: u64,
     },
     /// No such generation.
@@ -90,6 +93,16 @@ pub enum BackupError {
     /// Objects or files failed verification. Each item names one problem.
     #[error("backup verification failed: {}", .0.join("; "))]
     Damaged(Vec<String>),
+    /// The manifest of the requested generation is damaged or cannot be read.
+    #[error(
+        "the manifest {manifest} cannot be read ({reason}). Choose another generation or repair the file"
+    )]
+    Unreadable {
+        /// File name in the `generations` directory of the repository.
+        manifest: String,
+        /// What reading it reported.
+        reason: String,
+    },
     /// Data in the source directory failed its own digest check.
     #[error("source data is damaged: {0}")]
     DamagedSource(String),
