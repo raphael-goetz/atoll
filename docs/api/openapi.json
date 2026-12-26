@@ -56171,6 +56171,13 @@
           "name": {
             "type": "string"
           },
+          "restricted": {
+            "description": "Give only yourself access to the new map until you share it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "upload": {
             "$ref": "#/components/schemas/map.import.Input/$defs/UploadId"
           }
