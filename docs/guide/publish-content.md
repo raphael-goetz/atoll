@@ -274,14 +274,11 @@ Run `pack.check` on the draft to catch missing clips. Review and publish
 as for an item. Wait for the instance to run the release and the viewer
 to apply its pack.
 
-- In game, use `/scene play demo:welcome Player1` or `/scene stop Player1`.
-  Leave out the player to target yourself. This needs `atoll:scene.manage`
-  (operator level 3 by default). The viewer must be in your world.
-- With the `instance.console` grant (admin and owner), plan and apply
-  `scene.play`. Take the instance and generation from `instance.list`,
-  use the scene's permanent `entry_id` and supply one to four distinct
-  [player UUIDs](#find-the-players-uuid)
-  on that instance. Replace the sample generation and IDs below.
+With the `instance.console` grant (admin and owner), plan and apply
+`scene.play`. Take the instance and generation from `instance.list`,
+use the scene's permanent `entry_id` and supply one to four distinct
+[player UUIDs](#find-the-players-uuid) on that instance. Replace the
+sample generation and IDs below.
 
 ```sh
 atoll ops call scene.play --plan --input '{
@@ -371,6 +368,5 @@ drop a port that a running instance uses.
 
 Servers run with the settings of their template's
 [distro](../architecture/distros.md). The lobby and arena distros register
-no built-in game commands. A release with scenes enables the in-game
-[`/scene` staff command](#play-or-stop-a-scene). The console still answers `list` and
-`say <message>`; any other command is unknown there.
+no built-in game commands. The console answers `list` and `say <message>`.
+Use [scene operations](#play-or-stop-a-scene) to control playback.

@@ -36,9 +36,6 @@ use crate::{
     arena::Arena,
 };
 
-/// Permission for the in-game staff command. Defaults to operator level three.
-pub const SCENE_PERMISSION: &str = "atoll:scene.manage";
-
 /// Private resources from one verified registry, installed together.
 #[derive(Default)]
 pub struct SceneContent {
@@ -129,7 +126,6 @@ pub enum SceneError {
 struct Catalog {
     content: SceneContent,
     scenes: BTreeMap<ContentId, Arc<Scene>>,
-    keys: BTreeMap<Key, ContentId>,
 }
 
 impl Catalog {
@@ -176,11 +172,7 @@ impl Catalog {
             }
             scenes.insert(id, Arc::new(scene));
         }
-        Ok(Self {
-            content,
-            scenes,
-            keys,
-        })
+        Ok(Self { content, scenes })
     }
 
     fn ready(&self, server: &Server, viewer: PlayerId) -> bool {

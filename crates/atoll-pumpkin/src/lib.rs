@@ -82,7 +82,7 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
-pub use scenes::{SCENE_PERMISSION, SceneContent, SceneEnd, SceneError, SceneEvent};
+pub use scenes::{SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};

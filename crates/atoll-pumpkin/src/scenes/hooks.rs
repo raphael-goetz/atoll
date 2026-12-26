@@ -8,22 +8,16 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{
-            player_changed_world::PlayerChangedWorldEvent,
-            player_command_preprocess::PlayerCommandPreprocessEvent,
-            player_input::PlayerInputEvent, player_leave::PlayerLeaveEvent,
-            player_respawn::PlayerRespawnEvent,
+            player_changed_world::PlayerChangedWorldEvent, player_input::PlayerInputEvent,
+            player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
         },
         server::server_tick_end::ServerTickEndEvent,
     },
     server::Server,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
-use pumpkin_util::{
-    permission::{Permission, PermissionDefault, PermissionLvl},
-    text::TextComponent,
-};
 
-use super::{Runtime, SCENE_PERMISSION, SceneEnd};
+use super::{Runtime, SceneEnd};
 
 struct Hooks(Weak<Runtime>);
 
@@ -34,25 +28,7 @@ pub(super) fn install(server: &Server, runtime: &Arc<Runtime>) {
     manager.register_blocking::<PlayerInputEvent, _>(hooks.clone(), EventPriority::Highest, None);
     manager.register_blocking::<PlayerLeaveEvent, _>(hooks.clone(), EventPriority::Lowest, None);
     manager.register_blocking::<PlayerRespawnEvent, _>(hooks.clone(), EventPriority::Lowest, None);
-    manager.register_blocking::<PlayerChangedWorldEvent, _>(
-        hooks.clone(),
-        EventPriority::Lowest,
-        None,
-    );
-    // Installed once per engine. An embedding host can have registered a
-    // stricter default already.
-    let _ = server
-        .permission_manager
-        .register_permission(Permission::new(
-            SCENE_PERMISSION,
-            "Play or stop a private scene",
-            PermissionDefault::Op(PermissionLvl::Three),
-        ));
-    manager.register_blocking::<PlayerCommandPreprocessEvent, _>(
-        hooks,
-        EventPriority::Highest,
-        None,
-    );
+    manager.register_blocking::<PlayerChangedWorldEvent, _>(hooks, EventPriority::Lowest, None);
 }
 
 impl EventRwHandler<ServerTickEndEvent> for Hooks {
@@ -138,70 +114,5 @@ impl EventRwHandler<PlayerChangedWorldEvent> for Hooks {
     ) -> BoxFuture<'a, ()> {
         self.interrupt(&event.player, SceneEnd::Transfer);
         Box::pin(async {})
-    }
-}
-
-impl EventRwHandler<PlayerCommandPreprocessEvent> for Hooks {
-    fn handle<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut PlayerCommandPreprocessEvent,
-    ) -> BoxFuture<'a, ()> {
-        let mut args = event.command.split_whitespace();
-        if !event.cancelled
-            && args.next() == Some("scene")
-            && let Some(runtime) = self.0.upgrade()
-        {
-            event.cancelled = true;
-            let response = command(&runtime, server, &event.player, &args.collect::<Vec<_>>());
-            event
-                .player
-                .send_system_message(&TextComponent::text(response));
-        }
-        Box::pin(async {})
-    }
-}
-
-fn command(runtime: &Runtime, server: &Server, staff: &Arc<Player>, args: &[&str]) -> String {
-    if !server.permission_manager.has_permission(
-        &staff.gameprofile.id,
-        SCENE_PERMISSION,
-        staff.permission_lvl.load(),
-    ) {
-        return "You cannot manage scenes.".into();
-    }
-    let (scene, target) = match args {
-        ["play", name, rest @ ..] if rest.len() <= 1 => (Some(*name), rest.first()),
-        ["stop", rest @ ..] if rest.len() <= 1 => (None, rest.first()),
-        _ => return "Use /scene play <key> [player] or /scene stop [player].".into(),
-    };
-    let viewer = if let Some(name) = target {
-        let Some(p) = server
-            .get_player_by_name(name)
-            .filter(|p| Arc::ptr_eq(&p.world(), &staff.world()))
-        else {
-            return "That viewer is not in this world.".into();
-        };
-        p.gameprofile.id
-    } else {
-        staff.gameprofile.id
-    };
-    let mut state = runtime.state();
-    if let Some(key) = scene {
-        let Some(id) = key
-            .parse::<atoll_content::Key>()
-            .ok()
-            .and_then(|key| state.catalog.as_ref()?.keys.get(&key).copied())
-        else {
-            return "The scene is not in the active release.".into();
-        };
-        match state.play(runtime, server, viewer, id) {
-            Ok(()) => "Scene started.".into(),
-            Err(error) => error.to_string(),
-        }
-    } else if state.end(runtime, viewer, SceneEnd::Stopped) {
-        "Scene stopped.".into()
-    } else {
-        "No scene is playing.".into()
     }
 }

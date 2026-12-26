@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use atoll_content::{HudCommand, HudHandle, HudHandleId, HudRegistry, HudView, rich_text::Value};
-use atoll_pumpkin::{HudContent, HudScope, Huds, SCENE_PERMISSION, SceneEnd, SceneError};
+use atoll_pumpkin::{HudContent, HudScope, Huds, SceneEnd, SceneError};
 use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
 use atoll_types::{InstanceId, PlayerId, ReleaseId};
 use atoll_wire::hud::HudPacket;
@@ -54,46 +54,6 @@ async fn title(bot: &mut Bot, expected: &str) -> Result<()> {
     )
     .await?;
     Ok(())
-}
-
-async fn denied(bot: &mut Bot, command: &str) -> Result<()> {
-    bot.command(command).await?;
-    bot.wait_for(
-        |e| matches!(e, BotEvent::SystemMessage(text) if text.contains("You cannot manage scenes.")),
-        WAIT,
-    ).await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_scene_command_checks_the_senders_current_permission_for_each_action() -> Result<()> {
-    run_scenario(async |engine: &RunningEngine| {
-        welcome(engine, None)?;
-        let mut staff = viewer(engine, "Director").await?;
-        let mut target = viewer(engine, "Visitor").await?;
-        let sender = staff.uuid();
-        let grant = |allowed| engine.set_player_permission(sender, SCENE_PERMISSION, allowed);
-        let play = "/scene play demo:welcome Visitor";
-        let stop = "/scene stop Visitor";
-        denied(&mut staff, play).await?;
-        assert_eq!(engine.active_scenes(), 0);
-        grant(true);
-        staff.command(play).await?;
-        title(&mut target, "Welcome aboard").await?;
-        grant(false);
-        denied(&mut staff, stop).await?;
-        assert_eq!(engine.active_scenes(), 1, "a refused stop ended the scene");
-        grant(true);
-        staff.command(stop).await?;
-        target
-            .wait_for(|e| matches!(e, BotEvent::Hud(HudPacket::ClearTitles)), WAIT)
-            .await?;
-        assert!(!engine.stop_scene(target.uuid()));
-        target.disconnect().await?;
-        staff.disconnect().await?;
-        Ok(())
-    })
-    .await
 }
 
 fn title_hud(engine: &RunningEngine) -> Result<(Huds, ContentId)> {
