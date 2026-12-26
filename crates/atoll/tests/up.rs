@@ -3007,6 +3007,9 @@ async fn survival_with_stool(
     manifest["distro"] = json!("survival");
     manifest["world"] = json!("writable");
     if let Some(data) = fast_checkpoints {
+        // The restored lobby and this server fit together in steady state,
+        // but their combined startup peaks exceed the host's 2048 MiB.
+        manifest["resources"]["startup"]["memory_mib"] = json!(1536);
         // Pin a short interval on this template only. Keep the network's
         // forwarding, flat terrain and all other server settings.
         let blobs = atoll_store::BlobStore::open(data)?;

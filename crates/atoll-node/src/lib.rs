@@ -424,12 +424,28 @@ impl Agent {
         {
             changed |= self.stop(work).await?;
         }
+        // A restored host can fit all of its steady reservations but only
+        // one startup peak. Recover the lobby first, then ask for the next
+        // lost writer when the preceding start has settled. The durable
+        // monitor_lost receipt survives a second interruption of the node.
+        if self.local_forwarding.is_some() && self.processes.restored {
+            snapshot
+                .assignments
+                .sort_by_key(|work| work.manifest.distro != "lobby");
+        }
+        let mut starting = snapshot.assignments.iter().any(|work| {
+            work.assignment.intent == Intent::Run
+                && matches!(
+                    work.phase,
+                    Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
+                )
+        });
         for work in snapshot
             .assignments
             .iter_mut()
             .filter(|w| w.assignment.intent == Intent::Run)
         {
-            changed |= self.run_instance(work).await?;
+            changed |= self.run_instance(work, &mut starting).await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
         if settled {
@@ -703,7 +719,7 @@ impl Agent {
             .await
     }
 
-    async fn run_instance(&mut self, work: &mut Work) -> Result<bool, Error> {
+    async fn run_instance(&mut self, work: &mut Work, starting: &mut bool) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
             let elapsed = Timestamp::now()
@@ -737,6 +753,16 @@ impl Agent {
                                 | "port_busy"
                                 | MONITOR_LOST
                         ));
+                if retry
+                    && self.local_forwarding.is_some()
+                    && reason == MONITOR_LOST
+                    && matches!(work.phase, Phase::Ready | Phase::Allocated)
+                {
+                    if *starting {
+                        return Ok(false);
+                    }
+                    *starting = true;
+                }
                 let outcome = status.runtime.and_then(|r| r.outcome);
                 return self
                     .report(work, Phase::Failed, &reason, retry, outcome)
