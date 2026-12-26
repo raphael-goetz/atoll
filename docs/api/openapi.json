@@ -13648,6 +13648,296 @@
         "title": "GlyphPreview",
         "type": "object"
       },
+      "furniture.list.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/furniture.list.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/furniture.list.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/furniture.list.Input/$defs/NetworkId"
+          },
+          "page": {
+            "default": 0,
+            "description": "Zero-based page.",
+            "format": "uint",
+            "maximum": 99,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "List",
+        "type": "object"
+      },
+      "furniture.list.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "FurniturePiece": {
+            "additionalProperties": false,
+            "description": "One placed piece.",
+            "properties": {
+              "cell": {
+                "description": "Block it was placed in, in the overworld.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "id": {
+                "description": "Permanent ID of the piece.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/furniture.list.Output/$defs/ContentId",
+                "description": "Permanent ID of its kind."
+              },
+              "known": {
+                "description": "Whether the running release has the kind. A piece without one is solid\nand invisible.",
+                "type": "boolean"
+              },
+              "owner": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/furniture.list.Output/$defs/PlayerId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Player who placed it. Absent for a piece of the map."
+              },
+              "state": {
+                "description": "`ready`, or the change in progress: `placing`, `turning` or `removing`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "known",
+              "cell",
+              "owner",
+              "state"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "One page of the placed furniture of a process.",
+        "properties": {
+          "generation": {
+            "description": "Process lifetime that wrote the list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/furniture.list.Output/$defs/InstanceId",
+            "description": "Assigned instance."
+          },
+          "pages": {
+            "description": "Number of pages, at least one.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pieces": {
+            "description": "Pieces of this page in ID order.",
+            "items": {
+              "$ref": "#/components/schemas/furniture.list.Output/$defs/FurniturePiece"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Pieces on all pages.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "total",
+          "pages",
+          "pieces"
+        ],
+        "title": "FurniturePage",
+        "type": "object"
+      },
+      "furniture.remove.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Target": {
+            "description": "What to remove, and the internal relay payload.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "One piece, by its ID from `furniture.list`.",
+                "properties": {
+                  "piece": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "piece"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Every piece of one kind, by the kind's permanent ID.",
+                "properties": {
+                  "kind": {
+                    "$ref": "#/components/schemas/furniture.remove.Input/$defs/ContentId"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `furniture.remove`.",
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/furniture.remove.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/furniture.remove.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/furniture.remove.Input/$defs/NetworkId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/furniture.remove.Input/$defs/Target",
+            "description": "One piece, or every piece of one kind."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "target"
+        ],
+        "title": "Remove",
+        "type": "object"
+      },
+      "furniture.remove.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance of a console command for delivery by the owning node.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/furniture.remove.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/furniture.remove.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at"
+        ],
+        "title": "ConsoleReceipt",
+        "type": "object"
+      },
       "game.build.push.Input": {
         "$defs": {
           "Act": {
@@ -70488,7 +70778,7 @@
           },
           "MenuClick": {
             "additionalProperties": false,
-            "description": "One click on a menu slot, an NPC or a hologram whose action needs the control plane. It names\nthe place only: the control plane reads the action from the release.",
+            "description": "One click on a menu slot, an NPC, a hologram or a piece of furniture whose\naction needs the control plane. It names the place only: the control plane\nreads the action from the release.",
             "properties": {
               "at": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
@@ -70506,7 +70796,7 @@
               },
               "menu": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/ContentId",
-                "description": "Menu, NPC or hologram in the server's release."
+                "description": "Menu, NPC, hologram or furniture in the server's release."
               },
               "page": {
                 "description": "Zero-based page of a menu, or node of an NPC's dialogue.",
@@ -70526,7 +70816,7 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Slot on that page, zero-based reply of that node, or 255 for the NPC\nor hologram itself.",
+                "description": "Slot on that page, zero-based reply of that node, or 255 for the NPC,\nthe hologram or the piece of furniture itself.",
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0,
@@ -96834,6 +97124,225 @@
         "x-version": 1
       }
     },
+    "/v1/operations/furniture.list": {
+      "post": {
+        "description": "Each piece has its ID, its kind, its block in the overworld, the UUID of its owner and what is in progress. The server writes the list a few seconds after a change. Remove pieces with furniture.remove.",
+        "operationId": "furniture.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/furniture.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/furniture.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the furniture that players placed on a running instance",
+        "x-capability": "furniture.manage",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/furniture.remove": {
+      "post": {
+        "description": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is online gets the item back",
+        "operationId": "furniture.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/furniture.remove.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/furniture.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is online gets the item back",
+        "x-capability": "furniture.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/game.build.push": {
       "post": {
         "description": "Check the digest, the size and that the bytes are a game component this host runs, and start it once under limits. Then the game's draft pins it. Upload the component as an asset first, or use atoll game push.",
@@ -107310,7 +107819,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -107430,7 +107939,7 @@
             "session": []
           }
         ],
-        "summary": "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them",
+        "summary": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -115739,7 +116248,7 @@
     },
     "/v1/operations/node.live": {
       "post": {
-        "description": "Each click names a slot of a menu, an NPC or a hologram in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.",
+        "description": "Each click names a slot of a menu, an NPC, a hologram or a piece of furniture in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.",
         "operationId": "node.live",
         "parameters": [
           {
