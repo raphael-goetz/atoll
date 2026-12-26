@@ -64,6 +64,13 @@ fn string(out: &mut Vec<u8>, name: &str, value: &str) {
     text(out, value);
 }
 
+fn gzip(nbt: &[u8]) -> Result<Vec<u8>> {
+    // No time stamp in the header: equal input gives equal bytes.
+    let mut file = GzBuilder::new().write(Vec::new(), Compression::default());
+    file.write_all(nbt)?;
+    Ok(file.finish()?)
+}
+
 /// `level.dat` with the pinned versions and a fixed spawn.
 fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     let mut nbt = b"\x0a\0\0".to_vec();
@@ -83,10 +90,41 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     int(&mut nbt, "Id", DATA_VERSION);
     string(&mut nbt, "Name", GAME_VERSION);
     nbt.extend([0, 0, 0]);
-    // No time stamp in the header: equal input gives equal bytes.
-    let mut file = GzBuilder::new().write(Vec::new(), Compression::default());
-    file.write_all(&nbt)?;
-    Ok(file.finish()?)
+    gzip(&nbt)
+}
+
+/// Generator settings of an empty world, in the form that Java writes for a
+/// flat world. Without them the engine grows a normal landscape around the
+/// stored chunks as soon as somebody looks past them.
+fn void_settings() -> Result<Vec<u8>> {
+    let mut nbt = b"\x0a\0\0".to_vec();
+    int(&mut nbt, "DataVersion", DATA_VERSION);
+    named(&mut nbt, 10, "data");
+    named(&mut nbt, 4, "seed");
+    nbt.extend([0; 8]);
+    for flag in ["generate_structures", "bonus_chest"] {
+        named(&mut nbt, 1, flag);
+        nbt.push(0);
+    }
+    named(&mut nbt, 10, "dimensions");
+    named(&mut nbt, 10, DIMENSION);
+    string(&mut nbt, "type", DIMENSION);
+    named(&mut nbt, 10, "generator");
+    string(&mut nbt, "type", "minecraft:flat");
+    named(&mut nbt, 10, "settings");
+    string(&mut nbt, "biome", "minecraft:the_void");
+    for flag in ["features", "lakes"] {
+        named(&mut nbt, 1, flag);
+        nbt.push(0);
+    }
+    named(&mut nbt, 9, "layers");
+    nbt.extend([10, 0, 0, 0, 1]);
+    string(&mut nbt, "block", "minecraft:air");
+    int(&mut nbt, "height", 1);
+    // The layer, the settings, the generator, the dimension, all dimensions,
+    // the data and the root.
+    nbt.extend([0; 7]);
+    gzip(&nbt)
 }
 
 /// Block names of one 16 × 16 × 16 section, `None` for air.
@@ -238,6 +276,10 @@ impl MapStore {
         manifest.files.insert(
             "level.dat".into(),
             self.store.blobs().put(&level(platform.spawn)?)?,
+        );
+        manifest.files.insert(
+            crate::tree::GENERATOR_SETTINGS.into(),
+            self.store.blobs().put(&void_settings()?)?,
         );
         self.finish(manifest)
     }

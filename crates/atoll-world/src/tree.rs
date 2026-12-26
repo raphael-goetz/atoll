@@ -21,6 +21,8 @@ use crate::{
 };
 
 const OVERWORLD: &str = "minecraft:overworld";
+/// Where the engine looks for the generator of the missing terrain.
+pub(crate) const GENERATOR_SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
 // Independent from the archive and on-disk budgets. Process a chunk at a time.
 const MAX_EXPANDED_WORLD: u64 = 8 << 30;
 
