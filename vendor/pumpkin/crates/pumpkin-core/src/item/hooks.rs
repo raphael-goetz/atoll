@@ -44,6 +44,12 @@ pub trait ItemHook: Send + Sync {
         true
     }
 
+    /// Refresh a server-owned stack under its owner's lock. Return whether
+    /// it changed. Never called on a stack supplied by a packet.
+    fn refresh_owned(&self, _player: &Player, _stack: &mut ItemStack) -> bool {
+        false
+    }
+
     /// Validate a server-owned stack before a move, drop or pickup.
     fn allow_move(&self, _stack: &ItemStack) -> bool {
         true
@@ -67,15 +73,31 @@ pub(crate) fn allow_click(
     let b = screen.get_behaviour();
     let index = packet.slot as usize;
     let slot = b.slots.get(index);
+    let mut refresh = |stack: &mut ItemStack| hook.refresh_owned(player, stack);
+    for candidate in b.slots.iter().enumerate().filter_map(|(i, slot)| {
+        (i == index || packet.mode == SlotActionType::PickupAll).then_some(slot)
+    }) {
+        let inv = candidate.get_inventory();
+        if inv.update_stack(candidate.get_index(), &mut refresh) {
+            inv.mark_dirty();
+        }
+    }
     let clicked = slot.map(|slot| slot.get_cloned_stack());
-    let cursor = b
-        .cursor_stack
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let cursor = {
+        let mut stack = b
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        refresh(&mut stack);
+        stack.clone()
+    };
     let swap = (packet.mode == SlotActionType::Swap
         && ((0..9).contains(&packet.button) || packet.button == SClickSlot::BUTTON_OFFHAND_SWAP))
-        .then(|| player.inventory().get_stack(packet.button as usize));
+        .then(|| {
+            let slot = packet.button as usize;
+            player.inventory().update_stack(slot, &mut refresh);
+            player.inventory().get_stack(slot)
+        });
     if !hook.allow_move(&cursor)
         || clicked.as_ref().is_some_and(|s| !hook.allow_move(s))
         || swap.as_ref().is_some_and(|s| !hook.allow_move(s))

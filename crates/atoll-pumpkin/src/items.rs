@@ -848,7 +848,6 @@ impl ItemRuntime {
         };
         let inventory = player.inventory();
         let mut changed = 0;
-        let mut waiting = false;
         // Login runs before admission. Read the gate from this socket once,
         // so a confirmation cannot divide one inventory into two revisions.
         let visible = player.world().server.upgrade().is_some_and(|server| {
@@ -858,29 +857,26 @@ impl ItemRuntime {
                         .is_some_and(|gate| gate.base_usable(release))
                 })
         });
+        // A player can also take a modeled stack out of storage while
+        // waiting for this pack, even if they started with empty hands.
+        let waiting = !visible && active.release.is_some();
         for slot in 0..inventory.size() {
-            let stack = inventory.get_stack(slot);
-            let Classified::Custom { identity, .. } = classify(&stack) else {
-                continue;
-            };
-            let canonical = match active.canonical(identity, &stack) {
-                Some(canonical) if visible || !active.needs_pack(identity.id) => canonical,
-                Some(_) if !sync => {
-                    waiting = true;
-                    awaiting_pack(&stack, identity)
+            changed += usize::from(inventory.update_stack(slot, &mut |stack| {
+                let Classified::Custom { identity, .. } = classify(stack) else {
+                    return false;
+                };
+                let canonical = match active.canonical(identity, stack) {
+                    Some(canonical) if visible || !active.needs_pack(identity.id) => canonical,
+                    Some(_) if !sync => awaiting_pack(stack, identity),
+                    Some(_) => return false,
+                    None => fallback(stack, identity),
+                };
+                if same_stack(&canonical, stack) {
+                    return false;
                 }
-                Some(_) => {
-                    // The proxy still has the old pack. Preserve the old look.
-                    // The interaction hook independently checks the new gate.
-                    waiting = true;
-                    continue;
-                }
-                None => fallback(&stack, identity),
-            };
-            if !same_stack(&canonical, &stack) {
-                inventory.set_stack(slot, canonical);
-                changed += 1;
-            }
+                *stack = canonical;
+                true
+            }));
         }
         if waiting || !sync {
             self.pending
@@ -1188,6 +1184,32 @@ impl ItemHook for Hook {
     fn allow_creative(&self, stack: &ItemStack) -> bool {
         // Even a perfect copy is not authority to mint a second stack.
         self.0.creative_stack(stack, 0, &mut 1024)
+    }
+
+    fn refresh_owned(&self, player: &Player, stack: &mut ItemStack) -> bool {
+        let Classified::Custom { identity, .. } = classify(stack) else {
+            return false;
+        };
+        let Some(active) = self.0.current() else {
+            return false;
+        };
+        let visible = !active.needs_pack(identity.id)
+            || player.world().server.upgrade().is_some_and(|server| {
+                server.pack_channel.get().is_none()
+                    || active.release.is_some_and(|release| {
+                        crate::packs::on_connection(&server, player)
+                            .is_some_and(|gate| gate.base_usable(release))
+                    })
+            });
+        let current = active
+            .canonical(identity, stack)
+            .filter(|_| visible)
+            .unwrap_or_else(|| fallback(stack, identity));
+        if same_stack(stack, &current) {
+            return false;
+        }
+        *stack = current;
+        true
     }
 
     fn allow_move(&self, stack: &ItemStack) -> bool {

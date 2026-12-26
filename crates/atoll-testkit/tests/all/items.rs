@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
-fn id(n: usize) -> Result<ContentId> {
+pub(super) fn id(n: usize) -> Result<ContentId> {
     Ok(format!("cnt_{n:026}").parse()?)
 }
 
@@ -28,7 +28,7 @@ fn item(n: usize, key: &str, data: Value) -> Result<Value> {
 }
 
 /// Wand, relic, snack and crown share no selector. The first three share a material.
-fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
+pub(super) fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
     let hash = "a".repeat(64);
     let model = json!({"path": "port:models/token.json", "hash": hash});
     let mut all = vec![
@@ -74,7 +74,7 @@ fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
             5,
             "port:stone",
             json!({
-                "display_name": [{"text": "Rune"}], "model": model,
+                "display_name": [{"text": if renamed { "Glyph" } else { "Rune" }}], "model": model,
                 "material": "minecraft:stone", "permission": "port:item.stone",
                 "components": {"use_cooldown": {"seconds": 2.0}}
             }),
@@ -895,6 +895,10 @@ async fn dropped_custom_stacks_keep_identity_and_wait_for_a_free_slot() -> Resul
         };
         assert_eq!(stack, &runes);
         let [x, y, z] = *at;
+        engine.install_items(registry(&[1, 5], true)?, "en").await?;
+        let renamed = engine.describe_item(id(5)?, 2)?;
+        assert_ne!(runes, renamed);
+        let wand = engine.describe_item(id(1)?, 1)?;
         for bot in [&thrower, &catcher] {
             let slots = engine.inventory(bot.uuid())?;
             assert_eq!(holdings(engine, &slots, id(5)?)?, 0);
@@ -904,7 +908,7 @@ async fn dropped_custom_stacks_keep_identity_and_wait_for_a_free_slot() -> Resul
         catcher.click(20, 1, Click::Throw).await?;
         catcher.move_to(x, y, z).await?;
         let slots = settle(engine, catcher.uuid(), |slots| {
-            slots.get(&20) == Some(&runes)
+            slots.get(&20) == Some(&renamed)
         })
         .await
         .context("picking up the runes")?;
