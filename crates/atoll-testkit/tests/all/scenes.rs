@@ -166,12 +166,10 @@ async fn released(
             channel: Some("records".into())
         }]
     );
-    if expected_camera == bot.entity_id() {
-        assert_eq!(titles.len(), 2, "{titles:?}");
-        assert!(titles[0].is_empty(), "{titles:?}");
-    } else {
-        assert_eq!(titles.len(), 1, "overwrote the new HUD: {titles:?}");
-    }
+    // Both release and a HUD takeover reset the borrowed title timings
+    // before showing the HUD. A late clear would overwrite the new title.
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(titles[0].is_empty(), "{titles:?}");
     assert!(
         titles
             .last()
