@@ -162,21 +162,25 @@ pub struct VerifyReport {
 }
 
 /// Generations to delete whatever the policy says, in Unix seconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expiry {
     /// Everything created before this goes.
     pub before: u64,
     /// The current time. A generation from after it was written while the
     /// clock was wrong. Its real age is unknown, so it goes as well.
     pub now: u64,
+    /// Exact generations covered by decisions from the current host version.
+    pub generations: BTreeSet<String>,
 }
 
 impl Expiry {
     /// Clocks of one host differ by less between two runs.
     const DRIFT: u64 = 60;
 
-    fn covers(self, created_at: u64) -> bool {
-        created_at < self.before || created_at > self.now + Self::DRIFT
+    fn covers(&self, id: &str, created_at: u64) -> bool {
+        self.generations.contains(id)
+            || (self.before != 0
+                && (created_at < self.before || created_at > self.now + Self::DRIFT))
     }
 }
 
@@ -203,7 +207,7 @@ impl Inventory {
             && self
                 .generations
                 .iter()
-                .all(|g| expiry.covers(g.summary.created_at))
+                .all(|g| expiry.covers(&g.summary.id, g.summary.created_at))
     }
 
     /// Whether there is no generation that can be restored. There may still be
@@ -1194,7 +1198,11 @@ fn kept<'a>(
     keep.remove(INCOMING);
     keep.extend(newest);
     if let Some(expiry) = expiry {
-        keep.retain(|id| pairs.iter().any(|(g, at)| g == id && !expiry.covers(*at)));
+        keep.retain(|id| {
+            pairs
+                .iter()
+                .any(|(g, at)| g == id && !expiry.covers(id, *at))
+        });
     }
     keep
 }

@@ -29,6 +29,9 @@ const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
 
 /// Staged decisions. The host consumes each row together with its deletions.
 pub const REPLAY: Table<str, Erasure> = Table::new("backup.replay", 1);
+/// Selectors for files still in use on the live node. These stay until an
+/// offline pass has scrubbed those files, even if old backups expire first.
+pub const FILE_ERASURES: Table<str, Erasure> = Table::new("backup.file_erasures", 1);
 
 /// A deletion deadline and the privacy owner's opaque replay instructions.
 /// Old deadlines without instructions still take part in backup expiry.
@@ -38,6 +41,9 @@ pub struct Erasure {
     pub erased_at: Timestamp,
     /// Last permitted instant for copies predating the decision.
     pub expire_at: Timestamp,
+    /// Exact generations present at the commit fence, if known.
+    #[serde(default)]
+    pub generations: Option<BTreeSet<String>>,
     /// Keyed selectors, rules and retention exceptions, never raw identities.
     #[serde(default)]
     pub replay: Option<serde_json::Value>,
@@ -174,7 +180,7 @@ impl List {
         let secret = keys::random_key()?;
         let plain = Zeroizing::new(serde_json::to_vec(&(id, decision))?);
         let sealed = Sealed {
-            generations: generations.clone(),
+            generations: decision.generations.as_ref().unwrap_or(generations).clone(),
             key: recipient.wrap(&secret)?,
             body: encode_hex(&keys::seal(&secret, [0; 12], AAD, &plain)?),
         };
@@ -274,10 +280,8 @@ impl Store {
         for (id, row) in &active {
             list.append(key, recipient, &generations, id, &row.value)?;
         }
-        let live: BTreeSet<_> = active.iter().map(|(id, _)| key.digest("job", id)).collect();
-        list.entries.retain(|tag, entry| {
-            live.contains(tag) || !entry.generations.is_disjoint(&generations)
-        });
+        list.entries
+            .retain(|_, entry| !entry.generations.is_disjoint(&generations));
         list.pending = None;
         list.write(repo.root(), LIST, key)
     }
@@ -307,7 +311,7 @@ impl WriteTx {
         recipient: Recipient,
         key: ErasureKey,
         id: &str,
-        decision: &Erasure,
+        decision: &mut Erasure,
     ) -> Result<(), BackupError> {
         let lock = repo.lock()?;
         if self.erasure.is_some() || repo.recipient()? != recipient {
@@ -315,6 +319,7 @@ impl WriteTx {
         }
         let generations = repo.generation_ids()?;
         let mut list = repo.current(self, &key, &generations)?;
+        decision.generations = Some(generations.clone());
         list.append(&key, &recipient, &generations, id, decision)?;
         list.pending = Some(key.digest("job", &id));
         self.erasure = Some(Publication {

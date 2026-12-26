@@ -1055,3 +1055,88 @@ async fn backups_can_be_switched_off_while_the_repository_is_missing() {
     let after = Repository::open(&path).unwrap().generations().unwrap();
     assert_eq!(after, before);
 }
+
+#[tokio::test]
+async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_deadline() {
+    use atoll_ops::backups::{erasure_settled, record_erasure, tick};
+    use atoll_store::backup::Erasure;
+    const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
+
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    host.change(
+        &owner,
+        "backup.configure",
+        json!({
+            "repository":path, "recipient":key.recipient().to_string(), "enabled":false
+        }),
+    )
+    .await
+    .unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let now = unix_now();
+    let backup = |created_at| {
+        host.store
+            .backup(
+                &repo,
+                &BackupOptions {
+                    dedup_key: [1; 32].into(),
+                    max_bytes: None,
+                    created_at: Some(created_at),
+                },
+            )
+            .unwrap()
+    };
+    let old = backup(now + 3600);
+    let id = "fixture";
+    let at = instant(now);
+    let mut entry = Erasure {
+        erased_at: at,
+        expire_at: instant(now + 3600),
+        generations: None,
+        replay: Some(json!({"selector":"opaque"})),
+    };
+    host.store
+        .write(|tx| {
+            record_erasure(&host.store, tx, id, &mut entry)?;
+            tx.put(EXPIRY, id, &entry, Some(0)).map(drop)
+        })
+        .unwrap();
+    let fresh = backup(now);
+    let away = root.path().join("offline");
+    std::fs::rename(&path, &away).unwrap();
+    assert!(tick(&host.store, now + 3600).unwrap());
+    let status = async || host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status().await["unsatisfied"]
+            .to_string()
+            .contains("erasure deadline")
+    );
+    let settled = || {
+        host.store
+            .read(|tx| Ok(erasure_settled(tx, id, at)?))
+            .unwrap()
+    };
+    assert!(!settled());
+    std::fs::rename(away, &path).unwrap();
+    assert!(tick(&host.store, now + 3660).unwrap());
+    assert!(settled());
+    assert_eq!(repo.generations().unwrap(), [fresh]);
+    assert!(
+        !path
+            .join("generations")
+            .join(format!("{}.json", old.id))
+            .exists()
+    );
+    assert!(
+        !status().await["unsatisfied"]
+            .to_string()
+            .contains("erasure deadline")
+    );
+    let list: Value =
+        serde_json::from_slice(&std::fs::read(path.join("erasures.json")).unwrap()).unwrap();
+    assert_eq!(list["list"]["entries"], json!({}));
+}

@@ -576,21 +576,23 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
     let list = root.path().join("erasures.json");
     let empty = fs::read(&list)?;
     let decision = Erasure {
+        generations: None,
         erased_at: "2026-01-01T00:00:00Z".parse()?,
         expire_at: "2026-01-31T00:00:00Z".parse()?,
         replay: Some(json!({"selector":"opaque-fixture"})),
     };
     let publish = |fail| {
         store.write(|tx| {
-            tx.put(EXPIRY, "fixture", &decision, Some(0))?;
+            let mut decision = decision.clone();
             tx.publish_erasure(
                 repo.clone(),
                 key.recipient(),
                 store.erasure_key()?,
                 "fixture",
-                &decision,
+                &mut decision,
             )
             .unwrap();
+            tx.put(EXPIRY, "fixture", &decision, Some(0))?;
             if fail {
                 return Err(Error::Corrupt("audit failed"));
             }

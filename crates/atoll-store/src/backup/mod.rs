@@ -35,7 +35,7 @@ mod source;
 use std::io;
 
 pub(crate) use erasures::Publication;
-pub use erasures::{Erasure, ErasureKey, REPLAY};
+pub use erasures::{Erasure, ErasureKey, FILE_ERASURES, REPLAY};
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
     BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,
