@@ -558,8 +558,8 @@ The single-client row has one observation per executable.
 On this smaller fixture, 200-bot CPU per join fell by 89% and loaded RSS
 by 63%. The isolated single join took longer on step 24. These short burst
 observations exclude online authentication, real client rendering and
-sustained gameplay. The longer optimized Linux workload and tick targets
-belong to [step 30](../requirements/runtime.md#measurements-and-provisional-budgets).
+sustained gameplay. [Benchmarks per distro](benchmarks.md#server-distros) has
+optimized Linux runs with 100 bots. Runs of 30 minutes are still to be done.
 
 ## Step 34 proxy lobby joins
 
@@ -635,8 +635,8 @@ and take separate medians of the next three startup times and resident sizes.
 Each launch uses a new instance and world. OS caches remain warm. These are
 local observations on a shared 8-core Apple M1 (4 performance and 4 efficiency
 cores), 16 GB RAM, arm64 macOS 27.2.1, rustc 1.100.1, unoptimized test builds
-with line tables. Use the results for comparison on this host. Step 30 covers
-loaded-server benchmarks.
+with line tables. Use the results for comparison on this host. Release builds
+under load are measured in [Benchmarks per distro](benchmarks.md#server-distros).
 
 ### Specialized binaries
 

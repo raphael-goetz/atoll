@@ -18,6 +18,8 @@ they live in the repository.
 | [Upgrades and backups](guide/upgrades.md) | Replace the executable or keep a copy of the data directory. |
 | [Troubleshooting](guide/troubleshooting.md) | Fix ports in use, a missing owner account or a blocked start. |
 | [Architecture overview](architecture/overview.md) | Understand the topology, the data flows and the crate map. |
+| [Benchmarks](architecture/benchmarks.md) | See measured memory, CPU and tick times, with met and missed targets. |
+| [Cost report](architecture/costs.md) | Compare what a small server costs with what a network needs. |
 | [Requirements](requirements/README.md) | Check the numbered MUST, SHOULD and COULD items for each domain. |
 | [Management API](api/README.md) | Call operations over REST, the CLI or MCP. |
 
