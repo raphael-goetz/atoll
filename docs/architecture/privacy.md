@@ -267,9 +267,13 @@ same clock through `Registry::run_maintenance`.
 calendar days, including today. A shorter history setting fences old
 buckets immediately. The scheduled sweep removes expired buckets, player
 count changes, distinct-count registers, closed case revisions and event
-receipts. Increasing the setting cannot recover discarded days. Receipts
-for live sessions stay through the session. Open case references remain
-in a separate ordered index until resolution.
+receipts. The expiry index groups these rows by UTC day. Each transaction
+removes at most 1,024 Insights data rows and their index entries. The
+writer is free between batches. After an interruption the next maintenance
+run resumes at the oldest remaining day. Increasing the setting cannot
+recover discarded days. Receipts for live sessions stay through the session.
+Open case references remain in a separate ordered index until resolution.
+Deleting a resolved case also removes its revision from the projection.
 
 The Insights owner registers all projection tables. Numeric rows contain
 no player IDs, names, message text or case references. A subject erasure
