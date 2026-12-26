@@ -182,6 +182,9 @@ pub struct Download {
     pub expires_at: Timestamp,
 }
 
+/// The installation retention policy shared by the coordinator and chat operations.
+pub const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
+
 /// Retention periods in whole days, except for short-lived downloads.
 /// These are operator settings, not a statement of legal requirements.
 #[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -198,7 +201,7 @@ pub struct Policy {
     /// Completed, cancelled and failed webhook deliveries.
     #[serde(default = "delivery_days")]
     pub webhooks: u32,
-    /// Separately captured private messages.
+    /// Separately captured private messages. Zero disables capture on all networks.
     pub private_messages: u32,
     /// Preserved evidence.
     pub evidence: u32,

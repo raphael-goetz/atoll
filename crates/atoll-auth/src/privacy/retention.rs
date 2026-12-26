@@ -7,7 +7,7 @@ use atoll_ops::{
     Context, Preview, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
     jobs::JobId,
-    privacy::{Change, Exception, ExceptionId, Grounds, Policy, Reason, Report, Request},
+    privacy::{Change, Exception, ExceptionId, Grounds, POLICY, Policy, Reason, Report, Request},
 };
 use atoll_store::{
     BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction, WriteTx,
@@ -19,7 +19,6 @@ use serde_json::json;
 use super::{Registry, appeals, cases, files, sanctions, unavailable, world};
 use crate::{audit, invalid, preview};
 
-const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
 // Uniqueness belongs to the protected record, even when two callbacks in
 // the same transaction act on a retention snapshot taken before either ran.
 type RecordKey = (String, String);
@@ -262,7 +261,6 @@ pub(super) fn review(
                 p.support,
                 p.game_results,
                 p.webhooks,
-                p.private_messages,
                 p.evidence,
                 p.staff_notes,
                 p.audit,
@@ -272,10 +270,11 @@ pub(super) fn review(
             ]
             .iter()
             .any(|n| !(1..=3650).contains(n))
+                || p.private_messages > 3650
                 || !(1..=168).contains(&p.export_hours)
             {
                 return Err(invalid(
-                    "Retention must be 1–3650 days and export access 1–168 hours",
+                    "Use 1–3650 days or 1–168 hours for exports. Only private messages allow zero.",
                 ));
             }
             json!(version)
@@ -335,6 +334,9 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
     match change {
         Change::Configure(policy) => {
             files::restrict_lifetime(tx, policy.export_hours)?;
+            if policy.private_messages == 0 {
+                atoll_chat::config::disable_private_capture(tx)?;
+            }
             tx.put(POLICY, &(), &policy, None)?;
         }
         Change::Release { id } => {

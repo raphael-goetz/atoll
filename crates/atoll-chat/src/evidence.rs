@@ -233,6 +233,7 @@ impl Buffer {
 }
 
 struct Buffers {
+    revision: u64,
     public: Buffer,
     private: BTreeMap<String, Buffer>,
     // Erased players. A session that outlives the erasure for a moment must
@@ -265,6 +266,7 @@ impl History {
         Self {
             network,
             buffers: Arc::new(Mutex::new(Buffers {
+                revision: config.revision,
                 public: Buffer::new(config.public_window),
                 private: private_buffers(config),
                 erased: BTreeSet::new(),
@@ -277,6 +279,12 @@ impl History {
             return Err(denied());
         }
         self.buffers.lock().map_err(|_| unavailable())
+    }
+
+    /// The listener must catch up with committed capture changes before
+    /// granting access to a private message.
+    pub fn revision(&self, network: NetworkId) -> Result<u64, ApiError> {
+        Ok(self.lock(network)?.revision)
     }
 
     pub(crate) fn install(&self, config: &Configuration, missed: bool) -> Result<(), ApiError> {
@@ -298,6 +306,7 @@ impl History {
             }
         }
         buffers.private = next;
+        buffers.revision = config.revision;
         Ok(())
     }
 

@@ -435,10 +435,11 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         .find(|c| c.name == "direct")
         .unwrap();
     direct.retention = Retention::Private(Some(Window::default()));
-    let edit = request(json!(Configure {
+    let mut opt_in = Configure {
         expected_revision: 0,
-        change: Change::Channel(direct.clone())
-    }));
+        change: Change::Channel(direct.clone()),
+    };
+    let edit = request(json!(opt_in));
     let admin = staff(&store, network, "network.write");
     assert_eq!(
         registry
@@ -449,6 +450,9 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         ErrorCode::Forbidden
     );
 
+    config.revision = store
+        .write(|tx| Ok(atoll_chat::config::commit(tx, network, &opt_in)?))
+        .unwrap();
     let mut pipeline = Pipeline::new(network, config).unwrap();
     let sender = PlayerRef::generate();
     let recipient = PlayerRef::generate();
@@ -537,4 +541,86 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         assert_eq!(row.target.len(), 64);
         assert!(!serde_json::to_string(&row).unwrap().contains(body));
     }
+
+    use atoll_ops::privacy::{POLICY, Policy};
+    store
+        .write(|tx| {
+            let off = Policy {
+                private_messages: 0,
+                ..Policy::default()
+            };
+            tx.put(POLICY, &(), &off, Some(0))?;
+            atoll_chat::config::disable_private_capture(tx)?;
+            atoll_chat::config::disable_private_capture(tx)?;
+            let disabled = atoll_chat::config::load(tx, network)?;
+            assert_eq!(disabled.revision, 2);
+            assert!(
+                disabled
+                    .channels
+                    .iter()
+                    .all(|c| !matches!(c.retention, Retention::Private(Some(_))))
+            );
+            Ok(())
+        })
+        .unwrap();
+    // Both participants and investigators must lose access before the next
+    // listener refresh. Even re-enabling a channel cannot revive old text.
+    for (ctx, op, args) in [
+        (&participant, mine, json!({"id":id})),
+        (&reviewer, INVESTIGATE, json!({"id":id,"case_id":case_id})),
+    ] {
+        assert_eq!(
+            registry
+                .dispatch(&ctx.fresh(), op, request(args))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    let mut principal = Principal::new(
+        AccountId::generate().to_string(),
+        ["network.write", "moderation.evidence"],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), Staff);
+    principal.scope = format!("network:{network}");
+    let editor = Context::new(principal)
+        .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
+    opt_in.expected_revision = 2;
+    let mut reenable = request(json!(opt_in));
+    reenable.mode = Mode::Plan;
+    assert_eq!(
+        registry
+            .dispatch(&editor, UPDATE, reenable)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let next = store
+        .write(|tx| {
+            tx.put(POLICY, &(), &Policy::default(), None)?;
+            assert_eq!(atoll_chat::config::load(tx, network)?.revision, 2);
+            atoll_chat::config::commit(tx, network, &opt_in)?;
+            Ok(atoll_chat::config::load(tx, network)?)
+        })
+        .unwrap();
+    let read = request(json!({"id":id}));
+    assert_eq!(
+        registry
+            .dispatch(&participant.fresh(), mine, read.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    pipeline.install(next).unwrap();
+    assert_eq!(
+        registry
+            .dispatch(&participant.fresh(), mine, read)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }

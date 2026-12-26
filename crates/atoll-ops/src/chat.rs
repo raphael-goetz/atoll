@@ -81,6 +81,22 @@ fn capture(input: &Configure) -> bool {
     matches!(&input.change, Change::Channel(c) if matches!(c.retention, Retention::Private(Some(_))))
 }
 
+fn private_allowed(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+    Ok(tx
+        .get(crate::privacy::POLICY, &())?
+        .is_none_or(|row| row.value.private_messages != 0))
+}
+
+fn check_capture(tx: &impl ReadTransaction, input: &Configure) -> Result<(), ApiError> {
+    if capture(input) && !private_allowed(tx)? {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Private capture is disabled in retention settings",
+        ));
+    }
+    Ok(())
+}
+
 impl Mutation for Update {
     const HUMAN_CONFIRMATION: bool = true;
 
@@ -109,6 +125,7 @@ impl Mutation for Update {
         if capture(input) && !ctx.principal.allows("moderation.evidence") {
             return Err(denied());
         }
+        check_capture(tx, input)?;
         let next = config::propose(tx, network(ctx)?, input)?;
         Ok(Preview {
             observed: json!(input.expected_revision),
@@ -127,6 +144,7 @@ impl Mutation for Update {
     }
 
     fn apply(&self, ctx: &Context, input: Configure, tx: &mut WriteTx) -> Result<u64, ApiError> {
+        check_capture(tx, &input)?;
         config::commit(tx, network(ctx)?, &input)
     }
 }
@@ -163,6 +181,20 @@ fn history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
     let store = &ctx.service::<WriteServices>()?.store;
     let erased = store.read(|tx| Ok(privacy::erased(tx, network)?))?;
     history.forget(network, &erased)?;
+    Ok(history)
+}
+
+fn private_history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
+    let history = history(ctx, network)?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    // A listener can miss both a disable and a later opt-in. Do not serve
+    // its old buffer until it has applied the newer revision.
+    let revision = history.revision(network)?;
+    if !store
+        .read(|tx| Ok(private_allowed(tx)? && config::load(tx, network)?.revision == revision))?
+    {
+        return Err(denied());
+    }
     Ok(history)
 }
 
@@ -294,7 +326,7 @@ query!(
             return Err(denied());
         }
         let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
-        history(&ctx, network)?.investigate(
+        private_history(&ctx, network)?.investigate(
             network,
             staff(&ctx)?,
             input.case_id,
@@ -321,7 +353,12 @@ query!(
             return Err(denied());
         }
         let participant = principal.id.parse().map_err(|_| denied())?;
-        history(&ctx, network)?.participant(network, participant, input.id, Timestamp::now())
+        private_history(&ctx, network)?.participant(
+            network,
+            participant,
+            input.id,
+            Timestamp::now(),
+        )
     }
 );
 
