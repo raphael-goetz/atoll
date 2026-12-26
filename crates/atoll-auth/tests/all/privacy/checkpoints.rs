@@ -356,7 +356,8 @@ impl Records {
     pub(super) fn check_erased_world(&self) {
         let saved: Value = serde_json::from_slice(&fs::read(&self.furniture).unwrap()).unwrap();
         assert_eq!(saved["pieces"].as_array().unwrap().len(), 2);
-        assert!(saved["pieces"][0]["owner"].is_null());
+        // The engine represents an unowned piece with the nil UUID.
+        assert_eq!(saved["pieces"][0]["owner"], json!(uuid::Uuid::nil()));
         assert_eq!(saved["pieces"][1]["owner"], OTHER);
     }
 }
