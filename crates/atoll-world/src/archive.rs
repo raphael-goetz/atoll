@@ -42,13 +42,16 @@ pub(crate) fn safe_path(path: &str) -> bool {
         })
 }
 
-/// Why an archive entry was left out of an import.
+/// Why an archive entry, or a part of it, was left out of an import.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SkipReason {
     /// Private state of an Atoll workspace, such as `.atoll/` checkpoints.
     Workspace,
     /// A file an operating system or its archiver added.
     System,
+    /// The identities of custom items in this file. The file itself and the
+    /// plain items are part of the import.
+    ItemIdentity,
 }
 
 /// Archive content that is not part of the world and was not extracted.

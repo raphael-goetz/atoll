@@ -809,6 +809,7 @@ fn stage_world(
             code: match skipped.reason {
                 SkipReason::Workspace => "skipped_workspace_data",
                 SkipReason::System => "skipped_system_file",
+                SkipReason::ItemIdentity => "removed_item_identity",
             }
             .into(),
             path: skipped.path.clone(),

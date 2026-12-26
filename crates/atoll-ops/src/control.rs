@@ -278,7 +278,8 @@ where
         Ok(value)
     }
 
-    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
+        input.prepare_apply(&ctx.service::<WriteServices>()?.store, boundary(ctx)?);
         Ok(ctx
             .clone()
             .with_service(Decision::<I::Output>(OnceLock::new())))
@@ -424,7 +425,7 @@ contracts! {
         domain::BeginCanary => "group.deploy.begin", "network.write", Write, "Stage one isolated read-only lobby revision alongside the serving generation";
         domain::FinishCanary<true> => "group.deploy.promote", "network.write", Write, "Admit a verified lobby revision and drain its empty predecessor";
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
-        domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
+        crate::follow::blocks::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
         domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
         domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";

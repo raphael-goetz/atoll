@@ -94,6 +94,29 @@ async fn only_a_viewer_with_the_release_applied_gets_its_sounds() -> Result {
         }
         let work = sounds.work();
         assert_eq!((work.viewers, work.started), (1, 2));
+        // A live change stops both previous playbacks and starts only the
+        // emitter for the viewer who has the new pack.
+        let switched = sounds.clone();
+        server
+            .commands()
+            .try_enqueue(move |_| switched.replace(other, switched.registry(), 2))?
+            .wait()
+            .await?;
+        for _ in 0..2 {
+            current
+                .wait_for(
+                    |event| matches!(event, BotEvent::Heard(SoundPacket::Stop { name: Some(name), .. }) if name == "harbor:track"),
+                    WAIT,
+                )
+                .await?;
+        }
+        sounds.advance(1)?;
+        current.chat("after the change").await?;
+        for (bot, expected) in [(&mut without, 0), (&mut outdated, 1), (&mut current, 0)] {
+            assert_eq!(starts_before(bot, "after the change").await?, expected);
+        }
+        let work = sounds.work();
+        assert_eq!((work.started, work.stopped), (3, 2));
         for bot in [without, outdated, current] {
             bot.disconnect().await?;
         }

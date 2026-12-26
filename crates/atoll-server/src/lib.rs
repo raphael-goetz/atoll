@@ -15,6 +15,7 @@ mod mobs;
 mod network;
 mod observe;
 pub mod packs;
+mod reload;
 mod runtime;
 mod scenes;
 mod sounds;

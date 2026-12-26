@@ -240,9 +240,16 @@ impl Agent {
                 return;
             }
         };
-        // Handed over. Sending one again would change nothing.
-        for path in &files {
-            remove(path);
+        // A click can arrive ahead of the first heartbeat on its release.
+        // Leave that exact file in the spool, including its original age.
+        for (path, click) in files.iter().zip(&request.clicks) {
+            if !answer.iter().any(|server| {
+                server.instance_id == click.instance_id
+                    && server.generation == click.generation
+                    && server.deferred.contains(&click.sequence)
+            }) {
+                remove(path);
+            }
         }
         let at = Timestamp::now();
         for values in answer {
@@ -343,6 +350,7 @@ mod tests {
         let spool = dir.path().join(CLICKS_DIR);
         fs::create_dir(&spool).unwrap();
         let click = |sequence, generation| MenuClick {
+            release: None,
             instance_id: server.instance,
             generation,
             sequence,

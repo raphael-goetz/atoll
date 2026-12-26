@@ -9,6 +9,7 @@ mod arena_map;
 mod artifacts;
 mod content;
 pub use arena_map::ArenaMap;
+mod game_reload;
 mod inventory;
 mod live;
 mod local;
@@ -19,7 +20,8 @@ mod runtime;
 mod transfer;
 mod world;
 
-pub use reload::read_game_reload;
+pub use game_reload::read_game_reload;
+pub use reload::{Reload, ReloadSource, managed_content_dir};
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{
@@ -193,32 +195,6 @@ impl Error {
     }
 }
 
-// Send a prompt heartbeat on a command receipt or a completed capture, without
-// submitting a new heartbeat for every intermediate profiling sample.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ReadyState {
-    players: u32,
-    arena: Option<u64>,
-    dev: Option<(u64, bool)>,
-}
-
-impl From<&atoll_control::RuntimeReport> for ReadyState {
-    fn from(report: &atoll_control::RuntimeReport) -> Self {
-        Self {
-            players: report.metrics.players,
-            arena: report
-                .arena
-                .as_ref()
-                .and_then(|a| a.last_command)
-                .map(|a| a.sequence),
-            dev: report
-                .dev
-                .as_ref()
-                .map(|d| (d.sequence, d.profile.as_ref().is_some_and(|p| p.active))),
-        }
-    }
-}
-
 /// One instance of the reconciliation loop. Dropping it leaves children running.
 pub struct Agent {
     config: Config,
@@ -228,8 +204,12 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashMap<(InstanceId, u64), ReadyState>,
-    reloads: reload::Stager,
+    last_ready: HashMap<(InstanceId, u64), reload::Ready>,
+    reloads: HashMap<(InstanceId, u64), reload::Transfer>,
+    /// Held by whatever still writes the live content cache of a lifetime.
+    staging: HashMap<(InstanceId, u64), Arc<tokio::sync::Mutex<()>>>,
+    /// Game builds for development servers, independent of content offers.
+    game_reloads: game_reload::Stager,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     /// Local assignments still waiting for their first successful recovery.
@@ -321,7 +301,9 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
-            reloads: reload::Stager::default(),
+            reloads: HashMap::new(),
+            staging: HashMap::new(),
+            game_reloads: game_reload::Stager::default(),
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
@@ -346,10 +328,12 @@ impl Agent {
         let started = Instant::now();
         loop {
             self.withdraw_transfers(&[])?;
+            self.withdraw_reloads(&[]);
             self.processes.reap()?;
             if !self.processes.retire_absent(&[])?
                 && self.processes.reaped()
                 && self.transfers.is_empty()
+                && self.staging.is_empty()
             {
                 return Ok(());
             }
@@ -386,6 +370,35 @@ impl Agent {
             self.processes.discard_staging(key)?;
         }
         Ok(fenced)
+    }
+
+    /// Drop content offers that nobody asks for any more. Cache cleanup can
+    /// outlive the canceled task, and the next lifetime reads the same cache,
+    /// so fence just that instance until the cleanup has ended.
+    fn withdraw_reloads(&mut self, assignments: &[Work]) -> HashSet<InstanceId> {
+        let running = |id, generation| {
+            assignments.iter().find(|w| {
+                w.assignment.id == id
+                    && w.assignment.generation == generation
+                    && w.assignment.intent == Intent::Run
+            })
+        };
+        self.reloads.retain(|&(id, generation), transfer| {
+            running(id, generation)
+                .is_some_and(|w| w.manifest.content_release == Some(transfer.target))
+        });
+        let mut fenced = HashSet::new();
+        self.staging.retain(|&(id, generation), writing| {
+            if running(id, generation).is_some() {
+                return true;
+            }
+            let busy = writing.try_lock().is_err();
+            if busy {
+                fenced.insert(id);
+            }
+            busy
+        });
+        fenced
     }
 
     /// Keep polling. During an outage existing monitors keep their children
@@ -462,7 +475,7 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
-        self.reloads.retain(&snapshot.assignments);
+        self.game_reloads.retain(&snapshot.assignments);
         // A lost Ready response is settled by the next authenticated poll.
         // Control removes the restore instruction in that same transaction.
         self.restores.retain(|&(id, generation), _| {
@@ -472,7 +485,8 @@ impl Agent {
                     && w.world_change.is_some()
             })
         });
-        let fenced = self.withdraw_transfers(&snapshot.assignments)?;
+        let mut fenced = self.withdraw_transfers(&snapshot.assignments)?;
+        fenced.extend(self.withdraw_reloads(&snapshot.assignments));
         self.processes.reap()?;
         let settled = self
             .processes
@@ -702,7 +716,7 @@ impl Agent {
             .filter_map(|s| {
                 Some((
                     (s.instance_id, s.generation),
-                    ReadyState::from(s.runtime.as_ref()?),
+                    reload::Ready::from(s.runtime.as_ref()?),
                 ))
             })
             .collect();
@@ -902,11 +916,14 @@ impl Agent {
             let ready = status.ready
                 && runtime.is_some_and(RuntimePhase::accepting)
                 && status.runtime.as_ref().and_then(|report| report.map) == work.manifest.map;
+            if ready && let Some(report) = &status.runtime {
+                self.reload(work, report).await;
+            }
             let current = status
                 .runtime
                 .as_ref()
                 .filter(|_| ready)
-                .map(ReadyState::from);
+                .map(reload::Ready::from);
             if let Some(state) = current
                 && let Some(command) = work.arena_command
                 && state.arena.unwrap_or_default() < command.sequence
@@ -924,7 +941,7 @@ impl Agent {
                 let path = directory.join(runtime::DEV_FILE);
                 if runtime::dev_command(&path) != Some(command)
                     && self
-                        .reloads
+                        .game_reloads
                         .ready(&self.client, self.config.network_id, work, &directory)
                         .await
                 {
@@ -1161,9 +1178,48 @@ mod tests {
     }
 
     #[test]
-    fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
+    fn a_cache_that_is_still_written_holds_back_only_its_own_server()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let dir = root.path();
+        installation(root.path())?;
+        let identity = atoll_types::OperationId::generate().to_string();
+        let mut agent = Agent::open_local("http://127.0.0.1:8080", root.path(), identity)?;
+        let digest = atoll_store::BlobId::digest;
+        let resources = serde_json::json!({"cpu_millis": 250, "memory_mib": 128});
+        let work = || {
+            serde_json::from_value::<Work>(serde_json::json!({
+                "id": InstanceId::generate(), "group_id": atoll_types::GroupId::generate(),
+                "node_id": NodeId::generate(), "generation": 1, "port": 25565, "intent": "run",
+                "template_id": atoll_types::TemplateId::generate(), "revision": 1,
+                "manifest": {
+                    "runtime_digest": digest(b"runtime"),
+                    "configuration": digest(b"configuration"), "protocol": 779,
+                    "distro": "lobby", "capacity": {"players": 10},
+                    "resources": {"steady": resources, "startup": resources}
+                },
+                "environment": "dev", "phase": "ready", "observed_at": Timestamp::now()
+            }))
+        };
+        let (leaving, staying) = (work()?, work()?);
+        let mut writing = Vec::new();
+        for work in [&leaving, &staying] {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            writing.push(lock.clone().try_lock_owned()?);
+            let key = (work.assignment.id, work.assignment.generation);
+            agent.staging.insert(key, lock);
+        }
+        let assigned = [staying];
+        let fenced = agent.withdraw_reloads(&assigned);
+        assert_eq!(fenced, HashSet::from([leaving.assignment.id]));
+        // The canceled task has ended. Its server can start again at once.
+        drop(writing.remove(0));
+        assert!(agent.withdraw_reloads(&assigned).is_empty());
+        let left: Vec<_> = agent.staging.keys().map(|(id, _)| *id).collect();
+        assert_eq!(left, [assigned[0].assignment.id]);
+        Ok(())
+    }
+
+    fn installation(dir: &Path) -> std::io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1178,6 +1234,14 @@ mod tests {
             ),
         )?;
         File::create_new(dir.join("forwarding.secret"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        installation(dir)?;
         let identity = atoll_types::OperationId::generate().to_string();
         let local = |control: &str| Agent::open_local(control, dir, identity.clone());
         assert!(matches!(

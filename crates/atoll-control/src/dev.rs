@@ -319,6 +319,18 @@ impl Change for DevRequest {
                 if dev.build.is_none() {
                     return Err(conflict("Start a development server with a game first"));
                 }
+                // The override ends with its process, so do not accept one
+                // on a server that a rollout already replaces.
+                let group = s.desired.group(self.group_id)?;
+                if group
+                    .rollout
+                    .as_ref()
+                    .is_some_and(|rollout| rollout.replaces(&instance.assignment))
+                {
+                    return Err(conflict(
+                        "A rollout is replacing this server. Reload the game on the new server when instance.list shows it ready",
+                    ));
+                }
                 if let Some(review) = restart {
                     let id = review.guest.match_id;
                     if crate::queues::load(tx, self.network_id)?.protected(

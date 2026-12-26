@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WAIT: Duration = Duration::from_secs(20);
-const COIN: char = '\u{e000}';
+pub(crate) const COIN: char = '\u{e000}';
 
 fn id(n: usize) -> ContentId {
     format!("cnt_{n:026}")
@@ -27,7 +27,7 @@ fn id(n: usize) -> ContentId {
 }
 
 const FONT: usize = 1;
-const ACTION: usize = 2;
+pub(crate) const ACTION: usize = 2;
 const BOSS: usize = 3;
 pub(super) const TITLE: usize = 4;
 const SUBTITLE: usize = 5;
@@ -35,7 +35,7 @@ const SIDEBAR: usize = 6;
 const NOTICE: usize = 7;
 
 /// One coin icon and a localized line per surface. The notice lasts a second.
-fn registry() -> Result<HudRegistry> {
+pub(crate) fn registry() -> Result<HudRegistry> {
     let hash = "a".repeat(64);
     let coin =
         json!({"kind":"bitmap","source":{"path":"ui:coin.png","hash":hash},"height":8,"ascent":7});
@@ -95,7 +95,7 @@ pub(super) async fn start(
     Ok((engine, huds))
 }
 
-pub(super) fn view(release: ReleaseId, hud: usize, locale: &str, coins: i64) -> HudView {
+pub(crate) fn view(release: ReleaseId, hud: usize, locale: &str, coins: i64) -> HudView {
     HudView {
         release,
         hud: id(hud),

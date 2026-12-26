@@ -19,7 +19,9 @@ use std::{
     },
 };
 
-use atoll_content::{Key, PlaybackId, Scene, SceneActor, SoundChannel, SoundRequest, Track};
+use atoll_content::{
+    Key, PlaybackId, Scene, SceneActor, SoundChannel, SoundRegistry, SoundRequest, Track,
+};
 use atoll_model::{
     rig::Audience,
     scene::{Action, SceneCue, Timeline},
@@ -135,8 +137,27 @@ struct Catalog {
     scenes: BTreeMap<ContentId, Arc<Scene>>,
 }
 
+/// Scenes of the next release, checked away from the tick.
+pub struct PreparedScenes(Catalog);
+
+impl PreparedScenes {
+    /// `heard` are the sounds of the same release. Its sound handle still
+    /// plays the previous ones until the switch.
+    pub fn new(content: SceneContent, heard: &SoundRegistry) -> Result<Self, SceneError> {
+        Catalog::with_sounds(content, Some(heard)).map(Self)
+    }
+}
+
 impl Catalog {
-    fn new(mut content: SceneContent) -> Result<Self, SceneError> {
+    fn new(content: SceneContent) -> Result<Self, SceneError> {
+        let heard = content.sounds.as_ref().map(Sounds::registry);
+        Self::with_sounds(content, heard.as_deref())
+    }
+
+    fn with_sounds(
+        mut content: SceneContent,
+        heard: Option<&SoundRegistry>,
+    ) -> Result<Self, SceneError> {
         let mut scenes = BTreeMap::new();
         let mut keys = BTreeMap::new();
         for (id, (key, mut scene)) in std::mem::take(&mut content.scenes) {
@@ -188,12 +209,10 @@ impl Catalog {
                         }
                     }
                     Track::Sound { cues } => {
-                        if !cues.iter().all(|cue| {
-                            content
-                                .sounds
-                                .as_ref()
-                                .is_some_and(|s| s.registry().sound(cue.value).is_some())
-                        }) {
+                        if !cues
+                            .iter()
+                            .all(|cue| heard.is_some_and(|s| s.sound(cue.value).is_some()))
+                        {
                             return Err(SceneError::Invalid("missing sound"));
                         }
                     }
@@ -263,6 +282,14 @@ impl RunningEngine {
     /// existing playbacks intact. Event handlers are installed only once.
     pub fn install_scenes(&self, content: SceneContent) -> Result<(), SceneError> {
         let catalog = Arc::new(Catalog::new(content)?);
+        let runtime = self.scene_runtime(&catalog);
+        let mut state = runtime.state();
+        state.end_all(runtime, SceneEnd::Reload);
+        state.catalog = Some(catalog);
+        Ok(())
+    }
+
+    fn scene_runtime(&self, catalog: &Catalog) -> &Arc<Runtime> {
         let runtime = self.scenes.get_or_init(|| {
             let runtime = Arc::new(Runtime {
                 actors: self.actors(),
@@ -275,10 +302,40 @@ impl RunningEngine {
         if !catalog.content.actors.is_empty() {
             runtime.actors.install(&self.server);
         }
-        let mut state = runtime.state();
-        state.end_all(runtime, SceneEnd::Reload);
-        state.catalog = Some(catalog);
-        Ok(())
+        runtime
+    }
+
+    /// Two steps of one content boundary. Run the first before any other
+    /// runtime switches: it ends every scene with the content it started with
+    /// and gives each viewer camera, title and sound back. Run the second
+    /// after the last one. No scene starts in between.
+    pub fn switch_scenes(
+        &self,
+        next: Option<PreparedScenes>,
+    ) -> (
+        impl FnOnce() + Send + 'static,
+        impl FnOnce() + Send + 'static,
+    ) {
+        let next = next.map(|PreparedScenes(catalog)| Arc::new(catalog));
+        let runtime = match &next {
+            Some(catalog) => Some(self.scene_runtime(catalog).clone()),
+            None => self.scenes.get().cloned(),
+        };
+        let ending = runtime.clone();
+        (
+            move || {
+                if let Some(runtime) = ending {
+                    let mut state = runtime.state();
+                    state.catalog = None;
+                    state.end_all(&runtime, SceneEnd::Reload);
+                }
+            },
+            move || {
+                if let Some(runtime) = runtime {
+                    runtime.state().catalog = next;
+                }
+            },
+        )
     }
 
     /// Recheck a queued signal at guest dispatch without retaining the engine.

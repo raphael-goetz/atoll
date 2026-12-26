@@ -29,6 +29,19 @@ pub(super) struct Content {
 }
 
 impl Content {
+    pub(super) fn staged(
+        instance: atoll_types::InstanceId,
+        source: &atoll_node::ReloadSource,
+    ) -> Self {
+        Self {
+            consumer: instance.to_string(),
+            environment: source.environment.clone(),
+            projection: source.projection,
+            required_entry: None,
+            schema: None,
+        }
+    }
+
     async fn open(self, data_dir: &Path, capabilities: &BTreeSet<String>) -> Result<Client> {
         ensure!(
             !self.consumer.trim().is_empty() && !self.environment.trim().is_empty(),

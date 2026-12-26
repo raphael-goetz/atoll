@@ -618,6 +618,7 @@ impl Watch<'_> {
         let mut requested = false;
         let mut last_line = None;
         link.arena_file = Some(self.directory.join(crate::runtime::ARENA_FILE));
+        link.reload_file = Some(self.directory.join(crate::reload::FILE));
         link.dev_file = Some(self.directory.join(crate::runtime::DEV_FILE));
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));

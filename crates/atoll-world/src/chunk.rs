@@ -68,6 +68,16 @@ pub fn validate_nbt(nbt: &[u8]) -> Result<()> {
     nbt::root(nbt).map(drop)
 }
 
+/// Names under which a server records which item definition a stack belongs to.
+const IDENTITY: &[u8] = b"atoll:";
+
+/// A document from outside without the identities of custom items, or `None` if
+/// it has none. A server turns every stack with such an identity into the real
+/// item, so only a world that our own servers saved may bring them along.
+pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, IDENTITY)
+}
+
 // Never serialize the raw player compound. Books, custom items and other
 // nested tags can contain arbitrary text and references to other players.
 pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {

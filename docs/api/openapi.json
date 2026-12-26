@@ -18464,7 +18464,7 @@
         "properties": {
           "accept_replacement": {
             "default": false,
-            "description": "Required to follow with a group whose worlds are writable: every\npublication then stops its servers and starts them again in place.",
+            "description": "Required for writable worlds. Incompatible publications stop the\ngroup's servers and start them again in place.",
             "type": "boolean"
           },
           "follow": {
@@ -18675,7 +18675,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -18833,6 +18833,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -18858,11 +18863,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -18880,6 +18880,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -19171,6 +19176,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -19197,6 +19211,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -19234,6 +19255,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -19347,6 +19379,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -19475,6 +19512,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -20132,7 +20174,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -20290,6 +20332,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -20315,11 +20362,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -20337,6 +20379,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -20628,6 +20675,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -20654,6 +20710,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -20691,6 +20754,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -20804,6 +20878,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -20932,6 +21011,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -21376,7 +21460,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -21534,6 +21618,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -21559,11 +21648,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -21581,6 +21665,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -21872,6 +21961,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -21898,6 +21996,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -21935,6 +22040,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -22048,6 +22164,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -22176,6 +22297,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -22580,7 +22706,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -22738,6 +22864,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -22763,11 +22894,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -22785,6 +22911,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -23076,6 +23207,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -23102,6 +23242,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -23139,6 +23286,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -23252,6 +23410,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -23380,6 +23543,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -23784,7 +23952,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -23942,6 +24110,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -23967,11 +24140,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -23989,6 +24157,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -24280,6 +24453,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -24306,6 +24488,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -24343,6 +24532,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -24456,6 +24656,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -24584,6 +24789,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -24972,7 +25182,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -25130,6 +25340,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -25155,11 +25370,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -25177,6 +25387,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -25468,6 +25683,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -25494,6 +25718,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -25531,6 +25762,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -25644,6 +25886,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -25772,6 +26019,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -26151,7 +26403,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -26309,6 +26561,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -26334,11 +26591,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -26356,6 +26608,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -26780,6 +27037,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -26806,6 +27072,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -26843,6 +27116,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -26956,6 +27240,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -27084,6 +27373,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -27352,7 +27646,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -27510,6 +27804,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -27535,11 +27834,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -27557,6 +27851,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -27848,6 +28147,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -27874,6 +28182,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -27911,6 +28226,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -28024,6 +28350,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -28152,6 +28483,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -28540,7 +28876,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -28698,6 +29034,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -28723,11 +29064,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -28745,6 +29081,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -29036,6 +29377,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -29062,6 +29412,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -29099,6 +29456,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -29212,6 +29580,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -29340,6 +29713,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -29854,7 +30232,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -30012,6 +30390,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -30037,11 +30420,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -30059,6 +30437,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -30350,6 +30733,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -30376,6 +30768,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -30413,6 +30812,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -30526,6 +30936,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -30654,6 +31069,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -31042,7 +31462,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -31200,6 +31620,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -31225,11 +31650,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -31247,6 +31667,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -31538,6 +31963,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -31564,6 +31998,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -31601,6 +32042,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -31714,6 +32166,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -31842,6 +32299,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -32253,7 +32715,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -32411,6 +32873,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -32436,11 +32903,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -32458,6 +32920,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -32749,6 +33216,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -32775,6 +33251,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -32812,6 +33295,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -32925,6 +33419,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -33053,6 +33552,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -33346,7 +33850,7 @@
                 "type": "integer"
               },
               "revision": {
-                "description": "Immutable template version chosen at assignment time.",
+                "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -34243,7 +34747,7 @@
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
               "accept_replacement": {
-                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "description": "The operator accepted in-place restarts of writable worlds for\nreleases that cannot be applied live.",
                 "type": "boolean"
               },
               "blocked": {
@@ -34401,6 +34905,11 @@
             "description": "Reason for a rollback.",
             "oneOf": [
               {
+                "const": "reload",
+                "description": "A running server rejected the selected release.",
+                "type": "string"
+              },
+              {
                 "const": "tick",
                 "description": "A tick exceeded its budget.",
                 "type": "string"
@@ -34426,11 +34935,6 @@
                 "type": "string"
               },
               {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
-                "type": "string"
-              },
-              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -34448,6 +34952,11 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -34739,6 +35248,15 @@
                 },
                 "type": "array"
               },
+              "cursor": {
+                "description": "First node cursor that includes the current live instruction.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "failure": {
                 "anyOf": [
                   {
@@ -34765,6 +35283,13 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "reason": {
+                "description": "Why an automatic update needs replacement or failed to activate.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recovery": {
                 "description": "What to do when a world upgrade cannot roll back automatically.",
@@ -34802,6 +35327,17 @@
               "strategy": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Strategy",
                 "description": "Replacement method."
+              },
+              "switching_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the current live batch's activation budget."
               },
               "to": {
                 "description": "Target revision.",
@@ -34915,6 +35451,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -35043,6 +35584,11 @@
           "Strategy": {
             "description": "Replacement method, derived from the world policy.",
             "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
               {
                 "const": "surge",
                 "description": "Start a replacement beside each old replica, then drain the old one.",
@@ -36958,7 +37504,7 @@
             "type": "integer"
           },
           "revision": {
-            "description": "Immutable template version chosen at assignment time.",
+            "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -37458,7 +38004,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Content release pinned for this lifetime. A running server reports the\nrelease it verified as `runtime.release`."
+                "description": "Assigned release, updated with the heartbeat that acknowledges a live\nactivation. A server reports the release it verified as `runtime.release`."
               },
               "generation": {
                 "description": "One-based process lifetime.",
@@ -37527,7 +38073,7 @@
                 "type": "boolean"
               },
               "revision": {
-                "description": "Immutable template version chosen at assignment time.",
+                "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -37776,6 +38322,25 @@
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ReloadFailure": {
+            "additionalProperties": false,
+            "description": "A live release that failed before it could replace the running snapshot.",
+            "properties": {
+              "message": {
+                "description": "Public diagnostic without file paths, personal data or log output.",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/instance.list.Output/$defs/ReleaseId",
+                "description": "Attempted release. The runtime still reports the one it serves."
+              }
+            },
+            "required": [
+              "release",
+              "message"
+            ],
+            "type": "object"
           },
           "RuntimeMetrics": {
             "additionalProperties": false,
@@ -38130,6 +38695,26 @@
                   }
                 ],
                 "description": "Effective content publication, if one is active."
+              },
+              "reload_failure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/ReloadFailure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -38695,7 +39280,7 @@
             "type": "integer"
           },
           "revision": {
-            "description": "Immutable template version chosen at assignment time.",
+            "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -44223,6 +44808,13 @@
                 ],
                 "description": "Release of the active generation, absent before the first activation\nand after retention removed it."
               },
+              "blocked_reason": {
+                "description": "The controller could not deliver this generation to the server.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "consumer": {
                 "type": "string"
               },
@@ -44253,6 +44845,16 @@
                   "null"
                 ]
               },
+              "server": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.consumer.list.Output/$defs/ServerDeployment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "staged": {
                 "format": "uint64",
                 "minimum": 0,
@@ -44277,6 +44879,38 @@
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ServerDeployment": {
+            "description": "How a followed release reaches an individual server.",
+            "properties": {
+              "generation": {
+                "description": "Process lifetime, distinct from a Kraken release generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "description": "Group that owns the server.",
+                "type": "string"
+              },
+              "live": {
+                "description": "The latest rollout switched this server in play.",
+                "type": "boolean"
+              },
+              "replacement_reason": {
+                "description": "Why the rollout needed to replace a server, if known.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "group",
+              "generation",
+              "live"
+            ],
+            "type": "object"
           }
         },
         "description": "A batch of results and an optional continuation for the same query.",
@@ -72553,7 +73187,7 @@
                 "type": "integer"
               },
               "revision": {
-                "description": "Immutable template version chosen at assignment time.",
+                "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -72561,6 +73195,15 @@
               "template_id": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/TemplateId",
                 "description": "Template chosen at assignment time."
+              },
+              "withdrawal": {
+                "description": "Cancellation cursor to echo only after earlier live offers have settled.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "world_change": {
                 "anyOf": [
@@ -73691,6 +74334,25 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "ReloadFailure": {
+            "additionalProperties": false,
+            "description": "A live release that failed before it could replace the running snapshot.",
+            "properties": {
+              "message": {
+                "description": "Public diagnostic without file paths, personal data or log output.",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/node.health.Output/$defs/ReleaseId",
+                "description": "Attempted release. The runtime still reports the one it serves."
+              }
+            },
+            "required": [
+              "release",
+              "message"
+            ],
+            "type": "object"
+          },
           "RuntimeMetrics": {
             "additionalProperties": false,
             "description": "Fixed-size observation of one game instance, suitable for bounded node history.\n\nTick measurements describe the last completed tick. Counters start from zero\nwith each process generation. Process measurements are shared by all engines\nwhen several engines are embedded in one process.",
@@ -74044,6 +74706,26 @@
                   }
                 ],
                 "description": "Effective content publication, if one is active."
+              },
+              "reload_failure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/ReloadFailure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -74595,6 +75277,25 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "ReloadFailure": {
+            "additionalProperties": false,
+            "description": "A live release that failed before it could replace the running snapshot.",
+            "properties": {
+              "message": {
+                "description": "Public diagnostic without file paths, personal data or log output.",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/ReleaseId",
+                "description": "Attempted release. The runtime still reports the one it serves."
+              }
+            },
+            "required": [
+              "release",
+              "message"
+            ],
+            "type": "object"
+          },
           "RuntimeMetrics": {
             "additionalProperties": false,
             "description": "Fixed-size observation of one game instance, suitable for bounded node history.\n\nTick measurements describe the last completed tick. Counters start from zero\nwith each process generation. Process measurements are shared by all engines\nwhen several engines are embedded in one process.",
@@ -74947,6 +75648,26 @@
                   }
                 ],
                 "description": "Effective content publication, if one is active."
+              },
+              "reload_failure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/ReloadFailure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -75264,6 +75985,17 @@
                 "$ref": "#/components/schemas/node.live.Input/$defs/PlayerId",
                 "description": "Player who clicked."
               },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release that rendered the interaction. Older servers omit this pin."
+              },
               "sequence": {
                 "description": "Position among the clicks of this lifetime. A repeated number is the\nsame click and never runs twice.",
                 "format": "uint64",
@@ -75301,6 +76033,10 @@
           "PlayerId": {
             "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
             "format": "uuid",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
           "Timestamp": {
@@ -75434,6 +76170,15 @@
                 },
                 "type": "array"
               },
+              "deferred": {
+                "description": "Clicks to resend with their original timestamps after the next report.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
               "generation": {
                 "description": "Process lifetime the values are for.",
                 "format": "uint64",
@@ -75469,6 +76214,17 @@
                 "description": "Places of this server's players who wait in a queue.",
                 "type": "object"
               },
+              "reload": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Output/$defs/ReloadStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How this group delivers its latest content release."
+              },
               "server": {
                 "description": "Name of the server: its group and its number in the group.",
                 "type": "string"
@@ -75485,6 +76241,95 @@
               "answers"
             ],
             "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReloadStatus": {
+            "description": "Last content rollout of one group, including the reason for replacement.",
+            "properties": {
+              "reason": {
+                "description": "Reason for a replacement or rejection, when known.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/ReleaseId",
+                "description": "Release the rollout attempted."
+              },
+              "status": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/RolloutStatus",
+                "description": "Progress of the group, including rollback."
+              },
+              "strategy": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/Strategy",
+                "description": "Switch in play or replace the process."
+              }
+            },
+            "required": [
+              "release",
+              "strategy",
+              "status"
+            ],
+            "type": "object"
+          },
+          "RolloutStatus": {
+            "description": "Overall result.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "Batches are in progress. Scaling is paused.",
+                "type": "string"
+              },
+              {
+                "const": "rolling_back",
+                "description": "Rebuild previous capacity and retire upgraded replicas safely.",
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "Every replica runs the target revision.",
+                "type": "string"
+              },
+              {
+                "const": "rolled_back",
+                "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
+                "const": "halted",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "type": "string"
+              }
+            ]
+          },
+          "Strategy": {
+            "description": "Replacement method, derived from the world policy.",
+            "oneOf": [
+              {
+                "const": "live",
+                "description": "Activate a compatible snapshot on the existing process generation.",
+                "type": "string"
+              },
+              {
+                "const": "surge",
+                "description": "Start a replacement beside each old replica, then drain the old one.",
+                "type": "string"
+              },
+              {
+                "const": "in_place",
+                "description": "Checkpoint and stop the single writer, then restart it on the new\nrevision on the same host.",
+                "type": "string"
+              }
+            ]
           }
         },
         "items": {

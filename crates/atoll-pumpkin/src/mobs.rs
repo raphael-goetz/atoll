@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::Ordering::Relaxed},
 };
 
-use atoll_content::{Goal, Key, Mob};
+use atoll_content::{DropEntry, Goal, Key, Mob};
 use atoll_model::{
     AnimationClip, RuntimeRig,
     rig::{HitboxShape, Rig, RigError},
@@ -81,6 +81,12 @@ pub enum MobError {
     /// The installed release has no mob with this ID.
     #[error("unknown mob kind")]
     UnknownKind,
+    /// Only the death rewards of an installed kind can change in place.
+    #[error("mob definitions changed beyond their drops")]
+    Incompatible,
+    /// A drop cannot be rolled safely.
+    #[error("invalid mob drop count or chance")]
+    InvalidDrop,
     /// The engine already runs [`MAX_MOBS`] mobs.
     #[error("too many mobs")]
     Full,
@@ -123,6 +129,7 @@ impl MobKind {
         clips: Vec<AnimationClip>,
         bones: &BTreeMap<String, String>,
     ) -> Result<Self, MobError> {
+        check_drops(&definition.drops)?;
         let rig = Rig::new(graph)?;
         let hitboxes = definition
             .hitboxes
@@ -163,6 +170,15 @@ impl MobKind {
             notice,
         })
     }
+}
+
+fn check_drops(drops: &[DropEntry]) -> Result<(), MobError> {
+    if drops.iter().any(|entry| {
+        entry.min == 0 || entry.min > entry.max || !(0.0..=1.0).contains(&entry.chance)
+    }) {
+        return Err(MobError::InvalidDrop);
+    }
+    Ok(())
 }
 
 /// The mobs of one release.
@@ -250,6 +266,9 @@ struct Hit {
 #[derive(Default)]
 struct State {
     tick: u64,
+    release: Option<ReleaseId>,
+    /// A death takes its table here, even if the body predates this release.
+    drops: BTreeMap<ContentId, Arc<[DropEntry]>>,
     mobs: BTreeMap<MobId, Live>,
     /// Saved mobs whose kind this release does not have. They come back with
     /// a release that has it.
@@ -261,7 +280,6 @@ struct State {
 
 struct Inner {
     kinds: BTreeMap<ContentId, Arc<MobKind>>,
-    release: Option<ReleaseId>,
     actors: Actors,
     items: Arc<ItemRuntime>,
     world: Weak<World>,
@@ -343,20 +361,28 @@ impl RunningEngine {
             .ok_or(EngineError::InvalidConfig("no overworld"))?;
         let path = self.mob_file(world)?;
         let saved = path.as_deref().map_or(Ok(Vec::new()), store::load)?;
+        let mut state = State {
+            release: content.release,
+            ..State::default()
+        };
+        let kinds = content
+            .kinds
+            .into_iter()
+            .map(|mut kind| {
+                let drops = std::mem::take(&mut kind.definition.drops);
+                state.drops.insert(kind.id, drops.into());
+                (kind.id, Arc::new(kind))
+            })
+            .collect();
         let mobs = Mobs {
             inner: Arc::new(Inner {
-                kinds: content
-                    .kinds
-                    .into_iter()
-                    .map(|kind| (kind.id, Arc::new(kind)))
-                    .collect(),
-                release: content.release,
+                kinds,
                 actors: self.actors(),
                 items: Arc::clone(&self.items),
                 world: Arc::downgrade(world),
                 path,
                 natural: self.capabilities().natural_spawning,
-                state: Mutex::default(),
+                state: Mutex::new(state),
                 hits: Mutex::default(),
                 clicks: OnceLock::new(),
             }),
@@ -426,6 +452,36 @@ impl Mobs {
         for mob in lock(&self.inner.state).mobs.values() {
             visit(mob.body.entity().bounding_box.load());
         }
+    }
+
+    /// Validate a drop-only edit without locking the simulation. Run the
+    /// returned action before repinning the actors at the tick boundary.
+    /// Bodies, health, cooldowns and natural spawn budgets stay intact.
+    pub fn reload_drops(
+        &self,
+        release: Option<ReleaseId>,
+        definitions: &BTreeMap<ContentId, (Key, Mob)>,
+    ) -> Result<impl FnOnce() + Send + 'static + use<>, MobError> {
+        if definitions.len() != self.inner.kinds.len() {
+            return Err(MobError::Incompatible);
+        }
+        let mut drops = BTreeMap::new();
+        for (&id, (key, definition)) in definitions {
+            let kind = self.inner.kinds.get(&id).ok_or(MobError::Incompatible)?;
+            let mut fixed = definition.clone();
+            let entries = std::mem::take(&mut fixed.drops);
+            if &kind.key != key || kind.definition != fixed {
+                return Err(MobError::Incompatible);
+            }
+            check_drops(&entries)?;
+            drops.insert(id, entries.into());
+        }
+        let inner = Arc::clone(&self.inner);
+        Ok(move || {
+            let mut state = lock(&inner.state);
+            state.release = release;
+            state.drops = drops;
+        })
     }
 
     /// Place a mob with full health. Its home is this position. The caller
@@ -535,7 +591,7 @@ impl EventRwHandler<ServerTickEndEvent> for TickEnd {
 enum Effect {
     Sound(Sound, [f64; 3]),
     Strike(Arc<Player>, f32, Arc<body::Shell>),
-    Drops(Arc<MobKind>, MobId, [f64; 3]),
+    Drops(Key, Arc<[DropEntry]>, MobId, [f64; 3]),
 }
 
 struct Near {
@@ -615,7 +671,7 @@ impl Inner {
         let definition = &kind.definition;
         let mut spec = ActorSpec::new(Arc::clone(&kind.rig), kind.clips.clone(), row.position);
         spec.yaw = body::rig_yaw(row.yaw);
-        spec.release = self.release;
+        spec.release = state.release;
         spec.hitboxes.clone_from(&kind.hitboxes);
         let actor = self.actors.spawn(spec)?;
         self.animate(kind, actor, false);
@@ -756,7 +812,14 @@ impl Inner {
                     if let Some(dead) = state.mobs.remove(&id) {
                         self.actors.remove(dead.actor);
                         effects.push(Effect::Sound(Sound::EntityGenericDeath, position));
-                        effects.push(Effect::Drops(dead.kind, id, position));
+                        if let Some(drops) = state.drops.get(&dead.kind.id) {
+                            effects.push(Effect::Drops(
+                                dead.kind.key.clone(),
+                                Arc::clone(drops),
+                                id,
+                                position,
+                            ));
+                        }
                     }
                 }
             }
@@ -943,21 +1006,21 @@ impl Inner {
                     lock(&self.state).totals.strikes += 1;
                 }
             }
-            Effect::Drops(kind, id, [x, y, z]) => {
+            Effect::Drops(key, drops, id, [x, y, z]) => {
                 let mut rng = rand::rng();
                 let mut stacks = Vec::new();
-                for drop in &kind.definition.drops {
+                for drop in drops.iter() {
                     if rng.random::<f32>() < drop.chance {
                         let count = rng.random_range(drop.min..=drop.max);
                         let found = self.items.stacks(drop.item, count);
                         if found.is_empty() && count > 0 {
-                            tracing::warn!(mob = %kind.key, item = %drop.item, "Drop without an installed item");
+                            tracing::warn!(mob = %key, item = %drop.item, "Drop without an installed item");
                         }
                         stacks.extend(found);
                     }
                 }
                 stacks.truncate(atoll_content::MAX_DROP_STACKS as usize);
-                tracing::debug!(mob = %kind.key, id = %id.0, stacks = stacks.len(), "Mob died");
+                tracing::debug!(mob = %key, id = %id.0, stacks = stacks.len(), "Mob died");
                 lock(&self.state).totals.drops += stacks.len() as u64;
                 let position = BlockPos::floored(x, y, z);
                 for stack in stacks {

@@ -447,7 +447,7 @@ enum Step {
 }
 
 pub(crate) struct FurnitureRuntime {
-    content: FurnitureContent,
+    content: Mutex<Arc<FurnitureContent>>,
     /// Kind by the item that places it.
     by_item: HashMap<ContentId, ContentId>,
     items: Arc<ItemRuntime>,
@@ -538,6 +538,10 @@ struct Order {
 }
 
 impl FurnitureRuntime {
+    fn content(&self) -> Arc<FurnitureContent> {
+        Arc::clone(&lock(&self.content))
+    }
+
     /// Called by the world for every block write, under the chunk lock.
     fn permit(&self, position: &BlockPos) -> bool {
         let cell = [position.0.x, position.0.y, position.0.z];
@@ -616,10 +620,11 @@ impl FurnitureRuntime {
     /// the engine has no room for is tried again on later ticks.
     fn show(&self, record: &FurnitureRecord) -> Result<(), ActorError> {
         self.hide(record.id);
-        let mut spec = self.content.actor(record);
+        let content = self.content();
+        let mut spec = content.actor(record);
         let mut hitboxes = Vec::new();
         if spec.is_some()
-            && let Some(kind) = self.content.kinds.get(&record.definition)
+            && let Some(kind) = content.kinds.get(&record.definition)
         {
             hitboxes.extend(kind.shape.interaction_boxes.iter().map(|b| HitboxShape {
                 min: b.min.map(f64::from),
@@ -907,7 +912,7 @@ impl FurnitureRuntime {
     /// Filled blocks and clickable boxes of a piece.
     fn boxes(&self, definition: ContentId, cells: &BTreeSet<Cell>) -> usize {
         let clickable = self
-            .content
+            .content()
             .kinds
             .get(&definition)
             .map_or(0, |kind| kind.shape.interaction_boxes.len());
@@ -958,7 +963,8 @@ impl FurnitureRuntime {
             return Err(Refusal::Hand);
         }
         let definition = *self.by_item.get(&order.item).ok_or(Refusal::Kind)?;
-        let kind = self.content.kinds.get(&definition).ok_or(Refusal::Kind)?;
+        let content = self.content();
+        let kind = content.kinds.get(&definition).ok_or(Refusal::Kind)?;
         if let Some(node) = &kind.permission
             && !server.permission_manager.has_permission(
                 &player.gameprofile.id,
@@ -1294,11 +1300,8 @@ impl FurnitureRuntime {
         let (world, _) = self.place_of_change()?;
         let old = self.piece(actor)?;
         Self::may_change(&world, player, &old)?;
-        let kind = self
-            .content
-            .kinds
-            .get(&old.definition)
-            .ok_or(Refusal::Kind)?;
+        let content = self.content();
+        let kind = content.kinds.get(&old.definition).ok_or(Refusal::Kind)?;
         let step = kind.shape.rotation.step().ok_or(Refusal::Fixed)?;
         let turn = kind.shape.rotation.snap(old.turn + step);
         let cells = absolute(kind.shape.cells(turn), old.cell);
@@ -1391,7 +1394,7 @@ impl FurnitureRuntime {
                     state.cells.insert(cell, piece.id);
                     state.waiting.insert(chunk_of(cell));
                 }
-                unknown += usize::from(!self.content.kinds.contains_key(&piece.definition));
+                unknown += usize::from(!self.content().kinds.contains_key(&piece.definition));
             }
             state.freed = unsettled
                 .into_iter()
@@ -1769,10 +1772,51 @@ fn stand(rig: &RuntimeRig, shape: &atoll_content::Furniture, turn: f64) -> Runti
     RuntimeRig { nodes }
 }
 
+/// A seat-height update for the same kinds, items and shapes. Existing
+/// passengers keep their vehicle until they dismount.
+pub struct FurnitureSwitch {
+    runtime: Option<Arc<FurnitureRuntime>>,
+    content: Arc<FurnitureContent>,
+}
+
+impl FurnitureSwitch {
+    /// Reserve the boundary without waiting on a placement or save. Call
+    /// the returned action only after the other registries are ready.
+    pub fn try_enter(&mut self) -> Option<impl FnOnce() + '_> {
+        let held = match &self.runtime {
+            Some(runtime) => {
+                let changes = runtime.changes.try_lock().ok()?;
+                if *changes {
+                    return None;
+                }
+                Some((runtime, changes))
+            }
+            None => None,
+        };
+        let content = &mut self.content;
+        Some(move || {
+            if let Some((runtime, _changes)) = held {
+                std::mem::swap(&mut *lock(&runtime.content), content);
+            }
+        })
+    }
+}
+
 impl RunningEngine {
+    /// Prepare a release with unchanged placement items and collision cells.
+    pub fn switch_furniture(&self, mut content: FurnitureContent) -> FurnitureSwitch {
+        if self.server.pack_channel.get().is_none() {
+            content.release = None;
+        }
+        FurnitureSwitch {
+            runtime: self.furniture.0.get().cloned(),
+            content: Arc::new(content),
+        }
+    }
+
     /// Install furniture for the overworld before admitting players and
     /// repair what a stop interrupted. Needs writable terrain. `listener` gets
-    /// the uses of placed pieces that were not a turn. One release per run.
+    /// the uses of placed pieces that were not a turn. Install once per run.
     pub fn install_furniture(
         &self,
         mut content: FurnitureContent,
@@ -1811,7 +1855,7 @@ impl RunningEngine {
             .map(|(id, kind)| (kind.item, *id))
             .collect();
         let runtime = Arc::new(FurnitureRuntime {
-            content,
+            content: Mutex::new(Arc::new(content)),
             by_item,
             items: Arc::clone(&self.items),
             blocks: Arc::clone(&self.blocks),
@@ -1895,7 +1939,7 @@ impl RunningEngine {
         self.furniture
             .0
             .get()
-            .is_some_and(|runtime| runtime.content.kinds.contains_key(&kind))
+            .is_some_and(|runtime| runtime.content().kinds.contains_key(&kind))
     }
 
     /// Every placed piece in ID order, including changes in progress.

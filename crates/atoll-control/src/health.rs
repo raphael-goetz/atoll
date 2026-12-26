@@ -1,5 +1,5 @@
-//! Observations are independent of placement. A sample can neither create
-//! routable capacity nor advance the assignment cursor.
+//! Samples cannot create capacity. A live activation or a failed deployment
+//! gate also changes the assignment cursor in the observation transaction.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -518,7 +518,22 @@ impl Heartbeat {
             }
             if let Some(runtime) = &sample.runtime {
                 let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-                runtime.validate(&RuntimeRequirements::from(&manifest))?;
+                let mut expected = RuntimeRequirements::from(&manifest);
+                if runtime.release != expected.release
+                    && crate::rollout::reload::validate_pin(
+                        &state.desired,
+                        assignment,
+                        runtime.release,
+                        self.generation,
+                    )?
+                    .is_some()
+                {
+                    expected.release = runtime.release;
+                    expected
+                        .required_capabilities
+                        .insert(crate::RELOAD_CAPABILITY.into());
+                }
+                runtime.validate(&expected)?;
             }
             if sample.ready {
                 if !sample.runtime.as_ref().is_some_and(|r| r.phase.accepting()) {
@@ -560,8 +575,16 @@ impl Change for Heartbeat {
         for sample in &self.instances {
             state.dirty |= state.desired.acknowledge_overlay(sample);
         }
+        let pins = |state: &Snapshot| -> Vec<Option<u64>> {
+            let pin = |row: &InstanceHealth| {
+                let assignment = state.desired.assignments.get(&row.instance_id)?;
+                Some(assignment.revision)
+            };
+            self.instances.iter().map(pin).collect()
+        };
+        let before = pins(&state);
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
-        let rolled_back = crate::rollout::check_heartbeat(&mut state, self)?;
+        let rolled_back = crate::rollout::check_heartbeat(&mut state, self, now)?;
         let mut impact = Impact {
             resources: vec![self.node_id.to_string()],
             changes: json!({"generation": self.generation, "instances": self.instances.len()}),
@@ -572,6 +595,24 @@ impl Change for Heartbeat {
         }
         if !rolled_back.is_empty() {
             impact.changes["rollout_rolled_back"] = json!(rolled_back);
+        }
+        // This observation moves the pin that routing and every later start
+        // use, so the review and the audit reference name it.
+        let mut activated = Vec::new();
+        for ((row, old), new) in self.instances.iter().zip(before).zip(pins(&state)) {
+            let release = row.runtime.as_ref().and_then(|runtime| runtime.release);
+            if old != new
+                && let Some(release) = release
+            {
+                let id = row.instance_id;
+                impact
+                    .resources
+                    .extend([id.to_string(), release.to_string()]);
+                activated.push(json!({"instance_id": id, "release": release}));
+            }
+        }
+        if !activated.is_empty() {
+            impact.changes["content_activated"] = json!(activated);
         }
         let mut prepared = state.prepare(now, impact);
         // Reject out-of-order concurrent submissions without depending on

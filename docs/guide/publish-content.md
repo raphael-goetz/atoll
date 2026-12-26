@@ -32,29 +32,72 @@ approval in every environment. This policy is part of the environment's settings
 with
 [`Kraken::configure_environment`](../../crates/atoll-kraken/src/release.rs).
 
-You do not build or publish a resource pack by hand. Within a few seconds
-the controller builds and publishes the release's Java pack, publishes a lobby template revision
-with the new release and replaces the lobby with a rolling deploy. Players
-move to the new lobby; the old one drains. `instance.list` shows the
-release a server is assigned under `content_release` and the one it runs
-under `runtime.release`. On a local test host the new lobby was listed
-about eight seconds after the publication, and the old one as `stopped`.
-Connected players move over without a disconnect. They get an offer only if
-the pack changed; new players get it when they join. A player on a replaced
-lobby moves to one that already runs the release, also when another old lobby
-is emptier. An old lobby takes the player when the new ones are full, refuse
-the player or are not ready at that moment. The player then moves again when
-that lobby is replaced. A client keeps a pack it has
-downloaded and does not fetch it again when the player comes back. A release with
-server-side content only, such as messages, needs no pack.
+The controller builds and publishes the Java pack when needed. It then
+publishes a template revision and rolls it out to the group. The first
+release replaces the vanilla server. For your next edit, try changing the
+item's name or model while somebody holds it. Keep the same base material
+and cooldown group.
+
+## What players see during a live update
+
+Update the control plane, nodes and game servers together.
+
+On a compatible release players who load the new pack stay on the same
+server. They keep their position and inventory. Keep the same explicit cooldown group
+to preserve a running cooldown across model changes. The server changes all its
+definitions together between ticks. Each player gets an offer in play if
+the pack changed. A balance change with the same pack needs no download.
+Players can finish loading at different times.
+
+- A held item keeps its identity. Its name and appearance update when the
+  player has the pack it needs. An item whose definition disappeared stays
+  in the inventory as an inactive fallback. Restoring a compatible
+  definition brings it back. Worn armor stays on its owner without giving
+  protection. Stored and dropped items update when a player moves or picks
+  them up.
+- Open menus and conversations close. Open them again for the new text
+  and actions. NPCs stay in place. HUD layers redraw, with text fallbacks
+  while icons are unavailable.
+- A placed stool stays where it is. Someone sitting on it keeps their seat
+  until they stand. The next rider gets the new height. Living mobs keep
+  their health and use the new drops when they die.
+- Emitters start on the new schedule as each player becomes ready.
+  A long sound triggered by a block can keep playing after the switch.
+  You can repaint a rig by changing its texture bindings while the same
+  actor keeps moving.
+- Only your own inventory waits for your pack. What other players hold,
+  wear or drop changes at the switch, so until your pack is ready you can see
+  a missing model on their equipment or on the ground.
+- If the new definition has a lower stack limit or durability, stacks that are
+  larger or more worn become inactive. They keep their count and wear, and
+  work again once a release allows them.
+- A running scene ends at the switch. Its viewer gets their camera, title and
+  sound back and can start it again from the new release. A change to a scene
+  itself needs a new server.
+
+Kraken packs are required. If a player declines, the download fails or
+it times out during play, the proxy moves that player to the waiting room
+and asks them to reconnect. If the waiting room is unavailable, the player
+disconnects. See [pack behavior](../architecture/pack-hosting.md#declining-during-play).
+
+Check **Releases** in Studio for the release each server has applied and
+the reason for a replacement. In the API, compare `instance.list` fields
+`content_release`, `runtime.release` and `generation`. A live update keeps
+the same generation. `group.get` shows `rollout.strategy` and `rollout.reason`.
+
+A change such as adding a custom block requires a new server. The whole
+release then takes the [replacement path](../architecture/rollouts.md).
+Lobby players move to another lobby. A writable world restarts in place.
+A match in progress keeps its original release and pack. See the
+[complete list of live changes](../architecture/content-delivery.md#which-changes-are-live).
 
 Menus, kits, rewards, games and NPCs can refer to your items, blocks,
 fonts and HUDs, and games to your mobs. An entry that refers to a definition
 of your own schemas keeps the whole release off your servers. `group.get`
 then names the entry under `content.blocked`.
 
-A sound works the same way: publish an `atoll.sound` with its recording and an
-`atoll.sound_emitter` that places it, in one draft. The new lobby plays it by
+A sound works the same way. Publish an `atoll.sound` with its recording and an
+`atoll.sound_emitter` that places it, in one draft. The lobby plays it by
 itself. See [Sounds](../development/sounds.md).
 
 Furniture needs an item that places it: publish both in one draft and name the
@@ -86,7 +129,7 @@ player's UUID as `player`, the item's permanent ID as `id` and a `count`.
   is in the first empty slot, where the hotbar comes first.
 - **A replaced lobby starts every player with an empty inventory.** The lobby
   distro does not save player data, so a delivered item is gone after the
-  next release. Deliver it again on the new instance.
+  next replacement. Live updates keep the inventory.
 
 `menu.open` opens a menu for an online player. It takes the same instance
 fields without the release, the UUID as `player` and the menu's permanent ID
@@ -309,8 +352,9 @@ and a visual timeline editor in Studio are unavailable.
 
 Restore an earlier release in Kraken (`kraken.release.restore`), then
 review, approve and publish it like any other release. The lobby
-follows the new head back to the earlier content. Players get the pack
-that was built for that content the first time.
+follows the new head back to the earlier content. The same compatibility
+check applies in both directions. A compatible rollback happens live.
+Players get the pack built for that content the first time.
 
 You can also move only the servers with `group.rollout.begin` and an earlier
 template revision. If that revision pins another release, the group stops
@@ -324,9 +368,9 @@ following its environment, so your rollback holds. The plan says so. Call
   These are Kraken environments. A group in a deployment environment that
   needs staff approval cannot follow; roll releases out there by hand.
 - A group with writable worlds, such as survival, needs
-  `accept_replacement: true` as well. Every publication then disconnects its
-  players and restarts its servers in place, and a rollback does not undo
-  changes to the world.
+  `accept_replacement: true` as well. Incompatible publications disconnect
+  players and restart those servers in place. A rollback leaves changes
+  to the world intact.
 - `group.content.set` without `follow` stops following. The group keeps
   the release of its current revision. Publish a template revision to pin
   another release by hand, or none to run vanilla.
@@ -344,7 +388,15 @@ reason under `content.blocked`. Publish a corrected release, or call
 failed shows up there too. Short errors go away by themselves: the entry
 says `retrying`, and the next attempt comes within five minutes.
 
-A server that cannot fetch or verify its release does not start. Its
+If a live update fails verification or installation, the server keeps its
+working release. The rollout asks any servers that already switched to
+return to the previous release. Look for the reason in `group.get` and
+the affected server's entry in `kraken.consumer.list`.
+If a server misses the deadline for restoring the previous release,
+`group.get` shows `restore_failed`. The unconfirmed servers drain.
+Run `group.reconcile` after they exit to restore capacity.
+
+A new server that cannot fetch or verify its release does not start. Its
 status shows `failed` with a reason such as `content_unavailable`, and
 during a rollout the previous lobby keeps serving. If you stop Atoll in
 the middle of a rollout, the next start restores the previous lobby and

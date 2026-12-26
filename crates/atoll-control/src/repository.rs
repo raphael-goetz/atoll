@@ -118,6 +118,10 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         false
     }
 
+    /// Prepare immutable inputs before the registry opens its writer. Keep
+    /// errors with the input until preview so a saved receipt can replay.
+    fn prepare_apply(&self, _store: &Store, _scope: Boundary) {}
+
     /// Names granted by publishing a revision or binding one to a service.
     /// Scaling and restarting an existing binding do not change its grants.
     fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {

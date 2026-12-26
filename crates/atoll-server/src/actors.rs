@@ -22,6 +22,26 @@ pub(crate) struct Commands {
 }
 
 impl Commands {
+    /// Once per prepared snapshot, before submitting the tick command.
+    /// Texture bindings live in the pack. Every existing display selector,
+    /// transform, bone and motion must still mean the same thing.
+    pub(crate) fn verify_rigs(&self, next: Option<&Content>) -> Result<()> {
+        let empty = BTreeMap::new();
+        let active = self.content().map_or(&empty, |content| &content.mobs.rigs);
+        let proposed = next.map_or(&empty, |content| &content.mobs.rigs);
+        ensure!(
+            active == proposed,
+            "The actor rig or its animations changed."
+        );
+        Ok(())
+    }
+
+    /// Keep aliases of living actors. Subsequent commands must name the
+    /// registry verified at the most recent content boundary.
+    pub(crate) fn repin(&mut self, content: Option<Arc<Content>>) {
+        self.content = content;
+    }
+
     /// `content` is absent for a server without a content release.
     pub(crate) fn new(content: Option<Arc<Content>>) -> Self {
         Self {

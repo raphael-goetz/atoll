@@ -8,6 +8,9 @@
 //! receive one bounded ARENA frame containing a generation-fenced operation.
 //! A monitor offering link 2 also accepts a CHECKPOINT byte before a normal
 //! report frame. Registration and the report itself stay unchanged.
+//! A live-capable generation can also receive one bounded RELOAD frame with
+//! the expected and proposed release and their trusted staging parameters.
+//! It carries no secrets: the process keeps the ones it started with.
 
 use std::{
     collections::VecDeque,
@@ -34,7 +37,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::monitor::Launch;
+use crate::{Reload, monitor::Launch, reload};
 
 const VERSION: u8 = 1;
 // Only an authenticated development launch opts into larger frames. Other
@@ -51,6 +54,7 @@ const ARENA: u8 = 4;
 // Prefix of a report, sent by the server. The others are monitor replies.
 const CHECKPOINT: u8 = 5;
 const DEV: u8 = 6;
+const RELOAD: u8 = 7;
 pub(crate) const CHECKPOINT_LINK: &str = "2";
 pub(crate) const ARENA_FILE: &str = "arena.json";
 pub(crate) const DEV_FILE: &str = "dev.json";
@@ -75,9 +79,10 @@ fn instruction<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option
 
 async fn read_instruction<T: serde::de::DeserializeOwned>(
     stream: &mut tokio::net::TcpStream,
+    limit: usize,
 ) -> io::Result<T> {
     let len = usize::from(stream.read_u16().await?);
-    if len == 0 || len > MAX_INSTRUCTION {
+    if len == 0 || len > limit {
         return Err(refused());
     }
     let mut bytes = vec![0; len];
@@ -199,6 +204,7 @@ pub struct RuntimeLink {
     checkpointing: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
+    reload: Option<reload::Instruction>,
     dev: Option<DevCommand>,
 }
 
@@ -241,6 +247,7 @@ impl RuntimeLink {
             checkpointing: false,
             console: VecDeque::new(),
             arena: None,
+            reload: None,
             dev: None,
         };
         link.exchange(encode(&registration)?).await?;
@@ -305,6 +312,24 @@ impl RuntimeLink {
         self.arena.take()
     }
 
+    /// The latest live update, withdrawn on cancellation, acknowledgement or drain.
+    pub fn reload(&self) -> Option<&Reload> {
+        match self.reload.as_ref()? {
+            reload::Instruction::Offer(offer) => Some(offer),
+            reload::Instruction::Withdraw { .. } => None,
+        }
+    }
+
+    /// Return the withdrawal to acknowledge after discarding pending work.
+    pub fn withdrawal(&self, release: Option<atoll_types::ReleaseId>) -> Option<u64> {
+        match self.reload.as_ref()? {
+            reload::Instruction::Withdraw {
+                cursor, serving, ..
+            } if Some(*serving) == release => Some(*cursor),
+            _ => None,
+        }
+    }
+
     /// Take a generation-fenced operation from a development assignment.
     pub fn take_dev_command(&mut self) -> Option<DevCommand> {
         self.dev.take()
@@ -318,11 +343,12 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines, arena, dev) = timeout(TIMEOUT, async {
+        let (command, lines, arena, dev, reload) = timeout(TIMEOUT, async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
             let mut arena = None;
             let mut dev = None;
+            let mut reload = None;
             loop {
                 match stream.read_u8().await? {
                     CONSOLE if lines.len() < CONSOLE_BATCH => {
@@ -339,7 +365,8 @@ impl RuntimeLink {
                         lines.push(line);
                     }
                     ARENA if arena.is_none() => {
-                        let cmd: ArenaCommand = read_instruction(&mut stream).await?;
+                        let cmd: ArenaCommand =
+                            read_instruction(&mut stream, MAX_INSTRUCTION).await?;
                         if (cmd.instance_id, cmd.generation) != self.assignment || cmd.sequence == 0
                         {
                             return Err(refused());
@@ -347,14 +374,23 @@ impl RuntimeLink {
                         arena = Some(cmd);
                     }
                     DEV if dev.is_none() && self.requirements.development => {
-                        let cmd: DevCommand = read_instruction(&mut stream).await?;
+                        let cmd: DevCommand =
+                            read_instruction(&mut stream, MAX_INSTRUCTION).await?;
                         if (cmd.instance_id, cmd.generation) != self.assignment || cmd.sequence == 0
                         {
                             return Err(refused());
                         }
                         dev = Some(cmd);
                     }
-                    command => return Ok((command, lines, arena, dev)),
+                    RELOAD if reload.is_none() => {
+                        let next: reload::Instruction =
+                            read_instruction(&mut stream, reload::LIMIT).await?;
+                        if !next.valid_for(self.assignment) {
+                            return Err(refused());
+                        }
+                        reload = Some(next);
+                    }
+                    command => return Ok((command, lines, arena, dev, reload)),
                 }
             }
         })
@@ -372,6 +408,7 @@ impl RuntimeLink {
         }
         self.arena = arena.filter(|_| !self.draining);
         self.dev = dev.filter(|_| !self.draining);
+        self.reload = reload.filter(|_| !self.draining);
         self.stream = Some(stream);
         Ok(())
     }
@@ -400,6 +437,10 @@ pub(crate) struct MonitorLink {
     pending: Option<Pending>,
     pub(crate) arena_file: Option<std::path::PathBuf>,
     pub(crate) dev_file: Option<std::path::PathBuf>,
+    pub(crate) reload_file: Option<std::path::PathBuf>,
+    /// Only a pin offered on this stream may replace the active launch pin.
+    offered: Option<atoll_types::ReleaseId>,
+    active: Option<atoll_types::ReleaseId>,
     peer: Option<TcpStream>,
     buffer: [u8; MAX_FRAME],
     used: usize,
@@ -419,6 +460,9 @@ impl MonitorLink {
         Ok(Self {
             arena_file: None,
             dev_file: None,
+            reload_file: None,
+            offered: None,
+            active: launch.requirements.as_ref().and_then(|r| r.release),
             pending: Some(Pending {
                 listener,
                 key,
@@ -543,11 +587,16 @@ impl MonitorLink {
             };
             let report: RuntimeReport = serde_json::from_slice(frame).map_err(|_| refused())?;
             let old = previous.ok_or_else(refused)?;
-            let requirements = launch.requirements.as_ref().ok_or_else(refused)?;
+            let mut requirements = launch.requirements.clone().ok_or_else(refused)?;
+            if report.phase.accepting() && self.offered.is_some() && self.offered == report.release
+            {
+                self.active = self.offered;
+            }
+            requirements.release = self.active;
             if (checkpoint && (!requirements.writable || !report.phase.accepting()))
                 || !can_follow(old.phase, report.phase)
                 || report.metrics.tick_count < old.metrics.tick_count
-                || report.validate(requirements).is_err()
+                || report.validate(&requirements).is_err()
             {
                 return Err(refused());
             }
@@ -558,6 +607,31 @@ impl MonitorLink {
             report
         };
         let mut reply = Vec::new();
+        self.offered = None;
+        if !draining
+            && report.phase.accepting()
+            && report
+                .capabilities
+                .contains(atoll_control::RELOAD_CAPABILITY)
+            && let Some(request) = self
+                .reload_file
+                .as_deref()
+                .and_then(reload::Instruction::read)
+            && request.valid_for((launch.instance, launch.generation))
+            && Some(request.expected()) == self.active
+        {
+            let frame = encode(&request)?;
+            if frame.len() <= reload::LIMIT {
+                if let reload::Instruction::Offer(offer) = &request
+                    && offer.source.is_ok()
+                {
+                    self.offered = Some(offer.release);
+                }
+                reply.push(RELOAD);
+                reply.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+                reply.extend(frame);
+            }
+        }
         if !draining
             && report.phase.accepting()
             && report.capabilities.contains(ARENA_CAPABILITY)
@@ -1024,6 +1098,7 @@ mod tests {
             checkpointing: false,
             console: VecDeque::new(),
             arena: None,
+            reload: None,
             dev: None,
         };
         let mut report = RuntimeReport {
@@ -1032,6 +1107,164 @@ mod tests {
         };
         report.metrics.tick_count = 2;
         Ok((launch, link, runtime, report))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_an_offered_pin_can_replace_the_release_on_a_live_link() -> io::Result<()> {
+        use atoll_types::ReleaseId;
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(reload::FILE);
+        link.reload_file = Some(path.clone());
+        let next = Reload {
+            instance: launch.instance,
+            generation: launch.generation,
+            expected: ReleaseId::generate(),
+            release: ReleaseId::generate(),
+            source: Ok(crate::ReloadSource {
+                environment: "dev".into(),
+                projection: atoll_store::BlobId::digest(b"projection"),
+                manifest: None,
+                capabilities: Default::default(),
+            }),
+        };
+        link.active = Some(next.expected);
+        report.release = link.active;
+        let mut lines = Vec::new();
+        crate::local::publish(&path, &next)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        report
+            .capabilities
+            .insert(atoll_control::RELOAD_CAPABILITY.into());
+        for request in [
+            Reload {
+                generation: next.generation + 1,
+                ..next.clone()
+            },
+            Reload {
+                instance: InstanceId::generate(),
+                ..next.clone()
+            },
+            Reload {
+                expected: ReleaseId::generate(),
+                ..next.clone()
+            },
+            next.clone(),
+        ] {
+            crate::local::publish(&path, &request)?;
+            exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+            assert_eq!(runtime.reload(), (request == next).then_some(&next));
+        }
+        let withdrawal = reload::Instruction::Withdraw {
+            instance: launch.instance,
+            generation: launch.generation,
+            serving: next.expected,
+            cursor: 9,
+        };
+        crate::local::publish(&path, &withdrawal)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        assert_eq!(runtime.withdrawal(report.release), Some(9));
+        assert_eq!(runtime.withdrawal(Some(next.release)), None);
+        assert!(link.offered.is_none());
+        crate::local::publish(&path, &next)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.withdrawal(report.release), None);
+        // The last offer arrived before withdrawal. The new serving pin
+        // must be restored before this server can acknowledge cursor 9.
+        crate::local::publish(&path, &withdrawal)?;
+        report.release = Some(next.release);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(link.active, report.release);
+        assert!(runtime.reload().is_none());
+        assert_eq!(runtime.withdrawal(Some(next.expected)), None);
+        report.release = Some(next.expected);
+        assert!(
+            exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_reply_carries_a_game_build_and_a_release_and_each_waits_for_its_own_receipt()
+    -> io::Result<()> {
+        use atoll_control::{DevAction, DevReport};
+        use atoll_types::ReleaseId;
+        let (mut launch, mut link, mut runtime, mut report) = linked_pair()?;
+        launch
+            .requirements
+            .as_mut()
+            .ok_or_else(refused)?
+            .development = true;
+        runtime.requirements.development = true;
+        let root = tempfile::tempdir()?;
+        let (offers, commands) = (root.path().join(reload::FILE), root.path().join(DEV_FILE));
+        link.reload_file = Some(offers.clone());
+        link.dev_file = Some(commands.clone());
+        let next = Reload {
+            instance: launch.instance,
+            generation: launch.generation,
+            expected: ReleaseId::generate(),
+            release: ReleaseId::generate(),
+            source: Ok(crate::ReloadSource {
+                environment: "dev".into(),
+                projection: atoll_store::BlobId::digest(b"projection"),
+                manifest: None,
+                capabilities: Default::default(),
+            }),
+        };
+        let command = DevCommand {
+            instance_id: launch.instance,
+            generation: launch.generation,
+            sequence: 1,
+            action: DevAction::Reload {
+                build: atoll_store::BlobId::digest(b"guest"),
+                manifest: atoll_store::BlobId::digest(b"manifest"),
+                restart: None,
+            },
+        };
+        crate::local::publish(&offers, &next)?;
+        crate::local::publish(&commands, &command)?;
+        link.active = Some(next.expected);
+        report.release = link.active;
+        report.dev = Some(DevReport::default());
+        report
+            .capabilities
+            .extend([DEV_CAPABILITY, atoll_control::RELOAD_CAPABILITY].map(str::to_owned));
+        let mut lines = Vec::new();
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.reload(), Some(&next));
+        assert_eq!(runtime.take_dev_command(), Some(command));
+
+        // The game build is done first. The release stays on offer.
+        let mut game_first = report.clone();
+        game_first.dev = Some(DevReport {
+            sequence: 1,
+            accepted: true,
+            ..Default::default()
+        });
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &game_first,
+            false,
+            &mut lines,
+        )
+        .await?;
+        assert_eq!(runtime.reload(), Some(&next));
+        assert_eq!(runtime.take_dev_command(), None);
+
+        // The release is active first. The game build stays on offer.
+        report.release = Some(next.release);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        assert_eq!(runtime.take_dev_command(), Some(command));
+        assert_eq!(link.active, Some(next.release));
+        Ok(())
     }
 
     #[tokio::test(flavor = "current_thread")]

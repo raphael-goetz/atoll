@@ -405,6 +405,16 @@ impl RunningEngine {
 }
 
 impl Actors {
+    /// Keep the clocks, entity IDs and hitboxes of unchanged rigs. Call at the
+    /// content boundary. Only actors bound to the previous release follow it.
+    pub fn repin(&self, previous: ReleaseId, next: ReleaseId) {
+        for actor in lock(&self.inner.state).actors.values_mut() {
+            if actor.release == Some(previous) {
+                actor.release = Some(next);
+            }
+        }
+    }
+
     pub(crate) fn new(registry: &mut Registry) -> Result<Self, MetricError> {
         Ok(Self {
             inner: Arc::new(Inner {

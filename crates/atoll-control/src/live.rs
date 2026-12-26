@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
@@ -41,6 +42,9 @@ pub struct MenuClick {
     pub instance_id: InstanceId,
     /// Its process lifetime.
     pub generation: u64,
+    /// Release that rendered the interaction. Older servers omit this pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseId>,
     /// Position among the clicks of this lifetime. A repeated number is the
     /// same click and never runs twice.
     pub sequence: u64,
@@ -116,6 +120,9 @@ pub struct LiveValues {
     pub instance_id: InstanceId,
     /// Process lifetime the values are for.
     pub generation: u64,
+    /// How this group delivers its latest content release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadStatus>,
     /// Name of the server: its group and its number in the group.
     pub server: String,
     /// Name of its group.
@@ -128,6 +135,127 @@ pub struct LiveValues {
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
     pub answers: Vec<ClickAnswer>,
+    /// Clicks to resend with their original timestamps after the next report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<u64>,
+}
+
+/// Last content rollout of one group, including the reason for replacement.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReloadStatus {
+    /// Release the rollout attempted.
+    pub release: ReleaseId,
+    /// Switch in play or replace the process.
+    pub strategy: crate::Strategy,
+    /// Progress of the group, including rollback.
+    pub status: crate::RolloutStatus,
+    /// Reason for a replacement or rejection, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl crate::Desired {
+    pub(crate) fn reload_status(
+        &self,
+        group: &crate::Group,
+    ) -> Result<Option<ReloadStatus>, ApiError> {
+        let Some(rollout) = &group.rollout else {
+            return Ok(None);
+        };
+        Ok(self
+            .manifest(group.template_id, rollout.to)?
+            .content_release
+            .map(|release| ReloadStatus {
+                release,
+                strategy: rollout.strategy,
+                status: rollout.status,
+                reason: rollout.reason.clone(),
+            }))
+    }
+}
+
+/// Managed consumers for the network's CMS reviewer. The deployment and
+/// heartbeat come from the transaction used to read the delivery page.
+pub fn server_delivery(
+    tx: &impl ReadTransaction,
+    network_id: NetworkId,
+    now: Timestamp,
+) -> Result<Vec<ServerDelivery>, ApiError> {
+    let state = match Snapshot::load(tx, network_id) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let instances = crate::ListInstances {
+        network_id,
+        group_id: None,
+    }
+    .project_snapshot(tx, &state, now, false, std::convert::identity)?;
+    let mut servers = Vec::new();
+    for instance in instances.into_iter().filter(|i| !i.phase.terminal()) {
+        let a = &instance.assignment;
+        let group = state.desired.group(a.group_id)?;
+        let instruction = crate::rollout::reload::instruction(&state.desired, a)?;
+        let blocked = group
+            .content
+            .as_ref()
+            .and_then(|policy| policy.blocked.as_ref())
+            .and_then(|block| {
+                block
+                    .release
+                    .map(|release| (release, block.message.clone()))
+            });
+        let Some(desired) = state
+            .desired
+            .manifest(a.template_id, instruction.revision)?
+            .content_release
+            .or_else(|| blocked.as_ref().map(|(release, _)| *release))
+        else {
+            continue;
+        };
+        let status = state.desired.reload_status(group)?;
+        // A preflight failure has no rollout of its own. Don't attribute the
+        // preceding deployment's decision to this publication.
+        let rollout = group.rollout.as_ref().filter(|_| {
+            blocked
+                .as_ref()
+                .is_none_or(|(id, _)| status.as_ref().is_some_and(|status| status.release == *id))
+        });
+        let live = rollout.is_some_and(|r| r.strategy == crate::Strategy::Live);
+        let rejected = match (rollout.and_then(|r| r.failure), status) {
+            (Some(failure), Some(status))
+                if live
+                    && !matches!(
+                        failure.gate,
+                        crate::GateFailure::Requested | crate::GateFailure::Interrupted
+                    )
+                    && failure
+                        .lifetime
+                        .is_some_and(|l| l.instance == a.id && l.generation == a.generation) =>
+            {
+                status.reason.map(|message| (status.release, message))
+            }
+            _ => None,
+        };
+        servers.push(ServerDelivery {
+            instance: a.id,
+            desired,
+            blocked,
+            active: instance
+                .runtime
+                .as_ref()
+                .filter(|r| r.phase.accepting())
+                .and_then(|r| r.release),
+            rejected,
+            server: ServerDeployment {
+                group: group.name.clone(),
+                generation: a.generation,
+                live,
+                replacement_reason: rollout.filter(|_| !live).and_then(|r| r.reason.clone()),
+            },
+        });
+    }
+    Ok(servers)
 }
 
 /// The file a node writes for one server.
@@ -155,6 +283,10 @@ pub struct LiveInstance {
     pub server: String,
     /// Content release it runs.
     pub release: Option<ReleaseId>,
+    /// The release offered to this generation but not yet acknowledged.
+    pub pending_release: Option<ReleaseId>,
+    /// How the group delivers the content release.
+    pub reload: Option<ReloadStatus>,
 }
 
 /// The node's running servers, and the group of every server of the network.
@@ -181,7 +313,17 @@ pub fn live_instances(
             .iter()
             .filter(|(other, b)| b.group_id == a.group_id && *other <= id)
             .count();
+        let target = crate::rollout::reload::instruction(&state.desired, a)?;
+        let pending_release = if target.revision != a.revision {
+            state
+                .desired
+                .manifest(a.template_id, target.revision)?
+                .content_release
+        } else {
+            None
+        };
         running.push(LiveInstance {
+            pending_release,
             id: *id,
             generation: a.generation,
             group_id: a.group_id,
@@ -191,6 +333,7 @@ pub fn live_instances(
                 .desired
                 .manifest(a.template_id, a.revision)?
                 .content_release,
+            reload: state.desired.reload_status(group)?,
         });
     }
     Ok((running, groups))

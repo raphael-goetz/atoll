@@ -144,8 +144,8 @@ pub struct Instance {
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
-    /// Content release pinned for this lifetime. A running server reports the
-    /// release it verified as `runtime.release`.
+    /// Assigned release, updated with the heartbeat that acknowledges a live
+    /// activation. A server reports the release it verified as `runtime.release`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_release: Option<atoll_types::ReleaseId>,
     /// Latest matching observation.
@@ -334,6 +334,9 @@ pub struct Work {
     /// Current instruction and generation fence.
     #[serde(flatten)]
     pub assignment: Assignment,
+    /// Cancellation cursor to echo only after earlier live offers have settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<u64>,
     /// Mandatory world verification or restore, bound to this assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_change: Option<crate::WorldChange>,
@@ -387,6 +390,7 @@ impl Query for Poll {
         if !unchanged {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
+                    let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
                     let group = s.desired.group(a.group_id)?;
                     if a.intent == crate::Intent::Run {
                         s.desired.check_dev_environment(group)?;
@@ -403,14 +407,15 @@ impl Query for Poll {
                         continue;
                     }
                     assignments.push(Work {
+                        withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
                         world_change,
                         arena_command: s.desired.arena_command(a),
                         dev_command: s.desired.dev_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
-                        assignment: a.clone(),
+                        manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
+                        assignment: instruction,
                         map_id: crate::maps::assigned_map(tx, a)?,
-                        manifest: crate::maps::assigned_manifest(tx, &s.desired, a)?,
                         environment: group.environment.clone(),
                     });
                 }

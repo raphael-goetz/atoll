@@ -9,13 +9,15 @@ use std::{
 };
 
 use atoll_store::{BlobId, BlobStore};
-use flate2::{Decompress, FlushDecompress, Status, bufread::GzDecoder};
+use flate2::{
+    Compression, Decompress, FlushDecompress, Status, bufread::GzDecoder, write::ZlibEncoder,
+};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
 
 use crate::{
     Result, WorldError,
-    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES},
+    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES, without_identities},
     invalid,
 };
 
@@ -170,6 +172,9 @@ impl RegionIndex {
         Ok([x * 32 + i32::from(slot % 32), z * 32 + i32::from(slot / 32)])
     }
 
+    /// Read and check every chunk of a region file. In a `foreign` file, custom
+    /// items lose their identity. Returns whether there were any.
+    #[expect(clippy::too_many_arguments, reason = "one caller, all distinct")]
     pub(crate) fn read(
         &mut self,
         root: &Path,
@@ -178,22 +183,42 @@ impl RegionIndex {
         blobs: &BlobStore,
         remaining: &mut u64,
         sidecars: &mut BTreeSet<String>,
-    ) -> Result<()> {
+        foreign: bool,
+    ) -> Result<bool> {
         let mut slots = BTreeMap::new();
+        let mut reduced = false;
         self.frames(root, path, sidecars, |frame| {
             let Frame {
                 slot,
-                compression,
-                external,
+                mut compression,
+                mut external,
                 timestamp,
-                payload,
+                mut payload,
             } = frame;
             let [x, z] = self.coordinates(slot)?;
             let label = format!("{path}[{x},{z}]");
-            let nbt = expand(&label, compression, &payload)?;
+            let mut nbt = expand(&label, compression, &payload)?;
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
                 .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
+            if foreign {
+                // Entity documents may have a root without a name.
+                let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
+                let clean = without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
+                    path: label.clone(),
+                    source,
+                })?;
+                if let Some(clean) = clean {
+                    let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
+                    out.write_all(&clean)?;
+                    payload = out.finish()?;
+                    compression = 2;
+                    // Another compressor may need more than a region can hold.
+                    external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
+                    nbt = clean;
+                    reduced = true;
+                }
+            }
             if self.native && nbt.starts_with(b"PCHK") {
                 if self.kind != ChunkKind::Terrain
                     // Fixed header, heightmap count, four table counts,
@@ -232,7 +257,7 @@ impl RegionIndex {
             Ok(())
         })?;
         self.slots.extend(slots);
-        Ok(())
+        Ok(reduced)
     }
 
     // Shared framing checks for map intake and private entity edits. The

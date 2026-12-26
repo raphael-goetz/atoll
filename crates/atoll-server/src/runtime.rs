@@ -113,13 +113,12 @@ fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequire
 
 // The optional content store opens before the engine. Resolve the already
 // provisioned cache before allowing it to open a writable database.
-fn check_content_location(server: &EngineConfig) -> Result<()> {
+fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
     if server.distro == Some(Distro::Lobby)
         && let Some(source) = &server.storage.source
     {
         let snapshot = source.canonicalize().context("missing lobby snapshot")?;
-        let cache = server
-            .data_dir
+        let cache = data
             .join("kraken-cache-v1")
             .canonicalize()
             .context("missing provisioned content cache")?;
@@ -183,16 +182,11 @@ async fn serve(
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }
+    let data = atoll_node::managed_content_dir(&server.data_dir, required.release);
     if content.is_some() {
-        check_content_location(&server)?;
+        check_content_location(&server, &data)?;
     }
-    let active = content::load(
-        content,
-        &server.data_dir,
-        &report.capabilities,
-        required.release,
-    )
-    .await?;
+    let active = content::load(content, &data, &report.capabilities, required.release).await?;
     report.release = active.as_ref().map(|active| active.release);
     let pinned = active
         .as_ref()
@@ -203,11 +197,7 @@ async fn serve(
     let prepared = preparing(
         link,
         report,
-        items::load(
-            items,
-            &server.data_dir,
-            items::Source::Managed(active.as_ref()),
-        ),
+        items::load(items, &data, items::Source::Managed(active.as_ref())),
     )
     .await?;
     let map_id = link.map();
@@ -290,6 +280,11 @@ async fn serve(
     }
     .context("starting server")?;
     let staged = prepared.as_ref().map(items::Prepared::source);
+    let locale = prepared
+        .as_ref()
+        .map_or("en", items::Prepared::locale)
+        .to_owned();
+    let manifest = prepared.as_ref().map(items::Prepared::manifest);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
     // Before custom blocks, so furniture sees the use of its item first.
@@ -320,11 +315,24 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
-    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+    // A match keeps the release it started on, also on a development server.
+    let reload = if let Some(sounds) = &sounds
+        && !report.capabilities.contains(ARENA_CAPABILITY)
+    {
+        report
+            .capabilities
+            .insert(atoll_control::RELOAD_CAPABILITY.into());
+        Some(crate::reload::Driver::new(locale, manifest, sounds.clone()))
+    } else {
+        None
+    };
+    if let (Some(content), Some(huds)) = (actors.content(), actors.hud.huds())
+        && !content.mobs.scenes.is_empty()
+    {
         crate::scenes::install(
             &engine,
             content,
-            &actors.hud,
+            huds,
             sounds.clone(),
             crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
         )?;
@@ -336,6 +344,7 @@ async fn serve(
         console,
         actors,
         games,
+        reload,
     };
     let serving = supervise(
         &mut engine,
@@ -429,6 +438,8 @@ async fn serve(
 
 /// Per-server runtime parts the supervisor drives beside the engine.
 struct Services {
+    /// One off-tick preparation at a time for this generation.
+    reload: Option<crate::reload::Driver>,
     /// Console lines, including reserved item grants.
     console: Console,
     /// Generation-local actor commands on the pinned release.
@@ -449,6 +460,7 @@ async fn supervise(
         console,
         actors,
         games,
+        reload,
     } = services;
     let games = games.as_ref();
     if let Some(map) = map {
@@ -484,6 +496,15 @@ async fn supervise(
                 let checkpoint = checkpoints.active_or_due();
                 link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
+                // A receipt waits for the next tick. While a save holds that
+                // tick, the reports have to go on, so the switch comes after.
+                if !checkpoint
+                    && let Some(reload) = reload
+                    && report.phase.accepting()
+                    && !link.draining()
+                {
+                    reload.poll(engine, link, report, actors).await;
+                }
                 if checkpoint && !link.draining() && report.phase.accepting() {
                     checkpoints.poll(engine).await;
                 }
@@ -802,11 +823,11 @@ mod tests {
         let cache = server.data_dir.join("kraken-cache-v1");
         std::fs::create_dir_all(&cache)?;
         server.storage.source = Some(server.data_dir.clone());
-        assert!(check_content_location(&server).is_err());
+        assert!(check_content_location(&server, &server.data_dir).is_err());
         let snapshot = root.path().join("published");
         std::fs::create_dir(&snapshot)?;
         server.storage.source = Some(snapshot);
-        check_content_location(&server)
+        check_content_location(&server, &server.data_dir)
     }
 
     #[test]

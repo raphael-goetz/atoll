@@ -191,8 +191,27 @@ impl Processes {
             {
                 return Err(Error::Assignment);
             }
-            if let Some(required) = launch.requirements {
+            if let Some(mut required) = launch.requirements {
                 let mut expected = atoll_control::RuntimeRequirements::from(&work.manifest);
+                // The monitor fences every live pin on the original authenticated
+                // stream. All other launch requirements remain immutable.
+                if let (Some(_), Some(release)) = (required.release, work.manifest.content_release)
+                {
+                    required.release = Some(release);
+                    // A starting process has no capabilities yet. Keep
+                    // supervising it and reject an unsupported switch on
+                    // this generation's heartbeat once it can answer.
+                    if let Some(r) = &mut s.runtime
+                        && r.phase.accepting()
+                        && r.release != Some(release)
+                        && !r.capabilities.contains(atoll_control::RELOAD_CAPABILITY)
+                    {
+                        r.reload_failure = Some(atoll_control::ReloadFailure {
+                            release,
+                            message: "This server cannot apply content updates in play.".into(),
+                        });
+                    }
+                }
                 // An old monitor has no development bit. Keep supervising
                 // existing sessions without granting new debug commands.
                 // Outside dev only a withdrawal can pass this check.
@@ -823,6 +842,39 @@ mod tests {
             exit(&processes, &stopping)?.as_deref(),
             Some("graceful_stop")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_pin_during_startup_does_not_end_supervision() -> Outcome {
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut w = work()?;
+        let initial = atoll_types::ReleaseId::generate();
+        w.manifest.content_release = Some(initial);
+        let directory = processes.directory(&w);
+        fs::create_dir_all(&directory)?;
+        let launch = launch(&w, std::env::current_exe()?, &config);
+        publish(&directory.join("launch.json"), &launch)?;
+        let lock = File::create(directory.join("monitor.lock"))?;
+        lock.lock()?;
+        let mut status = Status::new(&launch);
+        let path = directory.join("status.json");
+        publish(&path, &status)?;
+        let target = atoll_types::ReleaseId::generate();
+        w.manifest.content_release = Some(target);
+        assert!(processes.status(&w)?.unwrap().runtime.is_none());
+        status.runtime = Some(atoll_control::RuntimeReport {
+            phase: atoll_control::RuntimePhase::Ready,
+            release: Some(initial),
+            ..Default::default()
+        });
+        publish(&path, &status)?;
+        let report = processes.status(&w)?.unwrap().runtime.unwrap();
+        assert_eq!(report.release, Some(initial));
+        assert_eq!(report.reload_failure.unwrap().release, target);
+        w.manifest.capacity.players += 1;
+        assert!(matches!(processes.status(&w), Err(Error::Assignment)));
         Ok(())
     }
 

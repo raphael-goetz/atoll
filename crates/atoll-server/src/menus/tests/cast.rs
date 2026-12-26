@@ -366,6 +366,125 @@ async fn gone(bot: &mut Bot, entity: i32) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_captions_keep_figure_ids_and_close_the_previous_dialogue() -> Result<()> {
+    async fn pair(bot: &mut Bot, name: &str, text: &str) -> Result<(i32, i32)> {
+        let (mut npc, mut sign) = (None, None);
+        loop {
+            let event = bot
+                .wait_for(
+                    |e| {
+                        matches!(e, BotEvent::Figure(FigurePacket::Data { data, .. })
+                    if data.name.as_deref() == Some(name) || data.text.as_deref() == Some(text))
+                    },
+                    WAIT,
+                )
+                .await?;
+            if let BotEvent::Figure(FigurePacket::Data { entity, data }) = event {
+                if data.name.as_deref() == Some(name) {
+                    npc = Some(entity);
+                } else {
+                    sign = Some(entity);
+                }
+            }
+            if let (Some(npc), Some(sign)) = (npc, sign) {
+                return Ok((npc, sign));
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let [x, y, z] = start_point(&engine).await?;
+    let template = TemplateId::generate();
+    let (npc, sign) = (ContentId::generate(), ContentId::generate());
+    let (old, next) = (ReleaseId::generate(), ReleaseId::generate());
+    let speaker = |name| guide(name, 32, template, &[[x, y, z + 2.]]);
+    let board = |text: &str| -> Result<Hologram> {
+        Ok(serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "lines": [{"translations": {}, "packaged": text}],
+            "placements": [{"place": {"kind": "template", "template": template},
+                "position": [x + 2., y, z]}]
+        }))?)
+    };
+    let (cast, events) = Cast::pinned(
+        &engine,
+        template,
+        Some(old),
+        BTreeMap::from([(npc, speaker("Guide")?)]),
+        BTreeMap::from([(sign, board("Station")?)]),
+    )?;
+    let snapshot = |release| {
+        State::new(
+            Content::default(),
+            None,
+            None,
+            Some(release),
+            Network::default(),
+        )
+    };
+    let mut initial = snapshot(old);
+    initial.cast = cast;
+    let commands = start(&engine, initial, None, Some(events), None);
+    let (_, shared) = commands.runtime.as_ref().context("no menus")?;
+    let mut viewer = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    let mut visitor = Bot::connect(engine.local_addr(), BotOptions::named("Visitor")).await?;
+    for bot in [&mut viewer, &mut visitor] {
+        bot.move_to(x, y, z).await?;
+        bot.look(0., 0.).await?;
+    }
+    let ids = pair(&mut viewer, "Guide", "Station").await?;
+    assert_eq!(pair(&mut visitor, "Guide", "Station").await?, ids);
+    viewer.interact(ids.0).await?;
+    let old_screen = dialogue(&mut viewer).await?;
+    assert_eq!(old_screen.title, "Guide");
+
+    let mut speaker = speaker("Conductor")?;
+    speaker.dialogue[0].text.packaged = "Tickets please!".into();
+    assert!(Cast::prepare([(npc, &speaker)], [(sign, &board("<nobody>")?)]).is_err());
+    let mut moved = board("Platform")?;
+    moved.placements[0].position[0] += 1.;
+    let different = Cast::prepare([(npc, &speaker)], [(sign, &moved)])?;
+    assert!(!lock(shared).cast.same_places(&different));
+    let mut edited = snapshot(next);
+    edited.cast = Cast::prepare([(npc, &speaker)], [(sign, &board("Platform")?)])?;
+    let mut pending = Prepared(edited);
+    timeout(WAIT, async {
+        loop {
+            let target = commands.clone();
+            let receipt = engine.commands().try_enqueue_content(move |_| {
+                let result = target.switch(old, &mut pending, || {});
+                (pending, result)
+            })?;
+            let (_, (previous, applied)) = receipt.wait().await?;
+            if applied? {
+                return Ok::<(), anyhow::Error>(());
+            }
+            pending = previous;
+        }
+    })
+    .await??;
+    viewer
+        .wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::DialogClosed)),
+            WAIT,
+        )
+        .await?;
+    assert_eq!(pair(&mut viewer, "Conductor", "Platform").await?, ids);
+    assert_eq!(pair(&mut visitor, "Conductor", "Platform").await?, ids);
+    viewer.answer_dialog(&old_screen.buttons[0].1).await?;
+    refused(shared, 1).await?;
+    visitor.interact(ids.0).await?;
+    let current = dialogue(&mut visitor).await?;
+    assert_eq!(current.title, "Conductor");
+    assert_eq!(current.text, "Tickets please!");
+    viewer.disconnect().await?;
+    visitor.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let engine = engine(dir.path()).await?;

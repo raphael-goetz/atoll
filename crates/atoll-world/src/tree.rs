@@ -9,11 +9,12 @@ use std::{
 };
 
 use atoll_store::{BlobId, Storage};
+use flate2::{Compression, write::GzEncoder};
 use tempfile::TempDir;
 
 use crate::{
     Dependencies, Manifest, MapMetadata, MapStore, Placement, Prepared, RegionIndex, Result,
-    WorldError,
+    SkipReason, Skipped, WorldError,
     archive::{self, MAX_BYTES, MAX_FILES, safe_path},
     chunk::{self, ChunkKind, MAX_NBT_BYTES},
     invalid, metadata, region,
@@ -313,6 +314,37 @@ fn read_nbt(root: &Path, path: &str, remaining: &mut u64) -> Result<(Vec<u8>, Ve
     Ok((bytes, nbt))
 }
 
+fn identities(path: &str) -> Skipped {
+    Skipped {
+        path: path.to_owned(),
+        reason: SkipReason::ItemIdentity,
+    }
+}
+
+/// The file to keep. A foreign one must not name our custom items.
+fn own_items(
+    foreign: bool,
+    path: &str,
+    bytes: Vec<u8>,
+    nbt: &[u8],
+    skipped: &mut Vec<Skipped>,
+) -> Result<Vec<u8>> {
+    if !foreign {
+        return Ok(bytes);
+    }
+    let clean = chunk::without_identities(nbt, true).map_err(|source| WorldError::Nbt {
+        path: path.to_owned(),
+        source,
+    })?;
+    let Some(clean) = clean else {
+        return Ok(bytes);
+    };
+    skipped.push(identities(path));
+    let mut out = GzEncoder::new(Vec::new(), Compression::default());
+    out.write_all(&clean)?;
+    Ok(out.finish()?)
+}
+
 impl MapStore {
     /// Import a bounded ZIP32 upload from a seekable stream. The temporary
     /// directory is private and removed even when validation fails. Workspace
@@ -326,6 +358,7 @@ impl MapStore {
 
     /// Import a quiescent, private Anvil tree. Do not pass an active server
     /// directory or a directory that another process can modify during intake.
+    /// Custom items lose their identity, which [`Prepared::skipped`] reports.
     pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
         self.stage_tree(root, None, None, None)
     }
@@ -351,7 +384,10 @@ impl MapStore {
             return Err(invalid("level.dat", "missing level metadata"));
         }
         let mut remaining = MAX_EXPANDED_WORLD;
+        let foreign = parent.is_none();
+        let mut skipped = Vec::new();
         let (bytes, level) = read_nbt(root, "level.dat", &mut remaining)?;
+        let bytes = own_items(foreign, "level.dat", bytes, &level, &mut skipped)?;
         let (data_version, name) =
             chunk::level_version(&level).map_err(|source| WorldError::Nbt {
                 path: "level.dat".into(),
@@ -391,6 +427,7 @@ impl MapStore {
                     path: path.clone(),
                     source,
                 })?;
+                let bytes = own_items(foreign, path, bytes, &nbt, &mut skipped)?;
                 files.insert(path.clone(), blobs.put(&bytes)?);
             } else if path.ends_with(".mca") || path.ends_with(".pump") || path.ends_with(".linear")
             {
@@ -406,14 +443,18 @@ impl MapStore {
                 )) {
                     return Err(invalid(path, "mixed native and Anvil region"));
                 }
-                index.read(
+                let reduced = index.read(
                     root,
                     path,
                     data_version,
                     blobs,
                     &mut remaining,
                     &mut sidecars,
+                    foreign,
                 )?;
+                if reduced {
+                    skipped.push(identities(path));
+                }
                 regions.insert(path.clone(), self.put(&index)?);
             }
         }
@@ -434,7 +475,7 @@ impl MapStore {
         if let Some(placements) = placements {
             metadata.placements = placements;
         }
-        self.finish(Manifest {
+        let prepared = self.finish(Manifest {
             version: 1,
             parents: parent.into_iter().collect(),
             data_version,
@@ -445,7 +486,8 @@ impl MapStore {
             regions,
             metadata: self.put(&metadata)?,
             dependencies,
-        })
+        })?;
+        Ok(prepared.with_skipped(skipped))
     }
 
     /// Materialize a complete snapshot in a new private directory. Anvil imports

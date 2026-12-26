@@ -119,13 +119,13 @@ impl Prepared {
         self.id
     }
 
-    /// Archive content that a ZIP import left out, such as system files.
+    /// Content that an import left out, such as system files in a ZIP.
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
     }
 
     pub(crate) fn with_skipped(mut self, skipped: Vec<Skipped>) -> Self {
-        self.skipped = skipped;
+        self.skipped.extend(skipped);
         self
     }
 

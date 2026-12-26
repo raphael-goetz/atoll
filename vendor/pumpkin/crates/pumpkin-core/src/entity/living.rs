@@ -1058,6 +1058,12 @@ impl LivingEntity {
         // refused piece goes back into the inventory, or drops when it is full.
         changed.retain(|(slot, stack)| {
             if slot.slot_type() != pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
+                || player.world().server.upgrade().is_some_and(|server| {
+                    server
+                        .item_hook
+                        .get()
+                        .is_some_and(|hook| hook.keep_worn(stack))
+                })
                 || crate::item::hooks::allow(
                     player,
                     &crate::item::hooks::ItemAction::Equip(slot.clone()),
@@ -1067,11 +1073,15 @@ impl LivingEntity {
                 return true;
             }
             let inventory = player.inventory();
-            inventory
+            let mut equipment = inventory
                 .entity_equipment
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(slot, ItemStack::EMPTY.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(slot).are_equal(stack) {
+                return false;
+            }
+            equipment.put(slot, ItemStack::EMPTY.clone());
+            drop(equipment);
             inventory.offer(stack.clone(), true, player);
             false
         });

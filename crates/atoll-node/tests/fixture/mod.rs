@@ -226,6 +226,19 @@ pub(super) async fn server() -> io::Result<()> {
         report
             .capabilities
             .insert(atoll_control::DEV_CAPABILITY.into());
+        // With a pinned release this server also takes live content updates.
+        report.release = link.requirements().release;
+        if report.release.is_some() {
+            report
+                .capabilities
+                .extend(["java", "velocity", atoll_control::RELOAD_CAPABILITY].map(str::to_owned));
+            report.metrics.tps_milli = 20_000;
+            report.metrics.tick_ns = 100_000;
+            report.dev = Some(atoll_control::DevReport {
+                build: Some(atoll_store::BlobId::digest(b"first build").to_string()),
+                ..Default::default()
+            });
+        }
     }
     // Let the harness hold either prerequisite independently.
     while Path::new("defer-bind").try_exists()? {
@@ -290,6 +303,23 @@ pub(super) async fn server() -> io::Result<()> {
                 {
                     dev.sequence = command.sequence;
                     dev.accepted = true;
+                    if let atoll_control::DevAction::Reload { build, manifest, .. } = command.action {
+                        dev.accepted =
+                            atoll_node::read_game_reload(&env::current_dir()?, build, manifest).is_ok();
+                        if dev.accepted {
+                            dev.build = Some(build.to_string());
+                        }
+                    }
+                }
+                report.withdrawn = link.withdrawal(report.release);
+                if let Some(offer) = link.reload()
+                    && Some(offer.expected) == report.release
+                {
+                    // Activate only what the node really staged.
+                    if offer.source.is_err() || !offer.directory().is_dir() {
+                        return Err(io::Error::other("incomplete content offer"));
+                    }
+                    report.release = Some(offer.release);
                 }
                 if link.draining() {
                     fs::File::create("term")?.sync_all()?;
