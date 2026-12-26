@@ -238,6 +238,7 @@ impl Scenario {
                 template_id: self.template_id,
                 revision,
                 policy: Some(Policy::Fixed { replicas }),
+                dev_idle_seconds: None,
                 placement: None,
                 capacity: None,
                 follow: None,

@@ -238,6 +238,7 @@ impl<'a> Reservations<'a> {
         restart: Option<InstanceId>,
         sample: impl Fn(NodeId) -> Result<Option<HealthSample>, ApiError>,
     ) -> Result<Self, ApiError> {
+        desired.check_dev_environment(group)?;
         let manifest = desired.manifest(group.template_id, group.revision)?;
         let pins = manifest
             .retained_blobs()

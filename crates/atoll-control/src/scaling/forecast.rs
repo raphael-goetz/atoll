@@ -13,8 +13,8 @@ use super::{
     idle_default,
 };
 use crate::{
-    Group, Intent, ListInstances, Phase, Policy, Reconciliation, RuntimeOutcome, WorldPolicy,
-    admission,
+    Group, GroupKind, Intent, ListInstances, Phase, Policy, Reconciliation, RuntimeOutcome,
+    WorldPolicy, admission,
     planner::{Constraints, simulate},
     repository::Snapshot,
 };
@@ -22,6 +22,9 @@ use crate::{
 /// Demand gauges and the calculation behind the current replica target.
 #[derive(Default, Serialize, JsonSchema)]
 pub struct Forecast {
+    /// Development timeout in seconds. Absent for other workloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dev_idle_seconds: Option<u32>,
     /// Published unit selected by this policy.
     pub unit: String,
     /// Units per replica.
@@ -198,7 +201,7 @@ pub(crate) fn current_target(
     group: &Group,
     now: Timestamp,
 ) -> Result<u32, ApiError> {
-    if matches!(group.policy, Policy::Fixed { .. }) {
+    if matches!(group.policy, Policy::Fixed { .. }) && group.kind != GroupKind::Dev {
         return group.target(0, now);
     }
     Ok(assess(tx, s, group.id, now)?.limits.target)
@@ -225,10 +228,18 @@ fn assess(
     let mut quarantine = false;
     let mut unfinished_save = false;
     let mut stale = 0;
-    let idle_seconds = group
-        .counter
-        .as_ref()
-        .map_or_else(idle_default, |c| c.idle_seconds);
+    let dev = group.kind == GroupKind::Dev;
+    let idle_seconds = if dev {
+        let seconds = group.dev_idle_seconds.unwrap_or(super::DEV_IDLE_SECONDS);
+        f.dev_idle_seconds = Some(seconds);
+        seconds
+    } else {
+        group
+            .counter
+            .as_ref()
+            .map_or_else(idle_default, |c| c.idle_seconds)
+    };
+    let mut serving = 0u32;
     // Creation is previewed before the group has a durable row.
     if s.desired.assignments.values().any(|a| a.group_id == id) {
         let list = ListInstances {
@@ -252,6 +263,7 @@ fn assess(
             if a.intent != Intent::Run {
                 continue;
             }
+            serving += 1;
             if matches!(
                 phase,
                 Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
@@ -299,7 +311,7 @@ fn assess(
                 // The ledger accounts for it until its matching confirmation.
                 let extra = u64::from(observed.unwrap_or_default()).saturating_sub(load.reserved);
                 load.occupied = load.occupied.max(extra);
-                if phase == Phase::Ready && !load.active && idle_runtime(runtime) {
+                if phase == Phase::Ready && !load.active && idle_runtime(runtime, dev) {
                     f.warm_ready += 1;
                     limits.ready.insert(a.id);
                     if stabilized(
@@ -333,6 +345,13 @@ fn assess(
             .push("Startup lease expired, waiting for confirmed exit before replacement".into());
     }
     limits.target = f.target(group, now)?;
+    if dev && !limits.retire.is_empty() {
+        let expired = limits.retire.len() as u32;
+        limits.target = limits.target.min(serving.saturating_sub(expired));
+        f.reasons.push(format!(
+            "{expired} development sessions idle for {idle_seconds} seconds. Drain them and release their capacity on exit"
+        ));
+    }
     Ok(Assessment {
         forecast: f,
         limits,

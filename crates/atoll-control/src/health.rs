@@ -113,7 +113,6 @@ impl HealthSample {
         {
             return Err(conflict("Health sample predates the latest observation"));
         }
-        crate::scaling::record_idle(tx, self)?;
         tx.put(
             SAMPLES,
             &(h.network_id, h.node_id, slot(self.at)),
@@ -764,6 +763,7 @@ mod tests {
                 policy: Policy::Fixed {
                     replicas: u32::from(count),
                 },
+                dev_idle_seconds: None,
                 counter: None,
                 placement: None,
                 canary: None,

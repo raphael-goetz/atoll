@@ -491,6 +491,7 @@ async fn lobby(
                     name: LOBBY.into(),
                     environment: ENVIRONMENT.into(),
                     kind: GroupKind::Lobby,
+                    dev_idle_seconds: None,
                     template_id: template.id,
                     revision: 1,
                     policy: Some(Policy::Fixed { replicas: 1 }),

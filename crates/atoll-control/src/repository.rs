@@ -196,6 +196,7 @@ impl<T: Clone> Prepared<T> {
             crate::scaling::reset_idle(tx, network.id, instance)?;
         }
         if let Some(sample) = &self.sample {
+            crate::scaling::record_idle(tx, sample, &s.desired)?;
             sample.commit(tx)?;
         }
         if let Some(routing) = &self.routing {

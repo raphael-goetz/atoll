@@ -46,6 +46,203 @@ async fn cold(host: &Host, f: &Fixture) {
 }
 
 #[tokio::test]
+async fn dev_expiry_releases_capacity_and_survives_reconciliation_and_restart() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players": 4}), "dev").await;
+    let op = host.operator();
+    assert_eq!(
+        op.read("group.get", f.group.clone()).await["dev_idle_seconds"],
+        1800
+    );
+    let mut settings = f.group.clone();
+    settings["policy"] = json!({"fixed":{"replicas":1}});
+    for bad in [0, 86401] {
+        settings["dev_idle_seconds"] = json!(bad);
+        assert_eq!(
+            op.preview("group.scaling.set", settings.clone())
+                .await
+                .unwrap_err()
+                .field_paths(),
+            ["dev_idle_seconds"]
+        );
+    }
+    settings["dev_idle_seconds"] = json!(10);
+    op.change("group.scaling.set", settings).await;
+    f.ready_replica(&host).await;
+    let snapshot = f.node.poll(&host).await;
+    let mut sample = f.node.ready_heartbeat(&snapshot);
+    let node = f.node.client(&host);
+    // A spectator keeps the session open. An empty test round on its own does not.
+    sample["instances"][0]["runtime"]["connections"] = json!(1);
+    sample["instances"][0]["runtime"]["metrics"]["players"] = json!(1);
+    node.change(control::NODE_HEARTBEAT, sample.clone()).await;
+    tick(&host, later(Timestamp::now(), 12));
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    let runtime = &mut sample["instances"][0]["runtime"];
+    runtime["connections"] = json!(0);
+    runtime["metrics"]["players"] = json!(0);
+    runtime["game_phase"] = json!("playing");
+    runtime["arena"] = json!({
+        "capacity":1, "matches":[{"id":1,"map":"empty","revision":1,"state":"running","resets":0,"players":0}]
+    });
+    let now: Timestamp =
+        serde_json::from_value(node.change(control::NODE_HEARTBEAT, sample).await).unwrap();
+    tick(&host, later(now, 9));
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    tick(&host, later(now, 10));
+    let drained = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(drained["intent"], "drain");
+    assert_eq!(
+        op.read("group.get", f.group.clone()).await["policy"]["fixed"]["replicas"],
+        0
+    );
+    for phase in ["draining", "saving", "stopped"] {
+        f.node.report(&host, drained, phase).await;
+    }
+    drop(node);
+    drop(op);
+    drop(host);
+    let host = Host::open(&dir);
+    tick(&host, later(now, 30));
+    let op = host.operator();
+    op.change("group.reconcile", f.group.clone()).await;
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+    let status = plan(&host, &f).await;
+    assert_eq!(status["forecast"]["dev_idle_seconds"], 10);
+    assert_eq!(status["events"]["dev_expirations"], 1);
+    assert_eq!(status["plan"]["target"], 0);
+    // Both startup reservations fill the node. The original port and the
+    // same instance ID are reusable with a fresh generation.
+    op.change("group.scale", f.scale(2)).await;
+    let reopened = f.node.poll(&host).await;
+    let running = reopened["assignments"].as_array().unwrap();
+    assert_eq!(running.len(), 2);
+    assert!(
+        running.iter().any(|a| a["id"] == drained["id"]
+            && a["port"] == drained["port"]
+            && a["generation"] == 2)
+    );
+}
+
+#[tokio::test]
+async fn dev_placement_never_borrows_a_production_hosts_spare_budget() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":4}), "dev", 0).await;
+    let op = host.operator();
+    let mut input = json!({
+        "network_id": f.network,"name":"session","environment":"dev","kind":"dev",
+        "template_id": f.template["template_id"],"revision":1,"dev_idle_seconds":15
+    });
+    let session = op.change("group.create", input.clone()).await;
+    assert_eq!(session["policy"], json!({"fixed":{"replicas":1}}));
+    assert_eq!(session["dev_idle_seconds"], 15);
+    input["name"] = json!("elsewhere");
+    for name in ["staging", "production"] {
+        op.change(
+            "environment.create",
+            json!({"network_id":f.network, "name":name}),
+        )
+        .await;
+        input["environment"] = json!(name);
+        assert_eq!(
+            op.preview("group.create", input.clone())
+                .await
+                .unwrap_err()
+                .field_paths(),
+            ["environment"]
+        );
+    }
+    let credential = TokenId::generate();
+    let production = op
+        .change(
+            "node.register",
+            json!({
+                "network_id":f.network, "name":"main","credential_id":credential,
+                "capacity":{"cpu_millis":4000,"memory_mib":4096},
+                "ports":[{"first":23280,"last":23289}], "environment":"production"
+            }),
+        )
+        .await;
+    let prod = FakeNode {
+        id: serde_json::from_value(production["id"].clone()).unwrap(),
+        network: f.network,
+        credential,
+    };
+    prod.inventory(&host, json!({})).await;
+    f.node.inventory(&host, json!({})).await;
+    let over = f.scale(2);
+    let blocked = op.plan("group.scale", &over).await;
+    for reason in ["memory", "environment"] {
+        assert!(blocked.impact.warnings.iter().any(|w| w.contains(reason)));
+    }
+    assert_eq!(
+        op.apply("group.scale", over, &blocked)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(prod.poll(&host).await["assignments"], json!([]));
+    assert_eq!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let node = f.node.client(&host);
+    node.denied("group.scale", f.scale(1)).await;
+    node.denied(control::NODE_ASSIGNMENTS, prod.reference())
+        .await;
+}
+
+#[tokio::test]
+async fn calling_a_production_environment_dev_does_not_enable_development() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":4}), "dev", 0).await;
+    let op = host.operator();
+    let network = op
+        .change(
+            "network.create",
+            json!({
+                "name":"locked","budget":{"cpu_millis":1000,"memory_mib":1024}
+            }),
+        )
+        .await["id"]
+        .clone();
+    op.change(
+        "environment.create",
+        json!({"network_id": network, "name": "dev", "production":true}),
+    )
+    .await;
+    let template = op
+        .change(
+            "template.create",
+            json!({"network_id":network,"name":"test"}),
+        )
+        .await;
+    let mut revision = f.template;
+    revision["network_id"] = network.clone();
+    revision["template_id"] = template["id"].clone();
+    revision["manifest"]["content_release"] = Value::Null;
+    op.change("template.publish", revision).await;
+    let bad = json!({
+        "network_id": network,"name":"test","environment":"dev","kind":"dev",
+        "template_id": template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}
+    });
+    assert_eq!(
+        op.preview("group.create", bad)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["environment"]
+    );
+}
+
+#[tokio::test]
 async fn reserved_party_wakes_an_empty_group_then_drains_after_continuous_idle() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

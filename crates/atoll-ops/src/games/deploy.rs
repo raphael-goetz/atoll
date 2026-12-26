@@ -257,6 +257,7 @@ impl Mutation for Deploy {
             }
             None => {
                 CreateGroup {
+                    dev_idle_seconds: None,
                     network_id: network,
                     name,
                     environment: ENVIRONMENT.into(),

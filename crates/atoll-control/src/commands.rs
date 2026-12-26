@@ -504,6 +504,9 @@ pub struct CreateGroup {
     /// One policy for this group.
     #[serde(default)]
     pub policy: Option<Policy>,
+    /// Development sessions only. Drain after 1–86400 idle seconds, default 1800.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_idle_seconds: Option<u32>,
     /// Require current node inventory and enforce these placement constraints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::PlacementPolicy>,
@@ -544,6 +547,7 @@ impl Change for CreateGroup {
                 .clone()
                 .unwrap_or_else(|| manifest.capacity.clone()),
             policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
+            dev_idle_seconds: self.dev_idle_seconds,
             counter: None,
             placement: self.placement.clone(),
             canary: None,
@@ -551,6 +555,8 @@ impl Change for CreateGroup {
             rollout: None,
             manual: None,
         };
+        s.desired.check_dev_environment(&group)?;
+        group.configure_idle()?;
         if let Some(follow) = &self.follow {
             let policy = crate::ContentPolicy::new(store, &s.desired, &group, follow, false)?;
             group.content = Some(policy);
@@ -683,9 +689,25 @@ pub(crate) fn plan_group(
         group.manual = None;
         s.dirty = true;
     }
-    let output = group.clone();
     let (forecast, plan) = crate::scaling::evaluate(tx, &s, id, now, mode)?;
-    let scaling = crate::scaling::PendingEvents::from_plan(&plan);
+    let group = s
+        .desired
+        .groups
+        .get_mut(&id)
+        .ok_or_else(|| missing("Unknown group"))?;
+    let expiry = group.kind == GroupKind::Dev && mode != crate::scaling::Mode::FixedScale;
+    if expiry && plan.actions.iter().any(|a| matches!(a, Action::Drain(_))) {
+        // A dev target opens sessions once. Persist the reduction with the
+        // drain so neither the next pass nor a controller restart reopens them.
+        if let Policy::Fixed { replicas } = &mut group.policy {
+            *replicas = (*replicas).min(plan.after.replicas);
+        }
+        if let Some(manual) = &mut group.manual {
+            manual.replicas = manual.replicas.min(plan.after.replicas);
+        }
+    }
+    let output = group.clone();
+    let scaling = crate::scaling::PendingEvents::from_plan(&plan, expiry);
     let starts = plan.actions.iter().filter_map(|action| match action {
         Action::Start(a) => Some(a),
         Action::Drain(_) | Action::Stop(_) => None,
@@ -894,7 +916,10 @@ impl Change for Report {
             if self.phase != Phase::Ready
                 || a.intent != Intent::Run
                 || phase.terminal()
-                || s.desired.group(a.group_id)?.kind != GroupKind::Arena
+                || !matches!(
+                    s.desired.group(a.group_id)?.kind,
+                    GroupKind::Arena | GroupKind::Dev
+                )
                 || crate::maps::assigned_manifest(tx, &s.desired, a)?.map != Some(revision)
             {
                 return Err(conflict(
