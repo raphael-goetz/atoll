@@ -1,0 +1,2726 @@
+{
+  "schema": 2,
+  "machine": {
+    "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+    "threads": 24,
+    "memory_gib": 23.5,
+    "os": "linux",
+    "arch": "x86_64"
+  },
+  "settings": {
+    "suite_version": 2,
+    "steps": true,
+    "idle_s": 3,
+    "warmup_s": 12,
+    "window_s": 12,
+    "mix": "walk=30,sprint=15,jump=15,fight=30,idle=10",
+    "chat_every_s": 30.0,
+    "switch_every_s": 60.0,
+    "arena_size": 8,
+    "arena_spacing": 16.0,
+    "view_distance": 4,
+    "server_cpus": "0-3",
+    "bot_cpus": "8-15"
+  },
+  "software": {
+    "atoll": {
+      "version": "c7d5ec09",
+      "binary": "3f2d906568f8f4346d40eafee18e1900"
+    },
+    "atoll-proxy": {
+      "version": "c7d5ec09",
+      "binary": "f3ef1c0f513fbdd93bc0e8c6d8d03310"
+    }
+  },
+  "rounds": 3,
+  "metrics": [
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 10027.208333333334,
+      "run_medians": [
+        10027.208333333334
+      ],
+      "spread": 0.09597013126784207,
+      "tolerance": 0.14395519690176312,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 886.9958333333333,
+      "run_medians": [
+        886.9958333333333
+      ],
+      "spread": 0.10977127851972249,
+      "tolerance": 0.16465691777958374,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.2499999999999996,
+      "run_medians": [
+        2.2499999999999996
+      ],
+      "spread": 0.07407407407407422,
+      "tolerance": 0.11111111111111133,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.003331652044003644,
+      "run_medians": [
+        0.003331652044003644
+      ],
+      "spread": 1.0000179555947586,
+      "tolerance": 1.5000269333921379,
+      "gated": false
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 79.5546875,
+      "run_medians": [
+        79.5546875
+      ],
+      "spread": 0.06176961602671119,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 182.60546875,
+      "run_medians": [
+        182.60546875
+      ],
+      "spread": 0.027060560035938135,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 0.8119536082474227,
+      "run_medians": [
+        0.8119536082474227
+      ],
+      "spread": 0.12087369647420551,
+      "tolerance": 0.18131054471130825,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 1.1818125,
+      "run_medians": [
+        1.1818125
+      ],
+      "spread": 0.07911576497963926,
+      "tolerance": 0.1186736474694589,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 1.3143625,
+      "run_medians": [
+        1.3143625
+      ],
+      "spread": 0.08835081646045188,
+      "tolerance": 0.13252622469067782,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 47922.31333333333,
+      "run_medians": [
+        47922.31333333333
+      ],
+      "spread": 0.010798796997418198,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 31450.450833333332,
+      "run_medians": [
+        31450.450833333332
+      ],
+      "spread": 0.7620145137824071,
+      "tolerance": 1.1430217706736108,
+      "gated": false
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.7883333333333333,
+      "run_medians": [
+        0.7883333333333333
+      ],
+      "spread": 0.6923890063424948,
+      "tolerance": 1.0385835095137421,
+      "gated": false
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 4226.9925,
+      "run_medians": [
+        4226.9925
+      ],
+      "spread": 0.013894433611289012,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 3.833333333333334,
+      "run_medians": [
+        3.833333333333334
+      ],
+      "spread": 0.02173913043478253,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.003331652044003644,
+      "run_medians": [
+        0.003331652044003644
+      ],
+      "spread": 1.0000179555947586,
+      "tolerance": 1.5000269333921379,
+      "gated": false
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 79.5546875,
+      "run_medians": [
+        79.5546875
+      ],
+      "spread": 0.06176961602671119,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 329.93359375,
+      "run_medians": [
+        329.93359375
+      ],
+      "spread": 0.026177142654179936,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 5.4485294117647065,
+      "run_medians": [
+        5.4485294117647065
+      ],
+      "spread": 0.02662124200585739,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 7.605,
+      "run_medians": [
+        7.605
+      ],
+      "spread": 0.08670531747454834,
+      "tolerance": 0.1300579762118225,
+      "gated": true
+    },
+    {
+      "scenario": "arena",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 9.62133333333333,
+      "run_medians": [
+        9.62133333333333
+      ],
+      "spread": 0.16286031042128588,
+      "tolerance": 0.2442904656319288,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.791666666666667,
+      "run_medians": [
+        2.791666666666667
+      ],
+      "spread": 0.08955223880596998,
+      "tolerance": 0.13432835820895497,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033315093264246,
+      "run_medians": [
+        0.0033315093264246
+      ],
+      "spread": 0.00005619003477295853,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.3671875,
+      "run_medians": [
+        81.3671875
+      ],
+      "spread": 0.011185789726356216,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 137.81640625,
+      "run_medians": [
+        137.81640625
+      ],
+      "spread": 0.01264136504067345,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 1.8361538461538462,
+      "run_medians": [
+        1.8361538461538462
+      ],
+      "spread": 0.05359707112329027,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 2.6969230769230768,
+      "run_medians": [
+        2.6969230769230768
+      ],
+      "spread": 0.02802135115312544,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "arena",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 3.6519999999999984,
+      "run_medians": [
+        3.6519999999999984
+      ],
+      "spread": 0.08945783132530215,
+      "tolerance": 0.13418674698795321,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 11995.066666666668,
+      "run_medians": [
+        11995.066666666668
+      ],
+      "spread": 0.030866856374287203,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 41542.82916666667,
+      "run_medians": [
+        41542.82916666667
+      ],
+      "spread": 0.10657615499024664,
+      "tolerance": 0.15986423248536996,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 4.333333333333333,
+      "run_medians": [
+        4.333333333333333
+      ],
+      "spread": 0.1750000000000001,
+      "tolerance": 0.2625000000000002,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 600.3708333333333,
+      "run_medians": [
+        600.3708333333333
+      ],
+      "spread": 0.061399551665984146,
+      "tolerance": 0.09209932749897622,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 3.0416666666666665,
+      "run_medians": [
+        3.0416666666666665
+      ],
+      "spread": 0.013698630136986545,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033315093264246,
+      "run_medians": [
+        0.0033315093264246
+      ],
+      "spread": 0.00005619003477295853,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.19140625,
+      "run_medians": [
+        81.19140625
+      ],
+      "spread": 0.00789030550878037,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 149.48828125,
+      "run_medians": [
+        149.48828125
+      ],
+      "spread": 0.0170634194779064,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 2.064505494505495,
+      "run_medians": [
+        2.064505494505495
+      ],
+      "spread": 0.058448882636258775,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 3.006666666666667,
+      "run_medians": [
+        3.006666666666667
+      ],
+      "spread": 0.15486419068736146,
+      "tolerance": 0.2322962860310422,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "lobby",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 3.563999999999999,
+      "run_medians": [
+        3.563999999999999
+      ],
+      "spread": 0.16487093153759816,
+      "tolerance": 0.24730639730639725,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "backend_bytes_in_per_ps",
+      "class": "work",
+      "median": 50473.20226368836,
+      "run_medians": [
+        50473.20226368836
+      ],
+      "spread": 0.08998192991125854,
+      "tolerance": 0.13497289486688782,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "bytes_compressed_per_ps",
+      "class": "work",
+      "median": 43475.89303002564,
+      "run_medians": [
+        43475.89303002564
+      ],
+      "spread": 0.1088977940586577,
+      "tolerance": 0.16334669108798655,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "compressions_per_ps",
+      "class": "work",
+      "median": 4.597672215052058,
+      "run_medians": [
+        4.597672215052058
+      ],
+      "spread": 0.17417548469437785,
+      "tolerance": 0.2612632270415668,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.1666666666666665,
+      "run_medians": [
+        2.1666666666666665
+      ],
+      "spread": 0.019230769230769162,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "decompressions_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.003331429523524478,
+      "run_medians": [
+        0.003331429523524478
+      ],
+      "spread": 1.0000239545515097,
+      "tolerance": 1.5000359318272647,
+      "gated": false
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 20.24609375,
+      "run_medians": [
+        20.24609375
+      ],
+      "spread": 0.01447038394752074,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "packets_encoded_per_ps",
+      "class": "work",
+      "median": 638.3880386948825,
+      "run_medians": [
+        638.3880386948825
+      ],
+      "spread": 0.06433715665300282,
+      "tolerance": 0.09650573497950424,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 41.99609375,
+      "run_medians": [
+        41.99609375
+      ],
+      "spread": 0.089387033764301,
+      "tolerance": 0.1340805506464515,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 20,
+      "process": "proxy",
+      "metric": "socket_writes_per_ps",
+      "class": "work",
+      "median": 75.23577409621939,
+      "run_medians": [
+        75.23577409621939
+      ],
+      "spread": 0.008564086515384104,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 1.2750000000000001,
+      "run_medians": [
+        1.2750000000000001
+      ],
+      "spread": 0.07189542483660157,
+      "tolerance": 0.10784313725490235,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033315093264246,
+      "run_medians": [
+        0.0033315093264246
+      ],
+      "spread": 0.00005619003477295853,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.3671875,
+      "run_medians": [
+        81.3671875
+      ],
+      "spread": 0.011185789726356216,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 176.75,
+      "run_medians": [
+        176.75
+      ],
+      "spread": 0.011006011315417256,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 3.7335294117647058,
+      "run_medians": [
+        3.7335294117647058
+      ],
+      "spread": 0.027209705372616955,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 5.594444444444444,
+      "run_medians": [
+        5.594444444444444
+      ],
+      "spread": 0.062430632630410876,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "arena",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 6.662666666666666,
+      "run_medians": [
+        6.662666666666666
+      ],
+      "spread": 0.1201020612367425,
+      "tolerance": 0.18015309185511375,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 24156.128333333334,
+      "run_medians": [
+        24156.128333333334
+      ],
+      "spread": 0.10577181346044894,
+      "tolerance": 0.1586577201906734,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 29412.139166666668,
+      "run_medians": [
+        29412.139166666668
+      ],
+      "spread": 0.17175989154364757,
+      "tolerance": 0.25763983731547135,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 3.9158333333333335,
+      "run_medians": [
+        3.9158333333333335
+      ],
+      "spread": 0.23196424771227916,
+      "tolerance": 0.34794637156841873,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 1758.0408333333332,
+      "run_medians": [
+        1758.0408333333332
+      ],
+      "spread": 0.1490044078422525,
+      "tolerance": 0.22350661176337874,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.308333333333333,
+      "run_medians": [
+        2.308333333333333
+      ],
+      "spread": 0.16245487364620959,
+      "tolerance": 0.24368231046931438,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033315093264246,
+      "run_medians": [
+        0.0033315093264246
+      ],
+      "spread": 0.00005619003477295853,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.19140625,
+      "run_medians": [
+        81.19140625
+      ],
+      "spread": 0.00789030550878037,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 232.2421875,
+      "run_medians": [
+        232.2421875
+      ],
+      "spread": 0.029855013960372725,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 5.647222222222223,
+      "run_medians": [
+        5.647222222222223
+      ],
+      "spread": 0.09070918086860918,
+      "tolerance": 0.13606377130291378,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 7.595555555555556,
+      "run_medians": [
+        7.595555555555556
+      ],
+      "spread": 0.15699874221175134,
+      "tolerance": 0.235498113317627,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "lobby",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 8.855999999999998,
+      "run_medians": [
+        8.855999999999998
+      ],
+      "spread": 0.16484355752648439,
+      "tolerance": 0.24726533628972658,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "backend_bytes_in_per_ps",
+      "class": "work",
+      "median": 51689.01901765517,
+      "run_medians": [
+        51689.01901765517
+      ],
+      "spread": 0.09948246485898073,
+      "tolerance": 0.1492236972884711,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "bytes_compressed_per_ps",
+      "class": "work",
+      "median": 30028.38376171309,
+      "run_medians": [
+        30028.38376171309
+      ],
+      "spread": 0.1815121721694382,
+      "tolerance": 0.27226825825415735,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "compressions_per_ps",
+      "class": "work",
+      "median": 3.954740382214722,
+      "run_medians": [
+        3.954740382214722
+      ],
+      "spread": 0.23203982502672021,
+      "tolerance": 0.34805973754008035,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.4750000000000005,
+      "run_medians": [
+        2.4750000000000005
+      ],
+      "spread": 0.05723905723905756,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "decompressions_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.003331429523524478,
+      "run_medians": [
+        0.003331429523524478
+      ],
+      "spread": 1.0000239545515097,
+      "tolerance": 1.5000359318272647,
+      "gated": false
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 20.24609375,
+      "run_medians": [
+        20.24609375
+      ],
+      "spread": 0.01447038394752074,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "packets_encoded_per_ps",
+      "class": "work",
+      "median": 1793.3846368066886,
+      "run_medians": [
+        1793.3846368066886
+      ],
+      "spread": 0.14585884157921317,
+      "tolerance": 0.21878826236881976,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 85.57421875,
+      "run_medians": [
+        85.57421875
+      ],
+      "spread": 0.04309124937234674,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "atoll-proxy",
+      "bots": 100,
+      "process": "proxy",
+      "metric": "socket_writes_per_ps",
+      "class": "work",
+      "median": 113.6790471281436,
+      "run_medians": [
+        113.6790471281436
+      ],
+      "spread": 0.06941742918462727,
+      "tolerance": 0.1041261437769409,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 5136.933333333333,
+      "run_medians": [
+        5136.933333333333
+      ],
+      "spread": 0.004057219612220096,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 100380.7125,
+      "run_medians": [
+        100380.7125
+      ],
+      "spread": 0.010853180584865814,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 13.820833333333333,
+      "run_medians": [
+        13.820833333333333
+      ],
+      "spread": 0.010853180584865868,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 320.8833333333333,
+      "run_medians": [
+        320.8833333333333
+      ],
+      "spread": 0.0008829792759568992,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.791666666666666,
+      "run_medians": [
+        2.791666666666666
+      ],
+      "spread": 0.014925373134328786,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033316715810616034,
+      "run_medians": [
+        0.0033316715810616034
+      ],
+      "spread": 0.000023784301622799716,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.61328125,
+      "run_medians": [
+        81.61328125
+      ],
+      "spread": 0.004499114535968985,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 172.44140625,
+      "run_medians": [
+        172.44140625
+      ],
+      "spread": 0.01107713217804961,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 0.875375,
+      "run_medians": [
+        0.875375
+      ],
+      "spread": 0.05822014557225603,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 1.7029411764705882,
+      "run_medians": [
+        1.7029411764705882
+      ],
+      "spread": 0.09572607396441596,
+      "tolerance": 0.14358911094662394,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 1.8836470588235295,
+      "run_medians": [
+        1.8836470588235295
+      ],
+      "spread": 0.037751823399190844,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 17135.175833333335,
+      "run_medians": [
+        17135.175833333335
+      ],
+      "spread": 0.00014322389746898855,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 88100.19,
+      "run_medians": [
+        88100.19
+      ],
+      "spread": 0.000961802693047382,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 12.13,
+      "run_medians": [
+        12.13
+      ],
+      "spread": 0.0009618026930475444,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 1440.5041666666666,
+      "run_medians": [
+        1440.5041666666666
+      ],
+      "spread": 0.0002134669285347833,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.9333333333333336,
+      "run_medians": [
+        2.9333333333333336
+      ],
+      "spread": 0.019886363636363563,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033316715810616034,
+      "run_medians": [
+        0.0033316715810616034
+      ],
+      "spread": 0.000023784301622799716,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 81.61328125,
+      "run_medians": [
+        81.61328125
+      ],
+      "spread": 0.004499114535968985,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 313.2890625,
+      "run_medians": [
+        313.2890625
+      ],
+      "spread": 0.005473678960624423,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 5.051219512195122,
+      "run_medians": [
+        5.051219512195122
+      ],
+      "spread": 0.014424779157684385,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 6.793469387755103,
+      "run_medians": [
+        6.793469387755103
+      ],
+      "spread": 0.011144351720638835,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "build",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 7.8736,
+      "run_medians": [
+        7.8736
+      ],
+      "spread": 0.021495179389916384,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 9617.354166666666,
+      "run_medians": [
+        9617.354166666666
+      ],
+      "spread": 0.09989017249633368,
+      "tolerance": 0.14983525874450052,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 717.2333333333333,
+      "run_medians": [
+        717.2333333333333
+      ],
+      "spread": 0.14342148068968724,
+      "tolerance": 0.21513222103453086,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 3.041666666666667,
+      "run_medians": [
+        3.041666666666667
+      ],
+      "spread": 0.13698630136986326,
+      "tolerance": 0.2054794520547949,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033316822571099807,
+      "run_medians": [
+        0.0033316822571099807
+      ],
+      "spread": 1.000009834556404,
+      "tolerance": 1.5000147518346059,
+      "gated": false
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 82.125,
+      "run_medians": [
+        82.125
+      ],
+      "spread": 0.06425989345509893,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 159.73046875,
+      "run_medians": [
+        159.73046875
+      ],
+      "spread": 0.02773226382333521,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 1.9234343434343433,
+      "run_medians": [
+        1.9234343434343433
+      ],
+      "spread": 0.17747852705155626,
+      "tolerance": 0.2662177905773344,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 2.5671499999999994,
+      "run_medians": [
+        2.5671499999999994
+      ],
+      "spread": 0.16476629646876814,
+      "tolerance": 0.2471494447031522,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 2.971374999999998,
+      "run_medians": [
+        2.971374999999998
+      ],
+      "spread": 0.1735175999615866,
+      "tolerance": 0.26027639994237994,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 19050.118333333332,
+      "run_medians": [
+        19050.118333333332
+      ],
+      "spread": 0.07569419297570419,
+      "tolerance": 0.1135412894635563,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 1471.1058333333333,
+      "run_medians": [
+        1471.1058333333333
+      ],
+      "spread": 0.08335509511835489,
+      "tolerance": 0.12503264267753234,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 2.6666666666666665,
+      "run_medians": [
+        2.6666666666666665
+      ],
+      "spread": 0.05312500000000081,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033316822571099807,
+      "run_medians": [
+        0.0033316822571099807
+      ],
+      "spread": 1.000009834556404,
+      "tolerance": 1.5000147518346059,
+      "gated": false
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 82.125,
+      "run_medians": [
+        82.125
+      ],
+      "spread": 0.06425989345509893,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 299.0625,
+      "run_medians": [
+        299.0625
+      ],
+      "spread": 0.005734064785788924,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 5.576717557251909,
+      "run_medians": [
+        5.576717557251909
+      ],
+      "spread": 0.09409393406257174,
+      "tolerance": 0.14114090109385763,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 7.487619047619048,
+      "run_medians": [
+        7.487619047619048
+      ],
+      "spread": 0.10186184658329156,
+      "tolerance": 0.15279276987493734,
+      "gated": true
+    },
+    {
+      "scenario": "dev",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 8.109333333333334,
+      "run_medians": [
+        8.109333333333334
+      ],
+      "spread": 0.15660966787241024,
+      "tolerance": 0.23491450180861534,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 2581.7625,
+      "run_medians": [
+        2581.7625
+      ],
+      "spread": 0.0017849563363528294,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 210.07916666666668,
+      "run_medians": [
+        210.07916666666668
+      ],
+      "spread": 0.0002578393066106392,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 1.4583333333333335,
+      "run_medians": [
+        1.4583333333333335
+      ],
+      "spread": 0.057142857142857086,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.00333160481124607,
+      "run_medians": [
+        0.00333160481124607
+      ],
+      "spread": 1.0000075974493314,
+      "tolerance": 1.5000113961739971,
+      "gated": false
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 80.4765625,
+      "run_medians": [
+        80.4765625
+      ],
+      "spread": 0.031356179011746435,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 109.94140625,
+      "run_medians": [
+        109.94140625
+      ],
+      "spread": 0.2515544501687689,
+      "tolerance": 0.3773316752531533,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 0.43880701754385965,
+      "run_medians": [
+        0.43880701754385965
+      ],
+      "spread": 0.047681299022980725,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 0.6646,
+      "run_medians": [
+        0.6646
+      ],
+      "spread": 0.44845196579986196,
+      "tolerance": 0.6726779486997929,
+      "gated": false
+    },
+    {
+      "scenario": "lobby",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 0.8485999999999997,
+      "run_medians": [
+        0.8485999999999997
+      ],
+      "spread": 0.5980646324049297,
+      "tolerance": 0.8970969486073945,
+      "gated": false
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 13061.716666666667,
+      "run_medians": [
+        13061.716666666667
+      ],
+      "spread": 0.0036349229236076197,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 1023.4033333333333,
+      "run_medians": [
+        1023.4033333333333
+      ],
+      "spread": 0.003480217965546276,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 1.6250000000000002,
+      "run_medians": [
+        1.6250000000000002
+      ],
+      "spread": 0.030769230769230656,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.00333160481124607,
+      "run_medians": [
+        0.00333160481124607
+      ],
+      "spread": 1.0000075974493314,
+      "tolerance": 1.5000113961739971,
+      "gated": false
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 80.4765625,
+      "run_medians": [
+        80.4765625
+      ],
+      "spread": 0.031356179011746435,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 147.7890625,
+      "run_medians": [
+        147.7890625
+      ],
+      "spread": 0.16654332082254056,
+      "tolerance": 0.24981498123381085,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 2.254485981308411,
+      "run_medians": [
+        2.254485981308411
+      ],
+      "spread": 0.022826393595556417,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 3.238888888888889,
+      "run_medians": [
+        3.238888888888889
+      ],
+      "spread": 0.06266846361185982,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "lobby",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 4.939999999999999,
+      "run_medians": [
+        4.939999999999999
+      ],
+      "spread": 0.353070175438596,
+      "tolerance": 0.529605263157894,
+      "gated": false
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 13957.7625,
+      "run_medians": [
+        13957.7625
+      ],
+      "spread": 0.04241815262295801,
+      "tolerance": 0.06362722893443702,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 2345.8125,
+      "run_medians": [
+        2345.8125
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.3958333333333333,
+      "run_medians": [
+        0.3958333333333333
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 1128.9916666666666,
+      "run_medians": [
+        1128.9916666666666
+      ],
+      "spread": 0.04600343964747305,
+      "tolerance": 0.06900515947120957,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 4.5,
+      "run_medians": [
+        4.5
+      ],
+      "spread": 0.01851851851851865,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033306415088658675,
+      "run_medians": [
+        0.0033306415088658675
+      ],
+      "spread": 0.0003172174336559319,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 76.98046875,
+      "run_medians": [
+        76.98046875
+      ],
+      "spread": 0.0657126909220074,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 163.9296875,
+      "run_medians": [
+        163.9296875
+      ],
+      "spread": 0.03257398846685412,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 2.728095238095238,
+      "run_medians": [
+        2.728095238095238
+      ],
+      "spread": 0.032016996532436365,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 3.724285714285714,
+      "run_medians": [
+        3.724285714285714
+      ],
+      "spread": 0.018170681910984022,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 3.950571428571428,
+      "run_medians": [
+        3.950571428571428
+      ],
+      "spread": 0.04834743617559809,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 37813.34916666667,
+      "run_medians": [
+        37813.34916666667
+      ],
+      "spread": 0.08040427698163657,
+      "tolerance": 0.12060641547245486,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 4073.16,
+      "run_medians": [
+        4073.16
+      ],
+      "spread": 0.1421404593321484,
+      "tolerance": 0.2132106889982226,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 2.026666666666667,
+      "run_medians": [
+        2.026666666666667
+      ],
+      "spread": 0.30509868421052644,
+      "tolerance": 0.45764802631578966,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 3106.5358333333334,
+      "run_medians": [
+        3106.5358333333334
+      ],
+      "spread": 0.06823516977512209,
+      "tolerance": 0.10235275466268313,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 3.375000000000001,
+      "run_medians": [
+        3.375000000000001
+      ],
+      "spread": 0.03950617283950602,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.0033306415088658675,
+      "run_medians": [
+        0.0033306415088658675
+      ],
+      "spread": 0.0003172174336559319,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 76.98046875,
+      "run_medians": [
+        76.98046875
+      ],
+      "spread": 0.0657126909220074,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 311.75390625,
+      "run_medians": [
+        311.75390625
+      ],
+      "spread": 0.007781077322106529,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 6.696377952755905,
+      "run_medians": [
+        6.696377952755905
+      ],
+      "spread": 0.0490923217088496,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 9.02,
+      "run_medians": [
+        9.02
+      ],
+      "spread": 0.016042780748663086,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival",
+      "bots": 100,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 9.80141176470588,
+      "run_medians": [
+        9.80141176470588
+      ],
+      "spread": 0.11729911948367845,
+      "tolerance": 0.17594867922551768,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "bots",
+      "metric": "bytes_per_ps",
+      "class": "work",
+      "median": 6532.783333333334,
+      "run_medians": [
+        6532.783333333334
+      ],
+      "spread": 0.3066074439940097,
+      "tolerance": 0.45991116599101456,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_bytes_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "bots",
+      "metric": "inflated_packets_per_ps",
+      "class": "work",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.05,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "bots",
+      "metric": "packets_per_ps",
+      "class": "work",
+      "median": 738.5333333333333,
+      "run_medians": [
+        738.5333333333333
+      ],
+      "spread": 0.2939384365408919,
+      "tolerance": 0.44090765481133787,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "cpu_ms_per_player_second",
+      "class": "timing",
+      "median": 3.4583333333333344,
+      "run_medians": [
+        3.4583333333333344
+      ],
+      "spread": 0.1686746987951807,
+      "tolerance": 0.25301204819277107,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_cores",
+      "class": "timing",
+      "median": 0.003331713761730626,
+      "run_medians": [
+        0.003331713761730626
+      ],
+      "spread": 0.000029460600836271672,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "idle_rss_mib",
+      "class": "memory",
+      "median": 83.109375,
+      "run_medians": [
+        83.109375
+      ],
+      "spread": 0.0021150592216582064,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "missed_deadlines",
+      "class": "timing",
+      "median": 0.0,
+      "run_medians": [
+        0.0
+      ],
+      "spread": 0.0,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "rss_mib",
+      "class": "memory",
+      "median": 245.8984375,
+      "run_medians": [
+        245.8984375
+      ],
+      "spread": 0.050420969023034154,
+      "tolerance": 0.1,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p50_ms",
+      "class": "timing",
+      "median": 2.176527777777778,
+      "run_medians": [
+        2.176527777777778
+      ],
+      "spread": 0.24851026555961328,
+      "tolerance": 0.3727653983394199,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p95_ms",
+      "class": "timing",
+      "median": 3.212,
+      "run_medians": [
+        3.212
+      ],
+      "spread": 0.21222498962225,
+      "tolerance": 0.318337484433375,
+      "gated": true
+    },
+    {
+      "scenario": "survival-terrain",
+      "bots": 20,
+      "process": "server",
+      "metric": "tick_p99_ms",
+      "class": "timing",
+      "median": 3.7619999999999996,
+      "run_medians": [
+        3.7619999999999996
+      ],
+      "spread": 0.21345029239766095,
+      "tolerance": 0.32017543859649145,
+      "gated": true
+    }
+  ]
+}

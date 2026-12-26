@@ -19,25 +19,138 @@ round to `target/atoll-bench/results.jsonl` and the tables to
 
 ## Results
 
-The results follow after a run on a quiet machine. Until then this page holds no
-numbers. The committed results will come from c7d5ec09, before live content updates,
-the new development servers, service secrets and data erasure were merged.
+Measured on 26 December 2026 with nothing else running on the machine. Every number
+is the median of all rounds with the range in brackets, or the value of a single round
+without one. The raw records are committed,
+and `cargo xtask bench --results <file>` prints the full tables from them.
 
-They will come from this machine, with nothing else running on it:
+| Target | Result | Met? |
+|---|---|---|
+| 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
+| p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
+| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 220 MiB after five minutes without a game server: `control` 130, node 90 | **Met**, in one run |
+| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | <!-- host numbers --> 100 bots with 0.60 CPU threads and 1.4 GiB. No target broke | **Not decided.** The steps last two minutes, the tick p95 is not checked, and the CPU is no rented one |
+| Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
+| Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 
 | Part | Hardware and system |
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
+| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
 | Memory | 24 GB available to the system under test |
 | System | Ubuntu 24.04 under WSL 2 |
-| Build | The release profile of this repository |
+| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged. The network on one host is `70c0289c` |
 
-The table will list, per scenario, bot count and process: resident memory
-without players and under load, CPU ms per player-second, tick p50, p95 and p99,
-missed deadlines, and packets, bytes, compressions and socket writes per
-player-second. Each cell will show the median and the range over all rounds, and
-a second table how far every metric spread within and between two full runs. The
-raw records will be committed next to this page.
+This is a desktop processor, not a rented server. Its threads are probably faster
+than the virtual CPUs of a small VPS.
+
+### Server distros
+
+Three rounds, [39 records](benchmarks/distros-a.jsonl). Idle memory is before the
+first bot joins. The 100 bots join the servers that already hold 20.
+
+| Scenario | Bots | Process | Idle MiB | Loaded MiB | CPU ms per player-second | Tick p50 ms | Tick p95 ms | Tick p99 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `lobby` | 20 | server | 80 (80–82) | 110 (84–112) | 1.46 (1.42–1.50) | 0.4 (0.4–0.4) | 0.7 (0.6–0.9) | 0.8 (0.6–1.1) |
+| `lobby` | 100 | server | 80 (80–82) | 148 (124–149) | 1.63 (1.58–1.63) | 2.3 (2.2–2.3) | 3.2 (3.1–3.3) | 4.9 (3.3–5.0) |
+| `arena` | 20 | server | 80 (75–80) | 183 (178–183) | 2.25 (2.12–2.29) | 0.8 (0.7–0.8) | 1.2 (1.1–1.2) | 1.3 (1.3–1.4) |
+| `arena` | 100 | server | 80 (75–80) | 330 (324–332) | 3.83 (3.80–3.88) | 5.4 (5.3–5.5) | 7.6 (7.3–8.0) | 9.6 (8.2–9.7) |
+| `build` | 20 | server | 82 (81–82) | 172 (171–173) | 2.79 (2.79–2.83) | 0.9 (0.9–0.9) | 1.7 (1.6–1.7) | 1.9 (1.8–1.9) |
+| `build` | 100 | server | 82 (81–82) | 313 (313–314) | 2.93 (2.88–2.93) | 5.1 (5.0–5.1) | 6.8 (6.7–6.8) | 7.9 (7.8–8.0) |
+| `survival` | 20 | server | 77 (77–82) | 164 (163–168) | 4.50 (4.42–4.50) | 2.7 (2.7–2.8) | 3.7 (3.7–3.8) | 4.0 (3.9–4.1) |
+| `survival` | 100 | server | 77 (77–82) | 312 (311–313) | 3.38 (3.31–3.44) | 6.7 (6.6–6.9) | 9.0 (8.9–9.0) | 9.8 (9.7–10.9) |
+| `survival-terrain` | 20 | server | 83 (83–83) | 246 (242–255) | 3.46 (3.12–3.71) | 2.2 (1.9–2.4) | 3.2 (2.7–3.4) | 3.8 (3.1–3.9) |
+| `dev` | 20 | server | 82 (77–82) | 160 (157–161) | 3.04 (3.04–3.46) | 1.9 (1.8–2.2) | 2.6 (2.5–3.0) | 3.0 (2.7–3.3) |
+| `dev` | 100 | server | 82 (77–82) | 299 (298–300) | 2.67 (2.63–2.78) | 5.6 (5.6–6.1) | 7.5 (7.2–7.9) | 8.1 (8.0–9.3) |
+| `atoll-proxy` | 20 | proxy | 20 (20–20) | 42 (41–45) | 2.17 (2.12–2.17) | — | — | — |
+| `atoll-proxy` | 20 | lobby | 81 (81–82) | 149 (148–151) | 3.04 (3.04–3.08) | 2.1 (2.0–2.1) | 3.0 (2.8–3.3) | 3.6 (3.3–3.9) |
+| `atoll-proxy` | 20 | arena | 81 (81–82) | 138 (137–138) | 2.79 (2.63–2.88) | 1.8 (1.7–1.8) | 2.7 (2.6–2.7) | 3.7 (3.5–3.8) |
+| `atoll-proxy` | 100 | proxy | 20 (20–20) | 86 (83–86) | 2.48 (2.34–2.48) | — | — | — |
+| `atoll-proxy` | 100 | lobby | 81 (81–82) | 232 (228–234) | 2.31 (1.97–2.35) | 5.6 (5.2–5.7) | 7.6 (7.0–8.2) | 8.9 (8.2–9.6) |
+| `atoll-proxy` | 100 | arena | 81 (81–82) | 177 (177–178) | 1.28 (1.27–1.36) | 3.7 (3.6–3.7) | 5.6 (5.3–5.6) | 6.7 (6.3–7.1) |
+
+- **Memory.** A server needs about 80 MiB before anybody joins and between 148 and
+  330 MiB with 100 bots.
+- **CPU.** 100 bots cost a single server 0.16 to 0.38 of a CPU thread. With the
+  proxy, all three processes together use 0.60.
+- **Ticks.** No server missed a deadline in any round.
+
+What each bot received per second:
+
+| Scenario | Bots | Packets | KB |
+|---|---:|---:|---:|
+| `lobby` | 20 | 210 (210–210) | 2.6 (2.6–2.6) |
+| `lobby` | 100 | 1,023 (1,022–1,026) | 13.1 (13.0–13.1) |
+| `arena` | 20 | 887 (836–933) | 10.0 (9.5–10.5) |
+| `arena` | 100 | 4,227 (4,185–4,244) | 47.9 (47.6–48.1) |
+| `build` | 20 | 321 (321–321) | 5.1 (5.1–5.1) |
+| `build` | 100 | 1,441 (1,440–1,441) | 17.1 (17.1–17.1) |
+| `survival` | 20 | 1,129 (1,108–1,160) | 14.0 (13.7–14.3) |
+| `survival` | 100 | 3,107 (2,928–3,140) | 37.8 (35.6–38.7) |
+| `survival-terrain` | 20 | 739 (573–790) | 6.5 (4.6–6.6) |
+| `dev` | 20 | 717 (644–747) | 9.6 (8.7–9.6) |
+| `dev` | 100 | 1,471 (1,350–1,472) | 19.1 (17.7–19.2) |
+| `atoll-proxy` | 20 | 600 (581–618) | 12.0 (11.7–12.1) |
+| `atoll-proxy` | 100 | 1,758 (1,683–1,945) | 24.2 (24.1–26.6) |
+
+### 100 figures
+
+Three rounds of 60 seconds with 50 bots, [6 records](benchmarks/figures.jsonl).
+
+| | 100 figures | No figures |
+|---|---:|---:|
+| Content p50 ms | 7.7 (7.6–7.7) | 0.01 (0.01–0.01) |
+| Content p95 ms | **11.5 (11.5–11.5)** | 0.02 (0.02–0.02) |
+| Content p99 ms | 11.8 (11.8–11.8) | 0.02 (0.02–0.02) |
+| Whole tick p95 ms | 13.2 (13.1–13.4) | 1.5 (1.5–1.6) |
+| Whole tick p99 ms | 14.0 (14.0–14.1) | 1.9 (1.8–2.1) |
+| Loaded MiB | 136 (132–137) | 122 (121–122) |
+| CPU ms per player-second | 7.69 (7.68–7.79) | 1.64 (1.62–1.65) |
+| Packets per player-second | 18,672 (18,672–18,678) | 574 (573–574) |
+| KB per player-second | 1,379 (1,379–1,379) | 7.6 (7.6–7.6) |
+
+The target of 5 ms is missed: even the median is above it. The server still ran 20 ticks
+per second without a missed deadline.
+
+**The traffic is high, too.** Each bot received 1.38 MB per second, about
+11 Mbit/s. All 50 together received about 550 Mbit/s. In this test every bone turns in every
+tick and every bot sees all 60,000 displays, so it is close to the worst case.
+
+The histogram behind the percentiles has steps of 20 %. The p95 lies between 9.8 and
+11.8 ms. The program that recorded these files refuses the three records without
+figures, because their number of displays is empty instead of 0. That
+check is repaired, and the numbers were not affected.
+
+### The network
+
+One `atoll up` on four CPU threads ran a lobby, two arenas with a match of 16 each and a
+survival server, next to the control plane, proxy and waiting room.
+
+**Without a game server it used 220 MiB** after five minutes: 130 MiB in `control`, which is the
+control plane, API, Studio, proxy and waiting room, and 90 MiB in the node. The target is 256 MiB. This
+is one run, and the figure stands in [its records](benchmarks/host.jsonl) under `host.idle`.
+
+<!-- BEGIN host numbers: replace this block by the runs with 100 to 600 bots and 30 minutes. -->
+
+| Bots | Sent to arenas, queue, lobby, survival | CPU threads | Memory MiB | Late ticks | Lost bots | Deaths | First broken target |
+|---:|---|---:|---:|---:|---:|---:|---|
+| 50 | 32, 2, 11, 5 | 0.44 | 1,277 | 0 | 0 | 337 | none |
+| 100 | 32, 2, 44, 22 | 0.60 | 1,423 | 0 | 0 | 536 | none |
+
+Each step was measured once, for two minutes. How many bots the network carries is not known from it.
+
+**Two steps are left out.** The records also hold 150 and 200 bots. All players of the survival
+server had joined on one block there, and the rule that hurts players in a crowd of more
+than 24 killed them again and again: 3,156 and 4,533 deaths. That made extra work, so
+these two steps do not show the load of that many players. The tool now
+spreads the bots before it measures.
+
+<!-- END host numbers -->
+
+- The run checks lost bots, the waiting room, 20 ticks per second, late ticks and 8 GiB of
+  memory. It cannot check the tick p95.
+- The bots stand still in survival. Real players will do more. What
+  else is missing is listed under [A network on one host](#a-network-on-one-host).
 
 ## Scenarios
 
@@ -164,7 +277,7 @@ by name, and `all processes` holds the sum.
 - No parties, no resource packs, no map rollout or rollback, and no failure of a
   replica. The load generator runs on the same machine, on other CPUs.
 - Studio has a placeholder bundle, and nobody opens it. Backups do not run.
-- Costs are not calculated.
+- Costs are in the [cost report](costs.md), not in the records.
 
 **What limits the numbers.**
 
@@ -225,7 +338,7 @@ The minutes are calculated from the windows and rounds, without the release buil
 | Run | Command after `cargo xtask bench` | Minutes | Answers | Step |
 |---|---|---|---|---|
 | Distros | `--suite distros --server-cpus 0-3 --bot-cpus 8-15` | 25 | Memory, CPU and ticks per profile at 20 and 100 bots | 30 |
-| Baseline | The same twice, with `--run a --out a` and `--run b --out b` | 50 | The spread between runs, and the committed baseline | 30 |
+| Baseline | The same twice, with `--run a --out a` and `--run b --out b` | 50 | The spread between runs, and a baseline from both | 30 |
 | Figures | `--suite figures --server-cpus 0-3 --bot-cpus 8-15` | 10 | The content time of 100 figures in front of 50 bots | 50 |
 | Host | `--suite host --repeat 1 --server-cpus 0-3 --bot-cpus 8-15` | 20 | Idle memory, and the first target that breaks as bots join | 99, and 30 for idle memory |
 | Host, long | `--suite host --bots 100 --repeat 3 --duration 1800 --server-cpus 0-3 --bot-cpus 8-15` | 120 | Whether 100 bots hold for three times 30 minutes | 99 |
@@ -347,8 +460,8 @@ cargo xtask bench --suite distros \
   --check docs/architecture/benchmarks/distros-baseline.json
 ```
 
-The baseline file is recorded together with the results and does not exist
-before that. It stores the median, the measured
+The committed baseline comes from [one run of three rounds](benchmarks/distros-a.jsonl), so the
+spread between two runs is not known. It stores the median, the measured
 spread and the tolerance of every metric. The spread is the difference between
 the largest and the smallest round, divided by the median. The tolerance is 1.5
 times that spread, at least 5 % for work counters and at least 10 % for memory
@@ -368,8 +481,9 @@ intended.
 
 - **On a hosted runner.** [bench.yml](../../.github/workflows/bench.yml) checks
   the work counters and memory at 20 bots. It does not gate timing, because other
-  tenants share that machine. It starts by hand only, until a baseline is
-  committed. Then it can run every night.
+  tenants share that machine. It is started by hand and has no schedule, because
+  every run costs a release build on a hosted runner. It has not run there against this
+  baseline yet, so whether the memory of another machine stays within the tolerance is not known.
 - **Timing** is checked only if the records come from hardware equal to the
   baseline's, with the same CPU sets. They name it, so it does not matter where they are read. Run it there with nothing else running, best before a release
   and after changes to the tick, the network path or the proxy. `--gate timing`
@@ -382,7 +496,7 @@ cargo xtask bench --suite distros --write-baseline target/before.json
 cargo xtask bench --suite distros --check target/before.json
 ```
 
-To renew the committed baseline, record two full runs on the quiet machine with
+To renew the committed baseline, best record two full runs on the quiet machine with
 `--run a` and `--run b` and different `--out` directories, then combine them:
 
 ```sh

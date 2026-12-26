@@ -65,7 +65,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 
 ## What would count as success at v0.1?
 
-[Step 99](ROADMAP.md) requires a representative network on one small virtual private server (VPS) under bot load and a published cost comparison. All targets are **provisional until benchmarked**.
+[Step 99](ROADMAP.md) requires a representative network on one small virtual private server (VPS) under bot load and a published cost comparison. All targets are **provisional until benchmarked**. [Benchmarks](architecture/benchmarks.md#results) and the [cost report](architecture/costs.md) say which ones have been measured so far, met or missed.
 
 | Test | Provisional target | Measurement boundary |
 |---|---|---|

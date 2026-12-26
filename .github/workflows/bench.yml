@@ -4,8 +4,8 @@ name: Benchmarks
 # shared machines, so CPU and tick times are recorded but never gated here. See
 # docs/architecture/benchmarks.md for the gate on a quiet machine.
 #
-# Manual start only: there is no committed baseline yet, so a nightly run would
-# cost a release build and gate nothing. Add a schedule with the baseline.
+# Started by hand, without a schedule, because every run costs a release build on
+# a hosted runner.
 on:
   workflow_dispatch:
 
@@ -38,16 +38,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
       - name: Measure and compare with the committed baseline
-        # Until the first baseline is recorded on the quiet machine there is
-        # nothing to compare with. The run then says so instead of passing quietly.
-        run: |
-          baseline=docs/architecture/benchmarks/distros-baseline.json
-          if [ -f "$baseline" ]; then
-            cargo xtask bench --suite distros --bots 20 --check "$baseline" --gate work,memory
-          else
-            echo "::warning::$baseline does not exist yet, so nothing was gated"
-            cargo xtask bench --suite distros --bots 20
-          fi
+        run: >
+          cargo xtask bench --suite distros --bots 20
+          --check docs/architecture/benchmarks/distros-baseline.json
+          --gate work,memory
       - name: Summary
         if: ${{ !cancelled() }}
         run: |

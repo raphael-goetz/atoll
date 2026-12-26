@@ -54,7 +54,7 @@ cargo bench -p atoll-model --bench rig
 
 The [golden trace](../../crates/atoll-model/tests/rig_trace.rs) asserts hand-computed poses and hashes the little-endian bytes of 28 samples, world matrices and client transforms. An assertion failure traps in WASM.
 
-The [benchmark](../../crates/atoll-model/benches/rig.rs) drives 100 actors with 12 displayed bones at 20 simulated ticks per second. A continuously rotating root moves every display. The same 50 simulated viewers see all actors. After 100 warmup ticks it measures 1,000 ticks for each distribution. It counts intended per-viewer changes without serializing packets, running an engine or connecting bots. Step 50 measures the full content budget.
+The [benchmark](../../crates/atoll-model/benches/rig.rs) drives 100 actors with 12 displayed bones at 20 simulated ticks per second. A continuously rotating root moves every display. The same 50 simulated viewers see all actors. After 100 warmup ticks it measures 1,000 ticks for each distribution. It counts intended per-viewer changes without serializing packets, running an engine or connecting bots. The [benchmark with 100 figures on a server](../architecture/benchmarks.md#100-figures) measures the full content time: a p95 of 11.5 ms, above the target of 5 ms.
 
 One local run on macOS arm64 with Rust 1.100.1, the workspace bench profile and a shared development machine gave the following wall times. Repeat on the deployment hardware before choosing a budget.
 
