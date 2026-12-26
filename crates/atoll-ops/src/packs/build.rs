@@ -134,10 +134,11 @@ fn predecessor(
     Ok(fallback)
 }
 
-/// An earlier release with a build and the same digest. The digest covers the
-/// files that a release was reviewed with, but not the carriers of its
-/// blocks. A release from before files were bound can also have another pack
-/// than its content gives today. Releases of its own history come first.
+/// An earlier release with a build of the same inputs: the entries of the pack
+/// and the artifacts, which name the files that a release was reviewed with.
+/// The carriers of its blocks are no part of them. A release from before files
+/// were recorded can also have another pack than its content gives today, so a
+/// text edit on top of it takes that one. Releases of its own history come first.
 /// Another environment is asked only while this one has no build yet,
 /// since its builds can use other carriers.
 fn reusable(
@@ -150,7 +151,9 @@ fn reusable(
     let manifest = cms.release(release)?;
     let built = PackHost::built(tx, scope, target)?;
     let same = |id: ReleaseId| match cms.release(id) {
-        Ok(earlier) => Ok(earlier.digest == manifest.digest),
+        Ok(earlier) => Ok(earlier.compatibility == manifest.compatibility
+            && earlier.artifacts == manifest.artifacts
+            && pack_rows(&earlier.content).eq(pack_rows(&manifest.content))),
         Err(e) if e.code == ErrorCode::NotFound => Ok(false),
         Err(e) => Err(e),
     };
@@ -1532,6 +1535,34 @@ mod tests {
             assert_eq!(registry.contains("demo:textures/coin.png"), release == both);
             let artifacts = f.cms.release(release).unwrap().artifacts;
             assert!(!artifacts.contains_key("file:demo:textures/surprise.png"));
+        }
+    }
+
+    #[test]
+    fn a_text_edit_keeps_the_pack_of_a_release_from_before_files_were_recorded() {
+        let f = Fixture::new();
+        let bind = |bytes: &[u8]| {
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", bytes);
+        };
+        bind(&STANDARD.decode(RED).unwrap());
+        let old = f.follow(f.unbound("dev", &f.item("coin")).release);
+        let note = Schema::new("note", 1, json!({"type": "string"}));
+        f.cms.register_schema(note).unwrap();
+        // Neither another picture nor one that cannot be read gets in.
+        for (key, bytes) in [
+            ("demo:first", STANDARD.decode(BLUE).unwrap()),
+            ("demo:second", b"not a picture".to_vec()),
+        ] {
+            bind(&bytes);
+            let key = key.parse().unwrap();
+            let note = f.cms.create(key, "note", 1, json!("Hello")).unwrap();
+            let next = f.release(&[DraftEdit::Pin(note.reference())]);
+            assert!(!f.cms.release(next).unwrap().bound);
+            let next = f.follow(next);
+            assert_eq!(
+                (next.packs, next.registry),
+                (old.packs.clone(), old.registry)
+            );
         }
     }
 
