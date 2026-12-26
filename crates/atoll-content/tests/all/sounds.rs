@@ -303,6 +303,29 @@ fn a_viewer_who_was_absent_starts_afresh_without_a_stop() {
 }
 
 #[test]
+fn a_new_schedule_stops_shared_events_once_and_never_reuses_playback_ids() {
+    let mut sounds = director(vec![region(TRACK, "ambient", 0.0, 20.0)], 1);
+    let viewer = player(1);
+    let mut request = SoundRequest::new(id(TRACK), SoundChannel::Ambient);
+    request.repeat = true;
+    let (old, _) = sounds.play(&[viewer], &request).unwrap();
+    assert!(sounds.advance(&[at(viewer, 5.)]).is_empty());
+    assert_eq!(sounds.active(viewer), 2);
+
+    let next = director(vec![region(BELL, "ambient", 0.0, 20.0)], 2);
+    let stops = sounds.replace(next.snapshot(), 2);
+    assert_eq!(names(&stops), ["-harbor:track"]);
+    assert_eq!(sounds.active(viewer), 0);
+    assert!(sounds.advance(&[]).is_empty());
+    assert_eq!(names(&sounds.advance(&[at(viewer, 5.)])), ["+harbor:bell"]);
+    let (new, _) = sounds.play(&[viewer], &request).unwrap();
+    assert_ne!(old, new);
+    assert!(sounds.stop(old).is_empty());
+    assert_eq!(names(&sounds.stop(new)), ["-harbor:track"]);
+    assert_eq!(sounds.work().stopped, 2);
+}
+
+#[test]
 fn a_hold_stops_everything_and_keeps_only_repeating_playbacks() {
     let mut director = director(vec![region(BELL, "ambient", 0.0, 20.0)], 1);
     let a = player(1);
