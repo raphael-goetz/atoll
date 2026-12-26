@@ -354,3 +354,48 @@ async fn a_remote_first_view_streams_terrain_without_taking_the_character_with_i
     f.clean();
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fifty_remote_scene_skips_balance_every_chunk_watcher() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[2048,2,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:remote".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    f.runtime.state().catalog = Some(Arc::new(catalog));
+    let distance = pumpkin_core::world::chunker::get_view_distance(&f.player);
+    let home = Cylindrical::new(START, distance);
+    let remote = Cylindrical::new(Vector2::new(128, 0), distance);
+    f.player.watched_section.store(home);
+    let level = f.player.world().level.clone();
+    level.mark_chunks_as_newly_watched(&home.all_chunks_within().collect::<Vec<_>>());
+    for _ in 0..50 {
+        let owner = f.start()?;
+        assert!(!f.step(owner, 1));
+        assert_eq!(f.player.watched_section.load().center, remote.center);
+        f.player.apply_client_input(&f.server, 0x20);
+        assert_eq!(f.player.watched_section.load().center, START);
+        f.clean();
+    }
+    // Drain every server task before measuring. No other viewer is present.
+    f.server.shutdown_result().await?;
+    for chunk in remote.all_chunks_within() {
+        assert!(
+            !level.is_chunk_watched(&chunk),
+            "remote watcher at {chunk:?}"
+        );
+    }
+    for chunk in home.all_chunks_within() {
+        assert!(
+            level.mark_chunk_as_not_watched(chunk),
+            "expected exactly one watcher at {chunk:?}"
+        );
+    }
+    Ok(())
+}
