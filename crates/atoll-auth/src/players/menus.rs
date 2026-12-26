@@ -1915,7 +1915,7 @@ mod tests {
         let server = InstanceId::generate();
         let elsewhere = host.group("staging").await;
         let build = host.group_of("build", "hub", "build").await;
-        let dev = host.group_of("dev", "hub", "dev").await;
+        let dev = host.group_of("dev", "dev", "dev").await;
         let duel = host.group_of("duel", "hub", "game").await;
         let survival = host.group_of("survival", "hub", "survival").await;
         host.change(
