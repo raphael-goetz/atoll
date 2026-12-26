@@ -194,7 +194,8 @@ impl Effect {
                 A::Allow { .. } | A::Intercept { .. } => true,
             },
             Effect::Present(cue) => match cue {
-                P::Play { viewer, .. }
+                P::Prop { viewer, .. }
+                | P::Play { viewer, .. }
                 | P::Stop { viewer, .. }
                 | P::Title { viewer, .. }
                 | P::ActionBar { viewer, .. }

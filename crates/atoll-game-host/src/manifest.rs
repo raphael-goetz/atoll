@@ -50,13 +50,15 @@ pub enum Capability {
     WorldView,
     /// Lock kit slots and display cooldowns.
     Items,
+    /// Place and move packet-only item displays.
+    Props,
     /// Match restrictions, time and weather.
     Rules,
 }
 
 impl Capability {
     /// Every capability, in interface order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Messages,
         Self::Teleport,
         Self::Blocks,
@@ -78,6 +80,7 @@ impl Capability {
         Self::Watching,
         Self::WorldView,
         Self::Items,
+        Self::Props,
         Self::Rules,
     ];
 
@@ -105,6 +108,7 @@ impl Capability {
             Self::Watching => "watching",
             Self::WorldView => "world-view",
             Self::Items => "items",
+            Self::Props => "props",
             Self::Rules => "rules",
         }
     }

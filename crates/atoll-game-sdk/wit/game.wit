@@ -367,6 +367,27 @@ interface items {
     cooldown: func(player: player-id, item: string, ticks: u32) -> result<_, host-error>;
 }
 
+interface props {
+    use types.{player-id, vec3, host-error};
+    enum transform { head, fixed }
+    record body {
+        item: string,
+        at: vec3,
+        yaw: f32,
+        pitch: f32,
+        scale: f32,
+        full-bright: bool,
+        transform: transform,
+    }
+    /// Replace slot 0–31 with a vanilla item or a release content ID.
+    /// No viewer means the match. Scale is 0.1–8, angles are in degrees.
+    show: func(slot: u8, viewer: option<player-id>, value: body) -> result<_, host-error>;
+    /// Move on the client in 0–59 ticks. Zero snaps to the destination.
+    glide: func(slot: u8, to: vec3, yaw: f32, pitch: f32, ticks: u8) -> result<_, host-error>;
+    /// Removing an empty slot is harmless.
+    remove: func(slot: u8) -> result<_, host-error>;
+}
+
 interface rules {
     use types.{vec3, host-error};
     enum weather { clear, rain, thunder }
@@ -433,6 +454,7 @@ world game {
     import watching;
     import world-view;
     import items;
+    import props;
     import rules;
     export callbacks;
 }

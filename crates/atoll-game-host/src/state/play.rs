@@ -8,10 +8,13 @@ use super::{
 use crate::{
     PlayerAction as Action, Presentation as Cue, WorldView,
     bindings::atoll::game::{
-        combat, condition, items, particles, rules, screen, sounds, visibility, watching,
+        combat, condition, items, particles, props, rules, screen, sounds, visibility, watching,
         world_view,
     },
-    play::{Bar, BarColor, Category, Restrictions, Status, TitleCard, Weather},
+    play::{
+        Bar, BarColor, Category, PropBody, PropChange, PropTransform, Restrictions, Status,
+        TitleCard, Weather,
+    },
 };
 
 type Checked<T = ()> = Result<T, HostError>;
@@ -26,6 +29,7 @@ pub(crate) struct Play {
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
+    props: BTreeMap<u8, Option<Uuid>>,
     cooldowns: BTreeMap<Uuid, BTreeMap<String, u64>>,
     tick: u64,
     callback_work: BTreeMap<Capability, u32>,
@@ -131,6 +135,7 @@ impl MatchData {
                     }
                 }
             });
+            self.play.props.retain(|_, viewer| *viewer != Some(uuid));
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
             self.play.watching.remove(&uuid);
@@ -138,6 +143,7 @@ impl MatchData {
             self.play.down_deadlines.remove(&uuid);
             self.play.cooldowns.remove(&uuid);
         } else {
+            self.play.props.clear();
             self.play.deferred.clear();
             self.play.watching.clear();
             self.play.eliminated_watchers.clear();
@@ -616,6 +622,114 @@ impl items::Host for MatchState {
     }
 }
 
+fn angles(yaw: f32, pitch: f32) -> Checked {
+    valid(yaw.abs() <= 360. && pitch.abs() <= 90.)
+}
+
+impl props::Host for MatchState {
+    fn show(&mut self, slot: u8, viewer: Option<u32>, value: props::Body) -> Checked {
+        self.group(Capability::Props)?;
+        valid(slot < 32 && (0.1..=8.).contains(&value.scale))?;
+        let viewer = viewer.map(|id| self.member(id)).transpose()?;
+        let at = point(value.at)?;
+        angles(value.yaw, value.pitch)?;
+        let item = value.item;
+        if item.starts_with("minecraft:") {
+            self.resource(&item, true)?;
+            valid(
+                item != "minecraft:air"
+                    && self
+                        .data
+                        .play
+                        .view
+                        .as_ref()
+                        .is_none_or(|v| v.kit_item(&item)),
+            )?;
+        } else {
+            valid(
+                item.len() <= 64
+                    && item.parse::<atoll_types::ContentId>().is_ok()
+                    && !self.contains_secret(&item),
+            )?;
+        }
+        let body = PropBody {
+            item,
+            at,
+            yaw: value.yaw,
+            pitch: value.pitch,
+            scale: value.scale,
+            full_bright: value.full_bright,
+            transform: match value.transform {
+                props::Transform::Head => PropTransform::Head,
+                props::Transform::Fixed => PropTransform::Fixed,
+            },
+        };
+        let old = self.data.play.props.get(&slot).copied();
+        let everyone = self.data.roster.len().max(1);
+        let count = |viewer: Option<Uuid>| viewer.map_or(everyone, |_| 1);
+        self.spend_viewers(2 * count(viewer) + old.map_or(0, count), 1)?;
+        if old.is_some() {
+            // Reserve both effects. The old display must disappear even if the
+            // new private viewer disconnects before the batch is delivered.
+            if self.effects.saturating_add(2) > self.budget.effects_per_callback {
+                return Err(HostError::LimitExceeded);
+            }
+            self.present(Cue::Prop {
+                slot,
+                viewer: None,
+                change: PropChange::Remove,
+            })?;
+        }
+        self.present(Cue::Prop {
+            slot,
+            viewer,
+            change: PropChange::Show(body),
+        })?;
+        self.data.play.props.insert(slot, viewer);
+        Ok(())
+    }
+
+    fn glide(&mut self, slot: u8, to: Vec3, yaw: f32, pitch: f32, ticks: u8) -> Checked {
+        self.group(Capability::Props)?;
+        valid(slot < 32 && ticks <= 59)?;
+        let to = point(to)?;
+        angles(yaw, pitch)?;
+        let viewer = *self
+            .data
+            .play
+            .props
+            .get(&slot)
+            .ok_or(HostError::InvalidHandle)?;
+        self.spend_viewers(viewer.map_or(self.data.roster.len().max(1), |_| 1), 1)?;
+        self.present(Cue::Prop {
+            slot,
+            viewer,
+            change: PropChange::Glide {
+                to,
+                yaw,
+                pitch,
+                ticks,
+            },
+        })
+    }
+
+    fn remove(&mut self, slot: u8) -> Checked {
+        self.group(Capability::Props)?;
+        valid(slot < 32)?;
+        let Some(&viewer) = self.data.play.props.get(&slot) else {
+            return Ok(());
+        };
+        self.spend_viewers(viewer.map_or(self.data.roster.len().max(1), |_| 1), 1)?;
+        self.present(Cue::Prop {
+            slot,
+            viewer: None,
+            change: PropChange::Remove,
+        })?;
+        self.data.play.props.remove(&slot);
+        Ok(())
+    }
+}
+
 impl rules::Host for MatchState {
     fn restrict(&mut self, v: rules::Restrictions) -> Checked {
         self.group(Capability::Rules)?;
@@ -802,12 +916,134 @@ mod tests {
             watching::Host::watch(&mut game, 99, true),
             world_view::Host::look(&mut game, 99).map(drop),
             items::Host::lock(&mut game, 99, 0, true),
+            props::Host::remove(&mut game, 32),
             rules::Host::sky(&mut game, 0, rules::Weather::Rain),
         ] {
             assert!(matches!(result, Err(Denied)));
         }
-        assert_eq!(game.data.refusals.len(), 10);
+        assert_eq!(game.data.refusals.len(), 11);
         assert!(game.data.effects.is_empty());
+    }
+
+    fn lantern() -> props::Body {
+        props::Body {
+            item: "minecraft:lantern".into(),
+            at: vector([0.5, 65., 1.]),
+            yaw: 0.,
+            pitch: 0.,
+            scale: 0.1,
+            full_bright: true,
+            transform: props::Transform::Fixed,
+        }
+    }
+
+    #[test]
+    fn props_check_pose_audience_and_slot_before_charging_packets() {
+        let g = &mut interactive();
+        for body in [
+            props::Body {
+                item: "minecraft:air".into(),
+                ..lantern()
+            },
+            props::Body {
+                item: "cnt_unknown".into(),
+                ..lantern()
+            },
+            props::Body {
+                scale: 0.09,
+                ..lantern()
+            },
+            props::Body {
+                scale: f32::NAN,
+                ..lantern()
+            },
+            props::Body {
+                scale: 8.1,
+                ..lantern()
+            },
+            props::Body {
+                yaw: f32::INFINITY,
+                ..lantern()
+            },
+            props::Body {
+                pitch: 91.,
+                ..lantern()
+            },
+            props::Body {
+                at: vector([0., 320., 0.]),
+                ..lantern()
+            },
+        ] {
+            assert!(matches!(
+                props::Host::show(g, 0, None, body),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(matches!(
+            props::Host::show(g, 32, None, lantern()),
+            Err(InvalidArgument)
+        ));
+        assert!(matches!(
+            props::Host::show(g, 31, Some(99), lantern()),
+            Err(InvalidHandle)
+        ));
+        assert!(matches!(
+            props::Host::glide(g, 31, lantern().at, 0., 0., 1),
+            Err(InvalidHandle)
+        ));
+        assert!(g.data.effects.is_empty());
+        assert_eq!(g.data.play.recipients, 0);
+        props::Host::show(g, 31, None, lantern()).unwrap();
+        assert!(matches!(
+            props::Host::glide(g, 31, lantern().at, 0., 0., 60),
+            Err(InvalidArgument)
+        ));
+        props::Host::glide(g, 31, lantern().at, -360., -90., 59).unwrap();
+        let item = atoll_types::ContentId::generate().to_string();
+        props::Host::show(
+            g,
+            31,
+            Some(1),
+            props::Body {
+                item,
+                scale: 8.,
+                ..lantern()
+            },
+        )
+        .unwrap();
+        assert_eq!(g.data.play.recipients, 4 + 2 + 2 + 2);
+        let owner = g.member(1).unwrap();
+        assert!(
+            !g.data
+                .effects
+                .last()
+                .unwrap()
+                .targets_current(|id| id != owner)
+        );
+        g.data.release(Some(owner));
+        assert!(matches!(
+            props::Host::glide(g, 31, lantern().at, 0., 0., 0),
+            Err(InvalidHandle)
+        ));
+        props::Host::remove(g, 31).unwrap();
+        assert_eq!(g.data.play.recipients, 10);
+    }
+
+    #[test]
+    fn replacing_a_prop_is_atomic_at_the_packet_limit() {
+        let g = &mut interactive();
+        props::Host::show(g, 0, None, lantern()).unwrap();
+        g.data.play.recipients = 1021;
+        assert!(matches!(
+            props::Host::show(g, 0, Some(1), lantern()),
+            Err(LimitExceeded)
+        ));
+        assert_eq!(g.data.effects.len(), 1);
+        props::Host::glide(g, 0, lantern().at, 0., 0., 0).unwrap();
+        assert_eq!(g.data.play.recipients, 1023);
+        g.data.release_round();
+        assert!(g.data.play.props.is_empty());
+        assert!(matches!(g.data.effects.last(), Some(Effect::RoundEnded)));
     }
 
     fn cloud() -> particles::Dust {
