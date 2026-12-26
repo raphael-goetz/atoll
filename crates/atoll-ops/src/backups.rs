@@ -14,7 +14,7 @@
 //! repository, the recipient and retention, and requests pruning.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -100,7 +100,7 @@ fn covered(erased_at: atoll_types::Timestamp) -> u64 {
 
 struct Due {
     expiry: Expiry,
-    jobs: BTreeSet<String>,
+    jobs: BTreeMap<String, Option<String>>,
 }
 
 fn expire_before(tx: &impl ReadTransaction, now: u64) -> Result<Option<Due>, atoll_store::Error> {
@@ -119,12 +119,12 @@ fn expire_within(
         now,
         generations: BTreeSet::new(),
     };
-    let mut jobs = BTreeSet::new();
+    let mut jobs = BTreeMap::new();
     tx.visit(ERASURES, |id, row| {
         if seconds(row.value.expire_at) <= now + ahead {
             if let Some(generations) = row.value.generations {
                 expiry.generations.extend(generations);
-                jobs.insert(id);
+                jobs.insert(id, row.value.repository);
             } else {
                 expiry.before = expiry.before.max(covered(row.value.erased_at));
             }
@@ -156,11 +156,12 @@ pub fn erasure_settled(
     job: &str,
     at: atoll_types::Timestamp,
 ) -> Result<bool, ApiError> {
-    if tx.get(CONFIG, &())?.is_some()
-        && tx
-            .get(ERASURES, job)?
-            .is_some_and(|row| row.value.generations.is_some())
+    if let Some(row) = tx.get(ERASURES, job)?
+        && let Some(generations) = row.value.generations
     {
+        if generations.is_empty() {
+            return Ok(true);
+        }
         return Ok(tx
             .get(STATUS, &())?
             .is_some_and(|row| row.value.expired_jobs.contains(job)));
@@ -1066,7 +1067,9 @@ fn clean(
 ) -> Result<(), ApiError> {
     let due = store.read(|tx| expire_within(tx, now, ahead))?;
     let expiry = due.as_ref().map(|due| due.expiry.clone());
+    let mut repository = None;
     let result = attempt(repo, |repo| {
+        repository = repo.erasure_repository()?;
         let report = repo.prune(&config.retention, expiry)?;
         // A missing list must never prevent deleting expired generations.
         // Reconcile and retire sealed records only after pruning the data.
@@ -1088,8 +1091,20 @@ fn clean(
                     if due.expiry.before != 0 {
                         s.expired_before = s.expired_before.max(Some(due.expiry.before));
                     }
-                    s.expired_jobs = due.jobs;
-                    None
+                    let mut elsewhere = false;
+                    s.expired_jobs = due
+                        .jobs
+                        .into_iter()
+                        .filter_map(|(id, origin)| {
+                            if origin.is_some() && origin != repository {
+                                elsewhere = true;
+                                None
+                            } else {
+                                Some(id)
+                            }
+                        })
+                        .collect();
+                    elsewhere.then(|| "A previous repository still needs attention. Reconnect it to expire its generations or delete them by hand".to_owned())
                 }
                 Ok(_) => Some("Unreadable manifests may still hold erased data".to_owned()),
                 Err(error) => Some(error.clone()),

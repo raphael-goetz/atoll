@@ -475,6 +475,7 @@ mod tests {
         let job = JobId::generate();
         let row = Erasure {
             replay: None,
+            repository: None,
             generations: None,
             erased_at: ago(31),
             expire_at: ago(1),

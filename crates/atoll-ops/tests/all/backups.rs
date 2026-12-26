@@ -1096,6 +1096,7 @@ async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_dea
     let mut entry = Erasure {
         erased_at: at,
         expire_at: instant(now + 3600),
+        repository: None,
         generations: None,
         replay: Some(json!({"selector":"opaque"})),
     };
@@ -1121,8 +1122,19 @@ async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_dea
             .unwrap()
     };
     assert!(!settled());
-    std::fs::rename(away, &path).unwrap();
+    // An empty repository at exactly the same path, even with the same
+    // recipient, cannot issue receipts for generations on another disk.
+    Repository::init(&path, &key.recipient()).unwrap();
     assert!(tick(&host.store, now + 3660).unwrap());
+    assert!(!settled());
+    assert!(
+        status().await["unsatisfied"]
+            .to_string()
+            .contains("previous repository")
+    );
+    std::fs::rename(&path, root.path().join("replacement")).unwrap();
+    std::fs::rename(away, &path).unwrap();
+    assert!(tick(&host.store, now + 7260).unwrap());
     assert!(settled());
     assert_eq!(repo.generations().unwrap(), [fresh]);
     assert!(

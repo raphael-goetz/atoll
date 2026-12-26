@@ -576,6 +576,7 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
     let list = root.path().join("erasures.json");
     let empty = fs::read(&list)?;
     let decision = Erasure {
+        repository: None,
         generations: None,
         erased_at: "2026-01-01T00:00:00Z".parse()?,
         expire_at: "2026-01-31T00:00:00Z".parse()?,
@@ -729,6 +730,7 @@ fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() 
             FILE_ERASURES,
             "fixture",
             &Erasure {
+                repository: None,
                 generations: None,
                 erased_at: atoll_types::Timestamp::now(),
                 expire_at: atoll_types::Timestamp::now(),

@@ -76,6 +76,7 @@ fn decision(
     };
     rules.key_check = rules.check(key, job, limits.now, expire_at)?;
     Ok(Erasure {
+        repository: None,
         generations: None,
         erased_at: limits.now,
         expire_at,
@@ -126,6 +127,7 @@ pub(super) fn record(
         let files = Erasure {
             erased_at: entry.erased_at,
             expire_at: entry.expire_at,
+            repository: None,
             generations: None,
             replay: Some(json!({
                 "version": 1,

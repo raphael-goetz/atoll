@@ -44,6 +44,9 @@ pub struct Erasure {
     pub erased_at: Timestamp,
     /// Last permitted instant for copies predating the decision.
     pub expire_at: Timestamp,
+    /// Repository that must confirm expiry, even if the configured path changes.
+    #[serde(default)]
+    pub repository: Option<String>,
     /// Exact generations present at the commit fence, if known.
     #[serde(default)]
     pub generations: Option<BTreeSet<String>>,
@@ -189,7 +192,10 @@ impl List {
         decision: &Erasure,
     ) -> Result<(), BackupError> {
         let tag = key.digest("job", &id);
-        if decision.replay.is_none() || self.entries.contains_key(&tag) {
+        if decision.replay.is_none()
+            || self.entries.contains_key(&tag)
+            || decision.repository.as_ref() != Some(&self.repository)
+        {
             return Ok(());
         }
         let secret = keys::random_key()?;
@@ -302,7 +308,11 @@ impl Repository {
             let sealed = decode_bytes(&entry.body).ok_or(BackupError::ErasureList)?;
             let plain = keys::open(&secret, [0; 12], AAD, sealed)?;
             let (id, decision): (String, Erasure) = serde_json::from_slice(&plain)?;
-            if key.digest("job", &id) != tag || decision.replay.is_none() {
+            if key.digest("job", &id) != tag
+                || decision.replay.is_none()
+                || decision.repository.as_ref() != Some(&list.repository)
+                || decision.generations.as_ref() != Some(&entry.generations)
+            {
                 return Err(BackupError::ErasureList);
             }
             if entry.generations.contains(generation) {
@@ -379,6 +389,7 @@ impl WriteTx {
         }
         let generations = repo.generation_ids()?;
         let mut list = repo.current(self, &key, &generations)?;
+        decision.repository = Some(list.repository.clone());
         decision.generations = Some(generations.clone());
         list.append(&key, &recipient, &generations, id, decision)?;
         list.pending = Some(key.digest("job", &id));

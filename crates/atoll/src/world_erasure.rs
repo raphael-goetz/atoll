@@ -691,6 +691,7 @@ mod tests {
         Ok(Erasure {
             erased_at: Timestamp::now(),
             expire_at: Timestamp::now(),
+            repository: None,
             generations: None,
             replay: Some(json!({
                 "version": 1,
