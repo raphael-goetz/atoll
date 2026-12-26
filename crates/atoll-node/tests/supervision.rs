@@ -322,6 +322,7 @@ async fn acceptance(scenario: Scenario) -> Result {
     );
     if matches!(scenario, Scenario::LocalSecrets) {
         drop(agent);
+        drop(sockets);
         let result = local_recovery(root.path(), &owner, &store, &origin, token, network).await;
         service.abort();
         return result;
