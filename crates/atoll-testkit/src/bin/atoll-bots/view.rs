@@ -60,6 +60,8 @@ pub(crate) struct View {
     arriving: Vec<(i32, [f64; 3])>,
     /// Boxes of each visible mob.
     mobs: Vec<Vec<i32>>,
+    /// Middle of the base and height of each of those boxes.
+    boxes: HashMap<i32, ([f64; 3], f64)>,
     /// What the bot sits on.
     seat: Option<i32>,
     /// On the death screen.
@@ -319,7 +321,20 @@ impl View {
                 // boxes belong to mobs.
                 match self.figures.get_mut(&(id - 1)) {
                     Some(figure) if !figure.npc => figure.click = Some(id),
-                    _ => self.arriving.push((id, position)),
+                    _ => {
+                        self.arriving.push((id, position));
+                        self.boxes.insert(id, (position, 0.0));
+                    }
+                }
+            }
+            BotEvent::Interaction(InteractionChange::Sized(id, _, height)) => {
+                if let Some(shown) = self.boxes.get_mut(&id) {
+                    shown.1 = f64::from(height);
+                }
+            }
+            BotEvent::Interaction(InteractionChange::Moved(id, position)) => {
+                if let Some(shown) = self.boxes.get_mut(&id) {
+                    shown.0 = position;
                 }
             }
             BotEvent::Player(packet) => self.player(packet, &mut lines),
@@ -427,6 +442,7 @@ impl View {
                     if self.seat.take_if(|seat| *seat == id).is_some() {
                         lines.push(("seat", json!({"entity": id, "taken": false})));
                     }
+                    self.boxes.remove(&id);
                     if let Some(at) = self.mobs.iter().position(|boxes| boxes.contains(&id)) {
                         lines.push(("mob_gone", json!({"boxes": self.mobs.swap_remove(at)})));
                     }
@@ -447,6 +463,12 @@ impl View {
             _ => {}
         }
         (lines, None)
+    }
+
+    /// The middle of a visible box of a mob or a piece of furniture.
+    pub(crate) fn middle(&self, entity: i32) -> Option<[f64; 3]> {
+        let ([x, y, z], height) = self.boxes.get(&entity)?;
+        Some([*x, y + height / 2.0, *z])
     }
 
     /// Whether boxes wait for [`Self::settle`].
@@ -488,6 +510,7 @@ impl View {
                 self.figures.clear();
                 self.buttons.clear();
                 self.mobs.clear();
+                self.boxes.clear();
                 self.seat = None;
                 self.actionbar = None;
                 self.bars.clear();
@@ -767,10 +790,15 @@ mod tests {
                 ("mob", json!({"boxes": [11], "position": [11.0, 64.0, 0.5]})),
             ]
         );
+        // A click aims at the middle, also after the mob moved.
+        assert_eq!(view.middle(8), Some([8.0, 65.0, 0.5]));
+        assert_eq!(view.middle(9), None);
         let moved = InteractionChange::Moved(7, [0.0; 3]);
         assert!(kinds(&mut view, BotEvent::Interaction(moved)).is_empty());
+        assert_eq!(view.middle(7), Some([0.0, 1.0, 0.0]));
         let (lines, _) = view.observe(BotEvent::EntitiesRemoved(vec![6, 7, 8]));
         assert_eq!(lines, [("mob_gone", json!({"boxes": [7, 8]}))]);
+        assert_eq!(view.middle(7), None);
         assert_eq!(
             kinds(&mut view, BotEvent::EntitiesRemoved(vec![11])),
             ["mob_gone"]

@@ -203,10 +203,14 @@ fn offline_uuid(name: &str) -> Uuid {
     uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
 }
 
-/// Angles from eyes this high over the feet to the middle of a block's top.
-fn aim([x, y, z]: [f64; 3], eye: f64, block: [i32; 3]) -> (f32, f32) {
-    let [dx, dz] = [(block[0], x), (block[2], z)].map(|(block, at)| f64::from(block) + 0.5 - at);
-    let dy = f64::from(block[1]) + 1.0 - (y + eye);
+/// The middle of a block's upper side.
+fn top([x, y, z]: [i32; 3]) -> [f64; 3] {
+    [f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5]
+}
+
+/// Angles from eyes this high over the feet to a point.
+fn aim([x, y, z]: [f64; 3], eye: f64, target: [f64; 3]) -> (f32, f32) {
+    let [dx, dy, dz] = [target[0] - x, target[1] - (y + eye), target[2] - z];
     let yaw = (-dx).atan2(dz).to_degrees();
     let pitch = (-dy).atan2(dx.hypot(dz)).to_degrees();
     (yaw as f32, pitch as f32)
@@ -545,6 +549,26 @@ impl Live {
         Ok(())
     }
 
+    async fn face(&mut self, target: [f64; 3]) -> Result<()> {
+        let height = if self.bot.sneaking() {
+            SNEAKING_EYE
+        } else {
+            EYE
+        };
+        let (yaw, pitch) = aim(self.bot.position(), height, target);
+        self.turn(yaw, pitch).await
+    }
+
+    /// Turn to a hitbox before a click on it: the server clicks what the
+    /// player looks at. Nothing is known about where other entities can be hit.
+    async fn face_box(&mut self, entity: i32) -> Result<()> {
+        let middle = lock(&self.view).middle(entity);
+        match middle {
+            Some(middle) => self.face(middle).await,
+            None => Ok(()),
+        }
+    }
+
     async fn perform(&mut self, action: &Action) -> Result<()> {
         match action {
             Action::Say(text) => self.bot.chat(text).await?,
@@ -574,24 +598,24 @@ impl Live {
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
             }
             Action::UseOn(block) => {
-                let height = if self.bot.sneaking() {
-                    SNEAKING_EYE
-                } else {
-                    EYE
-                };
-                let (yaw, pitch) = aim(self.bot.position(), height, *block);
-                self.turn(yaw, pitch).await?;
+                self.face(top(*block)).await?;
                 self.uses += 1;
                 self.bot.use_item_on(*block, self.uses).await?;
             }
             Action::Sneak(on) => self.bot.input(if *on { SNEAK } else { 0 }).await?,
-            Action::Interact(entity) => self.bot.interact(*entity).await?,
+            Action::Interact(entity) => {
+                self.face_box(*entity).await?;
+                self.bot.interact(*entity).await?;
+            }
             Action::Answer(number) => {
                 let id = lock(&self.view).button(*number);
                 let id = id.context("no such button on an open dialogue")?;
                 self.bot.answer_dialog(&id).await?;
             }
-            Action::Attack(entity) => self.bot.attack(*entity).await?,
+            Action::Attack(entity) => {
+                self.face_box(*entity).await?;
+                self.bot.attack(*entity).await?;
+            }
             Action::Respawn => {
                 ensure!(lock(&self.view).dead, "the bot is not dead");
                 self.bot.respawn().await?;
@@ -703,7 +727,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_aim_hits_the_middle_of_the_upper_side() {
+    fn the_aim_hits_the_middle_of_a_box_or_of_the_upper_side() {
         let near = |a: (f32, f32), b: (f32, f32)| {
             assert!(
                 (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01,
@@ -712,9 +736,10 @@ mod tests {
         };
         let feet = [0.5, 64.0, 0.5];
         // South is 0, west 90 and east -90 degrees. Down is positive.
-        near(aim(feet, 2.0, [0, 63, 2]), (0.0, 45.0));
-        near(aim(feet, 2.0, [-2, 63, 0]), (90.0, 45.0));
-        near(aim(feet, 2.0, [2, 63, 0]), (-90.0, 45.0));
-        near(aim(feet, 2.0, [0, 67, 2]), (0.0, -45.0));
+        near(aim(feet, 2.0, top([0, 63, 2])), (0.0, 45.0));
+        near(aim(feet, 2.0, top([-2, 63, 0])), (90.0, 45.0));
+        near(aim(feet, 2.0, top([2, 63, 0])), (-90.0, 45.0));
+        near(aim(feet, 2.0, top([0, 67, 2])), (0.0, -45.0));
+        near(aim(feet, 1.0, [2.5, 64.0, 2.5]), (-45.0, 19.47));
     }
 }
