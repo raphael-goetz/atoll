@@ -38,6 +38,7 @@ struct Crowd {
     bots: Mutex<HashMap<Uuid, Bot>>,
     told: Mutex<Vec<(Uuid, String)>>,
     records: Mutex<Vec<(String, GameEvent)>>,
+    fail_audit: AtomicBool,
     /// Whether no lobby takes anybody.
     full: AtomicBool,
     /// Whose lobby does not answer.
@@ -100,6 +101,9 @@ impl Players for Crowd {
     }
 
     fn record(&self, builder: &Principal, event: GameEvent) -> std::result::Result<(), ApiError> {
+        if self.fail_audit.load(SeqCst) {
+            return Err(ApiError::new(ErrorCode::Unavailable, "Audit unavailable"));
+        }
         self.records
             .lock()
             .unwrap()
@@ -456,6 +460,43 @@ impl Stage {
                 .path(),
         )
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_game_audit_leaves_the_edit_and_its_history_intact() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    stage.crowd.fail_audit.store(true, SeqCst);
+    for command in ["undo", "fill dirt"] {
+        stage.say(builder, command, "audit record").await?;
+        let history = stage.history(map).await?;
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].undone);
+        let edit = stage.project(map)?.edit(writer()).await?;
+        let cells = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        assert_eq!(cells.get([0, 0, 0]).unwrap().state, STONE);
+    }
+    // A later undo is allowed, but a failed redo leaves the undo in place.
+    stage.crowd.fail_audit.store(false, SeqCst);
+    stage.say(builder, "undo", "Edit 1 undone").await?;
+    stage.crowd.fail_audit.store(true, SeqCst);
+    stage.say(builder, "redo", "audit record").await?;
+    assert!(stage.history(map).await?[0].undone);
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let cells = edit
+        .copy(area, Mask::Any, area.min(), Arc::default())
+        .await?;
+    assert_eq!(cells.get([0, 0, 0]).unwrap().state, 0);
+    drop(edit);
+    stage.close().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

@@ -675,6 +675,34 @@ fn a_plan_from_before_another_edit_writes_nothing() -> TestResult {
 }
 
 #[test]
+fn an_audit_failure_rolls_back_the_saved_batch_and_keeps_intervening_work() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let row = Selection::new([0, 60, 0], [2, 60, 0]);
+    let edit = prepare(&journal, &world, row, stone())?;
+    let taken = [1, 60, 0];
+    world.intruder = Some((taken, Cell::plain(DIRT)));
+    let progress = Progress::default();
+    let folder = fixture.world().join(crate::journal::FOLDER);
+    progress.audit(move |number, changed, left| {
+        assert!(folder.is_dir());
+        assert_eq!((number, changed, left), (Some(1), 2, 1));
+        Err(Error::Audit)
+    });
+    let result = apply(&journal, &mut world, "one", edit, &progress);
+    assert!(matches!(result, Err(Error::RolledBack { cause, conflicts })
+        if matches!(*cause, Error::Audit) && conflicts == [Conflict::Block(taken)]));
+    let mut expected = Grid::default();
+    expected.set(taken, Cell::plain(DIRT));
+    assert_eq!(world.saved, expected);
+    assert_eq!(world.grid, expected);
+    assert!(journal.history()?.is_empty());
+    assert_eq!(journal.revision()?.counter, 0);
+    Ok(())
+}
+
+#[test]
 fn a_block_placed_during_the_edit_survives_it_and_its_undo() -> TestResult {
     let fixture = Fixture::new()?;
     let journal = fixture.journal();

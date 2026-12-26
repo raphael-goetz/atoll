@@ -57,8 +57,9 @@ The recorded contents can still hold personal data, see [Undo](#undo).
    The batch file reserves one byte per change. Each tick marks the changes
    it wrote or skipped before a checkpoint can copy the world. The worker
    flushes those marks after the batch.
-6. After the last batch, in one tick: save the world, then rename the folder
-   out of it. **This rename completes the edit.**
+6. After the last batch, in one tick, save the world, record the result of
+   an in-game command and rename the folder out of the world.
+   **This rename completes the edit.**
 7. Set the row to `Done`, raise the counter and remove old history.
 8. Delete what is left outside the world.
 
@@ -290,14 +291,13 @@ chunks and has to type `/build confirm`. The number is a cube of 32 blocks:
 larger than what one places by eye, small enough that a slip with a corner is
 noticed. An undo does not ask. An edit through the API always has its plan.
 
-Every bulk edit, undo and redo in the game that has ended leaves one audit
-record under the name of the operation that does the same: account, map,
-branch, kind, box, counts and result. An undo and a redo name the number of
-the edit instead of the box. Entering a project leaves `build.open`. The record
-of an edit is written after the edit, because its result is part of it. So a
-crash in between loses the record, and if the store fails, the log of the
-process says that one is missing. The world is saved after that, so the crash
-usually takes the edit too. Blocks placed by hand leave no record.
+A bulk edit, undo or redo in the game must save its audit record before
+the journal closes. It names the account, map, branch, kind, box, counts
+and result. An undo or redo names the original edit instead of the box.
+A failed audit write triggers rollback. If the final rename fails after
+the audit succeeds, the log can also contain a failure for the same command.
+Failed and cancelled attempts are logged when the store is available.
+Entering a project leaves `build.open`. Blocks placed by hand leave no record.
 `build.edits` lists the index of a project for holders of `maps.audit`, with its
 network selected. The built-in roles `owner`, `admin` and `duty.audit` have it,
 for one network or for all. `audit.read` cannot be held for a network, and a

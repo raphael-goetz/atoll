@@ -428,8 +428,8 @@ impl BuildNetwork {
             .collect()
     }
 
-    /// Enter something into the audit log. The world has changed already, so
-    /// a failure can only be reported.
+    /// Report a visit or an unsuccessful command. A successful edit records
+    /// its own result while its journal is still open.
     async fn record(&self, builder: &Principal, event: GameEvent) {
         let (players, builder) = (self.players.clone(), builder.clone());
         let operation = event.operation;
@@ -742,17 +742,18 @@ impl BuildNetwork {
                         }
                     }
                 };
-                let result = if undo {
-                    edit.undo(number, progress).await
-                } else {
-                    edit.redo(number, progress).await
-                };
                 let (operation, kind) = if undo {
                     ("build.undo", "undo")
                 } else {
                     ("build.redo", "redo")
                 };
                 let details = json!({ "kind": kind, "edit": number });
+                self.audit_on_save(&progress, &caller, operation, &details);
+                let result = if undo {
+                    edit.undo(number, progress).await
+                } else {
+                    edit.redo(number, progress).await
+                };
                 let state = match &result {
                     Ok(outcome) => runs::done(outcome),
                     Err(Error::Cancelled) => RunState::Cancelled,
@@ -858,8 +859,9 @@ impl BuildNetwork {
             "blocks": preview.blocks,
             "displays": preview.displays,
         });
+        self.audit_on_save(&progress, caller, "build.edit", &details);
         let run = self
-            .wait(&caller.builder, edit, prepared)
+            .wait(&caller.builder, edit, prepared, progress.clone())
             .map_err(|error| error.message)?;
         let asked = Asked { run, details };
         if progress.is_cancelled() {
@@ -897,7 +899,38 @@ impl BuildNetwork {
         Ok(Left::text(runs::told(&state)))
     }
 
-    /// One record for a bulk edit that has ended, whatever became of it.
+    /// Keep this with the run, including while it waits for confirmation.
+    /// A disconnected command task must not be able to lose the record.
+    fn audit_on_save(
+        &self,
+        progress: &Progress,
+        caller: &Caller,
+        operation: &'static str,
+        details: &Value,
+    ) {
+        let players = self.players.clone();
+        let builder = caller.builder.clone();
+        let project = caller.project.clone();
+        let mut details = details.clone();
+        progress.audit(move |number, changed, left| {
+            details["result"] = json!("done");
+            details["number"] = json!(number);
+            details["changed"] = json!(changed);
+            details["left"] = json!(left);
+            let event = GameEvent {
+                operation,
+                project,
+                details,
+                error: None,
+            };
+            players.record(&builder, event).map_err(|error| {
+                tracing::error!(operation, code = %error.code, "could not record an in-game edit");
+                Error::Audit
+            })
+        });
+    }
+
+    /// Failed and cancelled commands have no success record.
     async fn audit(
         &self,
         caller: &Caller,
@@ -906,17 +939,7 @@ impl BuildNetwork {
         state: &RunState,
     ) {
         let error = match state {
-            RunState::Done {
-                number,
-                changed,
-                left,
-            } => {
-                details["result"] = json!("done");
-                details["number"] = json!(number);
-                details["changed"] = json!(changed);
-                details["left"] = json!(left);
-                None
-            }
+            RunState::Done { .. } => return,
             RunState::Cancelled => {
                 details["result"] = json!("cancelled");
                 Some(ErrorCode::Conflict)

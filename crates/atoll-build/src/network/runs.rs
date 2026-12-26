@@ -312,8 +312,9 @@ impl BuildNetwork {
         caller: &Principal,
         edit: Edit,
         step: Prepared,
+        progress: Arc<Progress>,
     ) -> Result<OperationId, ApiError> {
-        self.keep(caller, None, edit, Step::Apply(Box::new(step)))
+        self.keep(caller, None, edit, Step::Apply(Box::new(step)), progress)
     }
 
     fn keep(
@@ -322,6 +323,7 @@ impl BuildNetwork {
         remote: Option<Key>,
         edit: Edit,
         step: Step,
+        progress: Arc<Progress>,
     ) -> Result<OperationId, ApiError> {
         let run = OperationId::generate();
         let caller = owner(caller);
@@ -348,7 +350,7 @@ impl BuildNetwork {
                 caller,
                 remote,
                 phase: Phase::Waiting(edit, step),
-                progress: Arc::default(),
+                progress,
                 at: Instant::now(),
             },
         );
@@ -613,7 +615,7 @@ impl BuildHost for BuildNetwork {
                     scope: caller.scope.clone(),
                     project: project.clone(),
                 };
-                Some(self.keep(caller, Some(key), edit, step)?)
+                Some(self.keep(caller, Some(key), edit, step, Arc::default())?)
             } else {
                 None
             },

@@ -8,7 +8,10 @@
 use std::{
     collections::HashSet,
     io,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
 };
 
 use atoll_store::edits::{EditKind, EditState};
@@ -65,15 +68,37 @@ pub trait Target: View {
     ) -> Result<()>;
 }
 
+/// The in-game command's success record, with its history number, number
+/// changed and number left alone. API runs already have a durable receipt.
+type Audit = Box<dyn FnOnce(Option<u64>, u64, u64) -> Result<()> + Send>;
+
 /// Shared between a running edit and whoever watches it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Progress {
     total: AtomicU64,
     done: AtomicU64,
     cancelled: AtomicBool,
+    audit: Mutex<Option<Audit>>,
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("changes", &self.get())
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Progress {
+    /// Install before the command can start, including a confirmed command.
+    pub(crate) fn audit(
+        &self,
+        record: impl FnOnce(Option<u64>, u64, u64) -> Result<()> + Send + 'static,
+    ) {
+        *self.audit.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(record));
+    }
+
     /// Changes written so far and in total.
     pub fn get(&self) -> (u64, u64) {
         (self.done.load(Relaxed), self.total.load(Relaxed))
@@ -165,6 +190,7 @@ pub fn apply(
         prepared.changes,
         prepared.physics,
         progress,
+        left.len(),
     )?;
     outcome.conflicts.splice(0..0, left);
     outcome.omitted = omitted;
@@ -230,7 +256,15 @@ fn reverse(
     };
     // Neighbors were not part of the edit, so they are not part of its undo.
     let quiet = PhysicsPolicy::Quiet;
-    let mut outcome = run(journal, target, intent, changes, quiet, progress)?;
+    let mut outcome = run(
+        journal,
+        target,
+        intent,
+        changes,
+        quiet,
+        progress,
+        conflicts.len(),
+    )?;
     outcome.number = Some(number);
     outcome.conflicts.splice(0..0, conflicts);
     Ok(outcome)
@@ -243,6 +277,7 @@ fn run(
     changes: Changes,
     physics: PhysicsPolicy,
     progress: &Progress,
+    left: usize,
 ) -> Result<Outcome> {
     // Also for an undo: the regions may have changed since the edit.
     if !target.permits(&changes) {
@@ -253,7 +288,19 @@ fn run(
     if progress.is_cancelled() {
         return Err(Error::Cancelled);
     }
+    let audit = progress
+        .audit
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let original = match intent.kind {
+        EditKind::Edit => None,
+        EditKind::Undo(number) | EditKind::Redo(number) => Some(number),
+    };
     if changes.is_empty() {
+        if let Some(record) = audit {
+            record(original, 0, left as u64)?;
+        }
         return Ok(Outcome {
             number: None,
             revision: journal.revision()?,
@@ -276,7 +323,32 @@ fn run(
         physics,
         progress,
         &mut skipped,
-    );
+    )
+    .and_then(|()| {
+        let close = journal.close();
+        let Some(record) = audit else {
+            return target.save_then(Box::new(close));
+        };
+        let number = original.or(Some(entry.number()));
+        let changed = total.saturating_sub(skipped.len() as u64);
+        let left = (left + skipped.len()) as u64;
+        // Save first, then audit while rollback is still possible. The
+        // engine reports checkpoint failures as text, so retain the cause.
+        let failed = Arc::new(AtomicBool::new(false));
+        let flag = failed.clone();
+        let result = target.save_then(Box::new(move || {
+            record(number, changed, left).map_err(|error| {
+                flag.store(true, Relaxed);
+                io::Error::other(error)
+            })?;
+            close()
+        }));
+        if failed.load(Relaxed) {
+            Err(Error::Audit)
+        } else {
+            result
+        }
+    });
     drop(batches);
     if let Err(error) = written {
         // The journal in the world, not this function's memory, says what may
@@ -338,7 +410,7 @@ fn write(
         writes.sync()?;
         skipped.extend(result?);
     }
-    target.save_then(Box::new(journal.close()))
+    Ok(())
 }
 
 /// If the world holds a part of an edit, restore what was there before. Call

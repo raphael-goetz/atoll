@@ -103,6 +103,9 @@ pub enum Error {
     /// A bulk edit was refused before it wrote anything.
     #[error(transparent)]
     Edit(#[from] edit::EditError),
+    /// A command was taken back because its audit entry could not be saved.
+    #[error("the audit record could not be saved, so the edit was stopped")]
+    Audit,
     /// The builder cancelled a bulk edit. The world is as it was before.
     #[error("edit cancelled")]
     Cancelled,
