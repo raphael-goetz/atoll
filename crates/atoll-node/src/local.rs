@@ -500,6 +500,13 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
 // A monitor may be between launch and its first receipt. Preserve every
 // sign of a claim, even an incomplete one. World data is a sibling.
 fn discard_unclaimed(directory: &Path) -> io::Result<()> {
+    // Staging refuses an instance folder that is a link. What it points to
+    // belongs to somebody else.
+    if let Some(instance) = directory.parent()
+        && instance.symlink_metadata().is_ok_and(|meta| !meta.is_dir())
+    {
+        return Ok(());
+    }
     for name in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
         if directory.join(name).try_exists()? {
             return Ok(());
@@ -652,6 +659,27 @@ mod tests {
         for name in ["2/monitor.lock", "3/launch.json", "data/world"] {
             assert!(instance.join(name).try_exists()?);
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_instance_folder_is_never_cleaned_up() -> Outcome {
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let other = tempfile::tempdir()?;
+        fs::create_dir(other.path().join("1"))?;
+        fs::write(other.path().join("1/world"), [])?;
+        let id = InstanceId::generate();
+        let instance = processes.root.join("instances").join(id.to_string());
+        std::os::unix::fs::symlink(other.path(), &instance)?;
+        processes.discard_staging((id, 1))?;
+        assert!(other.path().join("1/world").try_exists()?);
+
+        fs::remove_file(&instance)?;
+        fs::create_dir_all(instance.join("1"))?;
+        processes.discard_staging((id, 1))?;
+        assert!(!instance.join("1").try_exists()?);
         Ok(())
     }
 
