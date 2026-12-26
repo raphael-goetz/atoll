@@ -281,6 +281,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
     match change {
         Change::Configure(policy) => {
             files::restrict_lifetime(tx, policy.export_hours)?;
+            atoll_store::insights::restrict_history(tx, now, policy.history)?;
             tx.put(POLICY, &(), &policy, None)?;
         }
         Change::Release { id } => {

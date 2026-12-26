@@ -91,6 +91,7 @@ fn startup_requires_every_catalogued_store_and_rejects_duplicate_owners() {
         "cases",
         "chat",
         "kraken",
+        "insights",
         "sanctions",
         "social",
         "support",
