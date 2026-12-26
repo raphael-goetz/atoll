@@ -65,8 +65,11 @@ expiry and a subset of their own grants. A scoped grant cannot be delegated
 globally. Staff-only identity, audit and production approval capabilities
 cannot be delegated. A machine credential cannot mint another credential.
 The token inventory and revocation operations apply to the caller's own
-delegations. Rotate a service credential by issuing its replacement, switching
-the consumer, then revoking the previous credential.
+delegations. From an installation-wide staff session, find the active
+delegation with `token.list` and confirm `token.rotate` with its `token_id`.
+This keeps the ID, grants, scope and expiry. Update the consumer immediately.
+The old bearer and principals authenticated with it lose access at commit.
+Rotation checks that the issuer can still delegate every grant.
 
 Credential secrets contain 32 random bytes. The store holds separate BLAKE3
 lookup and verification hashes. Verification uses a constant-time equality
