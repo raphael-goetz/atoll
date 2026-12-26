@@ -404,14 +404,25 @@ async fn push(matches: &ArgMatches, args: &ArgMatches, dir: &Path) -> Result<Val
         .ok_or_else(|| invalid("Add --key"))?;
     let remote = remote::Remote::from_args(matches)?
         .ok_or_else(|| invalid("Supply --server or run atoll auth login; a push goes to a host"))?;
-    let input = json!({
+    remote
+        .push_game(
+            &component(dir),
+            push_input(key, BlobId::digest(&bytes), &project),
+        )
+        .await
+}
+
+fn push_input(key: &str, digest: BlobId, project: &Project) -> Value {
+    let mut input = json!({
         "key": key,
-        "digest": BlobId::digest(&bytes),
+        "digest": digest,
         "capabilities": project.capabilities,
-        "secrets": project.secrets,
         "scenario": project.scenario,
     });
-    remote.push_game(&component(dir), input).await
+    if !project.secrets.is_empty() {
+        input["secrets"] = json!(project.secrets);
+    }
+    input
 }
 
 #[cfg(test)]
@@ -428,6 +439,12 @@ mod tests {
             create(&dir, template).unwrap();
             let project = read_project(&dir).unwrap();
             assert!(project.scenario.check(&project.settings).is_ok());
+            assert!(json!(project).get("secrets").is_none());
+            assert!(
+                push_input("game", BlobId::digest(b"game"), &project)
+                    .get("secrets")
+                    .is_none()
+            );
             for (path, text) in SDK {
                 assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
             }
