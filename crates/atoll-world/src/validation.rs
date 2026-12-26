@@ -428,9 +428,8 @@ impl Column<'_> {
 // Until the engine can supply collision shapes, fail closed for unrecognized
 // surfaces, partial blocks, fluids and hazards.
 fn safe_floor(block: &str) -> bool {
-    const BLOCKS: &[&str] = include!(concat!(env!("OUT_DIR"), "/block_names.rs"));
     let name = block.strip_prefix("minecraft:").unwrap_or(block);
-    BLOCKS.binary_search(&name).is_ok()
+    crate::blocks::block(name).is_some()
         && (matches!(
             name,
             "stone"

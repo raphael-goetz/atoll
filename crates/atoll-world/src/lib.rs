@@ -7,6 +7,7 @@
 mod access;
 mod allocation;
 mod archive;
+mod blocks;
 mod catalog;
 pub mod chunk;
 mod comparison;

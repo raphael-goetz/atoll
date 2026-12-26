@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Manifest, MapAction, MapId, MapStore, RegionIndex, Result, WorldError,
+    Manifest, MapAction, MapId, MapStore, RegionIndex, Result, WorldError, blocks,
     chunk::{BlockState, Chunk, ChunkData, ChunkKind, Palette},
     invalid,
 };
@@ -186,6 +186,14 @@ fn block(palette: Option<&Palette<BlockState>>, x: u8, y: u8, z: u8) -> Option<&
     })
 }
 
+/// The engine writes every property of a block. A generated world and other
+/// tools leave out those that have their default, which is no change.
+fn complete(palette: &Palette<BlockState>) -> Palette<BlockState> {
+    let mut palette = palette.clone();
+    palette.entries.iter_mut().for_each(blocks::complete);
+    palette
+}
+
 fn compare_chunk(
     index: &RegionIndex,
     chunk: [i32; 2],
@@ -209,6 +217,11 @@ fn compare_chunk(
         .any(|status| matches!(status, ChunkStatus::Corrupt | ChunkStatus::Unsupported))
     {
         return Ok(Some(diff));
+    }
+    // The engine stores the empty surroundings that somebody looked at.
+    let nothing = |status| matches!(status, ChunkStatus::Absent | ChunkStatus::Empty);
+    if index.kind == ChunkKind::Terrain && nothing(diff.before) && nothing(diff.after) {
+        return Ok(None);
     }
     let sides = [data(before), data(after)];
     if records(sides[0]) != records(sides[1]) {
@@ -238,12 +251,13 @@ fn compare_chunk(
         if a == b {
             continue;
         }
+        let [a, b] = [a, b].map(|palette| palette.map(complete));
         let [ox, oy, oz] = [origin(cx)?, origin(section)?, origin(cz)?];
         for y in 0..16 {
             for z in 0..16 {
                 for x in 0..16 {
-                    let left = block(a, x, y, z);
-                    let right = block(b, x, y, z);
+                    let left = block(a.as_ref(), x, y, z);
+                    let right = block(b.as_ref(), x, y, z);
                     if left == right {
                         continue;
                     }
@@ -456,6 +470,56 @@ mod tests {
             (4096, 0, 0)
         );
         Ok(())
+    }
+
+    /// A full chunk at 0, 0 made of one block with the given properties.
+    fn filled(name: &str, properties: &[(&str, &str)]) -> Chunk {
+        fn text(out: &mut Vec<u8>, value: &str) {
+            out.extend((value.len() as u16).to_be_bytes());
+            out.extend(value.as_bytes());
+        }
+        let mut bytes = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
+        bytes.extend(DATA_VERSION.to_be_bytes());
+        bytes.extend(b"\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0");
+        bytes.extend(b"\x08\0\x06Status\0\x0eminecraft:full");
+        bytes.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\0");
+        bytes.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01");
+        bytes.extend(b"\x08\0\x04Name");
+        text(&mut bytes, name);
+        if !properties.is_empty() {
+            bytes.extend(b"\x0a\0\x0aProperties");
+            for (key, value) in properties {
+                bytes.push(8);
+                text(&mut bytes, key);
+                text(&mut bytes, value);
+            }
+            bytes.push(0);
+        }
+        // The palette entry, the states, the section and the root.
+        bytes.extend([0; 4]);
+        Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Terrain)
+    }
+
+    #[test]
+    fn properties_with_their_default_and_empty_surroundings_are_no_change() {
+        let index = RegionIndex {
+            dimension: "minecraft:overworld".into(),
+            kind: ChunkKind::Terrain,
+            region: [0, 0],
+            native: true,
+            slots: BTreeMap::new(),
+        };
+        let check = |a: &Chunk, b: &Chunk| compare_chunk(&index, [0, 0], a, b).unwrap();
+        let grass = filled("minecraft:grass_block", &[]);
+        assert!(matches!(grass, Chunk::Present(_)));
+        let saved = filled("minecraft:grass_block", &[("snowy", "false")]);
+        assert!(check(&grass, &saved).is_none());
+        let snowy = filled("minecraft:grass_block", &[("snowy", "true")]);
+        assert_eq!(check(&grass, &snowy).unwrap().modified.count, 4096);
+
+        let air = filled("minecraft:air", &[]);
+        assert!(check(&Chunk::Absent, &air).is_none());
+        assert_eq!(check(&air, &grass).unwrap().added.count, 4096);
     }
 
     #[test]
