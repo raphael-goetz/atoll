@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
+//! | `privacy-nodes/` | Original volumes of offline hosts, mounted only for privacy work. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
 //! | node console commands, queued clicks, live reports | Live generation only. |
@@ -53,10 +54,12 @@ fn skipped_name(name: &str) -> bool {
 }
 
 fn skipped_path(relative: &str) -> bool {
-    matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
-        || (relative.starts_with("node/")
-            && relative.contains("/results/")
-            && relative.ends_with(".partial"))
+    matches!(
+        relative,
+        "atoll.redb" | "blobs/private-exports" | "build" | "privacy-nodes"
+    ) || (relative.starts_with("node/")
+        && relative.contains("/results/")
+        && relative.ends_with(".partial"))
         || node_dir(relative, "cache")
         || (relative.starts_with("node/")
             && matches!(

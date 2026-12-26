@@ -88,6 +88,11 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
         assert!(repo.generations()?.is_empty());
     }
     fs::write(receipt.join("request.json"), b"null")?;
+    fs::create_dir_all(data.path().join("privacy-nodes/offline"))?;
+    fs::write(
+        data.path().join("privacy-nodes/offline/identity.json"),
+        b"private",
+    )?;
     fs::create_dir_all(instance.join("1/console"))?;
     fs::create_dir_all(instance.join("data/clicks"))?;
     fs::create_dir_all(instance.join("data/results"))?;
@@ -102,6 +107,7 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     let good = store.backup(&repo, &options(2_000))?;
     let target = tempfile::tempdir()?;
     repo.restore(Some(&good.id), &key, target.path())?;
+    assert!(!target.path().join("privacy-nodes").exists());
     let instance = target.path().join("node/dev/instances/ins_fixture");
     assert!(instance.join("1/launch.json").is_file());
     assert_eq!(fs::read_to_string(instance.join("1/console/last"))?, "1");
