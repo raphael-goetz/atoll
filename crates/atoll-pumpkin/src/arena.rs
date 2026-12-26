@@ -427,6 +427,7 @@ impl Arena {
             placements: Mutex::default(),
         });
         let weak: Weak<Self> = Arc::downgrade(&arena);
+        arena.presentation.listen_for_preferences(server);
         server.isolate_worlds(Box::new(move |player| {
             let arena = weak.upgrade()?;
             let Some(destination) = lock(&arena.placements).get(&player).copied() else {

@@ -282,6 +282,9 @@ interface screen {
     record bar { text: string, color: bar-color, progress: f32 }
     /// None releases the game's title.
     title: func(viewer: option<player-id>, card: option<title-card>) -> result<_, host-error>;
+    /// Borrow the title for a released HUD key for 1–200 ticks. Viewers
+    /// without its pack or with pictures disabled see the fallback line.
+    picture: func(viewer: option<player-id>, hud: string, fallback: string, ticks: u32) -> result<_, host-error>;
     /// An empty string releases the action bar.
     action-bar: func(viewer: option<player-id>, text: string) -> result<_, host-error>;
     /// Slots 0 through 3 are independent. None removes the bar.

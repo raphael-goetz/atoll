@@ -332,6 +332,7 @@ fn present(bots: &mut [Bot], cue: &Cue) {
     let viewer = match cue {
         Cue::Play { viewer, .. }
         | Cue::Title { viewer, .. }
+        | Cue::Picture { viewer, .. }
         | Cue::ActionBar { viewer, .. }
         | Cue::BossBar { viewer, .. } => viewer,
         _ => return,
@@ -348,6 +349,7 @@ fn present(bots: &mut [Bot], cue: &Cue) {
                 bot.ears.push(&card.subtitle);
                 bot.ears.push(&card.text);
             }
+            Cue::Picture { fallback, .. } => bot.ears.push(fallback),
             Cue::ActionBar { text, .. } => bot.ears.push(text),
             Cue::BossBar { slot, value, .. } => {
                 // Changing just the colour or progress sends no title.
@@ -406,6 +408,18 @@ pub(super) fn describe_cue(bots: &[Bot], cue: &Cue) -> (MomentKind, String) {
                 Some(card) => format!("title to {}: {} / {}", to(viewer), card.text, card.subtitle),
                 None => format!("clear the title for {}", to(viewer)),
             },
+        ),
+        Cue::Picture {
+            viewer,
+            hud,
+            fallback,
+            ticks,
+        } => (
+            Screen,
+            format!(
+                "picture {hud} to {} for {ticks} ticks ({fallback})",
+                to(viewer)
+            ),
         ),
         Cue::ActionBar { viewer, text } => {
             (Screen, format!("action bar to {}: {text}", to(viewer)))

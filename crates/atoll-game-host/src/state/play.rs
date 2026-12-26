@@ -196,6 +196,26 @@ impl sounds::Host for MatchState {
 }
 
 impl screen::Host for MatchState {
+    fn picture(
+        &mut self,
+        viewer: Option<u32>,
+        hud: String,
+        fallback: String,
+        ticks: u32,
+    ) -> Checked {
+        self.group(Capability::Screen)?;
+        self.resource(&hud, true)?;
+        valid((1..=200).contains(&ticks) && !fallback.trim().is_empty())?;
+        let fallback = self.text(fallback)?;
+        let viewer = self.viewer(viewer, 3)?;
+        self.present(Cue::Picture {
+            viewer,
+            hud,
+            fallback,
+            ticks,
+        })
+    }
+
     fn title(&mut self, viewer: Option<u32>, card: Option<screen::TitleCard>) -> Checked {
         self.group(Capability::Screen)?;
         let card = card
@@ -654,6 +674,22 @@ mod tests {
         let mut game = state(2);
         game.granted.extend(Capability::ALL);
         game
+    }
+
+    #[test]
+    fn pictures_require_screen_a_live_viewer_a_short_duration_and_alternative_text() {
+        let mut game = state(1);
+        let show = |game: &mut MatchState, viewer, text: &str, ticks| {
+            screen::Host::picture(game, viewer, "hall:panel".into(), text.into(), ticks)
+        };
+        assert!(matches!(show(&mut game, None, "Caught", 20), Err(Denied)));
+        game.granted.insert(Capability::Screen);
+        assert!(show(&mut game, Some(99), "Caught", 20).is_err());
+        assert!(show(&mut game, None, "", 20).is_err());
+        assert!(show(&mut game, None, "Caught", 201).is_err());
+        assert!(game.data.effects.is_empty());
+        assert!(show(&mut game, Some(1), "Caught", 20).is_ok());
+        assert_eq!(game.data.play.recipients, 3);
     }
 
     #[test]

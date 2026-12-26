@@ -535,3 +535,86 @@ async fn restrictions_apply_only_to_the_match_and_end_with_the_round() -> Result
     f.engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn title_pictures_are_private_timed_and_respect_the_viewer() -> Result {
+    use atoll_content::{HudRegistry, RegisteredFont, RegisteredHud};
+    use pumpkin_core::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
+
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    let id = ContentId::generate();
+    let font: RegisteredFont = serde_json::from_value(json!({
+        "id": id, "key": "hall:signs", "glyphs": {
+            "mask": {"character": "\u{e000}", "advance": 9, "glyph": {
+                "kind": "bitmap", "height": 8, "ascent": 7,
+                "source": {"path":"hall:textures/font/mask.png","hash":"a".repeat(64)}
+            }}
+        }
+    }))?;
+    let panel: RegisteredHud = serde_json::from_value(json!({
+        "id": ContentId::generate(), "key":"hall:panel", "hud": {
+            "surface":"title", "width":9,
+            "layers":[{"x":0,"y":0,"glyph":{"font":id,"glyph":"mask"}}]
+        }
+    }))?;
+    let registry = Arc::new(HudRegistry::for_preview(panel, [font])?);
+    let content = |direct_pack| HudContent {
+        release: None,
+        direct_pack,
+        registry: Arc::clone(&registry),
+    };
+    let huds = f.engine.install_huds(content(true))?;
+    let picture = |viewer| Presentation::Picture {
+        viewer,
+        hud: "hall:panel".into(),
+        fallback: "Caught".into(),
+        ticks: 2,
+    };
+    let viewer = Some(a.gameprofile.id);
+    assert!(f.send(picture(viewer)));
+    assert!(!f.send(picture(viewer)));
+    let output = collect(&a, &mut first).await?;
+    assert!(
+        output
+            .hud
+            .iter()
+            .any(|line| matches!(line, HudPacket::Title(s) if s.contains('\u{e000}')))
+    );
+    assert!(collect(&b, &mut second).await?.hud.is_empty());
+    f.game.tick(&f.world);
+    assert!(lock(&a.title_owner).is_some());
+    f.game.tick(&f.world);
+    assert!(lock(&a.title_owner).is_none());
+    let event = PlayerCommandPreprocessEvent::new(Arc::clone(&b), "pictures off".into());
+    let event = f
+        .engine
+        .server
+        .plugin_manager
+        .fire(&f.engine.server, event)
+        .await;
+    assert!(event.cancelled);
+    assert!(f.send(picture(Some(b.gameprofile.id))));
+    assert!(
+        collect(&b, &mut second)
+            .await?
+            .hud
+            .contains(&HudPacket::Title("Caught".into()))
+    );
+    huds.replace(content(false));
+    for _ in 2..100 {
+        f.game.tick(&f.world);
+    }
+    assert!(f.send(picture(viewer)));
+    assert!(
+        collect(&a, &mut first)
+            .await?
+            .hud
+            .contains(&HudPacket::Title("Caught".into()))
+    );
+    a.client.clear_player();
+    b.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}

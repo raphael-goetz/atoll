@@ -531,6 +531,27 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    /// Render a released title directly under the match's temporary title
+    /// claim. No persistent HUD handle can outlive that claim.
+    pub(crate) fn picture(&self, player: &Player, key: &str) -> Option<TextComponent> {
+        let content = self.snapshot();
+        let server = self.inner.server.upgrade()?;
+        if !content.has_pack(&server, PlayerId(player.gameprofile.id)) {
+            return None;
+        }
+        let key: atoll_content::Key = key.parse().ok()?;
+        let hud = content.registry.huds().find(|hud| hud.key == key)?;
+        if hud.hud.surface != HudSurface::Title || hud.hud.layers.is_empty() {
+            return None;
+        }
+        let locale = player.config.load().locale.replace('_', "-");
+        let image = content
+            .registry
+            .preview(hud.id, &locale, &Default::default())
+            .ok()?;
+        serde_json::from_value(image.component).ok()
+    }
+
     // Take only the immutable registry handle and its matching pack policy.
     // Delivery, including waiting for the viewer lock, owns no read guard.
     fn snapshot(&self) -> HudContent {

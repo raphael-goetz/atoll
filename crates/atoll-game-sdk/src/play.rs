@@ -117,6 +117,22 @@ impl Ctx {
         )
     }
 
+    /// Show a release title HUD for 1–200 ticks, or text when the viewer
+    /// disabled pictures or lacks its pack (`screen`). Clear with `title(viewer, None)`.
+    pub fn picture(
+        &self,
+        viewer: Option<PlayerId>,
+        hud: &str,
+        fallback: &str,
+        ticks: u32,
+    ) -> Result<(), HostError> {
+        call!(
+            host::screen::picture(viewer, hud, fallback, ticks),
+            self.mock
+                .record(Action::Picture(viewer, hud.into(), fallback.into(), ticks))
+        )
+    }
+
     /// Write a short line above the hotbar (`screen`).
     pub fn action_bar(&self, viewer: Option<PlayerId>, text: &str) -> Result<(), HostError> {
         call!(
@@ -375,6 +391,8 @@ mod native {
         StopSound(Option<PlayerId>, Option<String>, Option<Category>),
         /// [`Ctx::title`]
         Title(Option<PlayerId>, Option<TitleCard>),
+        /// [`Ctx::picture`]
+        Picture(Option<PlayerId>, String, String, u32),
         /// [`Ctx::action_bar`]
         ActionBar(Option<PlayerId>, String),
         /// [`Ctx::boss_bar`]

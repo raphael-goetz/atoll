@@ -195,6 +195,7 @@ impl Effect {
                 P::Play { viewer, .. }
                 | P::Stop { viewer, .. }
                 | P::Title { viewer, .. }
+                | P::Picture { viewer, .. }
                 | P::ActionBar { viewer, .. }
                 | P::BossBar { viewer, .. }
                 | P::Dust { viewer, .. } => viewer.is_none_or(current),

@@ -4,6 +4,7 @@
 mod audio;
 mod dust;
 mod environment;
+mod pictures;
 mod screen;
 
 use std::{
@@ -29,6 +30,7 @@ pub(crate) struct Services(Arc<Mutex<Installed>>);
 
 #[derive(Default)]
 struct Installed {
+    pictures: pictures::Preference,
     items: Weak<crate::items::ItemRuntime>,
     sounds: Option<Arc<sounds::Hooks>>,
     huds: Option<Arc<hud::Hooks>>,
@@ -202,6 +204,19 @@ impl GamePresentation {
                     v.screen.title(p, huds, now, card.as_ref())
                 })
             }
+            Presentation::Picture {
+                viewer,
+                hud,
+                fallback,
+                ticks,
+            } => state.send(world, viewer, &active, |v, p, now| {
+                v.screen.picture(p, now, ticks, &fallback, || {
+                    if !self.services.pictures_enabled(p) {
+                        return None;
+                    }
+                    huds?.picture(p, &hud)
+                })
+            }),
             Presentation::ActionBar { viewer, text } => {
                 state.send(world, viewer, &active, |v, p, now| {
                     v.screen.action(p, huds, now, &text);
@@ -244,7 +259,9 @@ impl GamePresentation {
                 true
             }
             Presentation::Lightning { at } => state.send(world, None, &active, |v, p, now| {
-                v.bolt.flash(p, now, at);
+                if self.services.pictures_enabled(p) {
+                    v.bolt.flash(p, now, at);
+                }
                 true
             }),
         }

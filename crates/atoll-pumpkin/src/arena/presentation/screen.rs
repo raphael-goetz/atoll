@@ -16,6 +16,7 @@ const ACTION_TICKS: u64 = 60;
 #[derive(Default)]
 pub(super) struct Screen {
     title: Option<(Uuid, u64)>,
+    next_picture: u64,
     action: Option<(Uuid, u64)>,
     bars: [Option<(Uuid, Bar)>; 4],
 }
@@ -44,22 +45,53 @@ impl Screen {
             self.clear_title(player, huds);
             return true;
         };
+        self.card(
+            player,
+            now,
+            [card.fade_in, card.stay, card.fade_out],
+            TextComponent::text(card.text.clone()),
+            TextComponent::text(card.subtitle.clone()),
+        )
+    }
+
+    pub(super) fn picture(
+        &mut self,
+        player: &Player,
+        now: u64,
+        ticks: u32,
+        fallback: &str,
+        image: impl FnOnce() -> Option<TextComponent>,
+    ) -> bool {
+        if !(1..=200).contains(&ticks) || now < self.next_picture {
+            return false;
+        }
+        let title = image().unwrap_or_else(|| TextComponent::text(fallback.to_owned()));
+        if !self.card(player, now, [0, ticks, 0], title, TextComponent::text("")) {
+            return false;
+        }
+        // A guest cannot turn short title images into a strobe.
+        self.next_picture = now.saturating_add(u64::from(ticks).max(100));
+        true
+    }
+
+    fn card(
+        &mut self,
+        player: &Player,
+        now: u64,
+        times: [u32; 3],
+        title: TextComponent,
+        subtitle: TextComponent,
+    ) -> bool {
         let mut current = lock(&player.title_owner);
         if current.is_some() && *current != self.title.map(|(owner, _)| owner) {
             // A live scene has the title. Do not write now or replay later.
             return false;
         }
         let owner = self.title.map_or_else(Uuid::new_v4, |(owner, _)| owner);
-        let times = [card.fade_in, card.stay, card.fade_out];
         let duration = times.into_iter().map(u64::from).sum::<u64>();
         self.title = Some((owner, now.saturating_add(duration)));
         *current = Some(owner);
-        hud::write_card(
-            player,
-            times.map(|t| t as i32),
-            &TextComponent::text(card.text.clone()),
-            &TextComponent::text(card.subtitle.clone()),
-        );
+        hud::write_card(player, times.map(|t| t as i32), &title, &subtitle);
         true
     }
 

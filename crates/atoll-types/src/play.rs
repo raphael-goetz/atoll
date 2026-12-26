@@ -133,6 +133,17 @@ pub enum Presentation {
         /// None releases the title.
         card: Option<TitleCard>,
     },
+    /// Temporarily borrow the title for an image in a released HUD.
+    Picture {
+        /// Recipient, or the match.
+        viewer: Option<Uuid>,
+        /// Namespaced key of a title HUD.
+        hud: String,
+        /// Text for viewers without this pack or with pictures disabled.
+        fallback: String,
+        /// Duration in game ticks.
+        ticks: u32,
+    },
     /// Write above the hotbar.
     ActionBar {
         /// Recipient, or the match.
