@@ -59,8 +59,13 @@ const HOST_MIB: f64 = 8.0 * 1024.0;
 /// p99 below 50 ms: less than one in a hundred ticks may take longer.
 const LATE_SHARE: f64 = 0.01;
 
-/// Longest wait for a server to start or a game to pass its test.
-const PATIENCE: Duration = Duration::from_secs(600);
+/// Longest wait for one call of an operation. None of them waits for a server.
+const ANSWER: Duration = Duration::from_secs(60);
+/// Longest wait for a game to pass its test.
+const PATIENCE: Duration = Duration::from_secs(300);
+/// Longest wait for servers to start or stop. The control plane gives up on a
+/// start after the same time.
+const SERVERS: Duration = Duration::from_secs(180);
 
 /// What a bot of the scenario is there for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,13 +154,15 @@ async fn with_password(mut command: Command, password: &str) -> Result<()> {
 
 impl Control {
     async fn call(&self, name: &str, input: &Value, how: &[&str]) -> Result<Value> {
-        let output = atoll(&self.program, &self.home)
+        let answer = atoll(&self.program, &self.home)
             .args(["--json", "--server", &self.server, "--scope", &self.scope])
             .args(["ops", "call", name, "--input", &input.to_string()])
             .args(how)
             .stdin(Stdio::null())
-            .output()
-            .await?;
+            .output();
+        let output = timeout(ANSWER, answer)
+            .await
+            .with_context(|| format!("waited {ANSWER:?} for the answer of {name}"))??;
         if output.status.success() {
             let mut answer: Value = serde_json::from_slice(&output.stdout)
                 .with_context(|| format!("reading the answer of {name}"))?;
@@ -232,18 +239,62 @@ impl Control {
         let start = Instant::now();
         loop {
             let rows = self.instances().await?;
-            let live: Vec<Value> = rows
-                .iter()
-                .filter(|row| row["phase"] != "stopped" && row["phase"] != "failed")
-                .cloned()
-                .collect();
+            let live: Vec<Value> = rows.iter().filter(|row| !ended(row)).cloned().collect();
             if live.len() == servers && live.iter().all(serving) {
                 return Ok(live);
             }
             ensure!(
-                start.elapsed() < PATIENCE,
-                "{} of {servers} servers run after {PATIENCE:?}: {}",
+                start.elapsed() < SERVERS,
+                "{} of {servers} servers run after {SERVERS:?}: {}",
                 live.len(),
+                phases(&rows)
+            );
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn servers_of(&self, group: &Value) -> Result<Vec<Value>> {
+        let mut rows = self.instances().await?;
+        rows.retain(|row| row["group_id"] == *group);
+        Ok(rows)
+    }
+
+    /// Wait until the only server of a group runs.
+    async fn opened(&self, group: &Value, name: &str) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let rows = self.servers_of(group).await?;
+            if rows.iter().any(serving) {
+                return Ok(());
+            }
+            // A server that starts again gets its next phase in the same write.
+            ensure!(
+                !rows.iter().any(|row| row["phase"] == "failed"),
+                "the server of {name} did not start: {}",
+                phases(&rows)
+            );
+            ensure!(
+                start.elapsed() < SERVERS,
+                "waited {SERVERS:?} for the server of {name} to run: {}",
+                phases(&rows)
+            );
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Stop the servers of a group. The control plane keeps a server that it does
+    /// not know to be empty yet and forgets the request, so ask until it stops.
+    async fn close(&self, group: &Value, name: &str) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            self.scale(group, 0).await?;
+            let rows = self.servers_of(group).await?;
+            if rows.iter().all(ended) {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < SERVERS,
+                "waited {SERVERS:?} for the server of {name} to stop: {}",
                 phases(&rows)
             );
             sleep(Duration::from_secs(2)).await;
@@ -325,8 +376,8 @@ impl Control {
     }
 
     /// Create a game from the capture template, test it and start an arena
-    /// with it while `running` other servers run.
-    async fn arena(&self, key: &str, running: usize) -> Result<Value> {
+    /// with it.
+    async fn arena(&self, key: &str) -> Result<Value> {
         self.change(
             "game.scaffold",
             json!({
@@ -349,17 +400,25 @@ impl Control {
                     sleep(Duration::from_secs(1)).await;
                 }
                 Some("committed") => break,
+                Some(state @ ("queued" | "running")) => {
+                    bail!("waited {PATIENCE:?} for the test of {key}, which is {state}")
+                }
                 state => bail!("the test of {key} ended as {}", state.unwrap_or("nothing")),
             }
         }
-        // A deployment runs on the development profile, with creative players,
-        // mobs and weather. Players fight on the arena profile, so the same
-        // game and map are published for that and the other server stops.
         self.change("game.deploy", json!({"key": key})).await?;
         let game = self.read("game.get", &json!({"key": key})).await?;
-        self.scale(&game["group_id"], 0).await?;
-        self.settled(running).await?;
+        let group = &game["group_id"];
+        self.opened(group, key).await?;
         let deployed = self.template(&format!("game-{key}")).await?;
+        // Older programs deploy to the arena profile.
+        if deployed["revisions"]["1"]["distro"] == "arena" {
+            return Ok(group.clone());
+        }
+        // Newer ones run a deployment on the development profile, with creative
+        // players, mobs and weather. Players fight on the arena profile, so the
+        // same game and map are published for that and the other server stops.
+        self.close(group, key).await?;
         let first = json!({
             "network_id": self.network, "template_id": deployed["id"], "revision": 1,
         });
@@ -379,7 +438,7 @@ impl Control {
         )
         .await?;
         let group = self.serve(key, "arena", &template).await?;
-        self.settled(running + 1).await?;
+        self.opened(&group, key).await?;
         Ok(group)
     }
 }
@@ -390,11 +449,24 @@ fn serving(row: &Value) -> bool {
     up(&row["phase"]) && up(&row["runtime"]["phase"])
 }
 
+fn ended(row: &Value) -> bool {
+    row["phase"] == "stopped" || row["phase"] == "failed"
+}
+
+/// The phase of each server, with the reason that the node gave last.
 fn phases(rows: &[Value]) -> String {
-    let phases: Vec<&str> = rows
+    let phases: Vec<String> = rows
         .iter()
-        .filter_map(|row| row["phase"].as_str())
+        .map(|row| {
+            let last = row["transitions"].as_array().and_then(|all| all.last());
+            let reason = last.and_then(|last| last["reason"].as_str());
+            let phase = row["phase"].as_str().unwrap_or("unknown");
+            format!("{phase} ({})", reason.unwrap_or("no reason"))
+        })
         .collect();
+    if phases.is_empty() {
+        return "no server is listed".into();
+    }
     phases.join(", ")
 }
 
@@ -627,7 +699,7 @@ impl Network {
         let mut names = Vec::new();
         for key in ARENAS {
             eprintln!("[bench] testing and starting {key}");
-            let arena = control.arena(key, names.len()).await?;
+            let arena = control.arena(key).await?;
             names.push((arena, key));
         }
         let share = json!({"cpu_millis": 500, "memory_mib": 512});
@@ -1586,6 +1658,20 @@ mod tests {
                 named(51, "bench-lobby"),
             ]
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_server_names_its_phase_and_the_reason() {
+        let starting = json!({"phase": "starting", "transitions": [
+            {"reason": "verifying_artifacts"}, {"reason": "process_started"},
+        ]});
+        let failed = json!({"phase": "failed", "transitions": [{"reason": "port_busy"}]});
+        assert!(!ended(&starting) && !serving(&starting) && ended(&failed));
+        assert_eq!(
+            phases(&[starting, failed]),
+            "starting (process_started), failed (port_busy)"
+        );
+        assert_eq!(phases(&[]), "no server is listed");
     }
 
     #[test]
