@@ -863,18 +863,67 @@ async fn local_recovery(
     }
     no_plaintext(&host.root, &[&first_value, &second_value])?;
 
-    // Delete after scheduling but before the node asks for its grant.
+    // Lose the agent after dispatch but before the detached monitor claims
+    // the generation. The old monitor owns the lock and could still spawn.
     host.scale(1).await?;
-    host.until(&mut agent, |items| {
-        items.iter().any(|i| i.phase == Phase::Preparing)
-    })
-    .await?;
+    let preparing = host
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Preparing)
+        })
+        .await?;
+    let pending = preparing
+        .iter()
+        .find(|i| i.phase == Phase::Preparing)
+        .ok_or("missing handoff")?;
+    let a = &pending.assignment;
+    Client::new(origin)?
+        .with_scope(Scope::Network(network))
+        .bearer(token)
+        .read::<atoll_control::ServiceSecrets>(
+            "node.secrets",
+            &atoll_control::SecretRequest {
+                network_id: network,
+                node_id: a.node_id,
+                instance_id: a.id,
+                generation: a.generation,
+            },
+        )
+        .await?;
+    let dir = host.dir(pending);
+    fs::create_dir_all(&dir)?;
+    let mut launch: Value =
+        serde_json::from_slice(&fs::read(host.dir(&next[0]).join("launch.json"))?)?;
+    launch["instance"] = json!(a.id);
+    launch["generation"] = json!(a.generation);
+    launch["port"] = json!(a.port);
+    fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
+    let claiming = fs::File::create_new(dir.join("monitor.lock"))?;
+    claiming.try_lock()?;
+    drop(agent);
     change(
         owner,
         "secret.delete",
         json!({"environment":"dev", "service":"integrated", "name":"database"}),
     )
     .await?;
+    let mut agent = open()?;
+    agent.tick().await?;
+    assert!(!dir.join("status.json").try_exists()?);
+    assert!(host.instances().await?.iter().any(|i| {
+        i.assignment.id == a.id
+            && i.assignment.generation == a.generation
+            && i.phase == Phase::Preparing
+    }));
+
+    // The old monitor disappears without a claim. Even a late invocation
+    // cannot spawn once recovery has recorded the interrupted handoff.
+    drop(claiming);
+    agent.tick().await?;
+    assert_eq!(status(&dir)?["exit"], "secret_handoff_failed");
+    atoll_node::supervise(&dir)?;
+    assert_eq!(status(&dir)?["exit"], "secret_handoff_failed");
+
+    // The replacement must fetch its own grant and fail before spawn.
     let failed = host
         .until(&mut agent, |items| {
             items.iter().any(|i| i.phase == Phase::Failed)
@@ -884,6 +933,7 @@ async fn local_recovery(
         .iter()
         .find(|i| i.phase == Phase::Failed)
         .ok_or("missing failure")?;
+    assert_eq!(failed.assignment.generation, a.generation + 1);
     let reason = &failed
         .transitions
         .last()

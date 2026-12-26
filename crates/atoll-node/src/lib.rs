@@ -793,7 +793,7 @@ impl Agent {
         let key = (a.id, a.generation);
         // The monitor may have started without publishing its claim yet.
         // Never fetch a second set of values for it.
-        if self.processes.handing_off(key) {
+        if self.processes.handing_off(work)? {
             return Ok(false);
         }
         // Transfers run beside this loop. Only a fresh one gets a moment, so
@@ -879,8 +879,9 @@ impl Agent {
     }
 
     async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
-        // A stop or replacement during the request is not a failed start.
-        if !self.current(work).await? {
+        // A stop, replacement or monitor claim during the request is not a
+        // pre-spawn failure. A claimed generation needs an exit receipt.
+        if !self.current(work).await? || self.processes.status(work)?.is_some() {
             return Ok(false);
         }
         let (reason, retry) = match error.code {

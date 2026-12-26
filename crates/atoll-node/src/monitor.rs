@@ -391,10 +391,9 @@ pub fn exec_server(directory: &Path) -> io::Result<()> {
     Err(io::Error::other("cgroup v2 requires Linux"))
 }
 
-/// Run one generation's detached monitor. Concurrent invocations and retries
-/// after an uncertain launch cannot start a second child for this directory.
-pub fn supervise(directory: &Path) -> io::Result<()> {
-    let launch = Launch::read(directory)?;
+// Serialize an interrupted handoff with the original monitor. Once any
+// status is published, even a delayed invocation can no longer claim it.
+fn unclaimed(directory: &Path) -> io::Result<Option<File>> {
     let lease = File::options()
         .read(true)
         .write(true)
@@ -402,13 +401,35 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
         .truncate(false)
         .open(directory.join("monitor.lock"))?;
     match lease.try_lock() {
-        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
         Ok(()) => {}
     }
     if directory.join("status.json").try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(lease))
+}
+
+/// Recover a credential handoff whose helper belongs to a previous agent.
+/// A monitor holding the lock can still publish its own claim. Otherwise
+/// fence any delayed helper with a terminal receipt before allowing a retry.
+pub(crate) fn recover_handoff(directory: &Path) -> io::Result<()> {
+    let Some(_lease) = unclaimed(directory)? else {
+        return Ok(());
+    };
+    let _server = server_lease(directory)?;
+    let launch = Launch::read(directory)?;
+    Status::new(&launch).finish(directory, "secret_handoff_failed")
+}
+
+/// Run one generation's detached monitor. Concurrent invocations and retries
+/// after an uncertain launch cannot start a second child for this directory.
+pub fn supervise(directory: &Path) -> io::Result<()> {
+    let launch = Launch::read(directory)?;
+    let Some(_lease) = unclaimed(directory)? else {
+        return Ok(());
+    };
     // Created before the claim, so every claim of this version has a lease.
     let server_lease = server_lease(directory)?;
     let mut state = Status::new(&launch);

@@ -232,8 +232,18 @@ impl Processes {
         Ok(())
     }
 
-    pub(super) fn handing_off(&self, key: Key) -> bool {
-        self.helpers.contains_key(&key)
+    pub(super) fn handing_off(&self, work: &Work) -> io::Result<bool> {
+        let key = (work.assignment.id, work.assignment.generation);
+        if self.helpers.contains_key(&key) {
+            return Ok(true);
+        }
+        // The helper handle does not survive an agent restart. Its input
+        // pipe may already contain the generation's credentials.
+        if self.active.contains(&key) && !work.manifest.secrets.is_empty() {
+            monitor::recover_handoff(&self.path(key))?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn ensure_monitor(&mut self, key: Key, secrets: ServiceSecrets) -> io::Result<()> {
