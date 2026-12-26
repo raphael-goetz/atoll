@@ -13648,6 +13648,1592 @@
         "title": "GlyphPreview",
         "type": "object"
       },
+      "game.build.push.Input": {
+        "$defs": {
+          "Act": {
+            "description": "What the chosen bots do.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Walk in a straight line.",
+                "properties": {
+                  "do": {
+                    "const": "walk",
+                    "type": "string"
+                  },
+                  "to": {
+                    "$ref": "#/components/schemas/game.build.push.Input/$defs/Place",
+                    "description": "Destination."
+                  }
+                },
+                "required": [
+                  "do",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "properties": {
+                  "do": {
+                    "const": "hear",
+                    "type": "string"
+                  },
+                  "text": {
+                    "description": "Part of the message.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "do",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Let time pass.",
+                "properties": {
+                  "do": {
+                    "const": "wait",
+                    "type": "string"
+                  },
+                  "ticks": {
+                    "description": "Ticks, 20 per second.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "ticks"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Expect": {
+            "description": "How the round must end.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Somebody wins.",
+                "properties": {
+                  "end": {
+                    "const": "winner",
+                    "type": "string"
+                  },
+                  "name": {
+                    "default": null,
+                    "description": "The exact winner, or anybody.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "end"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Place": {
+            "additionalProperties": false,
+            "description": "A position taken from a setting of the game.",
+            "properties": {
+              "offset": {
+                "default": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "description": "Added to it.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "setting": {
+                "description": "Setting with a point (`x y z`) or a box (`x1 y1 z1 x2 y2 z2`). A box\nmeans the middle of its floor.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "setting"
+            ],
+            "type": "object"
+          },
+          "Scenario": {
+            "additionalProperties": false,
+            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "properties": {
+              "expect": {
+                "$ref": "#/components/schemas/game.build.push.Input/$defs/Expect",
+                "description": "How the round must end then."
+              },
+              "failure": {
+                "default": [],
+                "description": "What the bots do instead when the objective must not be reached.",
+                "items": {
+                  "$ref": "#/components/schemas/game.build.push.Input/$defs/Step"
+                },
+                "type": "array"
+              },
+              "players": {
+                "description": "Number of bots.",
+                "format": "uint8",
+                "maximum": 8,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "steps": {
+                "description": "How the objective is reached.",
+                "items": {
+                  "$ref": "#/components/schemas/game.build.push.Input/$defs/Step"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "players",
+              "steps",
+              "expect"
+            ],
+            "type": "object"
+          },
+          "Step": {
+            "additionalProperties": false,
+            "description": "One step of a scenario. The next step starts when all chosen bots are done.",
+            "properties": {
+              "act": {
+                "$ref": "#/components/schemas/game.build.push.Input/$defs/Act",
+                "description": "What they do."
+              },
+              "told": {
+                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "act"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Pin a component that its author compiled.",
+        "properties": {
+          "capabilities": {
+            "default": null,
+            "description": "Host capabilities the component calls. Those of the template if absent.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          },
+          "digest": {
+            "description": "BLAKE3 digest of those bytes, as `atoll game build` prints it.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Existing game.",
+            "type": "string"
+          },
+          "scenario": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.build.push.Input/$defs/Scenario"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The author's own suite. The one of the template if absent."
+          },
+          "upload": {
+            "$ref": "#/components/schemas/game.build.push.Input/$defs/FileUploadId",
+            "description": "Finished asset upload with the component's bytes."
+          }
+        },
+        "required": [
+          "key",
+          "upload",
+          "digest"
+        ],
+        "title": "PushInput",
+        "type": "object"
+      },
+      "game.build.push.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "WrittenEntry": {
+            "description": "An entry in the draft.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/game.build.push.Output/$defs/ContentId"
+              },
+              "key": {
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schema": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "id",
+              "schema",
+              "revision"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "The game with a new development build.",
+        "properties": {
+          "component": {
+            "description": "Pinned component.",
+            "type": "string"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.build.push.Output/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft that pins the build."
+          },
+          "entries": {
+            "description": "Entries the draft changes.",
+            "items": {
+              "$ref": "#/components/schemas/game.build.push.Output/$defs/WrittenEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft_id",
+          "entries",
+          "component"
+        ],
+        "title": "PushOutput",
+        "type": "object"
+      },
+      "game.deploy.Input": {
+        "additionalProperties": false,
+        "description": "Name an existing game.",
+        "properties": {
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GameRef",
+        "type": "object"
+      },
+      "game.deploy.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A component the game used, with the template revision that deployed it.",
+        "properties": {
+          "candidate": {
+            "description": "Digest of everything that was tested with it.",
+            "type": "string"
+          },
+          "component": {
+            "description": "Component digest.",
+            "type": "string"
+          },
+          "deployed_at": {
+            "$ref": "#/components/schemas/game.deploy.Output/$defs/Timestamp",
+            "description": "Time of the deployment."
+          },
+          "revision": {
+            "description": "Template revision on the game's servers.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "component",
+          "candidate",
+          "revision",
+          "deployed_at"
+        ],
+        "title": "Build",
+        "type": "object"
+      },
+      "game.get.Input": {
+        "additionalProperties": false,
+        "description": "Name an existing game.",
+        "properties": {
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GameRef",
+        "type": "object"
+      },
+      "game.get.Output": {
+        "$defs": {
+          "Build": {
+            "description": "A component the game used, with the template revision that deployed it.",
+            "properties": {
+              "candidate": {
+                "description": "Digest of everything that was tested with it.",
+                "type": "string"
+              },
+              "component": {
+                "description": "Component digest.",
+                "type": "string"
+              },
+              "deployed_at": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Timestamp",
+                "description": "Time of the deployment."
+              },
+              "revision": {
+                "description": "Template revision on the game's servers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "component",
+              "candidate",
+              "revision",
+              "deployed_at"
+            ],
+            "type": "object"
+          },
+          "Candidate": {
+            "description": "Exactly what a report is evidence for.",
+            "properties": {
+              "component": {
+                "description": "Component digest.",
+                "type": "string"
+              },
+              "definition": {
+                "description": "Digest over the keys and payloads of the game and all it uses.",
+                "type": "string"
+              },
+              "manifest": {
+                "description": "Digest of the settings and capabilities the component is started with.",
+                "type": "string"
+              },
+              "runtime": {
+                "description": "Server executable.",
+                "type": "string"
+              },
+              "runtime_version": {
+                "description": "Version of Atoll that ran the test.",
+                "type": "string"
+              },
+              "scenario": {
+                "description": "Digest of the bots' steps.",
+                "type": "string"
+              },
+              "seed": {
+                "description": "Seed of the match.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suite": {
+                "description": "Version of the checks.",
+                "type": "string"
+              },
+              "world": {
+                "description": "Map revision.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "definition",
+              "component",
+              "world",
+              "manifest",
+              "scenario",
+              "runtime",
+              "runtime_version",
+              "suite",
+              "seed"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "EntryRef": {
+            "description": "Where to find an entry that a problem names.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/ContentId"
+              },
+              "key": {
+                "type": "string"
+              },
+              "schema": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "id",
+              "schema"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Issue": {
+            "description": "A value that cannot be used, with the path of its field.",
+            "properties": {
+              "entry": {
+                "description": "Kraken key of the entry, if the field belongs to one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "What to do.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer into the input, or into the Kraken entry it names.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "message"
+            ],
+            "type": "object"
+          },
+          "KitItem": {
+            "additionalProperties": false,
+            "description": "One stack of a kit.",
+            "properties": {
+              "item": {
+                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "type": "string"
+              },
+              "quantity": {
+                "default": 1,
+                "description": "Number of items.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "format": "uint8",
+                "maximum": 35,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item",
+              "quantity",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "Level": {
+            "description": "The five things a report tells apart, weakest first.",
+            "oneOf": [
+              {
+                "const": "definition",
+                "description": "The entries are valid and fit together.",
+                "type": "string"
+              },
+              {
+                "const": "build",
+                "description": "The component is the pinned one and belongs to the definition.",
+                "type": "string"
+              },
+              {
+                "const": "startup",
+                "description": "The component loads and a server starts a round with it.",
+                "type": "string"
+              },
+              {
+                "const": "playability",
+                "description": "Bots reach the objective, the failure path fails and a replay agrees.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "All of these hold for one candidate that can be submitted.",
+                "type": "string"
+              }
+            ]
+          },
+          "LevelResult": {
+            "description": "One level with its result.",
+            "properties": {
+              "detail": {
+                "description": "What was seen.",
+                "type": "string"
+              },
+              "level": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Level",
+                "description": "Level."
+              },
+              "passed": {
+                "description": "Whether it held.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "level",
+              "passed",
+              "detail"
+            ],
+            "type": "object"
+          },
+          "Marker": {
+            "description": "A place on the map: where players stand, or a box of blocks.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The position of a player's feet.",
+                "properties": {
+                  "at": {
+                    "description": "X, Y and Z.",
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "point",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Blocks between two corners, both included. The floor is laid one block\nbelow the lowest corner.",
+                "properties": {
+                  "kind": {
+                    "const": "zone",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Highest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "min": {
+                    "description": "Lowest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Phase": {
+            "description": "Observed lifecycle of one instance generation.",
+            "oneOf": [
+              {
+                "const": "pending",
+                "description": "Requested.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "Resources reserved and available for polling.",
+                "type": "string"
+              },
+              {
+                "const": "preparing",
+                "description": "Fetching and verifying inputs.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "Process launched, readiness outstanding.",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "description": "Healthy and accepting work.",
+                "type": "string"
+              },
+              {
+                "const": "allocated",
+                "description": "Serving allocated work.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "No new admissions.",
+                "type": "string"
+              },
+              {
+                "const": "saving",
+                "description": "Final checkpoint in progress.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Exit confirmed.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Failed launch or confirmed abnormal exit.",
+                "type": "string"
+              }
+            ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Report": {
+            "description": "What one test proved, and for what.",
+            "properties": {
+              "candidate": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.get.Output/$defs/Candidate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What was tested. Absent if the definition was not valid."
+              },
+              "digest": {
+                "description": "Digest of the candidate. A report is evidence for this digest only.",
+                "type": "string"
+              },
+              "finished_at": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Timestamp",
+                "description": "End of the run."
+              },
+              "id": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/OperationId",
+                "description": "Identity of the run."
+              },
+              "levels": {
+                "description": "Results, weakest level first.",
+                "items": {
+                  "$ref": "#/components/schemas/game.get.Output/$defs/LevelResult"
+                },
+                "type": "array"
+              },
+              "limit": {
+                "description": "The limit that ended the run, if one did.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "problems": {
+                "description": "Problems of the definition, by entry and field.",
+                "items": {
+                  "$ref": "#/components/schemas/game.get.Output/$defs/Issue"
+                },
+                "type": "array"
+              },
+              "suite": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/SuiteBy",
+                "description": "Who wrote the suite. One by the author of the component proves only\nwhat they chose to ask."
+              },
+              "timeline": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "suite",
+              "candidate",
+              "digest",
+              "levels",
+              "problems",
+              "limit",
+              "finished_at",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "ServerView": {
+            "description": "One server of the game's development group.",
+            "properties": {
+              "component": {
+                "description": "Component it runs, if that build is still known.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/InstanceId",
+                "description": "Instance."
+              },
+              "phase": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Phase",
+                "description": "Lifecycle state."
+              },
+              "revision": {
+                "description": "Template revision it runs.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance",
+              "phase",
+              "revision",
+              "component"
+            ],
+            "type": "object"
+          },
+          "SuiteBy": {
+            "description": "Who wrote the suite of a build.",
+            "oneOf": [
+              {
+                "const": "template",
+                "description": "The template. An author's component has to pass it as well.",
+                "type": "string"
+              },
+              {
+                "const": "author",
+                "description": "The author of the component, who can ask for as little as they like.",
+                "type": "string"
+              }
+            ]
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Values": {
+            "additionalProperties": false,
+            "description": "What a creator chooses. A value that is left out keeps the template's own.",
+            "properties": {
+              "kits": {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/components/schemas/game.get.Output/$defs/KitItem"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "Stacks each team starts with.",
+                "type": "object"
+              },
+              "markers": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/game.get.Output/$defs/Marker"
+                },
+                "default": {},
+                "description": "Places on the map.",
+                "type": "object"
+              },
+              "numbers": {
+                "additionalProperties": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Phase lengths and objective values, by the names the template declares.",
+                "type": "object"
+              },
+              "players": {
+                "default": null,
+                "description": "Most players of a game without teams.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rewards": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Tokens granted for an achievement.",
+                "type": "object"
+              },
+              "teams": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Seats of each team.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "players",
+              "teams",
+              "numbers",
+              "kits",
+              "rewards",
+              "markers"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "A game and what is known about it.",
+        "properties": {
+          "blocked_by": {
+            "description": "Why it does not.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "builds": {
+            "description": "Deployed builds, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/game.get.Output/$defs/Build"
+            },
+            "type": "array"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Candidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a test would be evidence for now."
+          },
+          "component": {
+            "description": "Development build.",
+            "type": "string"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Open draft with changes that players do not see."
+          },
+          "entries": {
+            "description": "Entries of the game and all it uses.",
+            "items": {
+              "$ref": "#/components/schemas/game.get.Output/$defs/EntryRef"
+            },
+            "type": "array"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/GroupId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Development group."
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "problems": {
+            "description": "Problems of the saved definition, by entry and field.",
+            "items": {
+              "$ref": "#/components/schemas/game.get.Output/$defs/Issue"
+            },
+            "type": "array"
+          },
+          "pushed": {
+            "description": "Whether an author pushed that build.",
+            "type": "boolean"
+          },
+          "releasable": {
+            "description": "Whether the newest report allows the publication of this candidate.",
+            "type": "boolean"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Release of the last publication."
+          },
+          "reports": {
+            "description": "Reports, newest first, without their timelines.",
+            "items": {
+              "$ref": "#/components/schemas/game.get.Output/$defs/Report"
+            },
+            "type": "array"
+          },
+          "seed": {
+            "description": "Seed of the test matches.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "servers": {
+            "description": "Its servers.",
+            "items": {
+              "$ref": "#/components/schemas/game.get.Output/$defs/ServerView"
+            },
+            "type": "array"
+          },
+          "template": {
+            "$ref": "#/components/schemas/game.get.Output/$defs/Template"
+          },
+          "values": {
+            "$ref": "#/components/schemas/game.get.Output/$defs/Values",
+            "description": "Values of the last scaffold. Edits of single entries are not in here."
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "template",
+          "values",
+          "seed",
+          "entries",
+          "component",
+          "pushed",
+          "draft_id",
+          "problems",
+          "candidate",
+          "releasable",
+          "blocked_by",
+          "reports",
+          "builds",
+          "group_id",
+          "servers",
+          "release_id"
+        ],
+        "title": "GameView",
+        "type": "object"
+      },
+      "game.list.Input": {
+        "additionalProperties": false,
+        "title": "Nothing",
+        "type": "object"
+      },
+      "game.list.Output": {
+        "$defs": {
+          "GameRow": {
+            "description": "One row of the list.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "published": {
+                "description": "Whether players can get it from a release.",
+                "type": "boolean"
+              },
+              "template": {
+                "$ref": "#/components/schemas/game.list.Output/$defs/Template"
+              },
+              "tested": {
+                "description": "Result of the newest test.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "name",
+              "template",
+              "tested",
+              "published"
+            ],
+            "type": "object"
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/game.list.Output/$defs/GameRow"
+        },
+        "title": "Array_of_GameRow",
+        "type": "array"
+      },
+      "game.publish.Input": {
+        "additionalProperties": false,
+        "description": "Name an existing game.",
+        "properties": {
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GameRef",
+        "type": "object"
+      },
+      "game.publish.Output": {
+        "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Result of a publication.",
+        "properties": {
+          "draft_id": {
+            "$ref": "#/components/schemas/game.publish.Output/$defs/DraftId",
+            "description": "The draft that was submitted."
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.publish.Output/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Release with the game. Absent while a reviewer has to approve it."
+          }
+        },
+        "required": [
+          "release_id",
+          "draft_id"
+        ],
+        "title": "PublishOutput",
+        "type": "object"
+      },
+      "game.report.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Select a report. The newest one if no ID is given.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.report.Input/$defs/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Report to read."
+          },
+          "key": {
+            "description": "Game key.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "ReportRef",
+        "type": "object"
+      },
+      "game.report.Output": {
+        "$defs": {
+          "Candidate": {
+            "description": "Exactly what a report is evidence for.",
+            "properties": {
+              "component": {
+                "description": "Component digest.",
+                "type": "string"
+              },
+              "definition": {
+                "description": "Digest over the keys and payloads of the game and all it uses.",
+                "type": "string"
+              },
+              "manifest": {
+                "description": "Digest of the settings and capabilities the component is started with.",
+                "type": "string"
+              },
+              "runtime": {
+                "description": "Server executable.",
+                "type": "string"
+              },
+              "runtime_version": {
+                "description": "Version of Atoll that ran the test.",
+                "type": "string"
+              },
+              "scenario": {
+                "description": "Digest of the bots' steps.",
+                "type": "string"
+              },
+              "seed": {
+                "description": "Seed of the match.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suite": {
+                "description": "Version of the checks.",
+                "type": "string"
+              },
+              "world": {
+                "description": "Map revision.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "definition",
+              "component",
+              "world",
+              "manifest",
+              "scenario",
+              "runtime",
+              "runtime_version",
+              "suite",
+              "seed"
+            ],
+            "type": "object"
+          },
+          "Issue": {
+            "description": "A value that cannot be used, with the path of its field.",
+            "properties": {
+              "entry": {
+                "description": "Kraken key of the entry, if the field belongs to one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "What to do.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer into the input, or into the Kraken entry it names.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "message"
+            ],
+            "type": "object"
+          },
+          "Level": {
+            "description": "The five things a report tells apart, weakest first.",
+            "oneOf": [
+              {
+                "const": "definition",
+                "description": "The entries are valid and fit together.",
+                "type": "string"
+              },
+              {
+                "const": "build",
+                "description": "The component is the pinned one and belongs to the definition.",
+                "type": "string"
+              },
+              {
+                "const": "startup",
+                "description": "The component loads and a server starts a round with it.",
+                "type": "string"
+              },
+              {
+                "const": "playability",
+                "description": "Bots reach the objective, the failure path fails and a replay agrees.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "All of these hold for one candidate that can be submitted.",
+                "type": "string"
+              }
+            ]
+          },
+          "LevelResult": {
+            "description": "One level with its result.",
+            "properties": {
+              "detail": {
+                "description": "What was seen.",
+                "type": "string"
+              },
+              "level": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/Level",
+                "description": "Level."
+              },
+              "passed": {
+                "description": "Whether it held.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "level",
+              "passed",
+              "detail"
+            ],
+            "type": "object"
+          },
+          "Moment": {
+            "description": "One transition or effect of a run.",
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/MomentKind",
+                "description": "Kind."
+              },
+              "part": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/Part",
+                "description": "Where it happened."
+              },
+              "text": {
+                "description": "Description.",
+                "type": "string"
+              },
+              "tick": {
+                "description": "Match tick, or the ticks since the start of a run on a server.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "part",
+              "tick",
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          "MomentKind": {
+            "description": "What a timeline entry reports.",
+            "oneOf": [
+              {
+                "const": "transition",
+                "description": "The round started or ended, or the scenario went on.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message to players.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "A player was moved.",
+                "type": "string"
+              },
+              {
+                "const": "kit",
+                "description": "A player got a kit.",
+                "type": "string"
+              },
+              {
+                "const": "score",
+                "description": "A score changed.",
+                "type": "string"
+              },
+              {
+                "const": "block",
+                "description": "A block changed.",
+                "type": "string"
+              },
+              {
+                "const": "figure",
+                "description": "An NPC or hologram was shown or removed.",
+                "type": "string"
+              }
+            ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Part": {
+            "description": "The part of a run that a timeline entry belongs to.",
+            "oneOf": [
+              {
+                "const": "objective",
+                "description": "The objective, simulated tick by tick.",
+                "type": "string"
+              },
+              {
+                "const": "failure",
+                "description": "The failure path, simulated tick by tick.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "The objective, played by bots on a real server.",
+                "type": "string"
+              }
+            ]
+          },
+          "Report": {
+            "description": "What one test proved, and for what.",
+            "properties": {
+              "candidate": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.report.Output/$defs/Candidate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What was tested. Absent if the definition was not valid."
+              },
+              "digest": {
+                "description": "Digest of the candidate. A report is evidence for this digest only.",
+                "type": "string"
+              },
+              "finished_at": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/Timestamp",
+                "description": "End of the run."
+              },
+              "id": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/OperationId",
+                "description": "Identity of the run."
+              },
+              "levels": {
+                "description": "Results, weakest level first.",
+                "items": {
+                  "$ref": "#/components/schemas/game.report.Output/$defs/LevelResult"
+                },
+                "type": "array"
+              },
+              "limit": {
+                "description": "The limit that ended the run, if one did.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "problems": {
+                "description": "Problems of the definition, by entry and field.",
+                "items": {
+                  "$ref": "#/components/schemas/game.report.Output/$defs/Issue"
+                },
+                "type": "array"
+              },
+              "suite": {
+                "$ref": "#/components/schemas/game.report.Output/$defs/SuiteBy",
+                "description": "Who wrote the suite. One by the author of the component proves only\nwhat they chose to ask."
+              },
+              "timeline": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "suite",
+              "candidate",
+              "digest",
+              "levels",
+              "problems",
+              "limit",
+              "finished_at",
+              "timeline"
+            ],
+            "type": "object"
+          },
+          "SuiteBy": {
+            "description": "Who wrote the suite of a build.",
+            "oneOf": [
+              {
+                "const": "template",
+                "description": "The template. An author's component has to pass it as well.",
+                "type": "string"
+              },
+              {
+                "const": "author",
+                "description": "The author of the component, who can ask for as little as they like.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A report with its timeline.",
+        "properties": {
+          "passed": {
+            "description": "Whether every level passed.",
+            "type": "boolean"
+          },
+          "report": {
+            "$ref": "#/components/schemas/game.report.Output/$defs/Report",
+            "description": "Result by level, and what it is evidence for."
+          },
+          "timeline": {
+            "description": "Transitions and effects of the run, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/game.report.Output/$defs/Moment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "report",
+          "passed",
+          "timeline"
+        ],
+        "title": "ReportView",
+        "type": "object"
+      },
       "game.results.best.Input": {
         "$defs": {
           "BestOrder": {
@@ -13988,6 +15574,1051 @@
         },
         "title": "Array_of_StoredResult",
         "type": "array"
+      },
+      "game.rollback.Input": {
+        "additionalProperties": false,
+        "description": "Return to an earlier build.",
+        "properties": {
+          "key": {
+            "description": "Game key.",
+            "type": "string"
+          },
+          "revision": {
+            "default": null,
+            "description": "Template revision from `game.get`. The build before the current one if absent.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "RollbackInput",
+        "type": "object"
+      },
+      "game.rollback.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A component the game used, with the template revision that deployed it.",
+        "properties": {
+          "candidate": {
+            "description": "Digest of everything that was tested with it.",
+            "type": "string"
+          },
+          "component": {
+            "description": "Component digest.",
+            "type": "string"
+          },
+          "deployed_at": {
+            "$ref": "#/components/schemas/game.rollback.Output/$defs/Timestamp",
+            "description": "Time of the deployment."
+          },
+          "revision": {
+            "description": "Template revision on the game's servers.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "component",
+          "candidate",
+          "revision",
+          "deployed_at"
+        ],
+        "title": "Build",
+        "type": "object"
+      },
+      "game.scaffold.Input": {
+        "$defs": {
+          "KitItem": {
+            "additionalProperties": false,
+            "description": "One stack of a kit.",
+            "properties": {
+              "item": {
+                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "type": "string"
+              },
+              "quantity": {
+                "default": 1,
+                "description": "Number of items.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "format": "uint8",
+                "maximum": 35,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "Marker": {
+            "description": "A place on the map: where players stand, or a box of blocks.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The position of a player's feet.",
+                "properties": {
+                  "at": {
+                    "description": "X, Y and Z.",
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "point",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Blocks between two corners, both included. The floor is laid one block\nbelow the lowest corner.",
+                "properties": {
+                  "kind": {
+                    "const": "zone",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Highest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "min": {
+                    "description": "Lowest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              }
+            ]
+          },
+          "Values": {
+            "additionalProperties": false,
+            "description": "What a creator chooses. A value that is left out keeps the template's own.",
+            "properties": {
+              "kits": {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/components/schemas/game.scaffold.Input/$defs/KitItem"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "Stacks each team starts with.",
+                "type": "object"
+              },
+              "markers": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/game.scaffold.Input/$defs/Marker"
+                },
+                "default": {},
+                "description": "Places on the map.",
+                "type": "object"
+              },
+              "numbers": {
+                "additionalProperties": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Phase lengths and objective values, by the names the template declares.",
+                "type": "object"
+              },
+              "players": {
+                "default": null,
+                "description": "Most players of a game without teams.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rewards": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Tokens granted for an achievement.",
+                "type": "object"
+              },
+              "teams": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Seats of each team.",
+                "type": "object"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Make a game, or change one that was made from the same template.",
+        "properties": {
+          "key": {
+            "description": "Short name of the game: 1 to 32 lowercase letters, digits, `-` or `_`.",
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "seed": {
+            "default": 1,
+            "description": "Seed of the test matches.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "template": {
+            "$ref": "#/components/schemas/game.scaffold.Input/$defs/Template",
+            "description": "Template name."
+          },
+          "values": {
+            "$ref": "#/components/schemas/game.scaffold.Input/$defs/Values",
+            "default": {
+              "kits": {},
+              "markers": {},
+              "numbers": {},
+              "players": null,
+              "rewards": {},
+              "teams": {}
+            },
+            "description": "Chosen values. The template's own are used for all others."
+          }
+        },
+        "required": [
+          "template",
+          "key",
+          "name"
+        ],
+        "title": "ScaffoldInput",
+        "type": "object"
+      },
+      "game.scaffold.Output": {
+        "$defs": {
+          "Act": {
+            "description": "What the chosen bots do.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Walk in a straight line.",
+                "properties": {
+                  "do": {
+                    "const": "walk",
+                    "type": "string"
+                  },
+                  "to": {
+                    "$ref": "#/components/schemas/game.scaffold.Output/$defs/Place",
+                    "description": "Destination."
+                  }
+                },
+                "required": [
+                  "do",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "properties": {
+                  "do": {
+                    "const": "hear",
+                    "type": "string"
+                  },
+                  "text": {
+                    "description": "Part of the message.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "do",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Let time pass.",
+                "properties": {
+                  "do": {
+                    "const": "wait",
+                    "type": "string"
+                  },
+                  "ticks": {
+                    "description": "Ticks, 20 per second.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "ticks"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "BuildManifest": {
+            "description": "What a scaffold produces. Equal input gives equal bytes on every surface:\nnothing in here is random or depends on the time.",
+            "properties": {
+              "component": {
+                "description": "The pinned development build.",
+                "type": "string"
+              },
+              "entries": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/game.scaffold.Output/$defs/ManifestEntry"
+                },
+                "description": "Kraken entries by key. The digest of the game leaves out the revision\nnumber of its map entry, and the map is the world above.",
+                "type": "object"
+              },
+              "format": {
+                "description": "Layout of this manifest.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "guest": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/GuestManifest",
+                "description": "How the component is started."
+              },
+              "key": {
+                "description": "Game key.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name.",
+                "type": "string"
+              },
+              "scenario": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Scenario",
+                "description": "The suite of `game.test`."
+              },
+              "seed": {
+                "description": "Seed of the suite.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "template": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Template",
+                "description": "Source template."
+              },
+              "world": {
+                "description": "Content-addressed world.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "format",
+              "template",
+              "key",
+              "name",
+              "component",
+              "world",
+              "entries",
+              "guest",
+              "scenario",
+              "seed"
+            ],
+            "type": "object"
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Expect": {
+            "description": "How the round must end.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Somebody wins.",
+                "properties": {
+                  "end": {
+                    "const": "winner",
+                    "type": "string"
+                  },
+                  "name": {
+                    "default": null,
+                    "description": "The exact winner, or anybody.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "end",
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "GuestManifest": {
+            "additionalProperties": false,
+            "description": "How a component is started. The JSON form is the manifest the arena reads.",
+            "properties": {
+              "capabilities": {
+                "description": "Host capabilities the component may call.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "game": {
+                "description": "Identifier under which results are stored.",
+                "type": "string"
+              },
+              "settings": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Settings of every match.",
+                "type": "object"
+              },
+              "version": {
+                "description": "Build label.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "game",
+              "version",
+              "capabilities",
+              "settings"
+            ],
+            "type": "object"
+          },
+          "ManifestEntry": {
+            "description": "One entry of a generated game.",
+            "properties": {
+              "digest": {
+                "description": "Digest of the payload.",
+                "type": "string"
+              },
+              "schema": {
+                "description": "Kraken schema.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "schema",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "Place": {
+            "additionalProperties": false,
+            "description": "A position taken from a setting of the game.",
+            "properties": {
+              "offset": {
+                "default": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "description": "Added to it.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "setting": {
+                "description": "Setting with a point (`x y z`) or a box (`x1 y1 z1 x2 y2 z2`). A box\nmeans the middle of its floor.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "setting",
+              "offset"
+            ],
+            "type": "object"
+          },
+          "Scenario": {
+            "additionalProperties": false,
+            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "properties": {
+              "expect": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Expect",
+                "description": "How the round must end then."
+              },
+              "failure": {
+                "default": [],
+                "description": "What the bots do instead when the objective must not be reached.",
+                "items": {
+                  "$ref": "#/components/schemas/game.scaffold.Output/$defs/Step"
+                },
+                "type": "array"
+              },
+              "players": {
+                "description": "Number of bots.",
+                "format": "uint8",
+                "maximum": 8,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "steps": {
+                "description": "How the objective is reached.",
+                "items": {
+                  "$ref": "#/components/schemas/game.scaffold.Output/$defs/Step"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "players",
+              "steps",
+              "expect",
+              "failure"
+            ],
+            "type": "object"
+          },
+          "Step": {
+            "additionalProperties": false,
+            "description": "One step of a scenario. The next step starts when all chosen bots are done.",
+            "properties": {
+              "act": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Act",
+                "description": "What they do."
+              },
+              "told": {
+                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "act"
+            ],
+            "type": "object"
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              }
+            ]
+          },
+          "WrittenEntry": {
+            "description": "An entry in the draft.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/ContentId"
+              },
+              "key": {
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schema": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "id",
+              "schema",
+              "revision"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Result of a scaffold or a push.",
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft with the entries."
+          },
+          "entries": {
+            "description": "Entries the draft changes.",
+            "items": {
+              "$ref": "#/components/schemas/game.scaffold.Output/$defs/WrittenEntry"
+            },
+            "type": "array"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/game.scaffold.Output/$defs/BuildManifest",
+            "description": "Generated manifest."
+          },
+          "manifest_digest": {
+            "description": "Digest of the manifest's JSON.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_id",
+          "entries",
+          "manifest",
+          "manifest_digest"
+        ],
+        "title": "Written",
+        "type": "object"
+      },
+      "game.template.list.Input": {
+        "additionalProperties": false,
+        "title": "Nothing",
+        "type": "object"
+      },
+      "game.template.list.Output": {
+        "$defs": {
+          "KitItem": {
+            "additionalProperties": false,
+            "description": "One stack of a kit.",
+            "properties": {
+              "item": {
+                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "type": "string"
+              },
+              "quantity": {
+                "default": 1,
+                "description": "Number of items.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "format": "uint8",
+                "maximum": 35,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item",
+              "quantity",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "Marker": {
+            "description": "A place on the map: where players stand, or a box of blocks.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The position of a player's feet.",
+                "properties": {
+                  "at": {
+                    "description": "X, Y and Z.",
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "point",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Blocks between two corners, both included. The floor is laid one block\nbelow the lowest corner.",
+                "properties": {
+                  "kind": {
+                    "const": "zone",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Highest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "min": {
+                    "description": "Lowest X, Y and Z.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Number": {
+            "description": "One number a template declares.",
+            "properties": {
+              "default": {
+                "description": "Value of the template.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "group": {
+                "$ref": "#/components/schemas/game.template.list.Output/$defs/NumberGroup",
+                "description": "Part of the form."
+              },
+              "label": {
+                "description": "Form label.",
+                "type": "string"
+              },
+              "max": {
+                "description": "Largest value.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "min": {
+                "description": "Smallest value.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "name": {
+                "description": "Name in [Values::numbers].",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "group",
+              "label",
+              "min",
+              "max",
+              "default"
+            ],
+            "type": "object"
+          },
+          "NumberGroup": {
+            "description": "Which part of the form a number belongs to.",
+            "oneOf": [
+              {
+                "const": "phase",
+                "description": "The length of a phase in ticks, 20 per second.",
+                "type": "string"
+              },
+              {
+                "const": "objective",
+                "description": "A value of the objective.",
+                "type": "string"
+              }
+            ]
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              }
+            ]
+          },
+          "TemplateInfo": {
+            "description": "A template with its form.",
+            "properties": {
+              "numbers": {
+                "description": "Numbers with their bounds.",
+                "items": {
+                  "$ref": "#/components/schemas/game.template.list.Output/$defs/Number"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "What is played.",
+                "type": "string"
+              },
+              "teams": {
+                "description": "Whether two teams play.",
+                "type": "boolean"
+              },
+              "template": {
+                "$ref": "#/components/schemas/game.template.list.Output/$defs/Template",
+                "description": "Name to pass to `game.scaffold`."
+              },
+              "title": {
+                "description": "Title.",
+                "type": "string"
+              },
+              "values": {
+                "$ref": "#/components/schemas/game.template.list.Output/$defs/Values",
+                "description": "Every value as the template sets it."
+              }
+            },
+            "required": [
+              "template",
+              "title",
+              "summary",
+              "teams",
+              "numbers",
+              "values"
+            ],
+            "type": "object"
+          },
+          "Values": {
+            "additionalProperties": false,
+            "description": "What a creator chooses. A value that is left out keeps the template's own.",
+            "properties": {
+              "kits": {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/components/schemas/game.template.list.Output/$defs/KitItem"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": "Stacks each team starts with.",
+                "type": "object"
+              },
+              "markers": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/game.template.list.Output/$defs/Marker"
+                },
+                "default": {},
+                "description": "Places on the map.",
+                "type": "object"
+              },
+              "numbers": {
+                "additionalProperties": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Phase lengths and objective values, by the names the template declares.",
+                "type": "object"
+              },
+              "players": {
+                "default": null,
+                "description": "Most players of a game without teams.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rewards": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Tokens granted for an achievement.",
+                "type": "object"
+              },
+              "teams": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Seats of each team.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "players",
+              "teams",
+              "numbers",
+              "kits",
+              "rewards",
+              "markers"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/game.template.list.Output/$defs/TemplateInfo"
+        },
+        "title": "Array_of_TemplateInfo",
+        "type": "array"
+      },
+      "game.test.Input": {
+        "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Select what to test.",
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.test.Input/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Test the game as this Kraken draft would release it: a restore, or a\nchange to an entry that the game uses. The game's own draft if absent."
+          },
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "TestInput",
+        "type": "object"
+      },
+      "game.test.Output": {
+        "$defs": {
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
+        "properties": {
+          "job_id": {
+            "$ref": "#/components/schemas/game.test.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "JobRef",
+        "type": "object"
       },
       "group.content.set.Input": {
         "$defs": {
@@ -94203,6 +96834,660 @@
         "x-version": 1
       }
     },
+    "/v1/operations/game.build.push": {
+      "post": {
+        "description": "Check the digest, the size and that the bytes are a game component this host runs, and start it once under limits. Then the game's draft pins it. Upload the component as an asset first, or use atoll game push.",
+        "operationId": "game.build.push",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.build.push.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.build.push.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Pin an uploaded component as the development build of a game",
+        "x-capability": "cms.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.deploy": {
+      "post": {
+        "description": "Create the group game-<key> in the dev environment, or replace its server through a rollout. Needs a test in which exactly this build started. game.get shows which build each server runs. Results of such a server are stored under dev.<key>, apart from those of the released game, and no reward is paid out.",
+        "operationId": "game.deploy",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.deploy.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.deploy.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Run the development build of a game on a development server",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.get": {
+      "post": {
+        "description": "Shows which build each development server runs, and whether the newest report still belongs to the game as it is now.",
+        "operationId": "game.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect a game: problems by field, reports, builds and servers",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.list": {
+      "post": {
+        "description": "Shows the newest test result and whether a game is published.",
+        "operationId": "game.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the games made from templates in this network",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.publish": {
+      "post": {
+        "description": "Submit the game's draft and publish it as one Kraken release. Refused unless the newest report passed for exactly these entries, this component, map, runtime, suite and seed. Where the environment asks for a review, the draft waits for it, and kraken.release.publish applies the same rule.",
+        "operationId": "game.publish",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.publish.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.publish.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Publish a tested game with its map, kits and rewards",
+        "x-capability": "content.publish",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.report": {
+      "post": {
+        "description": "The report names the definition, component, map, runtime, suite and seed it is evidence for. It says nothing about any other candidate.",
+        "operationId": "game.report",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.report.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.report.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read a test report with its timeline of transitions and effects",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/game.results.best": {
       "post": {
         "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
@@ -94372,6 +97657,488 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.rollback": {
+      "post": {
+        "description": "Starts the earlier component with its own settings and world again. It does not change the draft or a release. Use kraken.release.restore to publish earlier content again.",
+        "operationId": "game.rollback",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.rollback.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.rollback.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Return a game's development server to the build before",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.scaffold": {
+      "post": {
+        "description": "Write the game, its map, kits, items and rewards to a Kraken draft and pin the template's ready component. Nothing is compiled and nothing reaches players. Repeat with the same key to change values. The plan lists every entry and the manifest, which is the same for the same input on every surface.",
+        "operationId": "game.scaffold",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.scaffold.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.scaffold.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Make a playable game from a template, or change its values",
+        "x-capability": "cms.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.template.list": {
+      "post": {
+        "description": "Each template lists its numbers with bounds and the values it uses when one is left out.",
+        "operationId": "game.template.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.template.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.template.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the game templates with every value a creator can choose",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.test": {
+      "post": {
+        "description": "The run has its own process, world and store, which are deleted at its end. Rewards and results reach nobody. Time, memory, ticks, effects and output are limited, and the report names a limit that ended the run. The report has five levels: definition, build, startup, playability and release.",
+        "operationId": "game.test",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.test.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.test.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Let bots play a game in a throwaway world and write a report",
+        "x-capability": "cms.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
