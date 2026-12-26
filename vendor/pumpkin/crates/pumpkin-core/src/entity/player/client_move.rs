@@ -342,7 +342,7 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = delta.y >= 0.0
+            let floating = delta.y >= -0.03125
                 && !self.is_spectator()
                 && !allow_flight
                 && !may_fly

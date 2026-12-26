@@ -70,6 +70,15 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
         );
     };
     fall(66.);
+    let flight = falling.player.client.java().ok_or("Java")?;
+    // Both a slow sink and exactly 1/32 block use the floating grace.
+    fall(66. - 1. / 64.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    fall(66. - 3. / 64.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    fall(66. - 6. / 64.);
+    assert!(!flight.client_is_floating.load(Relaxed));
+    fall(66.);
     assert!(
         falling
             .player
