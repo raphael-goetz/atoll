@@ -312,14 +312,10 @@ impl<'a> Reservations<'a> {
         for host in nodes.values_mut() {
             if host.node.enrollment_id.is_some() {
                 host.inventory = Err("pending enrollment");
-            } else if host
-                .node
-                .environment
-                .as_ref()
-                .map_or(desired.environments.len() > 1, |env| {
-                    env != &group.environment
-                })
-            {
+            } else if host.node.environment.as_ref().map_or(
+                desired.environments.len() > 1 || !manifest.secrets.is_empty(),
+                |env| env != &group.environment,
+            ) {
                 host.inventory = Err("environment");
             } else if host.node.cordoned {
                 host.inventory = Err("cordoned");
@@ -481,8 +477,11 @@ pub(crate) fn can_restart(
     observed: &Observed,
     a: &Assignment,
 ) -> Result<bool, ApiError> {
-    let group = desired.group(a.group_id)?;
-    let reservations = Reservations::load(desired, observed, group, now, Some(a.id), |node_id| {
+    // A replacement may target a revision other than the serving one.
+    // Assess its own requirements, including its environment binding.
+    let mut group = desired.group(a.group_id)?.clone();
+    group.revision = a.revision;
+    let reservations = Reservations::load(desired, observed, &group, now, Some(a.id), |node_id| {
         NodeHealth {
             network_id: desired.network.id,
             node_id,
