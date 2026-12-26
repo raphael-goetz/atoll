@@ -58,7 +58,8 @@ requirements or release artifacts, other template changes and a
 generation-based disconnect limit also use replacement. Building a new
 Java pack alongside a release is separate from changing artifacts embedded
 in the release. The files of the asset library that a release is bound to do
-not count as launch artifacts, so a new texture alone stays live. A failed build blocks publication to servers before rollout.
+not count as launch artifacts, so a new texture alone stays live. A failed
+build blocks publication to servers before rollout.
 
 For unchanged custom blocks, control also checks the active assignments in
 both hosted Java packs. Building retained releases out of order can assign
