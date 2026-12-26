@@ -576,6 +576,14 @@ async fn supervise(
                         dev.profile = engine.profile();
                     }
                 }
+                // A developer replaces the game of such a match instead.
+                if let Some(games) = games
+                    && report.dev.is_none()
+                    && !link.draining()
+                {
+                    let closing = close_dead_matches(engine, games);
+                    preparing(link, report, async { Ok(closing.await) }).await?;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -629,6 +637,22 @@ async fn save_results(games: &Arc<MatchGames>, deadline: time::Instant) -> Resul
     }
 }
 
+/// Close the running matches whose guest stopped, so that nobody waits in a round that
+/// cannot end. A proxy sends their players on.
+async fn close_dead_matches(engine: &RunningEngine, games: &MatchGames) {
+    for id in games.stopped() {
+        if !engine
+            .match_info(id)
+            .is_ok_and(|info| info.state == atoll_pumpkin::MatchState::Running)
+        {
+            continue;
+        }
+        warn!(match_id = id.0, "closing a match whose game stopped");
+        match engine.close_match(id).await {
+            Ok(()) => games.detach(id),
+            Err(error) => warn!(match_id = id.0, %error, "could not close the match"),
+        }
+    }
 }
 
 fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
@@ -1016,6 +1040,39 @@ mod tests {
 
     #[cfg(feature = "arena")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_match_closes_when_its_game_stops_in_a_round() -> Result<()> {
+        use atoll_pumpkin::MatchState;
+
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "trap").await?;
+        // Neither a match without a game nor a healthy one is touched.
+        let plain = engine.create_match(match_template(None, 1)).await?.id;
+        engine.start_match(plain)?;
+        let healthy = healthy_match(&engine, &games).await?;
+        for id in [id, healthy] {
+            apply_match(
+                &engine,
+                command(ArenaAction::Start { match_id: id.0 }),
+                None,
+                Some(&games),
+            )
+            .await?;
+        }
+        close_dead_matches(&engine, &games).await;
+        assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        games.step(&engine.commands()).await?;
+        close_dead_matches(&engine, &games).await;
+        assert!(engine.match_info(id).is_err());
+        assert_eq!(games.status(id), None);
+        for id in [plain, healthy] {
+            assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        }
+        // The aborted round is still recorded.
+        assert_eq!(games.pending_results(), 1);
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     /// The disk works again while the server still has time.
     #[cfg(feature = "arena")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

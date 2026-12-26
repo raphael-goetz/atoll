@@ -6,7 +6,8 @@
 //! joins, leaves, the match tick and due timers to every guest on a blocking
 //! worker. One boundary per step keeps match ticks at the engine's rate.
 //! Guest code never runs on the engine's tick thread, and a match whose guest
-//! ended keeps its world until the arena resets or closes it.
+//! ended keeps its world until the arena resets or closes it. A managed server
+//! closes it at once if a round was running.
 //!
 //! The server keeps sealed rounds until each has an atomic JSON file in
 //! `results/` next to the staged builds. The node agent submits them to control
@@ -603,6 +604,18 @@ impl MatchGames {
         waiting += self.results.flush();
         anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
         Ok(())
+    }
+
+    /// Matches whose guest stopped. None while a guest is running.
+    pub(crate) fn stopped(&self) -> Vec<MatchId> {
+        let Ok(matches) = self.matches.try_lock() else {
+            return Vec::new();
+        };
+        matches
+            .iter()
+            .filter(|(_, game)| game.status() != &MatchStatus::Running)
+            .map(|(&id, _)| id)
+            .collect()
     }
 
     /// Close the game of a match, for example when the arena closes it.
