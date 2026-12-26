@@ -52,6 +52,8 @@ pub(super) struct Lease {
     /// Sequence of the game assignment command once submitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     game_sequence: Option<u64>,
+    #[serde(default)]
+    finished: bool,
 }
 
 impl Lease {
@@ -69,6 +71,25 @@ impl Lease {
 }
 
 impl Book {
+    // A queued game plays one round. The result can arrive before the first
+    // heartbeat acknowledging Start, or after the slot was already retired.
+    pub(crate) fn finish_game(&mut self, row: &crate::StoredResult) -> bool {
+        let Some(lease) = self.leases.values_mut().find(|lease| {
+            lease.view.instance == row.instance_id
+                && lease.view.generation == row.generation
+                && lease.view.slot == Some(row.record.match_id)
+                && lease.game_sequence.is_some()
+                && matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
+        }) else {
+            return false;
+        };
+        lease.finished = true;
+        if lease.view.phase == MatchPhase::Running {
+            lease.view.phase = MatchPhase::Closing;
+        }
+        true
+    }
+
     pub(super) fn matched(&self, player: atoll_types::PlayerId) -> bool {
         self.leases.values().any(|lease| {
             matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
@@ -369,12 +390,12 @@ impl Round<'_> {
                     }
                 }
             }
-            MatchPhase::Running => {
-                if lease.charges(ledger, self.now).is_empty() {
-                    lease.view.phase = MatchPhase::Closing;
-                }
-            }
-            MatchPhase::Closing => {}
+            MatchPhase::Running | MatchPhase::Closing => {}
+        }
+        if lease.view.phase == MatchPhase::Running
+            && (lease.finished || lease.charges(ledger, self.now).is_empty())
+        {
+            lease.view.phase = MatchPhase::Closing;
         }
         if lease.view.phase == MatchPhase::Closing {
             if !lease.arena() {
@@ -384,6 +405,16 @@ impl Round<'_> {
                 return Ok(true);
             };
             if arena.is_some() && current.is_none() {
+                // The runtime has retired this exact slot. Late disconnects
+                // are harmless because release compares the entire claim.
+                for (claim, status) in lease.charges(ledger, self.now) {
+                    if status != Status::Uncertain {
+                        ledger
+                            .release(&claim, self.now)
+                            .map_err(|_| crate::conflict("Cannot release the closed match"))?;
+                        book.settled(&claim, false);
+                    }
+                }
                 return Ok(false);
             }
             if let Some(sequence) = self.submit(tx, instance, ArenaAction::Close { match_id })? {

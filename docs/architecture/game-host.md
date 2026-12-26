@@ -272,7 +272,10 @@ of a matchmaking room creates a match on an arena whose template revision
 has `manifest.game`, the lease sends `ArenaAction::Game` with that build
 after the creation acknowledgement and seats nobody until the arena
 acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
-the start begins the game's round. If the arena refuses the build, or does
+the start begins the game's round. Storing its final result closes the
+leased match even while players are connected. The proxy uses its normal
+fallback policy, including the waiting room selected by the original host.
+If the arena refuses the build, or does
 not answer within the room's `prepare_seconds`, the lease records the reason
 on its match (`matches[].reason` in `queue.inspect`), closes the match and
 returns the tickets with `Preparation`, which the proxy shows as "Game

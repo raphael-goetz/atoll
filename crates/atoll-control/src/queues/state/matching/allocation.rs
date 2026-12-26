@@ -155,6 +155,7 @@ impl Round<'_> {
         Ok(Some(Lease {
             game,
             game_sequence: None,
+            finished: false,
             revision: a.revision,
             existing_slots: instance
                 .serving_runtime(self.now)

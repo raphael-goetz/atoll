@@ -560,8 +560,9 @@ Without listener dispatch, allowed signed commands pass through unchanged.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`
-trigger fallback. A staff kick with that exact text is indistinguishable
-from [engine shutdown](../../vendor/pumpkin/crates/pumpkin-core/src/lib.rs).
+trigger fallback. In play, the arena's exact message `The match was reset or
+closed.` also triggers fallback. A staff kick with either exact message is
+indistinguishable from the corresponding server action.
 Other kicks in an attached session reach the client verbatim. Fallback tries
 at most three eligible lobbies in routing policy order, skipping failed generations.
 Each preparation gets at most three seconds or one quarter of the login

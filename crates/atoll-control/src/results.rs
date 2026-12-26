@@ -253,6 +253,8 @@ pub(crate) struct PendingResults {
 impl PendingResults {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let erasures = privacy::Fences::load(tx, self.network)?;
+        let mut book = crate::queues::load(tx, self.network)?;
+        let mut changed = false;
         for row in &self.rows {
             if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
                 continue;
@@ -266,9 +268,13 @@ impl PendingResults {
                 &row,
                 Some(0),
             ) {
-                Ok(_) | Err(atoll_store::Error::Conflict { .. }) => {}
+                Ok(_) => changed |= book.finish_game(&row),
+                Err(atoll_store::Error::Conflict { .. }) => {}
                 Err(error) => return Err(error.into()),
             }
+        }
+        if changed {
+            crate::queues::save(tx, self.network, &book)?;
         }
         Ok(())
     }
