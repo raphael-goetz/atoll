@@ -752,6 +752,7 @@ async fn a_player_whose_session_the_proxy_ends_reads_a_reason_and_the_log_has_th
         }
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         log.ended("unexpected configuration acknowledgement");
+        log.ended("step=Playing server=\"source\"");
         Ok(())
     })
     .await?
@@ -805,6 +806,7 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
         }
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         log.ended("connection timed out");
+        log.ended("step=Configuring");
         Ok(())
     })
     .await?

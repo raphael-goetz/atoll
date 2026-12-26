@@ -282,3 +282,43 @@ fn the_control_store_accepts_runtime_artifacts() -> Result<()> {
     assert!(store.blobs().max_bytes() > atoll_store::DEFAULT_BLOB_MAX_BYTES);
     Ok(())
 }
+
+/// Collects what this thread logs.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_write_that_keeps_the_store_busy_is_logged_with_its_caller() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        store.write(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            Ok(())
+        })
+    })?;
+    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(text.contains("A write kept the store busy"), "{text}");
+    assert!(text.contains("tests/embedded.rs:"), "{text}");
+    Ok(())
+}
