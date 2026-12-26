@@ -50,9 +50,10 @@ use crate::{
 pub const MAX_FIGURES: usize = 1024;
 /// Replies of one dialogue screen.
 pub const MAX_CHOICES: usize = 8;
-/// Ticks in which more clicks of a player on the same figure count as one.
+/// Ticks in which more clicks of a player on the same figure count as one. Uses
+/// of furniture follow the same rule.
 /// The client reports one press of the use key up to four times.
-const REPEAT: u64 = 5;
+pub(crate) const REPEAT: u64 = 5;
 /// Prefix of the custom click IDs of dialogue buttons.
 const PREFIX: &str = "atoll:dialogue/";
 /// Size of a standing player.

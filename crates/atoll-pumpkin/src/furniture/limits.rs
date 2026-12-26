@@ -84,6 +84,14 @@ impl Turns {
 }
 
 #[cfg(test)]
+impl Turns {
+    /// Whether no change waits or runs.
+    pub(super) fn idle(&self) -> bool {
+        self.waiting == 0
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

@@ -29,7 +29,7 @@ mod tests;
 
 use std::{
     cell::Cell as LocalCell,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
@@ -70,6 +70,7 @@ use crate::{
     EngineError, RunningEngine,
     actors::{ActorError, ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Subscription},
     blocks,
+    figures::REPEAT,
     items::{Accepted, ItemRuntime},
 };
 use limits::{MAX_FREED, SAVE_FREED, Turns};
@@ -372,6 +373,8 @@ struct State {
     /// Pieces whose change waits until it is certain whether its player paid,
     /// with the tick of the next look.
     unsaved: BTreeMap<Uuid, u64>,
+    /// Tick of the last use by player and piece.
+    uses: HashMap<(Uuid, Uuid), u64>,
     /// Occupied seats by piece.
     seats: HashMap<Uuid, Vec<Arc<Seat>>>,
 }
@@ -381,6 +384,20 @@ impl State {
     fn settle(&mut self, cell: Cell) {
         self.settled += 1;
         self.freed.insert(cell, Some(self.settled));
+    }
+
+    /// Whether this use of a piece belongs to a press of the use key that has
+    /// already counted.
+    fn is_repeat(&mut self, player: Uuid, piece: Uuid, tick: u64) -> bool {
+        self.uses
+            .retain(|_, last| tick.saturating_sub(*last) < REPEAT);
+        match self.uses.entry((player, piece)) {
+            Entry::Occupied(_) => true,
+            Entry::Vacant(first) => {
+                first.insert(tick);
+                false
+            }
+        }
     }
 
     /// Freed cells that only a save of the terrain still waits for.
@@ -1574,8 +1591,15 @@ impl FurnitureRuntime {
             return;
         };
         let actor = hit.hitbox.actor;
-        if !lock(&self.state).actors.values().any(|id| *id == actor) {
-            return;
+        {
+            let mut state = lock(&self.state);
+            let shown = state.actors.iter().find(|(_, shown)| **shown == actor);
+            let Some(piece) = shown.map(|(piece, _)| *piece) else {
+                return;
+            };
+            if hit.action == Interaction::Use && state.is_repeat(hit.player.0, piece, hit.tick) {
+                return;
+            }
         }
         let Some(server) = self.world.upgrade().and_then(|w| w.server.upgrade()) else {
             return;

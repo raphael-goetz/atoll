@@ -19,6 +19,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     Distro, Engine, EngineConfig, WorldKind,
+    actors::{ActorHit, HitboxId},
     items::containers::{keep_loaded, on_tick, until},
 };
 
@@ -1062,6 +1063,51 @@ async fn an_item_that_left_the_hand_after_the_click_places_nothing() -> Result {
 }
 
 /// Vehicles in the world. The actors of pieces are not entities of the world.
+/// The client reports one press of the use key more than once, and the reports
+/// can fall on both sides of a tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn one_press_turns_a_piece_once() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    let shared = runtime(engine)?;
+    give(engine, &world.owner, 1)?;
+    let id = world.place().await??;
+    let player = world.owner.player();
+    player.get_entity().set_sneaking(true);
+    let press = |tick| -> Result {
+        let actor = *lock(&shared.state).actors.get(&id).ok_or("no actor")?;
+        shared.clicked(&HitboxEvent::Hit(ActorHit {
+            tick,
+            player: PlayerId(player.gameprofile.id),
+            hitbox: HitboxId { actor, index: 0 },
+            action: Interaction::Use,
+            distance: 3.,
+            ray: [[4.5, 12.6, 11.5], [4.5, 11.5, 9.]],
+        }));
+        Ok(())
+    };
+    let turned = async |turn: f64| -> Result {
+        let shared = Arc::clone(&shared);
+        until(engine, "piece turned", &[], move |_| {
+            let idle = lock(&shared.turns).idle();
+            let piece = lock(&shared.state).pieces.get(&id).cloned();
+            idle && piece.is_some_and(|p| p.turn == turn && p.stage == FurnitureStage::Ready)
+        })
+        .await
+    };
+    press(100)?;
+    press(101)?;
+    turned(90.).await?;
+    // Late reports of the same press find the turned piece.
+    press(104)?;
+    turned(90.).await?;
+    press(105)?;
+    turned(180.).await?;
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 fn vehicles(world: &Arc<World>) -> usize {
     let entities = world.entities.load();
     entities
