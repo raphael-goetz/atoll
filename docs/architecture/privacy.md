@@ -215,9 +215,14 @@ The `privacy.backup.expire` outbox event contains the job ID, erasure instant
 and deadline. The live `privacy.backup_expiry` table holds a digest of the
 random player reference for matching older snapshots. The backup scheduler
 ([crates/atoll-ops/src/backups.rs](../../crates/atoll-ops/src/backups.rs))
-reads this table and deletes every backup generation taken before the
-erasure one day before the deadline, even if retention would keep it, and
-then collects the objects no surviving generation references. A returning
+starts cleanup a day before the deadline, even when scheduled backups are
+off. It covers generations started before the erasure and the following
+minute. If cleanup would leave no recovery point, the scheduler first tries
+to take a new backup when enabled. It can defer removing the last generation
+until two hours before the deadline. The scheduler collects objects no
+surviving generation references. An unreachable repository keeps its pending
+deadline. Repair or remove unreadable manifests and check the backup status
+to confirm cleanup. A returning
 player with the same reference can see the erasure and expiry dates in
 their export until the deadline. Copies the
 operator made outside the repository must be expired by hand. Replay deletion
