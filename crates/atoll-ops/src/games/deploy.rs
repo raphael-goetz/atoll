@@ -101,9 +101,8 @@ pub(super) fn content(
     ctx: &Context,
     tx: &impl ReadTransaction,
     now: &Definition,
-    optional: bool,
 ) -> Result<Option<ReleaseId>, ApiError> {
-    if now.items.is_empty() && !optional {
+    if now.items.is_empty() && now.resources.is_empty() {
         return Ok(None);
     }
     let cms = kraken::service(ctx)?;
@@ -124,6 +123,16 @@ pub(super) fn content(
     };
     let request: GetRelease = input(json!({"release_id": id}))?;
     let published = request.query(tx, &cms, None)?;
+    if now.items.is_empty()
+        && now.resources.iter().any(|(key, digest)| {
+            published
+                .content
+                .get(key)
+                .is_none_or(|row| row.tombstone || row.digest != *digest)
+        })
+    {
+        return Ok(None);
+    }
     for (item, digest) in &now.items {
         if !published.content.get(item).is_some_and(|row| {
             !row.tombstone && row.schema == atoll_kraken::builtin::ITEM && row.digest == *digest
@@ -244,7 +253,7 @@ impl Mutation for Deploy {
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
-        let release = content(ctx, tx, &now, false)?;
+        let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
         let mut grants = std::collections::BTreeSet::new();
         if input.secrets.len() > now.guest.secrets.len()
@@ -260,6 +269,9 @@ impl Mutation for Deploy {
         }
         let group = dev_group(ctx, tx, &known)?;
         let mut warnings = Vec::new();
+        if !now.resources.is_empty() && release.is_none() {
+            warnings.push("This server will use vanilla items and sounds. Publish the game and its Java pack to use its artwork.".into());
+        }
         if group.is_some() {
             warnings.push(
                 "The new server starts beside the old one and needs a free port and memory.".into(),
@@ -314,7 +326,7 @@ impl Mutation for Deploy {
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
-        let release = content(ctx, tx, &now, false)?;
+        let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = boundary(ctx)?;

@@ -381,6 +381,54 @@ fn id_of(written: &Value, key: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
+    let f = Fixture::new().await;
+    let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
+    let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
+    let files = plan["changes"]["assets"].as_object().unwrap();
+    assert_eq!(files.len(), 42);
+    for path in [
+        "models/ghost.json",
+        "textures/item/shroud.png",
+        "sounds/hunt.ogg",
+        "textures/font/face.png",
+    ] {
+        assert_eq!(files[&format!("ghost_house:{path}")]["add"], true);
+    }
+    assert_eq!(f.read("asset.list", json!({})).await["total"], 0);
+    let written = f.change("game.scaffold", input.clone()).await;
+    let draft = &written["draft_id"];
+    let font = id_of(&written, "ghost_house:face");
+    let hud = id_of(&written, "ghost_house:caught");
+    let title = f.entry(draft, &hud).await;
+    assert_eq!(title["payload"]["layers"][0]["glyph"]["font"], font);
+    assert_eq!(title["payload"]["width"], 101);
+    let mask = id_of(&written, "ghost_house:ghost");
+    f.patch(draft, &mask, "/display_name/0/text", json!("The visitor"))
+        .await;
+    let version = f.version(draft).await;
+    let repeat = f.change("game.scaffold", input).await;
+    assert_eq!(repeat["entries"], json!([]));
+    assert_eq!(version, f.version(draft).await);
+    assert_eq!(
+        f.entry(draft, &mask).await["payload"]["display_name"][0]["text"],
+        "The visitor"
+    );
+    assert_eq!(f.read("asset.list", json!({})).await["total"], 42);
+    let game = json!({"key":"hall"});
+    assert_eq!(f.test("hall").await["passed"], true);
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert!(plan["changes"]["content_release"].is_null());
+    let release = f.change("game.publish", game.clone()).await["release_id"].clone();
+    let selection = json!({"release": release});
+    f.change("pack.build", selection.clone()).await;
+    f.change("pack.publish", selection).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
+    f.change("game.deploy", game).await;
+}
+
+#[tokio::test]
 async fn every_template_makes_a_definition_without_problems() {
     let f = Fixture::new().await;
     for template in Template::ALL.map(Template::name) {

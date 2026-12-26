@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use atoll_control::{ListInstances, Query};
 use atoll_kraken::{
     DraftId, DraftStatus, Kraken, RevisionMetadata,
-    builtin::{GAME, ITEM, KIT, MAP, REWARD, VERSION},
+    builtin::{FONT, GAME, HUD, ITEM, KIT, MAP, REWARD, SOUND, VERSION},
     history::{Attribution, Reason},
     operations::{Change as _, DraftBatch, InstallGameplaySchemas, InstallPackSchemas, Submission},
 };
@@ -120,6 +120,7 @@ struct Written {
 /// The world and the entries of a scaffold. Nothing of it is stored before
 /// the plan and its approval were checked.
 struct Staged {
+    assets: crate::assets::bundled::Files,
     values: Values,
     world: PortableWorld,
     component: BlobId,
@@ -180,7 +181,8 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
         }
     };
     let platform = input.template.world(&values, input.seed);
-    let maps = MapStore::new(Store::open(scratch.path())?);
+    let staging = Store::open(scratch.path())?;
+    let maps = MapStore::new(staging.clone());
     let world = maps.portable(&maps.stage_platform(&platform)?)?;
     let generated = generate(&Source {
         template: input.template,
@@ -201,6 +203,7 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
         return Err(refuse(&issues));
     }
     Ok(Staged {
+        assets: crate::assets::bundled::Files::prepare(&staging, &generated.files)?,
         values,
         world,
         component,
@@ -271,9 +274,14 @@ pub(super) fn open_draft(
     })
 }
 
-fn missing_schemas(tx: &impl ReadTransaction, cms: &Kraken) -> Result<bool, ApiError> {
+fn missing_schemas(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    bundled: bool,
+) -> Result<bool, ApiError> {
     let batch = DraftBatch::load(tx, cms, None)?;
-    for schema in [GAME, MAP, KIT, REWARD, ITEM] {
+    let extras = bundled.then_some([FONT, HUD, SOUND]).into_iter().flatten();
+    for schema in [GAME, MAP, KIT, REWARD, ITEM].into_iter().chain(extras) {
         match batch.schema(tx, schema, VERSION) {
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
@@ -467,6 +475,44 @@ fn refuse_taken(
     Ok(())
 }
 
+/// A bundled key is seeded only once. The author's pending version wins,
+/// then the saved head. An unrelated key owner is never silently adopted.
+fn retained(
+    tx: &impl ReadTransaction,
+    batch: &DraftBatch,
+    generated: &Generated,
+) -> Result<BTreeMap<String, BlobId>, ApiError> {
+    let mut keep = BTreeMap::new();
+    for entry in &generated.entries {
+        if !generated
+            .game
+            .dependencies
+            .iter()
+            .any(|edge| edge.id == entry.id)
+        {
+            continue;
+        }
+        let current = match batch.pending().get(&entry.id) {
+            Some(pending) => Some(pending.clone()),
+            None => batch.lookup(tx, &entry.key)?,
+        };
+        if let Some(row) = current {
+            if row.id != entry.id
+                || row.key != entry.key
+                || row.schema != entry.schema
+                || row.tombstone
+            {
+                return Err(conflict(format!(
+                    "The bundled key {} already belongs to another or retired entry",
+                    entry.key
+                )));
+            }
+            keep.insert(entry.key.to_string(), row.digest);
+        }
+    }
+    Ok(keep)
+}
+
 struct Scaffold;
 
 impl Operation for Scaffold {
@@ -486,10 +532,14 @@ impl Mutation for Scaffold {
     }
 
     fn related_grants(
-        _: &ScaffoldInput,
+        input: &ScaffoldInput,
         _: &impl ReadTransaction,
     ) -> Result<Vec<String>, ApiError> {
-        Ok([READ].iter().chain(&MAPS).map(|g| (*g).into()).collect())
+        let mut grants: Vec<_> = [READ].iter().chain(&MAPS).map(|g| (*g).into()).collect();
+        if super::bundle::available(input.template) {
+            grants.push("content.write".into());
+        }
+        Ok(grants)
     }
 
     fn prepare(&self, ctx: &Context, input: &ScaffoldInput) -> Result<Context, ApiError> {
@@ -520,9 +570,11 @@ impl Mutation for Scaffold {
             refuse_taken(ctx, tx, network, &input.key)?;
         }
         let staged = staged(ctx, input, tx)?;
-        let install = missing_schemas(tx, &cms)?;
+        let install = missing_schemas(tx, &cms, super::bundle::available(input.template))?;
         let draft = open_draft(&cms, known)?;
         let batch = DraftBatch::load(tx, &cms, draft)?;
+        let keep = retained(tx, &batch, &staged.generated)?;
+        let assets = staged.assets.plan(ctx, tx)?;
         if install {
             if !ctx.principal.allows("cms.review") {
                 return Err(ApiError::new(
@@ -539,6 +591,9 @@ impl Mutation for Scaffold {
                 .resolve(&input.values)
                 .map_err(|issues| refuse(&issues))?;
             for entry in &staged.generated.entries {
+                if keep.contains_key(entry.key.as_str()) {
+                    continue;
+                }
                 propose(
                     tx,
                     &batch,
@@ -555,6 +610,8 @@ impl Mutation for Scaffold {
         Ok(Preview {
             observed: json!({
                 "manifest": hash(manifest)?,
+                "assets": hash(&assets)?,
+                "retained": hash(&keep)?,
                 "draft": batch.observed()?,
                 "install": install,
                 "known": known.map(hash).transpose()?,
@@ -566,6 +623,8 @@ impl Mutation for Scaffold {
                     "new": known.is_none(),
                     "dynamic_light": staged.values.dynamic_light,
                     "install_schemas": install,
+                    "assets": assets,
+                    "retained_entries": keep,
                     "entries": manifest.entries.keys()
                         .cloned()
                         .chain([content_key(&input.key, "map")?.to_string()])
@@ -605,7 +664,7 @@ impl Mutation for Scaffold {
         let staged = ctx.service::<Arc<Staged>>()?.clone();
         let cms = kraken::service(ctx)?;
         let who = attribution(ctx)?;
-        if missing_schemas(tx, &cms)? {
+        if missing_schemas(tx, &cms, super::bundle::available(input.template))? {
             let actor = kraken::actor(ctx)?;
             InstallGameplaySchemas {}
                 .preview(tx, &cms, actor)?
@@ -615,6 +674,7 @@ impl Mutation for Scaffold {
                 .commit_audited(tx, &cms, Self::NAME, who.clone())?;
         }
         let known = records(tx, network)?.remove(&input.key);
+        staged.assets.save(ctx, tx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         if let Some(bytes) = &staged.ready {
             keep(ctx, bytes)?;
@@ -685,8 +745,12 @@ fn write_entries(
 ) -> Result<(Option<DraftId>, Vec<WrittenEntry>), ApiError> {
     let draft = open_draft(cms, known)?;
     let batch = DraftBatch::load(tx, cms, draft)?;
+    let keep = retained(tx, &batch, generated)?;
     let mut rows = Rows::new();
     for entry in &generated.entries {
+        if keep.contains_key(entry.key.as_str()) {
+            continue;
+        }
         propose(
             tx,
             &batch,

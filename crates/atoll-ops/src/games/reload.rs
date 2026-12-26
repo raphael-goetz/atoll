@@ -136,7 +136,7 @@ impl ReloadInput {
                 }
                 let now = deploy::for_release(ctx, tx, key, &known)?;
                 if !now.items.is_empty()
-                    && deploy::content(ctx, tx, &now, false)? != assigned.content_release
+                    && deploy::content(ctx, tx, &now)? != assigned.content_release
                 {
                     return Err(conflict(
                         "The kit needs a different content release. Deploy the game again.",

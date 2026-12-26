@@ -7,6 +7,7 @@
 //! nothing. Library hashes of a scope are the only blobs, besides a release's
 //! own artifacts, that the pack build may read for that scope.
 
+pub(crate) mod bundled;
 pub mod privacy;
 
 use std::{

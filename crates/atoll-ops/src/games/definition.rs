@@ -106,6 +106,7 @@ pub(super) struct Entry {
 /// its world is published.
 pub(super) struct Generated {
     pub(super) entries: Vec<Entry>,
+    pub(super) files: BTreeMap<String, &'static [u8]>,
     pub(super) game: Game,
     pub(super) manifest: BuildManifest,
 }
@@ -248,6 +249,8 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         settings.insert(format!("reward_{name}"), SettingInput::Reference(id));
     }
 
+    let bundle = super::bundle::load(template)?;
+    entries.extend(bundle.entries);
     let (initial_phase, phases) = template.phases();
     let map_key = content_key(key, "map")?;
     let game = Game {
@@ -288,7 +291,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         events: Vec::new(),
         settings_schema,
         settings,
-        dependencies: Vec::new(),
+        dependencies: bundle.dependencies,
         loot_tables: BTreeMap::new(),
     };
     let guest = GuestManifest {
@@ -327,6 +330,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     );
     Ok(Generated {
         entries,
+        files: bundle.files,
         game,
         manifest: BuildManifest {
             format: 1,
@@ -446,6 +450,8 @@ pub(super) fn collect(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// Optional resources of the game, including those brought by a template.
+    pub(super) resources: BTreeMap<ContentId, BlobId>,
     /// Required released stacks, pinned to the item revisions tested with this build.
     pub(super) items: BTreeMap<ContentId, BlobId>,
     /// Process requirement from the tested definition, independent of guest permissions.
@@ -617,6 +623,11 @@ fn derive(
         seed: record.seed,
     };
     Ok(Ok(Definition {
+        resources: game
+            .dependencies
+            .iter()
+            .filter_map(|edge| rows.get(&edge.id).map(|row| (edge.id, row.digest)))
+            .collect(),
         items,
         dynamic_light,
         digest: hash(&candidate)?,

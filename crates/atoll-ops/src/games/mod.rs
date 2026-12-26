@@ -4,6 +4,7 @@
 //! The control host never compiles anything. A game runs the component that
 //! ships with its template, or one that its author compiled and pushed.
 
+mod bundle;
 mod definition;
 mod deploy;
 mod operations;
