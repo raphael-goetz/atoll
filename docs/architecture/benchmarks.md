@@ -119,8 +119,10 @@ how many players it carries on the CPUs of `--server-cpus`
    256 MiB). Control plane, API, Studio, proxy and waiting room are one process,
    `control`, so the proxy has no number of its own. The node is the second one.
 2. **Setup.** The driver creates two games from the capture template, tests and
-   deploys them, and starts a lobby and a survival server. It uses the
-   operations of the command line, as an operator would.
+   deploys them. A deployment runs on the development profile, so the driver stops
+   that server and publishes the same game and map for the arena profile. Then it
+   starts a lobby and a survival server. It uses the operations of the command line,
+   as an operator would.
 3. **Load.** The bots join in steps, by default 50, 100, 150 and 200, to the same
    processes. The 32 fighters come first. The others join when all fighters are on
    their servers, or after 150 seconds without them, and such a record is refused.
