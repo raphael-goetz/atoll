@@ -20,7 +20,8 @@ round to `target/atoll-bench/results.jsonl` and the tables to
 ## Results
 
 The results follow after a run on a quiet machine. Until then this page holds no
-numbers.
+numbers. The committed results will come from c7d5ec09, before live content updates,
+the new development servers, service secrets and data erasure were merged.
 
 They will come from this machine, with nothing else running on it:
 
