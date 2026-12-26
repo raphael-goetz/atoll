@@ -15,6 +15,8 @@ mod edits;
 mod files;
 mod handlers;
 mod integrations;
+#[cfg(test)]
+mod inventory;
 mod maps;
 mod results;
 mod retention;
