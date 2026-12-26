@@ -1154,6 +1154,70 @@ mod tests {
         Ok(())
     }
 
+    /// One player leaves while the world is replaced, another comes in.
+    #[tokio::test]
+    async fn a_player_who_leaves_during_a_reset_leaves_the_game_once() -> anyhow::Result<()> {
+        use atoll_game_host::testing;
+
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        games
+            .host()
+            .activate(GameManifest::new("fixture", "1"), &fs::read(guests.first)?)?;
+        let id = MatchId(1);
+        games.attach(id, 1, "fixture")?;
+        let run = |generation, players: &[u128]| {
+            let players = players
+                .iter()
+                .map(|&player| MatchPlayer {
+                    uuid: Uuid::from_u128(player),
+                    name: format!("P{player}"),
+                    position: [0.; 3],
+                })
+                .collect();
+            games.run(&HashMap::from([(
+                id,
+                Roster {
+                    generation,
+                    players,
+                },
+            )]));
+        };
+        let roster = || {
+            let mut players = games.with(id, GameMatch::players).unwrap_or_default();
+            players.sort();
+            players
+        };
+        let lines = |start: &str| {
+            games.with(id, |game| {
+                let log = game.log();
+                log.iter().filter(|line| line.starts_with(start)).count()
+            })
+        };
+        run(0, &[1, 2]);
+        assert!(games.start_round(id));
+        games.reset(id, 1);
+        assert!(roster().is_empty());
+        // A roster read before the swap still names everybody.
+        run(0, &[1, 2]);
+        assert!(roster().is_empty());
+        run(1, &[1, 3]);
+        assert_eq!(roster(), [Uuid::from_u128(1), Uuid::from_u128(3)]);
+        assert_eq!(lines("left "), Some(2));
+        assert_eq!(lines("joined "), Some(4));
+        assert_eq!(lines("round 1 ended aborted"), Some(1));
+        assert_eq!(games.pending_results(), 1);
+        Ok(())
+    }
+
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
             result_at: None,
