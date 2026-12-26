@@ -270,7 +270,8 @@ fn an_actor_without_displays_pairs_only_if_it_is_clickable() {
                 Relevance::Cosmetic,
             )
             .unwrap();
-        assert_ne!(plan.batches.is_empty(), clickable);
+        assert_eq!(plan.visuals.is_some(), clickable);
+        assert!(plan.batches.is_empty());
     }
 }
 
