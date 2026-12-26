@@ -550,6 +550,10 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
         let cms = Kraken::new(store.clone(), network);
+        let mut dev = cms.environment("dev").unwrap();
+        dev.settings.target = "lobby".into();
+        cms.configure_environment("dev", dev.settings_version, dev.settings)
+            .unwrap();
         cms.register_schema(Schema::new("menu", 1, json!({"type": "string"})))
             .unwrap();
         let menu = cms
