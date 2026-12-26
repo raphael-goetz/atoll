@@ -1173,6 +1173,15 @@ mod tests {
             engine.match_info(id)?.state,
             atoll_pumpkin::MatchState::Ready
         );
+        let healthy = healthy_match(&engine, &games).await?;
+        let start = command(ArenaAction::Start {
+            match_id: healthy.0,
+        });
+        apply_match(&engine, start, None, Some(&games)).await?;
+        assert_eq!(
+            engine.match_info(healthy)?.state,
+            atoll_pumpkin::MatchState::Running
+        );
         engine.shutdown().await?;
         Ok(())
     }
