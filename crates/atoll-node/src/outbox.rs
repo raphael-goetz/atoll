@@ -58,9 +58,9 @@ impl Outbox {
                 return Ok(());
             }
             Err(error) if error.code != ErrorCode::InvalidInput => return Err(error),
-            Err(error) => {
+            Err(_) => {
                 if let [(path, _)] = batch.as_slice() {
-                    self.refuse(path, &error.to_string());
+                    self.refuse(path, "invalid report");
                     return Ok(());
                 }
             }
@@ -70,7 +70,7 @@ impl Outbox {
             match submit(self.instance, self.generation, vec![record]).await {
                 Ok(receipt) => self.stored(&receipt, [path.as_path()]),
                 Err(error) if error.code == ErrorCode::InvalidInput => {
-                    self.refuse(&path, &error.to_string());
+                    self.refuse(&path, "invalid report");
                 }
                 Err(error) => return Err(error),
             }
@@ -97,7 +97,7 @@ impl Outbox {
             let bytes = match fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    warn!(file = %path.display(), %error, "game result not read");
+                    warn!(instance = %self.instance, kind = ?error.kind(), "game result not read");
                     continue;
                 }
             };
@@ -115,7 +115,7 @@ impl Outbox {
                     size += bytes.len() + 1;
                     batch.push((path, record));
                 }
-                Err(error) => self.refuse(&path, &error.to_string()),
+                Err(_) => self.refuse(&path, "invalid record"),
             }
         }
         batch
@@ -126,13 +126,13 @@ impl Outbox {
             duplicates = receipt.duplicates, "game results submitted");
         for path in files {
             if let Err(error) = fs::remove_file(path) {
-                warn!(file = %path.display(), %error, "submitted game result not removed");
+                warn!(instance = %self.instance, kind = ?error.kind(), "submitted game result not removed");
             }
         }
     }
 
     /// Set a record aside that control will never accept.
-    fn refuse(&self, path: &Path, reason: &str) {
+    fn refuse(&self, path: &Path, reason: &'static str) {
         let aside = || -> io::Result<()> {
             let dir = self.dir.with_file_name(REFUSED);
             fs::create_dir_all(&dir)?;
@@ -140,10 +140,10 @@ impl Outbox {
         };
         match aside() {
             Ok(()) => {
-                error!(instance = %self.instance, file = %path.display(), reason, "game result refused and set aside");
+                error!(instance = %self.instance, reason, "game result refused and set aside");
             }
             Err(error) => {
-                error!(instance = %self.instance, file = %path.display(), reason, %error, "refused game result not set aside");
+                error!(instance = %self.instance, reason, kind = ?error.kind(), "refused game result not set aside");
             }
         }
     }
@@ -179,6 +179,8 @@ mod tests {
             round,
             outcome: RoundEnd::Finished,
             winner: None,
+            winner_player: None,
+            sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![

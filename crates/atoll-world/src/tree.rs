@@ -28,6 +28,7 @@ struct Tree {
     directories: BTreeSet<String>,
     files: BTreeMap<String, u64>,
     bytes: u64,
+    managed_save: bool,
 }
 
 pub(crate) fn regular(path: &Path) -> Result<u64> {
@@ -75,7 +76,11 @@ impl Tree {
         let dir = root.join(prefix);
         directory(&dir)?;
         let mut entries = fs::read_dir(dir)?
-            .take(MAX_FILES + 1)
+            .take(if self.managed_save {
+                usize::MAX
+            } else {
+                MAX_FILES + 1
+            })
             .collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_unstable_by_key(fs::DirEntry::file_name);
         for entry in entries {
@@ -105,15 +110,19 @@ impl Tree {
                 h.update(bytes);
             }
             if folder {
-                self.directories.insert(path.clone());
+                if !self.managed_save {
+                    self.directories.insert(path.clone());
+                }
                 self.walk(root, &path, hash.as_deref_mut())?;
             } else {
                 let len = regular(&entry.path())?;
-                self.bytes = self
-                    .bytes
-                    .checked_add(len)
-                    .filter(|n| *n <= MAX_BYTES)
-                    .ok_or_else(|| invalid(&path, "world size limit exceeded"))?;
+                if !self.managed_save {
+                    self.bytes = self
+                        .bytes
+                        .checked_add(len)
+                        .filter(|n| *n <= MAX_BYTES)
+                        .ok_or_else(|| invalid(&path, "world size limit exceeded"))?;
+                }
                 if let Some(h) = &mut hash {
                     let mut file = blake3::Hasher::new();
                     file.update_reader(File::open(entry.path())?.take(len + 1))?;
@@ -122,7 +131,9 @@ impl Tree {
                     }
                     h.update(file.finalize().as_bytes());
                 }
-                self.files.insert(path, len);
+                if !self.managed_save {
+                    self.files.insert(path, len);
+                }
             }
         }
         Ok(())
@@ -132,6 +143,18 @@ impl Tree {
 pub(crate) fn digest(root: &Path) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     Tree::default().walk(root, "", Some(&mut hash))?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+// A persistent survival world can outgrow the import limits. It still needs
+// the same path and file checks, but no archive listing or intake budget.
+pub(crate) fn saved_digest(root: &Path) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    Tree {
+        managed_save: true,
+        ..Tree::default()
+    }
+    .walk(root, "", Some(&mut hash))?;
     Ok(hash.finalize().to_hex().to_string())
 }
 
@@ -201,7 +224,7 @@ fn channel(path: &str) -> Option<(&str, ChunkKind)> {
     ))
 }
 
-fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
+pub(crate) fn parse_region(path: &str, native_allowed: bool) -> Result<RegionIndex> {
     let (directory, name) = split(path);
     let (prefix, kind) =
         channel(directory).ok_or_else(|| invalid(path, "region outside dimension"))?;
@@ -475,6 +498,26 @@ impl MapStore {
             self.index(id)?.export(self.store.blobs(), &file)?;
         }
         fs::rename(staging.path(), destination)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_saves_outlive_the_map_upload_size_limit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        // A sparse file exercises the accounting without hashing a large save.
+        File::create(temp.path().join("region"))?.set_len(MAX_BYTES + 1)?;
+        assert!(Tree::default().walk(temp.path(), "", None).is_err());
+        let mut saved = Tree {
+            managed_save: true,
+            ..Tree::default()
+        };
+        saved.walk(temp.path(), "", None)?;
+        assert!(saved.files.is_empty() && saved.directories.is_empty());
         Ok(())
     }
 }

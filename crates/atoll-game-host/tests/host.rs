@@ -252,6 +252,15 @@ fn a_trap_ends_the_match_with_its_reason() -> Result {
 }
 
 #[test]
+fn displayed_trap_identifies_the_callback_without_guest_text() {
+    let reason = EndReason::Trap {
+        callback: "player-joined",
+        message: "private input".into(),
+    };
+    assert_eq!(reason.to_string(), "trap in player-joined");
+}
+
+#[test]
 fn a_callback_that_sleeps_ends_the_match_at_once() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let host = host()?;

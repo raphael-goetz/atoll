@@ -60,12 +60,43 @@ pub(crate) fn serve(root: &Path, request: &Request) -> Outcome {
         }
         Task::ReadFile { path } => {
             let workspace = workspace(root, request.instance_id);
-            match read(&workspace, path) {
+            match read_report(&workspace, request, path) {
                 Ok(content) => Outcome::Content { content },
                 Err(code) => failed(code),
             }
         }
     }
+}
+
+// While a shorter list is being published, the previous tail can still be
+// present. Check the first page before handing any owner's ID to the relay.
+fn read_report(workspace: &Path, request: &Request, path: &str) -> Result<FileContent, ErrorCode> {
+    use atoll_ops::furniture_live::{FurniturePage, page_file};
+    let content = read(workspace, path)?;
+    if let Some(index) = path
+        .strip_prefix("furniture-v1-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .and_then(|s| s.parse::<usize>().ok())
+        && index != 0
+    {
+        let parse = |file: &FileContent| {
+            file.text
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<FurniturePage>(s).ok())
+                .ok_or(ErrorCode::NotFound)
+        };
+        let first = parse(&read(workspace, &page_file(0))?)?;
+        let page = parse(&content)?;
+        if first.instance_id != request.instance_id
+            || first.generation != request.generation
+            || index >= first.pages
+            || page.total != first.total
+            || page.pages != first.pages
+        {
+            return Err(ErrorCode::NotFound);
+        }
+    }
+    Ok(content)
 }
 
 /// The persistent data directory shared by an instance's generations.
@@ -268,9 +299,41 @@ fn io_code(error: &io::Error) -> ErrorCode {
     }
 }
 
+// The workspace grant cannot stand in for permission to inspect player data.
+// Hide the entries as well as their contents: some names are player UUIDs.
+fn private(part: &str) -> bool {
+    let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.starts_with(".tmp")
+        || matches!(
+            name.as_str(),
+            "players"
+                | "playerdata"
+                | "stats"
+                | "advancements"
+                | "entities"
+                | "atoll-furniture.json"
+                | ".atoll"
+                | ".atoll-privacy"
+                | "results"
+                | "refused"
+                | "console"
+                | "clicks"
+                | "live.json"
+                | "arena.json"
+                | "usercache.json"
+                | "ops.json"
+                | "whitelist.json"
+                | "banned-players.json"
+                | "banned-ips.json"
+        )
+}
+
 /// Resolve a workspace path without following links at any component.
 fn resolve(workspace: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), ErrorCode> {
     let parts = workspace_path(path).map_err(|_| ErrorCode::Forbidden)?;
+    if parts.iter().any(|part| private(part)) {
+        return Err(ErrorCode::Forbidden);
+    }
     let root = workspace.canonicalize().map_err(|e| io_code(&e))?;
     let mut current = root.clone();
     let mut meta = fs::symlink_metadata(&current).map_err(|e| io_code(&e))?;
@@ -309,6 +372,11 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     let mut truncated = false;
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
+        if private(&entry.file_name().to_string_lossy())
+            || atoll_control::server_privacy::live_report(&entry.file_name().to_string_lossy())
+        {
+            continue;
+        }
         if entries.len() == MAX_LISTING {
             truncated = true;
             break;
@@ -363,6 +431,10 @@ pub(crate) fn read(workspace: &Path, path: &str) -> Result<FileContent, ErrorCod
     if !checked.is_file() {
         return Err(ErrorCode::InvalidInput);
     }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&checked) != 1 {
+        return Err(ErrorCode::Forbidden);
+    }
     let handle = File::open(&file).map_err(|e| io_code(&e))?;
     let opened = handle.metadata().map_err(|e| io_code(&e))?;
     // The entry must not have been replaced between the check and the open.
@@ -406,19 +478,33 @@ pub(crate) fn console_after(dir: &Path) -> u64 {
 
 /// Hand one command to a running generation. Its monitor offers `console/`
 /// over the runtime link in name order and removes each delivered line.
-pub(crate) fn spool(dir: &Path, sequence: u64, command: &str) -> io::Result<()> {
+pub(crate) fn spool(
+    dir: &Path,
+    sequence: u64,
+    command: &str,
+    accepted_at: Timestamp,
+) -> io::Result<()> {
     let spool = dir.join("console");
     fs::create_dir_all(&spool)?;
+    if !fs::symlink_metadata(&spool)?.is_dir() {
+        return Err(io::Error::other("invalid console directory"));
+    }
     if sequence <= console_after(dir) {
         return Ok(());
     }
-    let pending = fs::read_dir(&spool)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".cmd"))
-        .count();
-    if pending < SPOOL {
+    let now = SystemTime::now();
+    let at = SystemTime::try_from(accepted_at.into_jiff())
+        .map_err(|_| io::Error::other("invalid command time"))?;
+    let pending = atoll_control::server_privacy::pending_commands(dir, now, false)?;
+    if pending.len() < SPOOL
+        && !now
+            .duration_since(at)
+            .is_ok_and(|age| age >= atoll_control::CONSOLE_TTL)
+    {
         let mut file = tempfile::NamedTempFile::new_in(&spool)?;
         io::Write::write_all(&mut file, format!("{command}\n").as_bytes())?;
+        // A delayed poll cannot extend the controller's delivery deadline.
+        file.as_file().set_modified(at.min(now))?;
         file.persist(spool.join(format!("{sequence:020}.cmd")))?;
     }
     let mut last = tempfile::NamedTempFile::new_in(&spool)?;
@@ -432,6 +518,41 @@ mod tests {
     use atoll_types::instances::LogCursor;
 
     use super::*;
+
+    #[test]
+    fn a_shorter_list_hides_the_old_tail_before_unlink() -> io::Result<()> {
+        use atoll_ops::furniture_live::{FurniturePage, page_file};
+        let dir = tempfile::tempdir()?;
+        let request = Request {
+            id: 1,
+            instance_id: InstanceId::generate(),
+            generation: 1,
+            task: Task::ReadFile { path: page_file(1) },
+        };
+        let write = |index, pages| -> io::Result<()> {
+            let page = FurniturePage {
+                instance_id: request.instance_id,
+                generation: request.generation,
+                total: 0,
+                pages,
+                pieces: vec![],
+            };
+            fs::write(
+                dir.path().join(page_file(index)),
+                serde_json::to_vec(&page)?,
+            )
+        };
+        write(0, 2)?;
+        write(1, 2)?;
+        assert!(list(dir.path(), "").is_ok_and(|listing| listing.entries.is_empty()));
+        assert!(read_report(dir.path(), &request, &page_file(1)).is_ok());
+        write(0, 1)?;
+        assert_eq!(
+            read_report(dir.path(), &request, &page_file(1)),
+            Err(ErrorCode::NotFound)
+        );
+        Ok(())
+    }
 
     fn filter(after: Option<LogCursor>) -> LogFilter {
         LogFilter {
@@ -509,13 +630,56 @@ mod tests {
     }
 
     #[test]
+    fn workspace_cannot_list_or_download_player_files() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = dir.path();
+        for name in [
+            "world/players/data/save.dat",
+            "world/entities/r.0.0.pump",
+            "world/entities/c.0.0.mcc",
+            "world/.atoll/checkpoints/copy/save.dat",
+            "world/atoll-furniture.json",
+            "world/.tmpUnpublished",
+            "data/usercache.json",
+            "results/round.json",
+            "refused/round.json",
+            "clicks/click.json",
+            "live.json",
+            "arena.json",
+            "console/1",
+            ".atoll-privacy/pending",
+        ] {
+            let path = ws.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, "private")?;
+            assert_eq!(read(ws, name), Err(ErrorCode::Forbidden));
+        }
+        assert_eq!(list(ws, "world/PLAYERS"), Err(ErrorCode::Forbidden));
+        assert!(list(ws, "world").is_ok_and(|listing| listing.entries.is_empty()));
+        assert!(list(ws, "data").is_ok_and(|listing| listing.entries.is_empty()));
+        #[cfg(unix)]
+        {
+            fs::hard_link(ws.join("data/usercache.json"), ws.join("also.txt"))?;
+            assert_eq!(read(ws, "also.txt"), Err(ErrorCode::Forbidden));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn console_spool_is_ordered_and_idempotent() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         assert_eq!(console_after(dir.path()), 0);
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 1, "say hi")?;
-        spool(dir.path(), 2, "list")?;
-        assert_eq!(console_after(dir.path()), 2);
+        let now = Timestamp::now();
+        spool(dir.path(), 1, "say hi", now)?;
+        spool(dir.path(), 1, "say hi", now)?;
+        spool(dir.path(), 2, "list", now)?;
+        spool(
+            dir.path(),
+            3,
+            "say expired",
+            now.checked_sub(atoll_control::CONSOLE_TTL).unwrap(),
+        )?;
+        assert_eq!(console_after(dir.path()), 3);
         let mut names: Vec<_> = fs::read_dir(dir.path().join("console"))?
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())

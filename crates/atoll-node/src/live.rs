@@ -91,6 +91,94 @@ fn store(data: &Path, file: &LiveFile) -> io::Result<()> {
     Ok(())
 }
 
+// Do not rely on the current page count. A failed publication can leave
+// higher-numbered pages from an older generation in the shared directory.
+pub(crate) fn retire_reports(
+    data: &Path,
+    key: (InstanceId, u64),
+    previous: bool,
+) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Lifetime {
+        instance_id: InstanceId,
+        generation: u64,
+    }
+
+    if !data.try_exists()? || !fs::symlink_metadata(data)?.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(data)? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(atoll_control::server_privacy::live_report)
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        let file = match fs::File::open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        use std::io::Read;
+        if let Ok(report) = serde_json::from_reader::<_, Lifetime>(
+            file.take(atoll_types::instances::MAX_FILE_BYTES),
+        ) && report.instance_id == key.0
+            && (if previous {
+                report.generation < key.1
+            } else {
+                report.generation == key.1
+            })
+        {
+            remove(&path);
+        }
+    }
+    Ok(())
+}
+
+// A terminal instance might never have a next generation to clear its menu
+// spool. A delayed exit report must leave a successor's files alone.
+pub(crate) fn retire(data: &Path, key: (InstanceId, u64)) -> io::Result<()> {
+    retire_reports(data, key, false)?;
+    let read = |path: &Path, max: u64| -> io::Result<Option<Vec<u8>>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => match fs::read(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                result => result.map(Some),
+            },
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if !data.try_exists()? || !fs::symlink_metadata(data)?.is_dir() {
+        return Ok(());
+    }
+    let path = data.join(LIVE_FILE);
+    if let Some(bytes) = read(&path, 2 * 1024 * 1024)?
+        && let Ok(file) = serde_json::from_slice::<LiveFile>(&bytes)
+        && (file.values.instance_id, file.values.generation) == key
+    {
+        remove(&path);
+    }
+    let dir = data.join(CLICKS_DIR);
+    if dir.try_exists()? && fs::symlink_metadata(&dir)?.is_dir() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(bytes) = read(&path, FILE_BYTES)?
+                && let Ok(click) = serde_json::from_slice::<MenuClick>(&bytes)
+                && (click.instance_id, click.generation) == key
+            {
+                remove(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Agent {
     /// The running servers with a content release. Others have no menus.
     fn menu_servers(&self) -> Vec<Server> {
@@ -176,6 +264,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retiring_a_generation_removes_stale_tail_pages_and_keeps_its_successor() -> io::Result<()> {
+        use atoll_ops::{furniture_live::page_file, item_delivery::RECEIPTS};
+        let dir = tempfile::tempdir()?;
+        let id = InstanceId::generate();
+        let write = |name: &str, generation: u64| {
+            fs::write(
+                dir.path().join(name),
+                serde_json::json!({
+                    "instance_id":id, "generation":generation, "pieces":[], "pages":1,
+                })
+                .to_string(),
+            )
+        };
+        write(&page_file(0), 2)?;
+        write(&page_file(80), 1)?;
+        write(RECEIPTS, 2)?;
+        retire(dir.path(), (id, 1))?;
+        assert!(dir.path().join(page_file(0)).is_file());
+        assert!(dir.path().join(RECEIPTS).is_file());
+        assert!(!dir.path().join(page_file(80)).exists());
+        write(&page_file(70), 1)?;
+        retire_reports(dir.path(), (id, 3), true)?;
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn clicks_keep_their_order_and_foreign_files_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server {
@@ -203,5 +318,10 @@ mod tests {
         let found: Vec<_> = clicks(&server).iter().map(|(_, c)| c.sequence).collect();
         assert_eq!(found, [2, 12]);
         assert_eq!(fs::read_dir(&spool).unwrap().count(), 2);
+        let next = spool.join("next.json");
+        fs::write(&next, serde_json::to_vec(&click(21, 4)).unwrap()).unwrap();
+        retire(dir.path(), (server.instance, 3)).unwrap();
+        assert_eq!(fs::read_dir(&spool).unwrap().count(), 1);
+        assert!(next.is_file());
     }
 }

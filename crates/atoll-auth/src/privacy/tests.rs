@@ -86,19 +86,26 @@ fn startup_requires_every_catalogued_store_and_rejects_duplicate_owners() {
     inventory.register(fixture());
     assert_eq!(inventory.check(), Err(RegistrationError::PrivacyCoverage));
 
-    for owner in [
-        "appeals",
-        "cases",
-        "chat",
-        "kraken",
-        "sanctions",
-        "social",
-        "support",
-    ] {
+    for owner in Registry::default().sources.iter().map(|s| s.name) {
         let mut missing = Registry::default();
         missing.sources.retain(|source| source.name != owner);
         assert_eq!(missing.check(), Err(RegistrationError::PrivacyCoverage));
     }
+}
+
+#[test]
+fn legacy_policy_keeps_custom_periods_and_sets_new_defaults() {
+    let mut previous = json!(Policy::default());
+    previous["messages"] = json!(2);
+    let fields = previous.as_object_mut().unwrap();
+    fields.remove("support");
+    fields.remove("game_results");
+    fields.remove("webhooks");
+    let policy: Policy = serde_json::from_value(previous).unwrap();
+    assert_eq!(policy.messages, 2);
+    assert_eq!(policy.support, 180);
+    assert_eq!(policy.game_results, 90);
+    assert_eq!(policy.webhooks, 30);
 }
 
 async fn administer(
@@ -169,6 +176,20 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
     administer(&registry, &ctx, json!({"configure":policy}))
         .await
         .unwrap();
+    for (field, invalid) in [
+        ("support", 0),
+        ("game_results", 3651),
+        ("webhooks", 0),
+        ("private_messages", 3651),
+    ] {
+        let mut bad = json!(policy);
+        bad[field] = json!(invalid);
+        assert!(
+            administer(&registry, &ctx, json!({"configure":bad}))
+                .await
+                .is_err()
+        );
+    }
     policy.export_hours = 0;
     assert!(
         administer(&registry, &ctx, json!({"configure":policy}))
@@ -238,6 +259,68 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
         .unwrap();
     registry.run_maintenance(&store, review).unwrap();
     assert!(remaining().is_empty());
+}
+
+#[test]
+fn private_capture_stops_across_networks_and_requires_another_opt_in() -> atoll_store::Result<()> {
+    use atoll_types::chat::{
+        Change as ChatChange, Configuration, Configure, Retention as Capture, Window,
+    };
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let networks = [NetworkId::generate(), NetworkId::generate()];
+    let mut channel = Configuration::default()
+        .channels
+        .into_iter()
+        .find(|c| c.name == "direct")
+        .unwrap();
+    channel.retention = Capture::Private(Some(Window::default()));
+    let input = Configure {
+        expected_revision: 0,
+        change: ChatChange::Channel(channel),
+    };
+    let off = Change::Configure(Policy {
+        private_messages: 0,
+        ..Policy::default()
+    });
+    store.write(|tx| {
+        for network in networks {
+            atoll_chat::config::commit(tx, network, &input)?;
+        }
+        Ok(())
+    })?;
+    // A failed retention commit must not leave the channels disabled.
+    let aborted: atoll_store::Result<()> = store.write(|tx| {
+        retention::change(tx, off)?;
+        Err(unavailable().into())
+    });
+    assert!(aborted.is_err());
+    store.write(|tx| {
+        assert_eq!(retention::policy(tx)?.1.private_messages, 7);
+        for network in networks {
+            assert_eq!(atoll_chat::config::load(tx, network)?.revision, 1);
+        }
+        retention::change(
+            tx,
+            Change::Configure(Policy {
+                private_messages: 0,
+                ..Policy::default()
+            }),
+        )?;
+        assert_eq!(retention::policy(tx)?.1.private_messages, 0);
+        retention::change(tx, Change::Configure(Policy::default()))?;
+        for network in networks {
+            let config = atoll_chat::config::load(tx, network)?;
+            assert_eq!(config.revision, 2);
+            assert!(
+                config
+                    .channels
+                    .iter()
+                    .all(|c| !matches!(c.retention, Capture::Private(Some(_))))
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]

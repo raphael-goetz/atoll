@@ -29,7 +29,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use redact::redact;
+pub(crate) use redact::{address, personal_id};
+pub use redact::{install_panic_hook, redact};
 use relay::Relay;
 
 use crate::{
@@ -267,8 +268,20 @@ struct Listing;
 struct Reading;
 
 fn file_target(input: &InstanceFile) -> Result<LocateInstance, ApiError> {
-    workspace_path(&input.path)
+    let parts = workspace_path(&input.path)
         .map_err(|_| invalid("path", "Use a relative path inside the instance workspace"))?;
+    // The node relay also serves furniture.list and item.delivery.get. Their
+    // fixed internal requests may read a report, but a workspace grant alone
+    // must not expose the owners of every piece or all delivery receipts.
+    if parts
+        .into_iter()
+        .any(atoll_control::server_privacy::live_report)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Use the dedicated report operation",
+        ));
+    }
     Ok(LocateInstance {
         network_id: input.network_id,
         group_id: input.group_id,
@@ -295,7 +308,12 @@ impl ReadOperation for Instances<Listing> {
             .locate(ctx, locate, Task::ListFiles { path: input.path })
             .await?
         {
-            Outcome::Listing { listing } => Ok(listing),
+            Outcome::Listing { mut listing } => {
+                listing
+                    .entries
+                    .retain(|entry| !atoll_control::server_privacy::live_report(&entry.name));
+                Ok(listing)
+            }
             other => Err(failed(other)),
         }
     }
@@ -316,10 +334,16 @@ impl ReadOperation for Instances<Reading> {
     async fn execute(&self, ctx: &Context, input: InstanceFile) -> Result<FileContent, ApiError> {
         let locate = file_target(&input)?;
         match self
-            .locate(ctx, locate, Task::ReadFile { path: input.path })
+            .locate(
+                ctx,
+                locate,
+                Task::ReadFile {
+                    path: input.path.clone(),
+                },
+            )
             .await?
         {
-            Outcome::Content { mut content } => {
+            Outcome::Content { mut content } if content.path == input.path => {
                 if let Some(text) = content.text.take() {
                     let (text, changed) = redact(&text);
                     content.text = Some(text);

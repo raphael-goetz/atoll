@@ -36,7 +36,6 @@ pub struct Store {
     data: Arc<Path>,
     blobs: BlobStore,
     pub(crate) commits: watch::Sender<()>,
-    pub(crate) file_filter: Option<Arc<dyn crate::backup::FileFilter>>,
 }
 
 impl Store {
@@ -83,19 +82,35 @@ impl Store {
             blobs: BlobStore::open(&data)?.for_runtime_artifacts(),
             data,
             commits: watch::channel(()).0,
-            file_filter: None,
         })
     }
 }
 
 /// Read-only embedded snapshot scoped to [`Storage::read`].
-pub struct Snapshot(redb::ReadTransaction);
+pub struct Snapshot(redb::ReadTransaction, Arc<Path>);
+
+impl Snapshot {
+    /// Canonical installation root for owners of files outside the database.
+    /// The transaction snapshots rows only. File owners handle concurrent writes.
+    pub fn data_dir(&self) -> &Path {
+        &self.1
+    }
+}
 
 /// Embedded write transaction scoped to [`Storage::write`].
 pub struct WriteTx {
     pub(crate) tx: redb::WriteTransaction,
     pub(crate) appended: bool,
     pub(crate) erasure: Option<crate::backup::Publication>,
+    pub(crate) data: Arc<Path>,
+}
+
+impl WriteTx {
+    /// Trusted root for checking whether this installation hosts managed files.
+    /// File mutations must wait until the transaction has committed.
+    pub fn data_dir(&self) -> &Path {
+        &self.data
+    }
 }
 
 impl Storage for Store {
@@ -108,7 +123,7 @@ impl Storage for Store {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Snapshot) -> Result<T>) -> Result<T> {
-        f(&Snapshot(self.db.begin_read()?))
+        f(&Snapshot(self.db.begin_read()?, self.data.clone()))
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {
@@ -116,6 +131,7 @@ impl Storage for Store {
             tx: self.db.begin_write()?,
             appended: false,
             erasure: None,
+            data: self.data.clone(),
         };
         let value = match f(&mut writer) {
             Ok(value) => value,

@@ -1113,6 +1113,7 @@ async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_dea
     let id = "fixture";
     let at = instant(now);
     let mut entry = Erasure {
+        subject: None,
         erased_at: at,
         expire_at: instant(now + 3600),
         repository: None,

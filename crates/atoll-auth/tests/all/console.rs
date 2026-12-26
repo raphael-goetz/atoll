@@ -221,6 +221,75 @@ fn row<'a>(listing: &'a Value, name: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn losing_session_access_blocks_directory_filters_and_observation_retries() {
+    use atoll_ops::{Authority, Principal};
+    use atoll_store::WriteTx;
+
+    struct Revoked(Principal);
+    impl Authority for Revoked {
+        fn generation(&self) -> Option<String> {
+            self.0.generation()
+        }
+
+        fn policy_revision(&self) -> String {
+            self.0.policy_revision()
+        }
+
+        fn check(&self, _: &Principal, grant: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+            if grant == "players.sessions" && tx.is_some() {
+                return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+            }
+            Ok(())
+        }
+    }
+
+    let f = fixture().await;
+    let moderator = &f.moderator.principal;
+    let principal = moderator.clone().authenticated(
+        moderator.kind(),
+        moderator.credential().unwrap(),
+        Revoked(moderator.clone()),
+    );
+    let revoked = f.host.auth.context(principal);
+    for query in [json!({"limit":10}), json!({"limit":10, "world":"absent"})] {
+        let error = directory(&f, &revoked, query).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let plan = f
+        .host
+        .plan(&f.moderator, "observe.start", &input)
+        .await
+        .unwrap();
+    let request = f
+        .moderator
+        .fresh()
+        .with_approval(&plan, &f.moderator.principal);
+    let call = Call {
+        mode: Mode::Apply,
+        input,
+        plan_id: Some(plan.plan_id),
+    };
+    f.host
+        .registry
+        .dispatch(&request, "observe.start", call.clone())
+        .await
+        .unwrap();
+    let mut retry = revoked.with_approval(&plan, &f.moderator.principal);
+    retry.request_id = request.request_id;
+    let error = f
+        .host
+        .registry
+        .dispatch(&retry, "observe.start", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
 async fn two_roles_see_different_fields_and_actions_and_follow_changes() {
     let f = fixture().await;
     let mut events = f.host.store.subscribe_from(0);

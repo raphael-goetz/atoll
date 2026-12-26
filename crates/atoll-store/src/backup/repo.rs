@@ -15,6 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -23,7 +24,7 @@ use super::{
     keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
     source,
 };
-use super::{ErasureKey, FILE_ERASURES, FileEdit, FileErasures, FileFilter, REPLAY};
+use super::{ErasureKey, REPLAY};
 use crate::{DumpSummary, ReadTransaction, Storage, Store};
 
 const INCOMPLETE: &str = ".backup-restore-incomplete";
@@ -921,9 +922,7 @@ fn object_id(id: &str) -> bool {
 
 struct Writer<'a> {
     repo: &'a Repository,
-    filter: Option<&'a dyn FileFilter>,
     erasure_key: &'a ErasureKey,
-    active: FileErasures,
     dedup: &'a [u8; KEY_LEN],
     created: Vec<objects::Created>,
     publishing: bool,
@@ -1013,51 +1012,23 @@ impl Writer<'_> {
         })
     }
 
-    /// When a file changes, return its original hash as well. A missing file
-    /// with no original hash disappeared during the copy.
-    fn item(
-        &mut self,
-        item: source::Item,
-        original: &mut Option<blake3::Hash>,
-    ) -> Result<Option<Entry>, BackupError> {
+    /// A vanished source must never silently disappear from the generation.
+    fn item(&mut self, item: source::Item) -> Result<Entry, BackupError> {
         if item.directory {
-            return Ok(Some(Entry {
+            return Ok(Entry {
                 path: item.relative,
                 kind: Kind::Directory,
                 mode: item.mode,
                 size: 0,
                 digest: String::new(),
                 chunks: Vec::new(),
-            }));
+            });
         }
         (self.observe)(&item.relative);
         if let Some(content) = item.content {
-            return self
-                .entry(item.relative, Kind::File, item.mode, content.as_bytes())
-                .map(Some);
+            return self.entry(item.relative, Kind::File, item.mode, content.as_bytes());
         }
         let file = item.open()?;
-        if let Some(filter) = self.filter.filter(|f| f.includes(&item.path)) {
-            const MAX: u64 = 64 * 1024 * 1024;
-            let mut bytes = Zeroizing::new(Vec::new());
-            (&file).take(MAX + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX {
-                return Err(BackupError::DamagedSource(
-                    "A file needing privacy review exceeds 64 MiB".into(),
-                ));
-            }
-            item.check(&file)?;
-            *original = Some(blake3::hash(&bytes));
-            let edit = filter.edit(self.data, &item.path, &bytes, &self.active)?;
-            let content = match &edit {
-                FileEdit::Keep => bytes.as_slice(),
-                FileEdit::Replace(data) => data.as_slice(),
-                FileEdit::Remove => return Ok(None),
-            };
-            return self
-                .entry(item.relative, Kind::File, item.mode, content)
-                .map(Some);
-        }
         let entry = self.entry(
             item.relative.clone(),
             Kind::File,
@@ -1065,7 +1036,7 @@ impl Writer<'_> {
             BufReader::new(&file),
         )?;
         item.check(&file)?;
-        Ok(Some(entry))
+        Ok(entry)
     }
 
     /// Store one world from a single checkpoint. Its server may supersede and
@@ -1099,68 +1070,26 @@ impl Writer<'_> {
             hold: _hold,
             published_at,
         } = source::world(world)?;
-        // Verify the original tree even for files that are redacted or
-        // omitted. Never write the original private chunks to the repository.
-        let current = items
-            .iter()
-            .find(|item| item.content.is_some())
-            .ok_or_else(|| BackupError::DamagedSource("Missing checkpoint manifest".into()))?;
-        let manifest = current.content.clone().unwrap_or_default();
-        let current_path = current.relative.clone();
-        let current_mode = current.mode;
-        let world = current_path
-            .strip_suffix("/.atoll/CURRENT")
-            .ok_or_else(|| BackupError::DamagedSource("Invalid checkpoint path".into()))?;
-        let digest = source::current_checkpoint(&manifest)
-            .ok_or_else(|| BackupError::DamagedSource("Invalid checkpoint manifest".into()))?;
-        let base = format!("{world}/.atoll/checkpoints/{digest}");
-        let prefix = format!("{base}/");
-        let mut before = source::TreeHash::default();
-        let mut after = source::TreeHash::default();
+        let mut manifest = None;
         let mut entries = Vec::new();
         for item in items {
-            let path = item.relative.clone();
             if item.content.is_some() {
-                (self.observe)(&path);
-                continue;
+                manifest.clone_from(&item.content);
             }
-            let mut original = None;
-            let copied = self.item(item, &mut original)?;
-            if copied.is_none() && original.is_none() {
-                return Err(BackupError::DamagedSource(format!(
-                    "{path} disappeared while it was read"
-                )));
-            }
-            if let Some(inner) = path.strip_prefix(&prefix) {
-                let hash = copied
-                    .as_ref()
-                    .filter(|e| e.kind == Kind::File)
-                    .map(|e| blake3::Hash::from_hex(&e.digest))
-                    .transpose()
-                    .map_err(|_| BackupError::Crypto)?;
-                before.add(inner, original.or(hash));
-                if copied.is_some() {
-                    after.add(inner, hash);
-                }
-            }
-            entries.extend(copied);
+            entries.push(self.item(item)?);
         }
-        if before.finish() != digest {
-            return Err(BackupError::DamagedSource(format!(
-                "{world}: the files do not match checkpoint {digest}"
-            )));
+        if !entries.iter().any(|entry| world_of(entry).is_some()) {
+            return Err(BackupError::DamagedSource(
+                "missing world checkpoint pointer".into(),
+            ));
         }
-        let next = after.finish();
-        if next != digest {
-            for entry in &mut entries {
-                if let Some(rest) = entry.path.strip_prefix(&base) {
-                    entry.path = format!("{world}/.atoll/checkpoints/{next}{rest}");
-                }
+        // Never write a generation whose world could not be restored.
+        for entry in &entries {
+            if let Some(world) = world_of(entry) {
+                check_world(&entries, world, manifest.as_deref().unwrap_or_default())
+                    .map_err(BackupError::DamagedSource)?;
             }
         }
-        let updated = manifest.replace(digest, &next);
-        check_world(&entries, world, &updated).map_err(BackupError::DamagedSource)?;
-        entries.push(self.entry(current_path, Kind::File, current_mode, updated.as_bytes())?);
         self.oldest_checkpoint = self
             .oldest_checkpoint
             .zip(published_at)
@@ -1170,12 +1099,6 @@ impl Writer<'_> {
 }
 
 impl Store {
-    /// Install the local node's file owner on this handle and its clones.
-    pub fn with_backup_filter(mut self, filter: impl FileFilter + 'static) -> Self {
-        self.file_filter = Some(std::sync::Arc::new(filter));
-        self
-    }
-
     /// Refuse a data directory left halfway through an offline restore.
     pub fn check_restore(&self) -> crate::Result<()> {
         if self.data_dir().join(INCOMPLETE).try_exists()? {
@@ -1183,6 +1106,21 @@ impl Store {
                 "Restore did not finish. Restore again into an empty directory before starting Atoll").into());
         }
         Ok(())
+    }
+
+    // Atoll Ops queues these rows in the same commit that erases the profile.
+    // A snapshot taken before the final save would otherwise keep erased data
+    // in a *new* generation, outside the expiry of pre-erasure generations.
+    // Read only the catalog and table length, independent of the row schema.
+    fn world_cleanup_epoch(&self) -> crate::Result<Option<u64>> {
+        const QUEUE: crate::embedded::Rows<'static> =
+            redb::TableDefinition::new("privacy.world_erasure");
+        let tx = self.db.begin_read()?;
+        let catalog = tx.open_table(crate::embedded::CATALOG)?;
+        let Some(row) = catalog.get(QUEUE.name())? else {
+            return Ok(Some(0));
+        };
+        Ok(tx.open_table(QUEUE)?.is_empty()?.then_some(row.value().1))
     }
 
     /// Write a new generation of this installation to `repo` while the
@@ -1234,19 +1172,6 @@ impl Store {
             return Err(BackupError::ErasureList);
         }
         let erasure_key = self.erasure_key()?;
-        let active = self.read(|tx| {
-            let queued = tx.scan(FILE_ERASURES)?;
-            FileErasures::verify(&erasure_key, queued.iter().map(|(_, row)| &row.value))
-        })?;
-        let filter = if active.is_empty() {
-            None
-        } else {
-            Some(
-                self.file_filter
-                    .as_deref()
-                    .ok_or(BackupError::ErasureList)?,
-            )
-        };
         self.sync_erasures_locked(repo, &erasure_key, &recipient)?;
         let created_at = options.created_at.unwrap_or_else(now);
         let mut suffix = [0u8; 16];
@@ -1254,9 +1179,7 @@ impl Store {
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
         let mut writer = Writer {
             repo,
-            filter,
             erasure_key: &erasure_key,
-            active,
             dedup: &options.dedup_key,
             created: Vec::new(),
             publishing: false,
@@ -1299,6 +1222,9 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
+        let epoch = self
+            .world_cleanup_epoch()?
+            .ok_or(BackupError::WorldCleanup)?;
         let sources = source::collect(data)?;
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
@@ -1317,9 +1243,7 @@ impl Store {
                     continue;
                 }
             };
-            let Some(entry) = writer.item(item, &mut None)? else {
-                continue;
-            };
+            let entry = writer.item(item)?;
             if let Some(name) = blob_name(&entry.path)
                 && name != entry.digest
             {
@@ -1329,6 +1253,11 @@ impl Store {
             }
             required.copied(&entry.path, &entry.digest, entry.size)?;
             entries.push(entry);
+        }
+        // Even a request queued and acknowledged while the files were being
+        // copied advances the high-water mark. Discard such a torn generation.
+        if self.world_cleanup_epoch()? != Some(epoch) {
+            return Err(BackupError::WorldCleanup);
         }
         required.check()?;
         let body = Body {

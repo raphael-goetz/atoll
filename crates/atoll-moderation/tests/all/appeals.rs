@@ -418,6 +418,33 @@ fn reduce_and_lift_change_live_enforcement_and_the_timeline() {
 }
 
 #[test]
+fn erasing_a_reviewer_honors_the_appellants_pending_deletion() {
+    let net = Net::new();
+    let player = PlayerRef::generate();
+    let case = CaseId::generate();
+    let ban = net.sanction(player, SanctionKind::Ban, case);
+    let appeal = net.file(player, ban, net.now).unwrap();
+    net.claim(case, net.reviewer, net.now).unwrap();
+    net.decide(appeal, net.reviewer, net.reviewer, Outcome::Uphold, net.now)
+        .unwrap();
+    let reviewer = privacy::Subject {
+        network: net.network,
+        player: PlayerId(Default::default()),
+        reference: PlayerRef::generate(),
+        account: Some(net.reviewer),
+    };
+    net.store
+        .write(|tx| {
+            let removed = privacy::erase(tx, reviewer, |_| Ok(privacy::Protection::Pending))?;
+            assert_eq!(removed.removed.len(), 1);
+            let standing = appeals::standing(tx, net.network, player, net.now)?;
+            assert!(standing[0].appeals.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn appeal_texts_follow_retention_and_erasure() {
     let net = Net::new();
     let player = PlayerRef::generate();
@@ -433,7 +460,10 @@ fn appeal_texts_follow_retention_and_erasure() {
         account: None,
     };
     let ordinary = |_| Ok(privacy::Protection::Ordinary);
-    let rows = net.store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+    let rows = net
+        .store
+        .read(|tx| Ok(privacy::export(tx, who, net.now, ordinary)?))
+        .unwrap();
     assert_eq!(rows[0]["statement"], "I did not do this");
     // A pending appeal is deferred and survives retention.
     let outcome = net
@@ -450,6 +480,19 @@ fn appeal_texts_follow_retention_and_erasure() {
 
     net.claim(case_id, net.reviewer, net.now).unwrap();
     net.decide(appeal, net.reviewer, net.reviewer, Outcome::Uphold, net.now)
+        .unwrap();
+    net.store
+        .read(|tx| {
+            let before = net.now.checked_sub(Duration::from_secs(1)).unwrap();
+            let rows = privacy::export(tx, who, before, ordinary)?;
+            assert_eq!(rows[0]["outcome"], "uphold");
+            assert!(rows[0].get("response").is_none());
+            assert!(privacy::export(tx, who, net.now, ordinary)?.is_empty());
+            let released = |_| Ok(privacy::Protection::Pending);
+            assert!(privacy::export(tx, who, before, released)?.is_empty());
+            assert!(privacy::discover(tx, who)?);
+            Ok(())
+        })
         .unwrap();
     // The reviewer's identity is replaced; the decided appeal goes on erasure.
     let staff = privacy::Subject {

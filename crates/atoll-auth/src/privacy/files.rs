@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_control::server_privacy::Binding;
 use atoll_ops::{
     Context, PrincipalKind,
     jobs::{self, JobId, Step},
@@ -14,7 +15,7 @@ use atoll_ops::{
 };
 use atoll_store::{
     BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
-    backup::{Erasure, FILE_ERASURES, REPLAY},
+    backup::{Erasure, REPLAY},
 };
 use atoll_types::{ApiError, Timestamp, TokenId, players::PlayerRef};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-use super::{Retention, Source, Target, retention, target, unavailable};
+use super::{Retention, Source, Target, retention, target, unavailable, world};
 use crate::{conflict, forbidden};
 
 const FILES: Table<JobId, Files> = Table::new("privacy.files", 1);
@@ -31,7 +32,6 @@ pub(super) const TABLES: &[&str] = &[
     FILES.name,
     BACKUPS.name,
     REPLAY.name,
-    FILE_ERASURES.name,
     super::replay::CLEANUP.name,
 ];
 
@@ -44,6 +44,8 @@ struct Files {
     kind: PrincipalKind,
     reason: Option<Reason>,
     link: Option<TokenId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<Binding>,
     sections: BTreeMap<String, Option<BlobId>>,
     archive: Option<BlobId>,
     published: Option<Timestamp>,
@@ -93,15 +95,47 @@ fn blobs(store: &Store) -> Result<BlobStore, ApiError> {
     store.blobs().private_exports().map_err(|_| unavailable())
 }
 
+/// A lost worker can have committed a section, including an empty one,
+/// without advancing the job cursor. Recheck its owner before resuming.
+pub(super) fn staged(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    who: Target,
+    job: JobId,
+    name: &str,
+) -> Result<bool, ApiError> {
+    let Some(row) = tx.get(FILES, &job)? else {
+        return Ok(false);
+    };
+    let files = row.value;
+    if !files.owner(ctx)
+        || files.binding != binding(who.reference, who.account)?
+        || files.published.is_some()
+    {
+        return Err(forbidden());
+    }
+    Ok(files.sections.contains_key(name))
+}
+
+pub(super) struct Section {
+    pub name: &'static str,
+    pub section: Option<Value>,
+    pub installation: Option<Binding>,
+}
+
 pub(super) fn stage(
     store: &Store,
     ctx: &Context,
     input: &Request,
     who: Target,
     job: JobId,
-    name: &'static str,
-    section: Option<Value>,
+    projection: Section,
 ) -> Result<(), ApiError> {
+    let Section {
+        name,
+        section,
+        installation,
+    } = projection;
     let bytes = section
         .as_ref()
         .map(serde_json::to_vec)
@@ -118,6 +152,11 @@ pub(super) fn stage(
             {
                 return Err(forbidden().into());
             }
+            if let Some(expected) = installation
+                && world::binding(tx, store, who)? != expected
+            {
+                return Err(conflict("Mounted nodes changed during export").into());
+            }
             let mut files = tx
                 .get(FILES, &job)?
                 .map(|r| r.value)
@@ -133,6 +172,7 @@ pub(super) fn stage(
                     } else {
                         None
                     },
+                    installation: None,
                     sections: BTreeMap::new(),
                     archive: None,
                     published: None,
@@ -147,6 +187,9 @@ pub(super) fn stage(
                 let hash = bytes
                     .map(|data| Ok::<_, atoll_store::Error>(blobs(store)?.put(&data)?))
                     .transpose()?;
+                if installation.is_some() {
+                    files.installation = installation;
+                }
                 files.sections.insert(name.to_owned(), hash);
                 tx.put(FILES, &job, &files, None)?;
             }
@@ -220,12 +263,22 @@ pub(super) fn assemble(
 
 pub(super) fn publish(
     store: &Store,
+    ctx: &Context,
     tx: &mut WriteTx,
+    who: Target,
     job: JobId,
     ready: Value,
     limits: &Retention,
 ) -> Result<(), ApiError> {
     let mut row = tx.get(FILES, &job)?.ok_or_else(unavailable)?;
+    if !row.value.owner(ctx) || row.value.binding != binding(who.reference, who.account)? {
+        return Err(forbidden());
+    }
+    if row.value.sections.contains_key(world::NAME)
+        && row.value.installation.take() != Some(world::binding(tx, store, who)?)
+    {
+        return Err(conflict("Mounted nodes changed during export"));
+    }
     let id = row.value.archive.ok_or_else(unavailable)?;
     if ready != json!(id) || row.value.published.is_some() {
         return Err(unavailable());
@@ -239,41 +292,66 @@ pub(super) fn publish(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct Delivery {
+    archive: BlobId,
+    binding: BlobId,
+    deadline: Timestamp,
+}
+
+fn delivery(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    job: JobId,
+    now: Timestamp,
+) -> Result<Delivery, ApiError> {
+    let file = tx
+        .get(FILES, &job)?
+        .filter(|r| r.value.owner(ctx))
+        .ok_or_else(forbidden)?
+        .value;
+    let deadline = file
+        .deadline(retention::policy(tx)?.1.export_hours)
+        .filter(|end| now < *end)
+        .ok_or_else(forbidden)?;
+    let request = Request {
+        reference: Some(file.reference),
+        locale: Locale::En,
+        reason: file.reason,
+    };
+    let current = target(tx, ctx, &request, false).map_err(|_| forbidden())?;
+    if binding(current.reference, current.account)? != file.binding {
+        return Err(forbidden());
+    }
+    Ok(Delivery {
+        archive: file.archive.ok_or_else(forbidden)?,
+        binding: file.binding,
+        deadline,
+    })
+}
+
 pub(super) fn download(
     store: &Store,
     ctx: &Context,
     job: JobId,
     now: Timestamp,
 ) -> Result<Download, ApiError> {
-    let missing = forbidden;
-    store
-        .read(|tx| {
-            let file = tx
-                .get(FILES, &job)?
-                .filter(|r| r.value.owner(ctx))
-                .ok_or_else(missing)?
-                .value;
-            let deadline = file
-                .deadline(retention::policy(tx)?.1.export_hours)
-                .filter(|end| now < *end)
-                .ok_or_else(missing)?;
-            // A change of linked installation account invalidates old exports.
-            let request = Request {
-                reference: Some(file.reference),
-                locale: Locale::En,
-                reason: file.reason,
-            };
-            let current = target(tx, ctx, &request, false).map_err(|_| missing())?;
-            if binding(current.reference, current.account)? != file.binding {
-                return Err(missing().into());
+    let selected = store.read(|tx| Ok(delivery(tx, ctx, job, now)?))?;
+    let data = blobs(store)?
+        .get(selected.archive)
+        .map_err(|_| unavailable())?;
+    Ok(Download {
+        archive_base64: STANDARD.encode(data),
+        expires_at: selected.deadline,
+        // The slow file read is outside the writer. Compare the exact archive,
+        // live account link and access window again just before release.
+        recheck: std::sync::Arc::new(move |ctx, tx| {
+            if delivery(tx, ctx, job, Timestamp::now())? != selected {
+                return Err(forbidden());
             }
-            let data = blobs(store)?.get(file.archive.ok_or_else(missing)?)?;
-            Ok(Download {
-                archive_base64: STANDARD.encode(data),
-                expires_at: deadline,
-            })
-        })
-        .map_err(Into::into)
+            Ok(())
+        }),
+    })
 }
 
 pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
@@ -303,6 +381,10 @@ pub(super) fn restrict_lifetime(tx: &mut WriteTx, hours: u32) -> Result<(), ApiE
         }
     }
     Ok(())
+}
+
+pub(super) fn backup_subject(reference: PlayerRef) -> BlobId {
+    BlobId::digest(reference.to_string().as_bytes())
 }
 
 pub(super) fn schedule_backup_expiry(
@@ -360,7 +442,11 @@ pub(super) fn source() -> Source {
                     return Ok(true);
                 }
             }
-            Ok(false)
+            let subject = backup_subject(who.reference);
+            Ok(tx
+                .scan(BACKUPS)?
+                .iter()
+                .any(|(_, row)| row.value.subject == Some(subject)))
         },
         export: |tx, who, limits| {
             let mut rows = Vec::new();
@@ -373,9 +459,24 @@ pub(super) fn source() -> Source {
                     rows.push(json!({"created_at":file.published,"expires_at":end}));
                 }
             }
+            let subject = backup_subject(who.reference);
+            tx.visit(BACKUPS, |_, row| {
+                let entry = row.value;
+                if entry.subject == Some(subject) && entry.expire_at > limits.now {
+                    rows.push(
+                        json!({"erased_at":entry.erased_at,"backup_expires_at":entry.expire_at}),
+                    );
+                }
+                Ok(())
+            })?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
-        redact: |_, rows| super::handlers::project_rows(rows, &["created_at", "expires_at"]),
+        redact: |_, rows| {
+            super::handlers::project_rows(
+                rows,
+                &["created_at", "expires_at", "erased_at", "backup_expires_at"],
+            )
+        },
         erase: |tx, who, _, _| {
             for (id, row) in tx.scan(FILES)? {
                 if row.value.matches(who)? {
@@ -411,6 +512,57 @@ mod tests {
     };
 
     #[test]
+    fn a_returning_player_can_check_only_their_own_unexpired_backup_deadline()
+    -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let who = Target {
+            subject: Subject {
+                network: NetworkId::generate(),
+                player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            },
+            reference: PlayerRef::generate(),
+            account: None,
+        };
+        let now = Timestamp::now();
+        let end = store.write(|tx| {
+            let job = JobId::generate();
+            let limits = Retention::load(tx, now)?;
+            let entry = Erasure {
+                erased_at: now,
+                expire_at: now
+                    .checked_add(retention::days(limits.policy.backups))
+                    .unwrap(),
+                subject: Some(backup_subject(who.reference)),
+                repository: None,
+                generations: None,
+                replay: None,
+            };
+            schedule_backup_expiry(tx, job, &entry)?;
+            // A second erasure must leave the first deadline in force.
+            (source().erase)(tx, who, &limits, JobId::generate())?;
+            Ok(tx.get(BACKUPS, &job)?.unwrap().value.expire_at)
+        })?;
+        store.read(|tx| {
+            let other = Target {
+                reference: PlayerRef::generate(),
+                ..who
+            };
+            assert!((source().discover)(tx, who)?);
+            assert!(!(source().discover)(tx, other)?);
+            let limits = Retention::load(tx, now)?;
+            assert!((source().export)(tx, other, &limits)?.is_none());
+            let rows = (source().export)(tx, who, &limits)?.unwrap();
+            assert_eq!(
+                (source().redact)(who, rows)?,
+                json!([{"erased_at":now, "backup_expires_at":end}])
+            );
+            assert!((source().export)(tx, who, &Retention::load(tx, end)?)?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn account_erasure_covers_staff_exports_for_a_previous_link() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -433,6 +585,7 @@ mod tests {
             kind: PrincipalKind::Staff,
             reason: Some(Reason::SubjectRequest),
             link: None,
+            installation: None,
             sections: BTreeMap::new(),
             archive: None,
             published: None,
@@ -464,6 +617,71 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_collection_reclaims_only_abandoned_private_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let private = blobs(&store)?;
+        let staged = private.put(b"abandoned section")?;
+        let orphan = private.put(b"archive before reference commit")?;
+        let active = private.put(b"live archive")?;
+        let public = store.blobs().put(b"published artifact")?;
+        let partial = dir
+            .path()
+            .join("blobs/private-exports/.partial-interrupted");
+        std::fs::write(&partial, b"unfinished")?;
+        let reference = PlayerRef::generate();
+        let now = Timestamp::now();
+        let abandoned = JobId::generate();
+        let ready = JobId::generate();
+        let mut file = Files {
+            reference,
+            binding: binding(reference, None)?,
+            requester: atoll_types::AccountId::generate().to_string(),
+            scope: format!("network:{}", NetworkId::generate()),
+            kind: PrincipalKind::Staff,
+            reason: Some(Reason::SubjectRequest),
+            link: None,
+            installation: None,
+            sections: BTreeMap::from([("players".into(), Some(staged))]),
+            archive: None,
+            published: None,
+            expires: None,
+        };
+        store.write(|tx| {
+            tx.put(FILES, &abandoned, &file, Some(0))?;
+            file.sections.clear();
+            file.published = Some(now);
+            file.expires = now.checked_add(retention::days(1));
+            file.archive = Some(active);
+            tx.put(FILES, &ready, &file, Some(0))?;
+            Ok(())
+        })?;
+        store.write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            assert_eq!((source().retain)(tx, &limits)?, 1);
+            assert!(tx.get(FILES, &abandoned)?.is_none());
+            assert!(tx.get(FILES, &ready)?.is_some());
+            Ok(())
+        })?;
+        // Simulate process loss after removing references but before GC.
+        private.verify(staged)?;
+        drop(private);
+        drop(store);
+        let store = Store::open(dir.path())?;
+        collect(&store)?;
+        collect(&store)?;
+        let private = blobs(&store)?;
+        assert!(!partial.exists());
+        assert!(private.get(staged).is_err());
+        assert!(private.get(orphan).is_err());
+        private.verify(active)?;
+        store.blobs().verify(public)?;
+        assert!(store.blobs().get(active).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_backup_deadline_is_kept_until_the_older_generations_are_gone() {
         // Owned by the backup scheduler.
         const CONFIG: Table<(), Value> = Table::new("backup.config", 1);
@@ -475,6 +693,7 @@ mod tests {
         let job = JobId::generate();
         let later = JobId::generate();
         let row = Erasure {
+            subject: None,
             replay: None,
             repository: None,
             generations: None,
@@ -570,6 +789,7 @@ mod tests {
             kind: PrincipalKind::Staff,
             reason: Some(Reason::SubjectRequest),
             link: None,
+            installation: None,
             sections: BTreeMap::new(),
             archive: Some(id),
             published: Some(now),
@@ -578,8 +798,18 @@ mod tests {
         store
             .write(|tx| {
                 tx.put(FILES, &job, &file, Some(0))?;
+                Ok(())
+            })
+            .unwrap();
+        let selected = download(&store, &ctx, job, now).unwrap();
+        store
+            .write(|tx| {
+                (selected.recheck)(&ctx, tx)?;
                 restrict_lifetime(tx, 1)?;
                 restrict_lifetime(tx, 24)?;
+                // A request already encoding the ZIP must not release the old
+                // access window after a concurrent policy change.
+                assert!((selected.recheck)(&ctx, tx).is_err());
                 Ok(())
             })
             .unwrap();
@@ -589,6 +819,17 @@ mod tests {
             deadline
         );
         assert!(download(&store, &ctx, job, deadline).is_err());
+        let current = download(&store, &ctx, job, now).unwrap();
+        store
+            .write(|tx| {
+                (current.recheck)(&ctx, tx)?;
+                let mut row = tx.get(FILES, &job)?.unwrap();
+                row.value.expires = Some(now);
+                tx.put(FILES, &job, &row.value, Some(row.version))?;
+                assert!((current.recheck)(&ctx, tx).is_err());
+                Ok(())
+            })
+            .unwrap();
         private.verify(id).unwrap();
         crate::registry()
             .unwrap()

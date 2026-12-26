@@ -32,9 +32,6 @@ const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
 
 /// Staged decisions. The host consumes each row together with its deletions.
 pub const REPLAY: Table<str, Erasure> = Table::new("backup.replay", 1);
-/// Selectors for files still in use on the live node. These stay until an
-/// offline pass has scrubbed those files, even if old backups expire first.
-pub const FILE_ERASURES: Table<str, Erasure> = Table::new("backup.file_erasures", 1);
 
 /// A deletion deadline and the privacy owner's opaque replay instructions.
 /// Old deadlines without instructions still take part in backup expiry.
@@ -44,6 +41,9 @@ pub struct Erasure {
     pub erased_at: Timestamp,
     /// Last permitted instant for copies predating the decision.
     pub expire_at: Timestamp,
+    /// Digest of the opaque directory reference, for deadline disclosure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<crate::BlobId>,
     /// Repository that must confirm expiry, even if the configured path changes.
     #[serde(default)]
     pub repository: Option<String>,
@@ -59,9 +59,6 @@ pub struct Erasure {
 // enforce, but never extend the life of old selectors by backing them up
 // again. The repository has the sealed instructions for older generations.
 pub(crate) fn generation_row(name: &str, value: String) -> crate::Result<Option<String>> {
-    if name == FILE_ERASURES.name {
-        return Ok(None);
-    }
     if name == EXPIRY.name {
         let mut deadline: Erasure = serde_json::from_str(&value)?;
         deadline.replay = None;
@@ -110,7 +107,6 @@ impl Store {
         if !path.try_exists()? {
             let required = self.read(|tx| {
                 Ok(!tx.scan(REPLAY)?.is_empty()
-                    || !tx.scan(FILE_ERASURES)?.is_empty()
                     || tx
                         .scan(EXPIRY)?
                         .iter()

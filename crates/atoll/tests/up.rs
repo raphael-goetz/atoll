@@ -7,6 +7,8 @@
 mod client_rollout;
 #[path = "up/live.rs"]
 mod live;
+#[path = "up/redaction.rs"]
+mod redaction;
 mod support;
 
 use std::{

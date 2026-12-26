@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::invalid;
 
+pub(crate) use operations::{BOOK, PendingSettings, demand, load, save, settings};
 pub use operations::{GetQueueSettings, InspectQueues, SetQueueSettings};
-pub(crate) use operations::{PendingSettings, demand, load, save, settings};
 pub(crate) use state::Book;
 pub use state::matching::run_once;
 

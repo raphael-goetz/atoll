@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{MapAction, MapId, MapStore, Result, ReviewTarget, WorldError, access, invalid};
 
 type Key = (String, MapId, BlobId);
-const THREADS: Table<Key, Vec<ReviewThread>> = Table::new("world.review_threads", 1);
+pub(crate) const THREADS: Table<Key, Vec<ReviewThread>> = Table::new("world.review_threads", 1);
 
 /// One note on a review pin.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -88,7 +88,12 @@ impl MapStore {
         self.authorize_target(tx, scope, actor, target)?;
         Ok(tx
             .get(THREADS, &key(scope, target))?
-            .map(|v| v.value)
+            .map(|v| {
+                v.value
+                    .into_iter()
+                    .filter(|t| !t.notes.is_empty())
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -155,12 +160,20 @@ impl ReviewEdit {
                 {
                     return Err(invalid("dimension", "Unknown dimension"));
                 }
-                let id = threads.len() as u32 + 1;
+                // Privacy pruning can leave gaps. Never redirect a reply or
+                // resolution for an old pin to a different conversation.
+                let id = threads
+                    .last()
+                    .map_or(0, |t| t.id)
+                    .checked_add(1)
+                    .ok_or(WorldError::Conflict)?;
+                let first = note(text)?;
+                threads.retain(|t| !t.notes.is_empty());
                 threads.push(ReviewThread {
                     id,
                     dimension: dimension.clone(),
                     position: *position,
-                    notes: vec![note(text)?],
+                    notes: vec![first],
                     resolved: None,
                 });
                 id
@@ -172,7 +185,7 @@ impl ReviewEdit {
                 };
                 let entry = threads
                     .iter_mut()
-                    .find(|t| t.id == *thread)
+                    .find(|t| t.id == *thread && !t.notes.is_empty())
                     .ok_or(WorldError::NotFound)?;
                 if entry.resolved.is_some() {
                     return Err(WorldError::Conflict);

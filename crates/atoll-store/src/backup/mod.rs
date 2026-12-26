@@ -28,7 +28,6 @@
 //! removes only new objects and leaves them if the manifest might be visible.
 
 mod erasures;
-mod file_erasures;
 pub mod keys;
 mod repo;
 mod retention;
@@ -36,9 +35,8 @@ mod source;
 
 use std::io;
 
-pub use erasures::{Erasure, ErasureKey, FILE_ERASURES, REPLAY};
+pub use erasures::{Erasure, ErasureKey, REPLAY};
 pub(crate) use erasures::{Publication, generation_row};
-pub use file_erasures::FileErasures;
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
     BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,
@@ -48,32 +46,6 @@ pub use retention::Retention;
 #[doc(hidden)]
 pub use source::checkpoint_digest;
 pub(crate) use source::open_blob;
-
-/// Redaction of one local file in the backup copy only.
-pub enum FileEdit {
-    /// Keep the original bytes.
-    Keep,
-    /// Omit the file.
-    Remove,
-    /// Use the sanitized bytes.
-    Replace(Vec<u8>),
-}
-
-/// Host adapter for files outside the database, such as a persistent world's
-/// ownership records. Only selected files are buffered, at most 64 MiB each.
-pub trait FileFilter: Send + Sync {
-    /// Whether this path holds a record that may need erasure.
-    fn includes(&self, path: &std::path::Path) -> bool;
-
-    /// Redact the very bytes read for the original checkpoint digest.
-    fn edit(
-        &self,
-        data: &std::path::Path,
-        path: &std::path::Path,
-        bytes: &[u8],
-        active: &FileErasures,
-    ) -> Result<FileEdit, BackupError>;
-}
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +102,9 @@ pub enum BackupError {
     /// Another backup or prune holds the repository lock.
     #[error("another backup or prune is running on this repository")]
     Busy,
+    /// An erasure is changing live saves and their published checkpoints.
+    #[error("world cleanup is in progress. Drain active worlds and retry the backup")]
+    WorldCleanup,
     /// The new generation would exceed the configured storage limit.
     #[error(
         "backup storage limit reached: {needed} bytes needed, {limit} bytes allowed; prune or raise the limit"

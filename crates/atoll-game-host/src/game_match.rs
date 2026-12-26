@@ -281,8 +281,12 @@ impl GameMatch {
             return self.outbox.len();
         };
         while let Some(record) = self.outbox.front() {
-            if let Err(error) = sink.commit(record) {
-                tracing::warn!(match_id = self.id, key = %record.key(), %error, "round record not stored yet");
+            if sink.commit(record).is_err() {
+                tracing::warn!(
+                    match_id = self.id,
+                    round = record.round,
+                    "round record not stored yet"
+                );
                 break;
             }
             self.outbox.pop_front();
@@ -297,6 +301,7 @@ impl GameMatch {
             (data.result.take(), std::mem::take(&mut data.round_stats))
         };
         let record = RoundRecord {
+            sealed_at: Some(std::time::SystemTime::now()),
             match_id: self.id,
             game: self.build.manifest.game.clone(),
             version: self.build.manifest.version.clone(),
@@ -309,7 +314,11 @@ impl GameMatch {
         if self.outbox.len() >= OUTBOX
             && let Some(dropped) = self.outbox.pop_front()
         {
-            tracing::error!(match_id = self.id, key = %dropped.key(), "round record outbox full, oldest dropped");
+            tracing::error!(
+                match_id = self.id,
+                round = dropped.round,
+                "round record outbox full, oldest dropped"
+            );
         }
         self.outbox.push_back(record);
         self.retry_settlement();
@@ -532,14 +541,14 @@ impl GameMatch {
             .collect();
         store.data_mut().data = data;
         let replay = instantiate(&mut store, &next, &info(self.id, self.seed, &next))
-            .map_err(|error| error.to_string())
+            .map_err(|_| "match-created")
             .and_then(|instance| {
                 for player in &roster {
                     run(&mut store, &instance, "player-joined", |game, store| {
                         game.atoll_game_callbacks()
                             .call_player_joined(store, player)
                     })
-                    .map_err(|reason| reason.to_string())?;
+                    .map_err(|_| "player-joined")?;
                 }
                 Ok(instance)
             });
@@ -556,8 +565,12 @@ impl GameMatch {
                 self.build = next;
                 self.reloads = self.reloads.saturating_add(1);
             }
-            Err(error) => {
-                tracing::warn!(match_id = self.id, %error, "game reload failed, keeping build");
+            Err(callback) => {
+                tracing::warn!(
+                    match_id = self.id,
+                    callback,
+                    "game reload failed, keeping build"
+                );
                 let mut data = std::mem::take(&mut store.data_mut().data);
                 // Effects from the failed instance never reach players.
                 data.effects.clear();

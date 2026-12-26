@@ -182,7 +182,8 @@ pub(super) async fn server() -> io::Result<()> {
                     writeln!(io::stdout().lock(), "INFO console: {command}")?;
                 }
                 if !flooded && Path::new("flood").try_exists()? {
-                    let bytes = [b'x'; 16 * 1024];
+                    let mut bytes = [b'x'; 16 * 1024];
+                    bytes[bytes.len() - 1] = b'\n';
                     let mut out = io::stdout().lock();
                     out.write_all(&bytes)?;
                     out.flush()?;

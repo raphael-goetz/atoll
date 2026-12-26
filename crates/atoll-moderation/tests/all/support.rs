@@ -59,6 +59,15 @@ impl Net {
             .unwrap()
     }
 
+    fn cutoffs(&self, seconds: u64) -> privacy::Cutoffs {
+        let before = self.start.checked_sub(Duration::from_secs(1)).unwrap();
+        privacy::Cutoffs {
+            conversations: self.at(seconds).checked_sub(KEEP).unwrap(),
+            messages: before,
+            notes: before,
+        }
+    }
+
     fn send(&self, id: OperationId, body: &str, seconds: u64) -> Result<Sent, ApiError> {
         Ok(self.store.write(|tx| {
             Ok(support::send(
@@ -583,7 +592,9 @@ fn notes_stay_out_of_everything_a_player_reads() {
             Ok(serde_json::to_string(&(
                 support::mine(tx, net.network, net.player, 50, net.at(0))?,
                 support::queued(tx, net.network, id, 50)?,
-                privacy::export(tx, net.subject(None))?,
+                privacy::export(tx, net.subject(None), net.cutoffs(9), |_| {
+                    Ok(privacy::Protection::Ordinary)
+                })?,
             ))
             .unwrap())
         })
@@ -681,6 +692,12 @@ fn erasure_and_retention_remove_the_bodies() {
         .unwrap();
     let thread = net.thread(id);
     assert_eq!(thread.ticket.state, State::Unassigned);
+    assert!(
+        net.store
+            .read(|tx| Ok(support::notes(tx, net.network, id)?))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(net.bodies(id), ["Help", "Hi"]);
     let staff_side = serde_json::to_string(&thread).unwrap();
     assert!(!staff_side.contains(&owner.account.to_string()));
@@ -723,7 +740,14 @@ fn erasure_and_retention_remove_the_bodies() {
     net.step(id, owner, Step::Close, 200).unwrap();
     let retain = |seconds| {
         net.store
-            .write(|tx| Ok(privacy::retain(tx, net.at(seconds), ordinary)?))
+            .write(|tx| {
+                Ok(privacy::retain(
+                    tx,
+                    net.at(seconds),
+                    net.cutoffs(seconds),
+                    ordinary,
+                )?)
+            })
             .unwrap()
             .len()
     };
@@ -739,4 +763,134 @@ fn erasure_and_retention_remove_the_bodies() {
         .read(|tx| Ok(support::list(tx, net.network, Filter::Ended, 10)?))
         .unwrap();
     assert!(left.is_empty());
+}
+
+#[test]
+fn erasing_a_staff_account_does_not_extend_conversation_retention() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    let staff = privacy::Subject {
+        reference: PlayerRef::generate(),
+        ..net.subject(Some(owner.account))
+    };
+    let ordinary = |_| Ok(privacy::Protection::Ordinary);
+    let released = |_| Ok(privacy::Protection::Pending);
+    let player = net.subject(None);
+    net.store
+        .write(|tx| {
+            assert!(privacy::export(tx, player, net.cutoffs(3), released)?.is_empty());
+            privacy::erase(tx, staff, net.at(3), ordinary)?;
+            let limits = net.cutoffs(1 + KEEP.as_secs());
+            assert!(privacy::export(tx, player, limits, ordinary)?.is_empty());
+            assert_eq!(privacy::preview(tx, limits, ordinary)?, 1);
+            Ok(())
+        })
+        .unwrap();
+    net.step(id, owner, Step::Claim, 4).unwrap();
+    net.store
+        .write(|tx| {
+            privacy::erase(tx, staff, net.at(5), released)?;
+            assert!(support::thread(tx, net.network, id, owner, None, 10).is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn message_and_note_expiry_preserves_retries_and_excludes_other_people_from_exports() {
+    let net = Net::new();
+    let owner = staff();
+    let first = key();
+    let sent = net.send(first, "old question", 0).unwrap();
+    let id = sent.ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.reply(id, owner, key(), "other person's words", 2)
+        .unwrap();
+    let note = key();
+    net.store
+        .write(|tx| {
+            support::note(
+                tx,
+                net.network,
+                id,
+                owner.account,
+                note,
+                "private note",
+                net.at(3),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    net.send(key(), "current question", 4).unwrap();
+    let cutoffs = privacy::Cutoffs {
+        conversations: net.at(3),
+        messages: net.at(0),
+        notes: net.at(3),
+    };
+    let ordinary = |_| Ok(privacy::Protection::Ordinary);
+    let held = |_| Ok(privacy::Protection::Held);
+    let export = |limits| {
+        net.store
+            .read(|tx| Ok(privacy::export(tx, net.subject(None), limits, ordinary)?))
+            .unwrap()
+    };
+    let rows = export(cutoffs);
+    assert_eq!(rows[0]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["messages"][0]["body"], "current question");
+    for private in ["old question", "other person's words", "private note"] {
+        assert!(!rows[0].to_string().contains(private));
+    }
+    assert!(
+        export(privacy::Cutoffs {
+            conversations: net.at(4),
+            ..cutoffs
+        })
+        .is_empty()
+    );
+    net.store
+        .write(|tx| {
+            assert_eq!(privacy::preview(tx, cutoffs, held)?, 0);
+            assert!(privacy::retain(tx, net.at(10), cutoffs, held)?.is_empty());
+            assert_eq!(support::notes(tx, net.network, id)?.len(), 1);
+            assert_eq!(privacy::preview(tx, cutoffs, ordinary)?, 1);
+            assert_eq!(
+                privacy::retain(tx, net.at(10), cutoffs, ordinary)?,
+                [(net.network, id)]
+            );
+            assert_eq!(privacy::preview(tx, cutoffs, ordinary)?, 0);
+            assert!(support::notes(tx, net.network, id)?.is_empty());
+            assert!(
+                support::note(
+                    tx,
+                    net.network,
+                    id,
+                    owner.account,
+                    note,
+                    "repeat",
+                    net.at(11)
+                )
+                .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(net.send(first, "repeat", 12).unwrap().seq, sent.seq);
+    assert_eq!(net.thread(id).messages.len(), 2);
+    assert_eq!(net.queued(id), [(2, "other person's words".to_owned())]);
+    net.store
+        .write(|tx| {
+            let later = privacy::Cutoffs {
+                messages: net.at(2),
+                ..cutoffs
+            };
+            privacy::retain(tx, net.at(13), later, ordinary)?;
+            assert!(support::pending(tx, net.network)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    assert!(net.queued(id).is_empty());
+    assert_eq!(net.thread(id).messages[0].seq, 3);
+    assert_eq!(export(net.cutoffs(13)), rows);
 }

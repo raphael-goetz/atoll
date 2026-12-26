@@ -106,7 +106,13 @@ A successful request queues work. Check `pending`, `last_success` and
 | Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
-| Other regular files of the data directory | Temporary files beginning with `.partial-`, `.tmp` or `.backup-` |
+| Console sequence cursors | Queued console commands, live reports, click queues and world erasure journals |
+| Other files of the data directory | Lock and staging files, detached node volumes under `privacy-nodes/` |
+
+A generation cannot start or finish while an erasure is waiting for a
+world writer. Check the [privacy job](moderation.md#data-retention-and-privacy-requests)
+and drain the affected server. Keep each detached node's original volume
+mounted until the job finishes.
 
 ### How current a world in a backup is
 
@@ -441,11 +447,18 @@ Every store migration declares how to go back:
 | `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
 
-This version contains one store migration:
+This version runs the following store migrations.
 
 | Migration | Declaration | Effect |
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
+| `privacy.private-event-audiences` | `requires_restore` | Removes actor identifiers from private events. Replay requires the original live receipt. Case and appeal retries no longer keep a second copy of the conversation. |
+
+Upgrade game nodes before they submit delayed results. A node now stamps
+each round when it ends. After the controller retires its first set of
+erasure records, it refuses older reports with no timestamp. A backup can
+also wait for a running world's final save during an erasure. Drain the
+affected server, check the job and retry the backup.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.

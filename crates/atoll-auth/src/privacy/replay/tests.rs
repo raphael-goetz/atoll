@@ -103,14 +103,7 @@ fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commi
         })
         .unwrap();
     let registry = Registry::default();
-    let mut ran = false;
-    let error = registry
-        .replay(&restored, |_, _| {
-            ran = true;
-            Ok(())
-        })
-        .unwrap_err();
-    assert!(!ran);
+    let error = registry.replay(&restored).unwrap_err();
     assert!(error.message.contains("the decision"));
     assert!(
         Authenticator::new(restored.clone())
@@ -123,7 +116,7 @@ fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commi
 
     let mut failing = Registry::default();
     failing.sources[0].retain = |_, _| Err(unavailable());
-    assert!(failing.replay(&restored, |_, _| Ok(())).is_err());
+    assert!(failing.replay(&restored).is_err());
     restored
         .read(|tx| {
             assert!(tx.get(REPLAY, &job)?.is_none());
@@ -133,83 +126,13 @@ fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commi
         .unwrap();
     drop(restored);
     let restored = Store::open(root.path().join("restored")).unwrap();
-    assert_eq!(
-        registry
-            .replay(&restored, |_, _| Err(unavailable()))
-            .unwrap(),
-        0
-    );
+    assert_eq!(registry.replay(&restored).unwrap(), 0);
     assert!(restored.read(|tx| tx.get(CLEANUP, &())).unwrap().is_none());
     assert!(
         Authenticator::new(restored)
             .player_context(&session)
             .is_err()
     );
-}
-
-#[test]
-fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path()).unwrap();
-    std::fs::create_dir_all(root.path().join("node/dev/instances")).unwrap();
-    let network = NetworkId::generate();
-    let (who, _) = login(&store, network, 1, "Fixture");
-    let job = JobId::generate();
-    let registry = Registry::default();
-    store
-        .write(|tx| {
-            let mut limits = Retention::current(tx)?;
-            limits.record_holds();
-            record(
-                &registry,
-                &store,
-                tx,
-                who,
-                job,
-                &limits,
-                Some(Reason::SubjectRequest),
-            )?;
-            let files = tx.get(FILE_ERASURES, &job.to_string())?.unwrap().value;
-            let expiry = tx.get(files::BACKUPS, &job)?.unwrap().value;
-            assert_eq!(files.erased_at, expiry.erased_at);
-            assert_eq!(files.expire_at, expiry.expire_at);
-            assert!(files.generations.is_none());
-            let player = player_digest(&store.erasure_key()?, network, who.subject.player);
-            let key = store.erasure_key()?;
-            let winners = vec![key.digest("winner", &format!("{network}/fixture"))];
-            let material = serde_json::to_string(&(1u8, network, &player, &winners)).unwrap();
-            assert_eq!(
-                files.replay,
-                Some(json!({
-                    "version":1, "network":network, "player":player,
-                    "winners":winners, "key_check":key.digest("file-selector", &material)
-                }))
-            );
-            Ok(())
-        })
-        .unwrap();
-    let auth = Authenticator::new(store.clone());
-    let back = || {
-        auth.player_login(
-            who.subject,
-            Profile {
-                name: "Fixture".into(),
-                skin: None,
-            },
-            Destination {
-                proxy: InstanceId::generate(),
-                backend: InstanceId::generate(),
-                world: "lobby".into(),
-            },
-        )
-    };
-    assert!(matches!(back(), Err(e) if e.code == ErrorCode::Unavailable));
-    login(&store, NetworkId::generate(), 1, "Fixture");
-    login(&store, network, 2, "Other");
-    store
-        .write(|tx| tx.delete(FILE_ERASURES, &job.to_string(), None))
-        .unwrap();
-    assert!(back().is_ok());
 }
 
 #[test]
@@ -228,15 +151,13 @@ fn a_missing_reverse_index_cannot_hide_a_restored_profile() {
         .write(|tx| tx.delete(REFERENCES, &index, None))
         .unwrap();
     let registry = Registry::default();
-    let error = registry
-        .replay(&restored, |_, _| unreachable!())
-        .unwrap_err();
+    let error = registry.replay(&restored).unwrap_err();
     assert!(error.message.contains("restored directory"));
     assert!(restored.read(|tx| tx.get(REPLAY, &job)).unwrap().is_some());
     restored
         .write(|tx| tx.put(REFERENCES, &index, &who.subject.player, Some(0)))
         .unwrap();
-    assert_eq!(registry.replay(&restored, |_, _| Ok(())).unwrap(), 1);
+    assert_eq!(registry.replay(&restored).unwrap(), 1);
     assert!(
         Authenticator::new(restored)
             .player_context(&session)
@@ -273,7 +194,7 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
         }
         Ok(())
     };
-    let error = interrupted.replay(&restored, |_, _| Ok(())).unwrap_err();
+    let error = interrupted.replay(&restored).unwrap_err();
     assert!(error.message.contains("operations"));
     assert!(error.message.contains("1 of 2"));
     assert!(!error.message.contains(&second.reference.to_string()));
@@ -294,16 +215,7 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
     assert!(auth.player_context(&session_a).is_err());
     assert!(auth.player_context(&session_b).is_ok());
     let registry = Registry::default();
-    let count = registry
-        .replay(&restored, |matches, name| {
-            assert!(matches(network, second.subject.player));
-            assert!(!matches(network, first.subject.player));
-            assert!(!matches(elsewhere.subject().network, second.subject.player));
-            assert!(name(network, "second"));
-            assert!(!name(elsewhere.subject().network, "Second"));
-            Ok(())
-        })
-        .unwrap();
+    let count = registry.replay(&restored).unwrap();
     assert_eq!(count, 1);
     assert!(auth.player_context(&session_b).is_err());
     assert!(auth.player_context(&elsewhere).is_ok());
@@ -315,12 +227,7 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
             tx.outbox_tail()
         })
         .unwrap();
-    assert_eq!(
-        registry
-            .replay(&restored, |_, _| Err(unavailable()))
-            .unwrap(),
-        0
-    );
+    assert_eq!(registry.replay(&restored).unwrap(), 0);
     assert_eq!(restored.read(|tx| tx.outbox_tail()).unwrap(), tail);
 }
 
@@ -387,7 +294,7 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
     let erased = now.checked_sub(days(2)).unwrap();
     let job = stage(&source, &restored, who, erased);
     let registry = Registry::default();
-    assert_eq!(registry.replay(&restored, |_, _| Ok(())).unwrap(), 1);
+    assert_eq!(registry.replay(&restored).unwrap(), 1);
     restored
         .read(|tx| {
             assert!(cases::get(tx, network, kept)?.has_evidence());
@@ -442,13 +349,7 @@ fn an_account_that_predates_the_player_is_erased_without_borrowing_another_profi
     let (mut who, _) = login(&source, network, 1, "Fixture");
     who.account = Some(id);
     stage(&source, &restored, who, Timestamp::now());
-    let replayed = Registry::default()
-        .replay(&restored, |matches, names| {
-            assert!(matches(network, who.subject.player));
-            assert!(!names(network, "Other"));
-            Ok(())
-        })
-        .unwrap();
+    let replayed = Registry::default().replay(&restored).unwrap();
     assert_eq!(replayed, 1);
     assert!(
         Authenticator::new(restored.clone())
@@ -497,7 +398,7 @@ fn abrupt_exit_during_replay_preserves_only_complete_decisions() {
             }
             Ok(())
         };
-        registry.replay(&store, |_, _| Ok(())).unwrap();
+        registry.replay(&store).unwrap();
         panic!("replay never reached the interruption point");
     }
 
@@ -532,7 +433,7 @@ fn abrupt_exit_during_replay_preserves_only_complete_decisions() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, pending.to_string());
     let registry = Registry::default();
-    assert_eq!(registry.replay(&store, |_, _| Ok(())).unwrap(), 1);
+    assert_eq!(registry.replay(&store).unwrap(), 1);
     assert!(auth.player_context(&second).is_err());
-    assert_eq!(registry.replay(&store, |_, _| unreachable!()).unwrap(), 0);
+    assert_eq!(registry.replay(&store).unwrap(), 0);
 }

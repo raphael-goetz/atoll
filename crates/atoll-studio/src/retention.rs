@@ -1,0 +1,399 @@
+//! Installation-wide retention and hold review. A scoped request never
+//! silently switches to the more powerful installation session.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use atoll_types::{OperationDescriptor, Timestamp};
+use atoll_ui::{
+    Alert, AlertTone, Button, ButtonVariant, Card, Choice, EmptyKind, EmptyState, KeyValue,
+    NumberField, Select, Spinner, TextField,
+};
+use dioxus::prelude::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    Route,
+    instances::{ChangeDialog, Proposal, failure, read},
+    workspace::Session,
+};
+
+const PREVIEW: &str = "privacy.retention.preview";
+pub(crate) const CHANGE: &str = "privacy.retention.change";
+
+pub(crate) fn route() -> Route {
+    Route::RetentionSettings { network: None }
+}
+
+pub(crate) fn available(catalog: &[OperationDescriptor]) -> bool {
+    catalog.iter().any(|op| op.name == PREVIEW)
+}
+
+const PERIODS: &[(&str, &str)] = &[
+    ("messages", "Messages and support replies"),
+    ("private_messages", "Private messages"),
+    ("support", "Support conversations"),
+    ("evidence", "Preserved case evidence"),
+    ("staff_notes", "Staff notes and map comments"),
+    ("annotations", "Model annotations"),
+    ("history", "Session, edit and operation history"),
+    ("game_results", "Game results and statistics"),
+    ("webhooks", "Webhook delivery history"),
+    ("audit", "Audit history, closed cases and appeals"),
+    ("backups", "Backups before erasure"),
+    ("export_hours", "Export access"),
+];
+
+fn unit(key: &str) -> &'static str {
+    if key == "export_hours" {
+        "hours"
+    } else {
+        "days"
+    }
+}
+
+fn maximum(key: &str) -> i32 {
+    if key == "export_hours" { 168 } else { 3650 }
+}
+
+fn minimum(key: &str) -> i32 {
+    i32::from(key != "private_messages")
+}
+
+const GROUNDS: &[(&str, &str)] = &[
+    ("active_case", "Active case"),
+    ("legal_obligation", "Legal obligation"),
+    ("security_audit", "Security audit"),
+];
+
+fn grounds(reason: &str) -> &'static str {
+    GROUNDS
+        .iter()
+        .find(|(key, _)| *key == reason)
+        .map_or("Unknown reason", |(_, label)| label)
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+struct Hold {
+    id: String,
+    source: String,
+    reason: String,
+    review_at: Timestamp,
+    until: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+struct Report {
+    policy: BTreeMap<String, u32>,
+    eligible: BTreeMap<String, usize>,
+    protected: Vec<Hold>,
+}
+
+type Draft = BTreeMap<String, String>;
+
+fn configure(values: &Draft) -> Option<Value> {
+    let mut policy = BTreeMap::new();
+    for &(key, _) in PERIODS {
+        let n = values.get(key)?.parse::<i32>().ok()?;
+        if !(minimum(key)..=maximum(key)).contains(&n) {
+            return None;
+        }
+        policy.insert(key, n);
+    }
+    Some(json!({"configure": policy}))
+}
+
+fn next_review(day: &str, now: Timestamp) -> Option<Timestamp> {
+    let review = format!("{}T00:00:00Z", day.trim())
+        .parse::<Timestamp>()
+        .ok()?;
+    let latest = now.checked_add(Duration::from_secs(365 * 86400))?;
+    (review > now && review <= latest).then_some(review)
+}
+
+// Always show the server's signed before and after values. The saved policy
+// may have changed since this page loaded.
+pub(crate) fn summary(changes: &Value) -> Element {
+    let change = &changes["change"];
+    let mut items = Vec::new();
+    let mut warn = false;
+    if let Some(policy) = change.get("configure") {
+        for &(key, label) in PERIODS {
+            let from = &changes["policy"][key];
+            let to = &policy[key];
+            if from != to {
+                items.push((label.into(), format!("{from} → {to} {}", unit(key))));
+                warn |= from.as_u64() > to.as_u64();
+            }
+        }
+    } else if let Some(renew) = change.get("renew") {
+        items.push((
+            "Reason".into(),
+            grounds(renew["reason"].as_str().unwrap_or_default()).into(),
+        ));
+        items.push((
+            "Next review".into(),
+            renew["review_at"].as_str().unwrap_or_default().into(),
+        ));
+    } else {
+        warn = true;
+    }
+    rsx! {
+        if !items.is_empty() { KeyValue { items } }
+        if warn {
+            Alert { title: "Check before confirming", tone: AlertTone::Warning,
+                body: "The next cleanup can permanently delete eligible records. Shorter download access takes effect immediately." }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn RetentionSettings(network: Option<String>) -> Element {
+    let session = use_context::<Session>();
+    if session.network.is_some() {
+        return rsx! {
+            EmptyState { title: "Installation settings", kind: EmptyKind::FirstUse,
+                guidance: "Open the installation to review data retention across all networks.",
+                action: rsx! { Button { label: "Open installation settings", href: route().to_string(), shell_link: true } } }
+        };
+    }
+    if !available(&session.catalog.read()) {
+        return rsx! {
+            EmptyState { title: "Data retention", kind: EmptyKind::MissingAccess,
+                guidance: "Ask an installation administrator for permission to review retention." }
+        };
+    }
+    rsx! { Settings {} }
+}
+
+#[component]
+fn Settings() -> Element {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let mut data =
+        use_resource(move || async move { read::<Report>(&client(), PREVIEW, &json!({})).await });
+    let mut change = use_signal(|| None::<Proposal>);
+    let mut saved = use_signal(|| false);
+    let busy =
+        change.read().is_some() || !session.catalog.read().iter().any(|op| op.name == CHANGE);
+    let propose = use_callback(
+        move |(title, target, input, destructive): (String, String, Value, bool)| {
+            let mut scope = session.scope();
+            scope.target = target;
+            saved.set(false);
+            change.set(Some(Proposal {
+                title,
+                operation: CHANGE,
+                input,
+                scope,
+                destructive,
+            }));
+        },
+    );
+    let view = data.read();
+    rsx! {
+        div { class: "ui-stack",
+            if saved() {
+                p { role: "status", "Retention settings saved." }
+            }
+            match &*view {
+                None => rsx! { Spinner { label: "Loading retention settings" } },
+                Some(Err(error)) => rsx! {
+                    Alert { title: "Cannot load retention settings", tone: AlertTone::Warning, body: failure(error) }
+                    Button { label: "Try again", on_press: move |_| data.restart() }
+                },
+                Some(Ok(report)) => rsx! {
+                    Periods { policy: report.policy.clone(), busy,
+                        on_review: move |input| propose.call(("Save retention periods".into(), "All networks".into(), input, false)) }
+                    Card { title: "Eligible for cleanup",
+                        div { class: "ui-stack",
+                            p { class: "ui-caption", "These counts use the saved periods. Protected records stay in place." }
+                            if report.eligible.values().all(|count| *count == 0) {
+                                p { "No records are due for removal." }
+                            } else {
+                                KeyValue { items: report.eligible.iter().filter(|(_, n)| **n > 0)
+                                    .map(|(key, n)| (key.replace('_', " "), n.to_string())).collect::<Vec<_>>() }
+                            }
+                            Button { label: "Refresh counts", variant: ButtonVariant::Secondary,
+                                disabled: change.read().is_some(), on_press: move |_| data.restart() }
+                        }
+                    }
+                    Card { title: "Retention holds",
+                        div { class: "ui-stack",
+                            if report.protected.is_empty() {
+                                p { "No records are on hold." }
+                            }
+                            for hold in &report.protected {
+                                HoldReview { key: "{hold.id}-{hold.review_at}", hold: hold.clone(), busy,
+                                    on_review: move |change| propose.call(change) }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        if let Some(proposal) = change() {
+            ChangeDialog { client, proposal, connected: session.connected(),
+                on_close: move |_| change.set(None),
+                on_applied: move |_| { saved.set(true); data.restart(); } }
+        }
+    }
+}
+
+#[component]
+fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Value>) -> Element {
+    let initial: Draft = policy
+        .iter()
+        .map(|(k, n)| (k.clone(), n.to_string()))
+        .collect();
+    let mut draft = use_signal(|| initial.clone());
+    use_effect(use_reactive((&initial,), move |(values,)| {
+        draft.set(values)
+    }));
+    if policy.len() != PERIODS.len() || PERIODS.iter().any(|(key, _)| !policy.contains_key(*key)) {
+        return rsx! { Alert { title: "Policy format changed", tone: AlertTone::Warning,
+        body: "Update Studio before editing these periods." } };
+    }
+    let input = configure(&draft.read());
+    let unchanged = initial == *draft.read();
+    rsx! {
+        Card { title: "Retention periods",
+            div { class: "ui-stack",
+                p { "These limits apply to all networks. Enter 1 to 3,650 days or 1 to 168 hours for exports." }
+                p { class: "ui-caption", "Live chat buffers keep at most 24 hours. Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
+                div { class: "ui-directory",
+                    for (key, label) in PERIODS.iter().copied() {
+                        {
+                            let value = draft.read().get(key).cloned().unwrap_or_default();
+                            let min = minimum(key);
+                            let max = maximum(key);
+                            let error = (!value.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n)))
+                                .then(|| format!("Enter a whole number from {min} to {max}."));
+                            rsx! { NumberField { key: "{key}", id: "retention-{key}", label: label.to_owned(),
+                                value, min, max, required: true, disabled: busy, error,
+                                unit: unit(key).to_string(),
+                                on_edit: move |v| { draft.write().insert(key.into(), v); } } }
+                        }
+                    }
+                }
+                div { class: "ui-row",
+                    Button { id: "retention-review", label: "Review changes", disabled: busy || unchanged || input.is_none(),
+                        on_press: move |_| if let Some(value) = input.clone() { on_review.call(value) } }
+                    Button { label: "Reset", variant: ButtonVariant::Secondary, disabled: busy || unchanged,
+                        on_press: move |_| draft.set(initial.clone()) }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn HoldReview(
+    hold: Hold,
+    busy: bool,
+    on_review: EventHandler<(String, String, Value, bool)>,
+) -> Element {
+    let now = Timestamp::now();
+    let mut reason = use_signal(|| hold.reason.clone());
+    let mut date = use_signal(String::new);
+    let native_ban = hold.source == "world";
+    let review = next_review(&date.read(), now)
+        .filter(|at| !native_ban || hold.until.is_none_or(|end| *at <= end));
+    let source = hold.source.replace('_', " ");
+    let target = format!("{source} · {}", hold.id);
+    let release = target.clone();
+    let id = hold.id;
+    let release_id = id.clone();
+    let mut facts = vec![
+        ("Reason".into(), grounds(&hold.reason).to_owned()),
+        ("Review due".into(), hold.review_at.to_string()),
+        (
+            "Expires".into(),
+            hold.until
+                .map_or_else(|| "When released".into(), |end| end.to_string()),
+        ),
+    ];
+    if hold.review_at <= now {
+        facts.push(("Status".into(), "Review overdue".into()));
+    }
+    rsx! {
+        section { class: "ui-stack",
+            h3 { "{target}" }
+            KeyValue { items: facts }
+            if native_ban {
+                p { class: "ui-caption", "End the ban on the server to release this hold. Review it before the ban expires." }
+            }
+            div { class: "ui-directory",
+                Select { id: "retention-{id}-kind", label: "Reason for renewal",
+                    options: GROUNDS.iter().map(|(key, label)| Choice::new(*key, *label)).collect::<Vec<_>>(),
+                    value: reason(), disabled: busy || native_ban, on_select: move |v| reason.set(v) }
+                TextField { id: "retention-{id}-date", label: "Next review date", value: date(), disabled: busy,
+                    hint: "Use YYYY-MM-DD. Review starts at midnight UTC, within one year.".to_string(),
+                    error: (!date.read().is_empty() && review.is_none()).then(|| if native_ban {
+                        "Choose a future date within one year and before the ban expires.".to_string()
+                    } else { "Choose a future date within one year.".to_string() }),
+                    on_edit: move |v| date.set(v) }
+            }
+            div { class: "ui-row",
+                Button { id: "retention-{id}-renew", label: "Review renewal", disabled: busy || review.is_none(),
+                    on_press: move |_| if let Some(at) = review {
+                        on_review.call(("Renew hold".into(), target.clone(),
+                            json!({"renew":{"id":id, "review_at":at, "reason":reason()}}), false))
+                    } }
+                if !native_ban {
+                    Button { id: "retention-{release_id}-release", label: "Review release", variant: ButtonVariant::Destructive,
+                        disabled: busy, on_press: move |_| on_review.call(("Release hold".into(), release.clone(),
+                            json!({"release":{"id":release_id}}), true)) }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_private_capture_accepts_zero() {
+        let defaults: Draft = PERIODS
+            .iter()
+            .map(|(key, _)| ((*key).into(), "1".into()))
+            .collect();
+        for &(key, _) in PERIODS {
+            let mut values = defaults.clone();
+            values.insert(key.into(), "0".into());
+            assert_eq!(configure(&values).is_some(), key == "private_messages");
+            values.insert(key.into(), "-1".into());
+            assert!(configure(&values).is_none());
+        }
+    }
+
+    #[test]
+    fn native_ban_review_never_offers_a_release_or_new_reason() {
+        fn example() -> Element {
+            let hold = Hold {
+                id: "test".into(),
+                source: "world".into(),
+                reason: "active_case".into(),
+                review_at: Timestamp::now(),
+                until: None,
+            };
+            rsx! { HoldReview { hold, busy: false, on_review: move |_| {} } }
+        }
+        let mut dom = VirtualDom::new(example);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("End the ban on the server"));
+        assert!(!html.contains("Review release"));
+        let select = html
+            .split("<select")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(select.contains("disabled"));
+        assert!(html.contains("Review overdue"));
+    }
+}

@@ -16,7 +16,7 @@ use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Error, Result, Store, WriteTx};
+use crate::{Error, Result, Storage, Store, WriteTx};
 
 pub(crate) const PROGRESS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("__atoll.migrations");
@@ -133,6 +133,7 @@ impl Store {
             tx: self.db.begin_write()?,
             appended: false,
             erasure: None,
+            data: self.data_dir().into(),
         };
         let cursor = {
             let table = writer.tx.open_table(PROGRESS)?;

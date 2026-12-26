@@ -9,6 +9,10 @@
 //! | `proxy/sanctions/` | The edge rebuilds this derived database from the restored authority. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
+//! | `privacy-nodes/` | Original volumes of offline hosts, mounted only for privacy work. |
+//! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
+//! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
+//! | node console commands, queued clicks, live reports | Live generation only. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -57,7 +61,12 @@ pub(crate) enum Listed {
 }
 
 fn skipped_name(name: &str) -> bool {
-    name.starts_with(".partial-") || name.starts_with(".tmp") || name.starts_with(".backup-")
+    name == ".atoll-privacy"
+        || name == "item-deliveries-v1.json"
+        || (name.starts_with("furniture-v1-") && name.ends_with(".json"))
+        || name.starts_with(".partial-")
+        || name.starts_with(".tmp")
+        || name.starts_with(".backup-")
 }
 
 pub(super) fn edge_cache(relative: &str) -> bool {
@@ -66,9 +75,21 @@ pub(super) fn edge_cache(relative: &str) -> bool {
 
 fn skipped_path(relative: &str) -> bool {
     edge_cache(relative)
-        || matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
-        || node_dir(relative, "cache")
         || disposable_world(relative)
+        || matches!(
+            relative,
+            "atoll.redb" | "blobs/private-exports" | "build" | "privacy-nodes"
+        )
+        || (relative.starts_with("node/")
+            && relative.contains("/results/")
+            && relative.ends_with(".partial"))
+        || node_dir(relative, "cache")
+        || (relative.starts_with("node/")
+            && matches!(
+                relative.split('/').collect::<Vec<_>>().as_slice(),
+                ["node", _, "instances", _, "data", "live.json" | "clicks"]
+                    | ["node", _, "instances", _, _, "console", _] if !relative.ends_with("/last")
+            ))
 }
 
 // The node's artifact renderer puts temporary terrain in the numbered

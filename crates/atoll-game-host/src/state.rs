@@ -522,8 +522,20 @@ impl results::Host for MatchState {
             });
         }
         let summary = self.text(result.summary)?;
+        // A guest supplies a label, never the identity. Bind it while the
+        // roster still exists, even when the game awards no placements.
+        let winner_player = result.winner.as_ref().and_then(|winner| {
+            let mut matching = self
+                .data
+                .roster
+                .values()
+                .filter(|member| member.name.eq_ignore_ascii_case(winner));
+            let first = matching.next()?;
+            matching.next().is_none().then_some(first.uuid)
+        });
         self.data.result = Some(RoundResult {
             winner: result.winner,
+            winner_player,
             placements,
             summary,
         });
@@ -590,6 +602,21 @@ mod tests {
         let held: usize = state.data.round_stats.values().map(BTreeMap::len).sum();
         assert_eq!(held, MAX_ROUND_STATS);
         assert_eq!(state.data.stats.len(), MAX_ROUND_STATS);
+    }
+
+    #[test]
+    fn winning_player_is_bound_by_the_roster_even_without_a_placement() {
+        let mut state = state(2);
+        let result = results::RoundResult {
+            winner: Some("p2".into()),
+            summary: String::new(),
+            placements: Vec::new(),
+        };
+        assert!(results::Host::commit(&mut state, result).is_ok());
+        assert_eq!(
+            state.data.result.unwrap().winner_player,
+            Some(Uuid::from_u128(2))
+        );
     }
 
     #[test]

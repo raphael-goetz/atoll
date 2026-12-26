@@ -78,6 +78,69 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() -> TestResult {
+    const QUEUE: Table<str, Value> = Table::new("privacy.world_erasure", 1);
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let instance = data.path().join("node/dev/instances/ins_fixture");
+    let receipt = instance.join("data/.atoll-privacy");
+    fs::create_dir_all(&receipt)?;
+    for staged in [false, true] {
+        store.write(|tx| {
+            tx.put(QUEUE, "job", &json!({"staged":staged}), None)
+                .map(drop)
+        })?;
+        if staged {
+            fs::write(receipt.join("request.json"), b"selector")?;
+        }
+        assert!(matches!(
+            store.backup(&repo, &options(1_000)),
+            Err(BackupError::WorldCleanup)
+        ));
+        assert!(repo.generations()?.is_empty());
+    }
+    fs::write(receipt.join("request.json"), b"null")?;
+    fs::create_dir_all(data.path().join("privacy-nodes/offline"))?;
+    fs::write(
+        data.path().join("privacy-nodes/offline/identity.json"),
+        b"private",
+    )?;
+    fs::create_dir_all(instance.join("1/console"))?;
+    fs::create_dir_all(instance.join("data/clicks"))?;
+    fs::create_dir_all(instance.join("data/results"))?;
+    fs::write(instance.join("data/results/round.partial"), b"unpublished")?;
+    fs::write(instance.join("1/console/1.cmd"), "say test")?;
+    fs::write(instance.join("1/console/last"), "1")?;
+    fs::write(instance.join("data/live.json"), "{}")?;
+    fs::write(instance.join("data/furniture-v1-0.json"), "{}")?;
+    fs::write(instance.join("data/item-deliveries-v1.json"), "{}")?;
+    fs::write(instance.join("data/clicks/1.json"), "{}")?;
+    store.write(|tx| tx.delete(QUEUE, "job", None).map(drop))?;
+    let good = store.backup(&repo, &options(2_000))?;
+    let target = tempfile::tempdir()?;
+    repo.restore(Some(&good.id), &key, target.path())?;
+    assert!(!target.path().join("privacy-nodes").exists());
+    let instance = target.path().join("node/dev/instances/ins_fixture");
+    assert!(instance.join("1/launch.json").is_file());
+    assert_eq!(fs::read_to_string(instance.join("1/console/last"))?, "1");
+    for private in [
+        "1/console/1.cmd",
+        "data/live.json",
+        "data/results/round.partial",
+        "data/furniture-v1-0.json",
+        "data/item-deliveries-v1.json",
+        "data/clicks",
+        "data/.atoll-privacy",
+    ] {
+        assert!(!instance.join(private).exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     let data = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
@@ -579,6 +642,7 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
     let list = root.path().join("erasures.json");
     let empty = fs::read(&list)?;
     let decision = Erasure {
+        subject: None,
         repository: None,
         generations: None,
         erased_at: "2026-01-01T00:00:00Z".parse()?,
@@ -705,77 +769,6 @@ fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() ->
         ));
         restored.check_repository(&second)?;
     }
-    Ok(())
-}
-
-#[test]
-fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() -> TestResult {
-    use atoll_store::backup::{Erasure, FILE_ERASURES, FileEdit, FileErasures, FileFilter};
-    struct Filter;
-    impl FileFilter for Filter {
-        fn includes(&self, path: &Path) -> bool {
-            path.ends_with("level.dat") || path.ends_with("r.0.0.mca")
-        }
-
-        fn edit(
-            &self,
-            _: &Path,
-            path: &Path,
-            _: &[u8],
-            active: &FileErasures,
-        ) -> Result<FileEdit, BackupError> {
-            assert!(!active.is_empty());
-            Ok(if path.ends_with("level.dat") {
-                FileEdit::Replace(b"sanitized".to_vec())
-            } else {
-                FileEdit::Remove
-            })
-        }
-    }
-
-    let source = tempfile::tempdir()?;
-    let store = installation(source.path())?;
-    let now = atoll_types::Timestamp::now();
-    let files = Erasure::local_files(
-        &store.erasure_key()?,
-        atoll_types::NetworkId::generate(),
-        "00000000-0000-4000-8000-000000000001".parse()?,
-        &[],
-        now,
-        now,
-    )?;
-    store.write(|tx| tx.put(FILE_ERASURES, "fixture", &files, Some(0)))?;
-    let directory = tempfile::tempdir()?;
-    let key = RecoveryKey::generate()?;
-    let repo = Repository::init(directory.path(), &key.recipient())?;
-    assert!(matches!(
-        store.backup(&repo, &options(10)),
-        Err(BackupError::ErasureList)
-    ));
-    let store = store.with_backup_filter(Filter);
-    let generation = store.backup(&repo, &options(10))?;
-    assert!(repo.verify(&generation.id, Some(&key))?.problems.is_empty());
-    let target = tempfile::tempdir()?;
-    repo.restore(None, &key, target.path())?;
-    let restored = Store::open(target.path())?;
-    assert!(restored.read(|tx| tx.scan(FILE_ERASURES))?.is_empty());
-    assert_eq!(store.read(|tx| tx.scan(FILE_ERASURES))?.len(), 1);
-    let relative = "node/dev/instances/ins_survival/world";
-    let original = source.path().join(relative);
-    let copy = target.path().join(relative);
-    assert_ne!(checkpoint_name(&original)?, checkpoint_name(&copy)?);
-    assert_eq!(fs::read(copy.join("level.dat"))?, b"sanitized");
-    assert!(!copy.join("region/r.0.0.mca").exists());
-    let checkpoint = original
-        .join(".atoll/checkpoints")
-        .join(checkpoint_name(&original)?);
-    assert_eq!(fs::read(checkpoint.join("level.dat"))?, b"saved level");
-    fs::write(checkpoint.join("level.dat"), b"untrusted")?;
-    assert!(matches!(
-        store.backup(&repo, &options(11)),
-        Err(BackupError::DamagedSource(_))
-    ));
-    assert_eq!(repo.generations()?, [generation]);
     Ok(())
 }
 

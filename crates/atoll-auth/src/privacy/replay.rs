@@ -9,7 +9,7 @@ use atoll_ops::{
 };
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
-    backup::{Erasure, ErasureKey, FILE_ERASURES, REPLAY},
+    backup::{Erasure, ErasureKey, REPLAY},
 };
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ struct Rules {
     player: String,
     reference: String,
     account: Option<String>,
+    world: atoll_control::server_privacy::Erasure,
     reason: Option<Reason>,
     policy: Policy,
     holds: Decisions,
@@ -67,6 +68,7 @@ fn decision(
         network,
         player: player_digest(key, network, who.subject.player),
         reference: key.digest("reference", &who.reference),
+        world: atoll_control::server_privacy::Erasure::new(network, who.subject.player),
         account: who.account.map(|id| key.digest("account", &id)),
         reason,
         policy: limits.policy,
@@ -75,32 +77,13 @@ fn decision(
     };
     rules.key_check = rules.check(key, job, limits.now, expire_at)?;
     Ok(Erasure {
+        subject: Some(files::backup_subject(who.reference)),
         repository: None,
         generations: None,
         erased_at: limits.now,
         expire_at,
         replay: Some(serde_json::to_value(rules).map_err(|_| unavailable())?),
     })
-}
-
-fn has_node_files(data: &std::path::Path) -> std::io::Result<bool> {
-    let node = data.join("node");
-    if !node.try_exists()? {
-        return Ok(false);
-    }
-    for child in std::fs::read_dir(node)? {
-        let child = child?;
-        let path = child.path();
-        if path.ends_with("node.toml")
-            || path.ends_with("identity.json")
-            || path.ends_with("instances")
-            || path.ends_with("worlds")
-            || (child.file_type()?.is_dir() && path.join("instances").try_exists()?)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub(super) fn record(
@@ -113,30 +96,10 @@ pub(super) fn record(
     reason: Option<Reason>,
 ) -> Result<(), ApiError> {
     let key = store.erasure_key()?;
-    let local_node = has_node_files(store.data_dir()).map_err(atoll_store::Error::from)?;
-    // Capture winner names before the player owner removes the directory.
-    let names = if local_node {
-        players::known_names(tx, who.subject)?
-    } else {
-        Vec::new()
-    };
     registry
         .erase(tx, who, limits, job)
         .map_err(|(_, error)| error)?;
     let mut entry = decision(registry, &key, tx, who, job, limits, reason)?;
-    if local_node {
-        // The local node may still own live worlds. Queue only what the
-        // offline file pass and the backup filter need until it has stopped.
-        let files = Erasure::local_files(
-            &key,
-            who.subject.network,
-            who.subject.player,
-            &names,
-            entry.erased_at,
-            entry.expire_at,
-        )?;
-        tx.put(FILE_ERASURES, &job.to_string(), &files, Some(0))?;
-    }
     atoll_ops::backups::record_erasure(store, tx, &job.to_string(), &mut entry)?;
     files::schedule_backup_expiry(tx, job, &entry)
 }
@@ -161,6 +124,7 @@ impl Rules {
             &self.player,
             &self.reference,
             &self.account,
+            &self.world,
             self.reason,
             self.policy,
             &self.holds,
@@ -264,18 +228,9 @@ impl Registry {
         Ok(())
     }
 
-    /// Apply every staged erasure before opening listeners. The file owner
-    /// must durably remove matching game identities and winner names and be
-    /// safe to repeat after a crash. It must not open another store writer.
-    /// A failed owner leaves this decision staged and blocks startup.
-    pub fn replay(
-        &self,
-        store: &Store,
-        mut worlds: impl FnMut(
-            &dyn Fn(NetworkId, PlayerId) -> bool,
-            &dyn Fn(NetworkId, &str) -> bool,
-        ) -> Result<(), ApiError>,
-    ) -> Result<usize, ApiError> {
+    /// Commit the staged decisions and finish the registered world's
+    /// durable queue before any listener starts.
+    pub fn replay(&self, store: &Store) -> Result<usize, ApiError> {
         self.check().map_err(|_| unavailable())?;
         let (mut pending, cleanup) = store.read(|tx| {
             let mut work = Vec::new();
@@ -321,20 +276,12 @@ impl Registry {
                     }
                     owner = "the restored directory";
                     let found = rules.resolve(tx, &key)?;
-                    let names = match found {
-                        Some((who, false)) => players::known_names(tx, who.subject)?,
-                        _ => Vec::new(),
-                    };
-                    // World checkpoints may contain the player even when the
-                    // store snapshot predates their first login.
-                    owner = "world files";
-                    worlds(
-                        &|network, player| rules.matches(&key, network, player),
-                        &|network, name| {
-                            network == rules.network
-                                && names.iter().any(|n| n.eq_ignore_ascii_case(name))
-                        },
-                    )?;
+                    // Files may be newer than the directory snapshot. Use
+                    // the world owner's sealed selector even without a profile.
+                    if found.is_none_or(|(_, account_only)| account_only) {
+                        owner = "world";
+                        super::world::queue(tx, JobId::generate(), rules.world)?;
+                    }
                     if let Some((who, account_only)) = found {
                         owner = "retention";
                         let limits = Retention::replay(
@@ -368,7 +315,12 @@ impl Registry {
         }
         self.maintain(store, Timestamp::now())
             .map_err(|_| failed("retention and private exports", applied, total))?;
-        store.write(|tx| tx.delete(CLEANUP, &(), None))?;
+        store.write(|tx| {
+            if !tx.scan(atoll_ops::privacy::WORLD_ERASURES)?.is_empty() {
+                return Err(failed("world", applied, total).into());
+            }
+            tx.delete(CLEANUP, &(), None)
+        })?;
         Ok(applied)
     }
 }

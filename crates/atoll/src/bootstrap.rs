@@ -46,15 +46,10 @@ pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     store.check_restore()?;
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
-    let store = store.with_backup_filter(crate::world_erasure::WorldFiles);
-    let applied = atoll_auth::privacy::Registry::default().replay(&store, |player, winner| {
-        crate::world_erasure::erase(store.data_dir(), player, winner)
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot erase restored world data"))
-    })?;
+    let applied = atoll_auth::privacy::Registry::default().replay(&store)?;
     if applied != 0 {
         tracing::info!(applied, "Replayed privacy erasures from backup");
     }
-    crate::world_erasure::finish_queued(&store)?;
     atoll_ops::assistant::charge_lost_requests(&store)?;
     Ok(store)
 }

@@ -6,18 +6,27 @@
 //! Owners check [Retention::disposition] in erasure, preview and enforcement,
 //! including for indexes and derived data. See `docs/architecture/privacy.md`.
 
+mod admission;
 mod appeals;
+mod assets;
 mod cases;
 mod chat;
+mod console;
 mod edits;
 mod files;
 mod handlers;
 mod integrations;
+#[cfg(test)]
+mod inventory;
+mod maps;
 mod replay;
 mod results;
 mod retention;
 mod sanctions;
 mod support;
+mod uploads;
+mod webhooks;
+mod world;
 
 use std::collections::BTreeSet;
 
@@ -87,10 +96,17 @@ impl Default for Registry {
             atoll_chat::privacy::TABLES,
             atoll_social::privacy::TABLES,
             atoll_control::privacy::TABLES,
+            atoll_control::admission_privacy::TABLES,
+            atoll_control::console_privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
+            atoll_ops::assets::privacy::TABLES,
+            privacy::webhooks::TABLES,
+            privacy::maps::TABLES,
+            atoll_ops::uploads::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
+            world::TABLES,
             atoll_store::edits::TABLES,
         ]
         .into_iter()
@@ -214,11 +230,16 @@ fn target(
             accounts::privacy::erasable(tx, id)?;
         }
     }
-    Ok(Target {
+    let who = Target {
         subject,
         reference,
         account,
-    })
+    };
+    if erase {
+        admission::erasable(tx, who)?;
+        maps::erasable(tx, who)?;
+    }
+    Ok(who)
 }
 
 impl privacy::Service for Engine {
@@ -230,6 +251,7 @@ impl privacy::Service for Engine {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let target = target(tx, ctx, input, erase)?;
+        let roots = world::binding(tx, store(ctx)?, target)?;
         let names: Vec<_> = self.0.sources.iter().map(|s| s.name).collect();
         let (version, policy) = retention::policy(tx)?;
         let mut result = preview(
@@ -239,9 +261,10 @@ impl privacy::Service for Engine {
                 target.reference,
                 target.account,
                 version,
-                names
+                names,
+                roots
             ]),
-            json!({"erase":erase,"sources":names,"reason":input.reason,
+            json!({"erase":erase,"sources":names,"reason":input.reason,"detached_nodes":roots.detached,
                 "linked_account":target.account.is_some(),"revoke_sessions":erase,
                 "backup_days":policy.backups,"export_hours":policy.export_hours}),
         );
@@ -273,9 +296,15 @@ impl privacy::Service for Engine {
         }
         let source = sources.get(index).ok_or_else(unavailable)?;
         let now = Timestamp::now();
-        let (who, section) = store.read(|tx| {
+        let pending = store.read(|tx| {
             let who = target(tx, ctx, input, erase)?;
+            if !erase && files::staged(tx, ctx, who, job, source.name)? {
+                return Ok(None);
+            }
             let limits = Retention::load(tx, now)?;
+            let installation = (!erase && source.name == world::NAME)
+                .then(|| world::binding(tx, store, who))
+                .transpose()?;
             let found = (source.discover)(tx, who)?;
             let section = if !erase && found {
                 (source.export)(tx, who, &limits)?
@@ -284,10 +313,17 @@ impl privacy::Service for Engine {
             } else {
                 None
             };
-            Ok((who, section))
+            Ok((!erase).then_some((
+                who,
+                files::Section {
+                    name: source.name,
+                    section,
+                    installation,
+                },
+            )))
         })?;
-        if !erase {
-            files::stage(store, ctx, input, who, job, source.name, section)?;
+        if let Some((who, section)) = pending {
+            files::stage(store, ctx, input, who, job, section)?;
         }
         let completed = index + 1;
         Ok(Step::Progress {
@@ -313,7 +349,7 @@ impl privacy::Service for Engine {
             limits.record_holds();
             replay::record(&self.0, store(ctx)?, tx, who, job, &limits, input.reason)?;
         } else {
-            files::publish(store(ctx)?, tx, job, ready, &limits)?;
+            files::publish(store(ctx)?, ctx, tx, who, job, ready, &limits)?;
         }
         retention::outcome(tx, ctx, input, erase, job)
     }

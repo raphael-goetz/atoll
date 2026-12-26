@@ -13,7 +13,6 @@ mod serve;
 mod session;
 mod studio;
 mod up;
-mod world_erasure;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};
@@ -27,6 +26,7 @@ use serde_json::Value;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
+    atoll_ops::instances::install_panic_hook();
     // The node monitor supplies the same arguments and one-use registration
     // pipe as it does to the standalone atoll-server binary.
     if std::env::var_os("ATOLL_RUNTIME_LINK").is_some() {

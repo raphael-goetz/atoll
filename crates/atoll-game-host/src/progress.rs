@@ -57,6 +57,9 @@ pub struct Placement {
 pub struct RoundResult {
     /// Winning team or player label, none for a draw or no contest.
     pub winner: Option<String>,
+    /// Host-verified identity when the winning label names a roster member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner_player: Option<Uuid>,
     /// Places by player.
     pub placements: Vec<Placement>,
     /// Short human-readable summary.
@@ -66,6 +69,10 @@ pub struct RoundResult {
 /// One sealed round: written once, never changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoundRecord {
+    /// Host clock at round end, before any storage attempt. A full disk can
+    /// keep this record in memory across a later erasure or retention cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_at: Option<std::time::SystemTime>,
     /// Host-local match number.
     pub match_id: u32,
     /// Game identifier.

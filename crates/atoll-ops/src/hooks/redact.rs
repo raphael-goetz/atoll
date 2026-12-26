@@ -8,9 +8,7 @@
 //! UUIDs, e-mail and network addresses are masked and chat mentions are
 //! neutralized, so a future payload field cannot leak them by accident.
 
-use std::net::{IpAddr, SocketAddr};
-
-use atoll_types::{ApiError, players::PlayerRef};
+use atoll_types::ApiError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,6 +17,7 @@ use super::{
     Destination,
     events::{Category, Envelope, EventType, Payload},
 };
+use crate::instances::{address, personal_id};
 
 /// Body format of a destination.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -186,6 +185,11 @@ pub(crate) fn scrub(text: &str) -> String {
 }
 
 fn mask(word: &str) -> std::borrow::Cow<'_, str> {
+    // Test the untrimmed word. Colons and brackets can belong to the
+    // address itself, including a peer embedded in a URL.
+    if address(word) {
+        return "[address]".into();
+    }
     let core = word.trim_matches(|c: char| ".,;:!?()[]{}\"'".contains(c));
     let replacement = if core.is_empty() {
         None
@@ -193,9 +197,7 @@ fn mask(word: &str) -> std::borrow::Cow<'_, str> {
         Some("[mention]")
     } else if email(core) {
         Some("[email]")
-    } else if core.parse::<IpAddr>().is_ok() || core.parse::<SocketAddr>().is_ok() {
-        Some("[address]")
-    } else if uuid(core) || core.parse::<PlayerRef>().is_ok() {
+    } else if uuid(core) || personal_id(core) {
         Some("[player]")
     } else {
         None
@@ -235,7 +237,17 @@ fn uuid(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use atoll_types::players::PlayerRef;
+
     use super::*;
+
+    #[test]
+    fn masks_ipv6_peers_and_account_references_in_structured_text() {
+        let host = std::net::Ipv6Addr::LOCALHOST;
+        let owner = atoll_types::AccountId::generate();
+        let input = format!("{host} [{host}]:80 peer=[{host}] owner={owner}");
+        assert_eq!(scrub(&input), "[address] [address] [address] [player]");
+    }
 
     #[test]
     fn personal_data_is_masked_and_mentions_are_neutralized() {

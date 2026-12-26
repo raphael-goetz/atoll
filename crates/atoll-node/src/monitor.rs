@@ -140,6 +140,15 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        if atoll_control::server_privacy::pending_commands(
+            directory,
+            std::time::SystemTime::now(),
+            true,
+        )
+        .is_err()
+        {
+            tracing::warn!("could not clear the console spool after exit");
+        }
         self.publish(directory)
     }
 
@@ -645,6 +654,17 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
+                // A detached monitor can outlive its agent or supervise a
+                // runtime which never advertises console support.
+                if atoll_control::server_privacy::pending_commands(
+                    self.directory,
+                    std::time::SystemTime::now(),
+                    false,
+                )
+                .is_err()
+                {
+                    tracing::warn!("could not expire pending console lines");
+                }
                 self.sample(child);
                 self.state.logs(self.capture);
                 // A transient status-write failure must not stop a working server.

@@ -180,7 +180,6 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
-            .chain(&[observe::TABLE, STAFF_CODES.name])
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -332,12 +331,25 @@ fn forgettable(observation: &Observation, cutoff: Timestamp) -> bool {
     observation.closed() && observation.since <= cutoff
 }
 
+// Staff codes can expire before a player has made an offer. Their only
+// lookup key is the account, so a walk of player subjects cannot reach them.
+fn expired_codes(tx: &impl ReadTransaction, now: Timestamp) -> Result<Vec<AccountId>, ApiError> {
+    let mut keys = Vec::new();
+    tx.visit(STAFF_CODES, |account, row| {
+        if row.value.expires_at <= now {
+            keys.push(account);
+        }
+        Ok(())
+    })?;
+    Ok(keys)
+}
+
 pub(crate) fn preview(
     tx: &impl ReadTransaction,
     cutoff: Timestamp,
     now: Timestamp,
 ) -> Result<usize, ApiError> {
-    Ok(expired(tx, cutoff, now)?.0)
+    Ok(expired(tx, cutoff, now)?.0 + expired_codes(tx, now)?.len())
 }
 
 pub(crate) fn retain(
@@ -350,7 +362,11 @@ pub(crate) fn retain(
     for subject in subjects {
         registry.retain(tx, subject, cutoff, now)?;
     }
-    Ok(count)
+    let codes = expired_codes(tx, now)?;
+    for account in &codes {
+        tx.delete(STAFF_CODES, account, None)?;
+    }
+    Ok(count + codes.len())
 }
 
 pub(crate) fn erase_account_challenges(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
@@ -415,7 +431,15 @@ fn observations() -> PrivacySource {
     PrivacySource {
         table: observe::TABLE,
         related: &[],
-        discover: |tx, subject| Ok(own(tx, subject)?.is_some()),
+        discover: |tx, subject| {
+            let Some(row) = tx.get(PROFILES, &subject)? else {
+                return Ok(false);
+            };
+            let player = row.value.reference;
+            Ok(observe::all(tx)?.iter().any(|(network, staff, found)| {
+                *network == subject.network && (*staff == player || found.player == player)
+            }))
+        },
         export: |tx, subject, cutoff, _| {
             Ok(own(tx, subject)?
                 .filter(|(_, found)| cutoff.is_none_or(|at| !forgettable(found, at)))
@@ -431,8 +455,10 @@ fn observations() -> PrivacySource {
             }))
         },
         erase: |tx, subject| {
-            if let Some((staff, _)) = own(tx, subject)? {
-                observe::erase(tx, subject.network, staff)?;
+            if let Some(row) = tx.get(PROFILES, &subject)? {
+                let player = row.value.reference;
+                observe::erase(tx, subject.network, player)?;
+                super::console::forget_target(tx, subject.network, player)?;
             }
             Ok(())
         },
@@ -553,7 +579,15 @@ fn links() -> PrivacySource {
             STAFF_CODES.name,
         ],
         discover: |tx, subject| {
-            Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
+            if tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some() {
+                return Ok(true);
+            }
+            let mut offered = false;
+            tx.visit(STAFF_CODES, |_, row| {
+                offered |= row.value.offer == Some(subject);
+                Ok(())
+            })?;
+            Ok(offered)
         },
         export: |tx, subject, _, now| {
             let grants = tx
@@ -730,6 +764,86 @@ mod tests {
             name: name.into(),
             skin: Some(format!("synthetic-{name}")),
         }
+    }
+
+    #[test]
+    fn erasing_an_observed_player_preserves_the_observers_restore_without_the_target() {
+        use atoll_types::players::SessionEpoch;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let subject = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let observer = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+        };
+        let now = Timestamp::now();
+        let epoch = SessionEpoch::generate();
+        let origin = InstanceId::generate();
+        let snapshot = observe::Snapshot {
+            server: origin,
+            world: "synthetic".into(),
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0],
+            game_mode: observe::GameMode::Creative,
+            own_camera: true,
+            visible: true,
+        };
+        let (staff, target) = store
+            .write(|tx| {
+                upsert(tx, subject, profile("First"), now)?;
+                upsert(tx, observer, profile("Second"), now)?;
+                let staff = tx.get(PROFILES, &observer)?.unwrap().value.reference;
+                let target = tx.get(PROFILES, &subject)?.unwrap().value.reference;
+                let (mut current, _) =
+                    Observation::start(observe::Mode::Spectate, target, origin, epoch, origin, now);
+                current.step(observe::Signal::Snapshot(snapshot.clone()), now);
+                current.step(
+                    observe::Signal::Ready {
+                        server: origin,
+                        target: epoch,
+                    },
+                    now,
+                );
+                assert!(current.applied());
+                observe::save(tx, network, staff, &current)?;
+                Ok((staff, target))
+            })
+            .unwrap();
+        let registry = PrivacyRegistry::default();
+        store
+            .read(|tx| {
+                assert!(registry.discover(tx, subject)?.contains(&observe::TABLE));
+                assert!(
+                    !registry
+                        .export(tx, subject, now)?
+                        .contains_key(observe::TABLE)
+                );
+                Ok(())
+            })
+            .unwrap();
+        store
+            .write(|tx| {
+                registry.erase(tx, subject)?;
+                registry.erase(tx, subject)?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        Store::open(dir.path())
+            .unwrap()
+            .read(|tx| {
+                let current = observe::load(tx, network, staff)?.unwrap();
+                assert_ne!(current.player, target);
+                assert_ne!(current.target, epoch);
+                assert_eq!(current.pending(), Some(observe::Effect::Restore(snapshot)));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

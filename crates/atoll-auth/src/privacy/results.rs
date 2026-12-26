@@ -26,8 +26,9 @@ pub(super) fn source() -> Source {
         name: "game_results",
         tables: rounds::TABLES,
         discover: |tx, who| with(tx, who, |subject| rounds::discover(tx, subject)),
-        export: |tx, who, _| {
-            let rows = with(tx, who, |subject| rounds::export(tx, subject))?;
+        export: |tx, who, limits| {
+            let cutoff = limits.cutoff(limits.policy.game_results)?;
+            let rows = with(tx, who, |subject| rounds::export(tx, subject, cutoff))?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
         redact: |_, rows| {
@@ -57,10 +58,10 @@ pub(super) fn source() -> Source {
                     player: who.subject.player,
                     names: &names,
                 },
+                limits.now,
             )
         },
-        // Kept until erased. A time limit needs a policy field first.
-        preview: |_, _| Ok(0),
-        retain: |_, _| Ok(0),
+        preview: |tx, limits| rounds::expired(tx, limits.cutoff(limits.policy.game_results)?),
+        retain: |tx, limits| rounds::retain(tx, limits.cutoff(limits.policy.game_results)?),
     }
 }
