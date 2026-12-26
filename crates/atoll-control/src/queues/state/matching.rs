@@ -477,7 +477,8 @@ impl Round<'_> {
         else {
             return Ok(());
         };
-        let reason = match self.select(tx, book, &room.locked) {
+        let mut deferred = std::collections::BTreeMap::new();
+        let reason = match self.select(tx, book, &room.locked, &mut deferred) {
             Err(reason) => Some(reason),
             Ok(roster) => match self.start(tx, book, ledger, roster)? {
                 Some(lease) => {
@@ -502,7 +503,7 @@ impl Round<'_> {
             .values_mut()
             .filter(|t| t.room == Some(self.room.group))
         {
-            t.reason = shown;
+            t.reason = deferred.get(&t.id).copied().or(shown);
         }
         // A missing teammate or rejected shape may require a new arrival.
         // Reopen without changing the age or sequence of existing members.
