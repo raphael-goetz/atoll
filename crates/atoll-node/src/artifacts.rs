@@ -64,6 +64,9 @@ pub(crate) fn prepare(
     local_forwarding: Option<&Path>,
 ) -> Result<PathBuf, PrepareError> {
     let manifest = &work.manifest;
+    if manifest.distro == "dev" && work.environment != "dev" {
+        return Err(PrepareError::Distro);
+    }
     if manifest.protocol != JAVA_PROTOCOL {
         return Err(PrepareError::Protocol);
     }
@@ -267,6 +270,21 @@ mod tests {
                 }
             }
         }))
+    }
+
+    #[test]
+    fn refuses_dev_outside_its_environment_before_staging() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let mut request = work(BlobId::digest(b"runtime"), BlobId::digest(b"config"))?;
+        request.manifest.distro = "dev".into();
+        request.environment = "production".into();
+        let attempt = cache.path().join("attempt");
+        assert!(matches!(
+            prepare(cache.path(), &attempt, &request, 5000, None),
+            Err(PrepareError::Distro)
+        ));
+        assert!(!attempt.try_exists()?);
+        Ok(())
     }
 
     #[test]

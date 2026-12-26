@@ -38,6 +38,9 @@ struct Args {
     /// Built-in defaults: lobby, arena, build, survival or dev.
     #[arg(long)]
     distro: Option<Distro>,
+    /// Standalone deployment environment. The dev profile requires --environment dev.
+    #[arg(long)]
+    environment: Option<String>,
     /// Override the writable instance directory.
     #[arg(long)]
     data_dir: Option<PathBuf>,
@@ -227,6 +230,10 @@ pub async fn run() -> Result<()> {
         items,
         ..
     } = args.settings()?;
+    ensure!(
+        config.distro != Some(Distro::Dev) || args.environment.as_deref() == Some("dev"),
+        "the dev distro requires --environment dev"
+    );
     let prepared = items::load(items, &config.data_dir, items::Source::Standalone).await?;
     #[cfg(unix)]
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;

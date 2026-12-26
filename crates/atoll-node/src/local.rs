@@ -392,13 +392,15 @@ impl Processes {
 
 fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
     let a = &work.assignment;
+    let mut requirements = atoll_control::RuntimeRequirements::from(&work.manifest);
+    requirements.development &= work.environment == "dev" && config.environment == "dev";
     Launch {
         instance: a.id,
         template: Some(a.template_id),
         map: work.map_id,
         generation: a.generation,
         port: a.port,
-        requirements: Some((&work.manifest).into()),
+        requirements: Some(requirements),
         executable,
         startup: work.manifest.resources.startup,
         steady: work.manifest.resources.steady,

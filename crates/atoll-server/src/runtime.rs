@@ -153,6 +153,10 @@ async fn serve(
         items,
     } = args.settings()?;
     let required = link.requirements();
+    ensure!(
+        (server.distro == Some(Distro::Dev)) == required.development,
+        "the dev distro requires an authenticated development assignment"
+    );
     resolve_disposable_world(&mut server, required);
     server.validate()?;
     log_auth(&server);

@@ -15,6 +15,9 @@ use crate::{Manifest, WorldPolicy, invalid};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeRequirements {
+    /// Only a development assignment can start the dev profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub development: bool,
     /// Connection seats, including spectators.
     pub connection_limit: u32,
     /// Seats available for participation in gameplay.
@@ -39,6 +42,7 @@ impl From<&Manifest> for RuntimeRequirements {
     fn from(manifest: &Manifest) -> Self {
         let capacity = &manifest.capacity;
         Self {
+            development: manifest.distro == "dev",
             connection_limit: capacity.players,
             participant_limit: capacity
                 .custom
