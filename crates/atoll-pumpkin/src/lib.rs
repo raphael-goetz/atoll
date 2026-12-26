@@ -417,6 +417,35 @@ pub struct RunningEngine {
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }
 
+/// What Atoll keeps beside the engine's own files in a world folder.
+#[derive(Clone)]
+struct Records {
+    blocks: Arc<blocks::Slot>,
+    furniture: Arc<furniture::Slot>,
+    mobs: Arc<mobs::Slot>,
+}
+
+impl Records {
+    /// Save the world, its players and these records in one tick. `copy` runs
+    /// while nothing can write to the world folder.
+    fn save<T>(
+        &self,
+        server: &Server,
+        copy: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        // A piece and the player who pays for it belong to one save.
+        let furniture = self.furniture.hold();
+        server.runtime.block_on(server.checkpoint(|| {
+            self.blocks.save().map_err(|e| e.to_string())?;
+            if let Some(furniture) = &furniture {
+                furniture.save().map_err(|e| e.to_string())?;
+            }
+            self.mobs.save().map_err(|e| e.to_string())?;
+            copy()
+        }))
+    }
+}
+
 /// The steps of [`RunningEngine::background_checkpoint`]. The draft is deleted
 /// on a blocking thread whatever ends them.
 async fn save_beside(
@@ -424,7 +453,7 @@ async fn save_beside(
     limit: u64,
     budget: Duration,
     server: Arc<Server>,
-    blocks: Arc<blocks::Slot>,
+    records: Records,
     commands: &CommandQueue,
     stalls: &mut Stalls,
 ) -> Result<SaveOutcome, EngineError> {
@@ -457,14 +486,13 @@ async fn save_beside(
         let mut bytes = 0;
         // The save itself is done by then, so a checkpoint that is given up is
         // not reported as a failed save.
-        let settled = server.runtime.block_on(server.checkpoint(|| {
-            blocks.save().map_err(|e| e.to_string())?;
+        let settled = records.save(&server, || {
             let started = Instant::now();
             let copied = live.settle(&mut draft, limit, budget);
             copy = started.elapsed();
             bytes = draft.copied;
             Ok(copied)
-        }));
+        });
         let settled = settled.map_err(EngineError::Checkpoint).flatten();
         (draft, settled, started.elapsed(), copy, bytes)
     })?;
@@ -551,29 +579,25 @@ impl RunningEngine {
             ));
         }
         let server = Arc::clone(&self.server);
-        let blocks = Arc::clone(&self.blocks);
-        let furniture = Arc::clone(&self.furniture);
-        let mobs = Arc::clone(&self.mobs);
+        let records = self.records();
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
             };
             writer.check()?;
-            // A piece and the player who pays for it belong to one save.
-            let records = furniture.hold();
-            server
-                .runtime
-                .block_on(server.checkpoint(|| {
-                    blocks.save().map_err(|e| e.to_string())?;
-                    if let Some(records) = &records {
-                        records.save().map_err(|e| e.to_string())?;
-                    }
-                    mobs.save().map_err(|e| e.to_string())?;
-                    storage.publish().map_err(|e| e.to_string())
-                }))
+            records
+                .save(&server, || storage.publish().map_err(|e| e.to_string()))
                 .map_err(EngineError::Checkpoint)
         })?;
         receipt.wait().await?.1
+    }
+
+    fn records(&self) -> Records {
+        Records {
+            blocks: Arc::clone(&self.blocks),
+            furniture: Arc::clone(&self.furniture),
+            mobs: Arc::clone(&self.mobs),
+        }
     }
 
     /// Whether this world has a published checkpoint, from this or an earlier
@@ -614,7 +638,7 @@ impl RunningEngine {
             .filter(|_| self.capabilities().chunk_saving)
             .and_then(|storage| storage.background());
         let server = Arc::clone(&self.server);
-        let blocks = Arc::clone(&self.blocks);
+        let records = self.records();
         let commands = self.commands();
         async move {
             let mut stalls = Stalls::default();
@@ -625,7 +649,7 @@ impl RunningEngine {
                         limit,
                         budget,
                         server,
-                        blocks,
+                        records,
                         &commands,
                         &mut stalls,
                     )
