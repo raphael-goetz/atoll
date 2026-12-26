@@ -16,7 +16,7 @@ use atoll_client::Client;
 use atoll_control::{FetchArtifact, Work};
 use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP};
 use atoll_store::{BlobError, BlobId, BlobStore};
-use atoll_types::{ApiError, ErrorCode, NetworkId, NodeId};
+use atoll_types::{ApiError, CallRequest, CallResponse, Cursor, ErrorCode, NetworkId, NodeId};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{sync::Mutex, task::JoinHandle};
@@ -57,10 +57,40 @@ impl Control {
         name: &str,
         input: &impl Serialize,
     ) -> Result<T, ApiError> {
+        Ok(self.page(name, input, None).await?.output)
+    }
+
+    /// Every item of a list. The API cuts long ones into pages.
+    async fn list<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        input: &impl Serialize,
+    ) -> Result<Vec<T>, ApiError> {
+        let mut page = self.page::<Vec<T>>(name, input, None).await?;
+        let mut items = page.output;
+        while let Some(cursor) = page.next_cursor.take() {
+            page = self.page(name, input, Some(cursor)).await?;
+            items.append(&mut page.output);
+        }
+        Ok(items)
+    }
+
+    async fn page<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        input: &impl Serialize,
+        cursor: Option<Cursor>,
+    ) -> Result<CallResponse<T>, ApiError> {
+        let call = CallRequest {
+            input: serde_json::to_value(input)
+                .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a request"))?,
+            cursor,
+            ..CallRequest::default()
+        };
         let mut pause = Duration::from_millis(500);
         loop {
-            match self.client.read::<T>(name, input).await {
-                Ok(receipt) => return Ok(receipt.output),
+            match self.client.invoke::<T>(name, &call).await {
+                Ok(page) => return Ok(page),
                 Err(error) if transient(&error) && Instant::now() + pause < self.until => {
                     warn!(operation = name, code = %error.code, "retrying a transfer");
                     tokio::time::sleep(pause).await;
@@ -257,7 +287,7 @@ impl Transfer {
         if let Some(digest) = work.manifest.map
             && work.manifest.distro == "arena"
         {
-            let objects: Vec<String> = control.read(NODE_MAP, &self.request(work, digest)).await?;
+            let objects: Vec<String> = control.list(NODE_MAP, &self.request(work, digest)).await?;
             fs::create_dir_all(&self.directory)?;
             arena_map::stage(&self.directory, objects)?;
         }
