@@ -7,6 +7,19 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **A distro for trying things out (28)**. `atoll up` offers a fifth template, `dev`: a server that hosts any
+  content, a flat or a saved world, and games. It exists only in an environment named `dev` that is not
+  marked as production; the control plane, the node and the server each refuse it anywhere else. Staff
+  switch on [outlines](guide/dev-server.md#see-what-the-server-sees) for one player, who then sees what can
+  be clicked, what is solid and where the regions of the map end, with a bar for tick time, entities,
+  memory, release and game build. `dev.profile.start` measures up to a minute of ticks and names the slowest
+  systems, without an open port. `game.reload` puts a newly pushed build in place for the next match, or for
+  the running one after a confirmation; a build that fails its checks is refused and the old one stays. Its
+  matches follow the same rules as on an arena server: players arrive in survival mode, and no monsters,
+  weather or nights appear by themselves. An empty session ends after 30 minutes, or at once when the group is
+  scaled to zero, and frees its place. In the test a bot was on a stopped session again 1.6 seconds after it
+  was started. Checked by tests only. [Guide](guide/dev-server.md).
+  [Limits](#other-limits-and-follow-ups).
 - **Service secrets reach a game (97, part)**. A game names the secrets it needs, an administrator grants
   them with the deployment, and the server receives them through a pipe when it starts, never on a command
   line or in a file. The game reads one with `ctx.secret`; without a grant the answer is `Denied`. A secret
@@ -615,7 +628,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 | Area | In progress | Not started |
 |---|---|---|
-| Server distros | 28 dev, 30 benchmarks | |
+| Server distros | 30 benchmarks | |
 | Content creation | 50 content hot reload | |
 | Moderation and support | 83 chat pipeline, 90 privacy | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -737,6 +750,15 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Dev distro (28): do not put it on a host that also runs production, unless that host separates files and
+  limits memory for each server in the kernel. A group of kind `dev` from an earlier version that combines
+  matches with a saved world, or has a game without its manifest, can no longer be changed or taken away:
+  remove it before the update. After the update a `dev` server in another environment can go on running until
+  its node starts again. A disk that is slow or full can hold up all games of a server while a result is
+  written. A staff member who watches a match there and gives up the way home becomes a player in creative
+  mode. Restarting a running round with the build it already has does nothing. Every tried build leaves a
+  revision of the template that nothing removes. After a session has ended, the plan of a deployment speaks
+  of a new server although none starts, and the audit does not name the server.
 - Service secrets (97): a deployment from Studio drops the secrets that the deployment before had, and
   nothing warns about it; grant them again on the command line. When the bundled lobby cannot start
   because a secret is missing, `atoll up` only points to the log. A plan names the secrets and the
