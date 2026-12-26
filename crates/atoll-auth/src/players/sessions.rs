@@ -194,6 +194,13 @@ impl Authenticator {
     ) -> Result<PlayerSession, ApiError> {
         self.store
             .write(|tx| {
+                // The old UUID still owns its offline saves until the local
+                // node stops. A new login must not inherit those files or
+                // create progress which the pending cleanup would delete.
+                if self.store.pending_file_erasures(tx)?.player(subject.network, subject.player) {
+                    return Err(ApiError::new(atoll_types::ErrorCode::Unavailable,
+                        "This player can sign in after Atoll restarts and finishes local file cleanup").into());
+                }
                 let now = Timestamp::now();
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value);

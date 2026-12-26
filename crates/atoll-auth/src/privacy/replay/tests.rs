@@ -11,6 +11,7 @@ use crate::{
     Account, AccountState, Authenticator,
     players::{PlayerSession, Subject},
 };
+use serde_json::json;
 
 fn login(store: &Store, network: NetworkId, id: u128, name: &str) -> (Target, PlayerSession) {
     let subject = Subject {
@@ -150,7 +151,7 @@ fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commi
 fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
-    std::fs::create_dir(root.path().join("node")).unwrap();
+    std::fs::create_dir_all(root.path().join("node/dev/instances")).unwrap();
     let network = NetworkId::generate();
     let (who, _) = login(&store, network, 1, "Fixture");
     let job = JobId::generate();
@@ -187,6 +188,28 @@ fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
             Ok(())
         })
         .unwrap();
+    let auth = Authenticator::new(store.clone());
+    let back = || {
+        auth.player_login(
+            who.subject,
+            Profile {
+                name: "Fixture".into(),
+                skin: None,
+            },
+            Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "lobby".into(),
+            },
+        )
+    };
+    assert!(matches!(back(), Err(e) if e.code == ErrorCode::Unavailable));
+    login(&store, NetworkId::generate(), 1, "Fixture");
+    login(&store, network, 2, "Other");
+    store
+        .write(|tx| tx.delete(FILE_ERASURES, &job.to_string(), None))
+        .unwrap();
+    assert!(back().is_ok());
 }
 
 #[test]

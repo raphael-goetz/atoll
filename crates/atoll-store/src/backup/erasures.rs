@@ -72,6 +72,7 @@ pub(super) fn generation_row(name: &str, value: String) -> crate::Result<Option<
 
 /// Host secret for matching opaque references and authenticating the list.
 /// Its recovery copy is inside the sealed generation body.
+#[derive(Clone)]
 pub struct ErasureKey(SecretKey);
 
 impl ErasureKey {

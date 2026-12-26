@@ -27,6 +27,7 @@
 //! the storage limit or a full disk, removes only objects it created itself.
 
 mod erasures;
+mod file_erasures;
 pub mod keys;
 mod repo;
 mod retention;
@@ -36,6 +37,7 @@ use std::io;
 
 pub(crate) use erasures::Publication;
 pub use erasures::{Erasure, ErasureKey, FILE_ERASURES, REPLAY};
+pub use file_erasures::FileErasures;
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
     BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,

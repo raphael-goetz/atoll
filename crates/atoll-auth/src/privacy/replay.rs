@@ -13,7 +13,6 @@ use atoll_store::{
 };
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::{
     Registry, Retention, Target, files,
@@ -84,6 +83,26 @@ fn decision(
     })
 }
 
+fn has_node_files(data: &std::path::Path) -> std::io::Result<bool> {
+    let node = data.join("node");
+    if !node.try_exists()? {
+        return Ok(false);
+    }
+    for child in std::fs::read_dir(node)? {
+        let child = child?;
+        let path = child.path();
+        if path.ends_with("node.toml")
+            || path.ends_with("identity.json")
+            || path.ends_with("instances")
+            || path.ends_with("worlds")
+            || (child.file_type()?.is_dir() && path.join("instances").try_exists()?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn record(
     registry: &Registry,
     store: &Store,
@@ -94,23 +113,10 @@ pub(super) fn record(
     reason: Option<Reason>,
 ) -> Result<(), ApiError> {
     let key = store.erasure_key()?;
-    let local_node = store
-        .data_dir()
-        .join("node")
-        .try_exists()
-        .map_err(atoll_store::Error::from)?;
+    let local_node = has_node_files(store.data_dir()).map_err(atoll_store::Error::from)?;
     // Capture winner names before the player owner removes the directory.
-    let network = who.subject.network;
-    let winners: Vec<_> = if local_node {
+    let names = if local_node {
         players::known_names(tx, who.subject)?
-            .into_iter()
-            .map(|name| {
-                key.digest(
-                    "winner",
-                    &format!("{network}/{}", name.to_ascii_lowercase()),
-                )
-            })
-            .collect()
     } else {
         Vec::new()
     };
@@ -121,22 +127,14 @@ pub(super) fn record(
     if local_node {
         // The local node may still own live worlds. Queue only what the
         // offline file pass and the backup filter need until it has stopped.
-        let player = player_digest(&key, network, who.subject.player);
-        let material =
-            serde_json::to_string(&(1u8, network, &player, &winners)).map_err(|_| unavailable())?;
-        let files = Erasure {
-            erased_at: entry.erased_at,
-            expire_at: entry.expire_at,
-            repository: None,
-            generations: None,
-            replay: Some(json!({
-                "version": 1,
-                "network": network,
-                "player": player,
-                "winners": winners,
-                "key_check": key.digest("file-selector", &material),
-            })),
-        };
+        let files = Erasure::local_files(
+            &key,
+            who.subject.network,
+            who.subject.player,
+            &names,
+            entry.erased_at,
+            entry.expire_at,
+        )?;
         tx.put(FILE_ERASURES, &job.to_string(), &files, Some(0))?;
     }
     atoll_ops::backups::record_erasure(store, tx, &job.to_string(), &mut entry)?;
