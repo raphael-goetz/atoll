@@ -11,6 +11,7 @@ mod catalog;
 pub mod chunk;
 mod comparison;
 mod delivery;
+pub mod manor;
 mod metadata;
 mod platform;
 pub mod player_files;

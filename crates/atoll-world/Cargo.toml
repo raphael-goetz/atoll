@@ -27,6 +27,7 @@ zrip.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true

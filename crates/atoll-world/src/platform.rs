@@ -1,6 +1,8 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
+mod light;
+
 use std::{collections::BTreeMap, io::Write};
 
 use atoll_store::Storage as _;
@@ -9,7 +11,10 @@ use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     ChunkObject, DATA_VERSION, GAME_VERSION, Generator, MapMetadata, MapStore, Prepared,
-    RegionIndex, Result, chunk::ChunkKind, invalid,
+    RegionIndex, Result,
+    chunk::{BlockState, ChunkKind},
+    invalid,
+    metadata::valid_dimension,
 };
 
 const DIMENSION: &str = "minecraft:overworld";
@@ -28,7 +33,8 @@ pub struct Cuboid {
     pub min: [i32; 3],
     /// Highest X, Y and Z.
     pub max: [i32; 3],
-    /// Vanilla block without properties, such as `minecraft:stone`.
+    /// Vanilla block state, such as `minecraft:stone` or `minecraft:oak_log[axis=x]`.
+    /// The caller chooses names and properties from the pinned game version.
     pub block: &'static str,
 }
 
@@ -89,41 +95,109 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     Ok(file.finish()?)
 }
 
-/// Block names of one 16 × 16 × 16 section, `None` for air.
-type Section = Box<[Option<&'static str>; 4096]>;
+/// Check the syntax before writing NBT. Registry lookup belongs to the engine.
+pub(crate) fn parse_state(literal: &str) -> Option<BlockState> {
+    let token = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    };
+    if literal.len() > 256 {
+        return None;
+    }
+    let mut properties = BTreeMap::new();
+    let name = if let Some((name, fields)) = literal.split_once('[') {
+        for field in fields.strip_suffix(']')?.split(',') {
+            let (key, value) = field.split_once('=')?;
+            if !token(key)
+                || !token(value)
+                || properties.len() == 16
+                || properties
+                    .insert(key.to_owned(), value.to_owned())
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        name
+    } else {
+        literal
+    };
+    valid_dimension(name).then(|| BlockState {
+        name: name.into(),
+        properties,
+    })
+}
 
-fn section(out: &mut Vec<u8>, y: i32, blocks: Option<&Section>) {
+/// Indices in the platform's state table, with zero reserved for air.
+type Section = Box<[u8; 4096]>;
+
+fn section(
+    out: &mut Vec<u8>,
+    y: i32,
+    blocks: &[u8],
+    states: &[BlockState],
+    light: Option<&[u8; 2048]>,
+) {
     named(out, 1, "Y");
     out.extend((y as i8).to_be_bytes());
     named(out, 10, "block_states");
-    let mut palette = vec!["minecraft:air"];
-    let mut words = [0u64; 256];
-    for (at, block) in blocks.iter().flat_map(|b| b.iter()).enumerate() {
-        let Some(block) = *block else { continue };
-        let index = palette.iter().position(|b| *b == block).unwrap_or_else(|| {
-            palette.push(block);
-            palette.len() - 1
-        });
-        words[at / 16] |= (index as u64) << (4 * (at % 16));
+    // Keep air first and number the remaining states in first-use order,
+    // so old four-bit platforms retain their exact bytes and revision IDs.
+    let mut palette = vec![0u8];
+    let mut local = [0u8; 256];
+    for &id in blocks {
+        let index = &mut local[usize::from(id)];
+        if id != 0 && *index == 0 {
+            *index = palette.len() as u8;
+            palette.push(id);
+        }
     }
     named(out, 9, "palette");
     out.push(10);
     out.extend((palette.len() as u32).to_be_bytes());
-    for block in &palette {
-        string(out, "Name", block);
+    for &id in &palette {
+        let state = &states[usize::from(id)];
+        string(out, "Name", &state.name);
+        if !state.properties.is_empty() {
+            named(out, 10, "Properties");
+            for (key, value) in &state.properties {
+                string(out, key, value);
+            }
+            out.push(0);
+        }
         out.push(0);
     }
     if palette.len() > 1 {
+        // Java packs whole samples into each long, leaving spare high bits.
+        let bits = palette.len().next_power_of_two().ilog2().max(4) as usize;
+        let per_word = 64 / bits;
         named(out, 12, "data");
-        out.extend((words.len() as u32).to_be_bytes());
-        for word in words {
+        out.extend((blocks.len().div_ceil(per_word) as u32).to_be_bytes());
+        for group in blocks.chunks(per_word) {
+            let word = group.iter().rev().fold(0u64, |word, &id| {
+                (word << bits) | u64::from(local[usize::from(id)])
+            });
             out.extend(word.to_be_bytes());
         }
     }
-    out.extend([0, 0]);
+    out.push(0);
+    if let Some(levels) = light {
+        named(out, 7, "BlockLight");
+        out.extend(2048_i32.to_be_bytes());
+        out.extend(levels);
+    }
+    out.push(0);
 }
 
-fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>) -> Vec<u8> {
+fn chunk(
+    x: i32,
+    z: i32,
+    sections: Option<&BTreeMap<i32, Section>>,
+    states: &[BlockState],
+    light: Option<&light::ChunkLight>,
+) -> Vec<u8> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
     int(&mut nbt, "xPos", x);
@@ -138,11 +212,22 @@ fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>) -> Vec<u8> {
     // Players stand in the section above the highest block.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
+    if let Some(light) = light {
+        for &y in light.keys() {
+            all.entry(y).or_insert(None);
+        }
+    }
     named(&mut nbt, 9, "sections");
     nbt.push(10);
     nbt.extend((all.len() as u32).to_be_bytes());
     for (y, blocks) in all {
-        section(&mut nbt, y, blocks);
+        section(
+            &mut nbt,
+            y,
+            blocks.map_or(&[][..], |v| v.as_slice()),
+            states,
+            light.and_then(|m| m.get(&y)).map(Box::as_ref),
+        );
     }
     nbt.push(0);
     nbt
@@ -150,11 +235,17 @@ fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>) -> Vec<u8> {
 
 impl MapStore {
     /// Stage a native world made of `platform.blocks`. Built areas are limited
-    /// to 16 × 16 chunks and 15 different blocks.
+    /// to 16 × 16 chunks and 255 distinct non-air states. A state may have
+    /// up to 16 properties and its complete literal must fit in 256 bytes.
+    /// Includes initial block light for candles, lanterns and redstone lamps.
     pub fn stage_platform(&self, platform: &Platform) -> Result<Prepared> {
         let mut low = [i32::MAX; 2];
         let mut high = [i32::MIN; 2];
-        let mut names = std::collections::BTreeSet::new();
+        let mut names = BTreeMap::from([("minecraft:air", 0u8)]);
+        let mut states = vec![BlockState {
+            name: "minecraft:air".into(),
+            properties: BTreeMap::new(),
+        }];
         for (i, part) in platform.blocks.iter().enumerate() {
             let path = || format!("blocks/{i}");
             if (0..3).any(|axis| part.min[axis] > part.max[axis])
@@ -163,14 +254,28 @@ impl MapStore {
             {
                 return Err(invalid(path(), "cuboid corners out of order or height"));
             }
-            names.insert(part.block);
+            if let std::collections::btree_map::Entry::Vacant(slot) = names.entry(part.block) {
+                let state = parse_state(part.block)
+                    .ok_or_else(|| invalid(path(), "invalid block state"))?;
+                // Different property orders spell the same game state.
+                let id = states
+                    .iter()
+                    .position(|v| v == &state)
+                    .unwrap_or(states.len());
+                let index = u8::try_from(id)
+                    .map_err(|_| invalid(path(), "provide at most 255 non-air block states"))?;
+                slot.insert(index);
+                if id == states.len() {
+                    states.push(state);
+                }
+            }
             for (side, axis) in [0, 2].into_iter().enumerate() {
                 low[side] = low[side].min(part.min[axis].div_euclid(16));
                 high[side] = high[side].max(part.max[axis].div_euclid(16));
             }
         }
-        if platform.blocks.is_empty() || names.len() > 15 {
-            return Err(invalid("blocks", "provide 1 to 15 kinds of blocks"));
+        if platform.blocks.is_empty() {
+            return Err(invalid("blocks", "provide at least one cuboid"));
         }
         if (0..2).any(|side| i64::from(high[side]) - i64::from(low[side]) >= i64::from(MAX_CHUNKS))
         {
@@ -178,6 +283,7 @@ impl MapStore {
         }
         let mut chunks: BTreeMap<[i32; 2], BTreeMap<i32, Section>> = BTreeMap::new();
         for part in &platform.blocks {
+            let id = names[part.block];
             for x in part.min[0]..=part.max[0] {
                 for z in part.min[2]..=part.max[2] {
                     let sections = chunks
@@ -186,17 +292,18 @@ impl MapStore {
                     for y in part.min[1]..=part.max[1] {
                         let section = sections
                             .entry(y.div_euclid(16))
-                            .or_insert_with(|| Box::new([None; 4096]));
+                            .or_insert_with(|| Box::new([0; 4096]));
                         let at = y.rem_euclid(16) * 256 + z.rem_euclid(16) * 16 + x.rem_euclid(16);
-                        section[at as usize] = Some(part.block);
+                        section[at as usize] = id;
                     }
                 }
             }
         }
+        let lights = light::bake(&chunks, &states);
         let mut regions: BTreeMap<[i32; 2], RegionIndex> = BTreeMap::new();
         for x in low[0] - MARGIN..=high[0] + MARGIN {
             for z in low[1] - MARGIN..=high[1] + MARGIN {
-                let nbt = chunk(x, z, chunks.get(&[x, z]));
+                let nbt = chunk(x, z, chunks.get(&[x, z]), &states, lights.get(&[x, z]));
                 let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
                 frame.extend(xxh64(&nbt, 0).to_be_bytes());
                 frame.extend(
@@ -246,7 +353,82 @@ impl MapStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Position, Spawn};
+    use crate::{Position, Spawn, chunk::Chunk};
+
+    #[test]
+    fn a_plain_template_keeps_its_four_bit_encoding() -> std::result::Result<(), &'static str> {
+        let states = [
+            parse_state("minecraft:air").ok_or("air")?,
+            parse_state("minecraft:stone").ok_or("stone")?,
+        ];
+        let mut blocks = [0; 4096];
+        for at in [0, 15, 16, 4095] {
+            blocks[at] = 1;
+        }
+        let mut bytes = Vec::new();
+        section(&mut bytes, 3, &blocks, &states, None);
+        let mut expected = b"\x01\0\x01Y\x03\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x02\
+            \x08\0\x04Name\0\x0dminecraft:air\0\x08\0\x04Name\0\x0fminecraft:stone\0\
+            \x0c\0\x04data\0\0\x01\0"
+            .to_vec();
+        expected.extend(0x1000_0000_0000_0001_u64.to_be_bytes());
+        expected.extend(1_u64.to_be_bytes());
+        expected.resize(expected.len() + 253 * 8, 0);
+        expected.extend(0x1000_0000_0000_0000_u64.to_be_bytes());
+        expected.extend([0, 0]);
+        assert_eq!(bytes, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn packed_states_round_trip_across_word_and_palette_boundaries()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut states = vec![parse_state("minecraft:air").ok_or("air")?];
+        for instrument in ["harp", "bass", "snare", "hat", "flute", "bell"] {
+            for note in 0..25 {
+                for powered in [false, true] {
+                    let literal = format!(
+                        "minecraft:note_block[instrument={instrument},note={note},powered={powered}]"
+                    );
+                    states.push(parse_state(&literal).ok_or("note block")?);
+                }
+            }
+        }
+        for count in [16, 17, 33, 65, 129, 256] {
+            // Reverse the order to exercise the local palette remapping.
+            let blocks = Box::new(std::array::from_fn(|i| (count - 1 - i % count) as u8));
+            let sections = BTreeMap::from([(0, blocks)]);
+            let bytes = chunk(0, 0, Some(&sections), &states[..count], None);
+            let data = Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Terrain).into_data()?;
+            let palette = data.sections[&0].blocks.as_ref().ok_or("no blocks")?;
+            assert_eq!(palette.entries.len(), count);
+            for (i, &id) in sections[&0].iter().enumerate() {
+                let block = palette.get((i % 16) as u8, (i / 256) as u8, (i / 16 % 16) as u8);
+                assert_eq!(
+                    block,
+                    Some(&states[usize::from(id)]),
+                    "sample {i} of {count} states"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_states_cannot_be_written_as_palette_names() {
+        for state in [
+            "minecraft:",
+            "minecraft:oak_log[]",
+            "minecraft:oak_log[axis=x",
+            "minecraft:oak_log[axis=x,axis=z]",
+            "minecraft:oak_log[axis=]",
+            "minecraft:oak_log[axis=x]foo",
+            "minecraft:stone\0",
+        ] {
+            assert!(parse_state(state).is_none(), "{state}");
+        }
+        assert!(parse_state(&format!("minecraft:{}", "a".repeat(256))).is_none());
+    }
 
     #[test]
     fn a_node_restores_the_delivery_of_an_authored_world()

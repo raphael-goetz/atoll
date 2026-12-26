@@ -5,6 +5,42 @@ from `atoll-store` in the same process as the operation registry. It has no
 engine dependency. File and database calls are synchronous and belong on
 blocking workers, outside the simulation loop.
 
+## Ghost House
+
+`atoll_world::manor::generate(seed)` takes a `u64` and returns a `Platform`.
+Pass it to `MapStore::stage_platform` to get an immutable native revision.
+The map generator runs without a server or a resource pack. The game still
+owns the clock, weather, player effects and changes to doors and lights.
+[Arena uses full brightness](../../docs/architecture/distros.md#development-sessions).
+Use Dev to inspect the pools of light.
+
+Run `cargo run -p atoll-world --example manor -- 26` from the workspace root.
+The example prints the revision and its size and writes six PNGs under
+`target/manor/26/`. The elevation looks north from the drive. The other
+views show the grounds and four floors with north at the top. On the plans,
+yellow marks a key, orange a lock, blue a hiding place, red a single-exit
+room and green an escape. The colors are a diagram of the blocks and markers.
+
+The 45 × 33 house sits in an 80 × 80 enclosure. Feet are at Y 60 in the
+cellar, 64 in the garden and hall, 70 in the gallery and 74 in the attic.
+The marker IDs are local to the revision. Numbered IDs start at 1.
+
+| IDs | How to use them |
+| --- | --- |
+| `ghost_*`, `haunted_*` | Three ghost and twelve haunted positions. For larger groups of haunted players, the spawn list also has `arrival`, `arrival_2` and `arrival_3` in the hall. |
+| `key_*`, `lock_*` | Choose from 33 key spots and 21 lock plates. Each plate is next to its marker, one block above foot level. |
+| `exit_gate`, `exit_tunnel` | Check the matching cuboid region during escape. The gate zone is inside the bars so a runner cannot leave the map. |
+| `door_*`, `candle_*`, `lantern_*`, `lamp_*` | Look up the objective with the same ID to change the fixture. The redstone lamps start unlit. |
+| `sound_upstairs_*`, `sound_cellar_*`, `sound_outside_*` | Sound origins by area. |
+| `lobby_camera_*` | The markers are ground references. Follow the six elevated points of the `lobby_camera` path in order to descend from the gate to the porch. |
+| `hide_*`, `risk_bath`, `risk_vault` | Sheltered positions and the two rooms with only one way out. Each has a cluster of four red candles. |
+
+Markers are clear standing positions with X and Z centered on the block.
+For locks, doors and lights, floor the coordinates of the matching objective
+to get the block to interact with. A door objective points to the first
+lower leaf of an open pair. The other leaf is one block south for east-facing
+doors and one block east for south-facing doors. Each has an upper half.
+
 ## Intake and publication
 
 1. A trusted upload handler calls `MapStore::stage_directory` on a private,
