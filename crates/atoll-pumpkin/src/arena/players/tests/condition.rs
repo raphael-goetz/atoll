@@ -1,6 +1,62 @@
 use super::*;
 use atoll_types::play::Status;
+use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Result {
+    let f = Fixture::new().await?;
+    let falling = f.bot(4.)?;
+    let held = f.bot(5.)?;
+    let down = f.bot(6.)?;
+    let movement = |y| ClientMove {
+        position: Some(Vector3::new(4., y, 4.)),
+        yaw: None,
+        pitch: None,
+        head_yaw: None,
+        on_ground: false,
+        horizontal_collision: false,
+    };
+    let fall = |y| {
+        assert_eq!(
+            falling.player.apply_client_move(&f.server, movement(y)),
+            ClientMoveOutcome::Applied
+        );
+    };
+    fall(66.);
+    assert!(
+        falling
+            .player
+            .client
+            .java()
+            .ok_or("Java")?
+            .client_is_floating
+            .load(Relaxed)
+    );
+    for bot in [&held, &down] {
+        let client = bot.player.client.java().ok_or("Java")?;
+        client.client_is_floating.store(true, Relaxed);
+        client.above_ground_tick_count.store(79, Relaxed);
+    }
+    f.apply(PlayerAction::Hold {
+        player: held.id(),
+        still: true,
+    });
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(f.game.hit(&down.player, None, 25., true));
+    // Tick the actual player flight check beyond the normal 80-tick grace.
+    for tick in 1..=100 {
+        fall(66. - f64::from(tick) * 0.5);
+        for bot in [&held, &down, &falling] {
+            bot.player.tick(&f.server);
+            let client = bot.player.client.java().ok_or("Java")?;
+            assert!(!client.is_closed());
+            assert!(!client.client_is_floating.load(Relaxed));
+            assert_eq!(client.above_ground_tick_count.load(Relaxed), 0);
+        }
+    }
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn round_end_between_detachment_and_departure_restores_the_original_body() -> Result {
