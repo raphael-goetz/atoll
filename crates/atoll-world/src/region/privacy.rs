@@ -14,7 +14,7 @@ use flate2::{
     write::{GzEncoder, ZlibEncoder},
 };
 use tempfile::NamedTempFile;
-use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
+use xxhash_rust::xxh32::xxh32;
 
 use super::{RegionIndex, RegionWriter, expand};
 use crate::{
@@ -100,12 +100,7 @@ impl RegionIndex {
 
 fn encode(compression: u8, bytes: &[u8]) -> Result<Vec<u8>> {
     let output = match compression {
-        0 => {
-            let mut frame = (bytes.len() as u32).to_be_bytes().to_vec();
-            frame.extend(xxh64(bytes, 0).to_be_bytes());
-            frame.extend(zrip::compress(bytes, 1).map_err(|_| damaged())?);
-            frame
-        }
+        0 => super::native_frame(bytes)?,
         1 => {
             let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(bytes)?;

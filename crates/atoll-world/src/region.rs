@@ -155,6 +155,25 @@ pub(crate) fn expand(path: &str, codec: u8, mut bytes: &[u8]) -> Result<Vec<u8>>
 
 mod privacy;
 
+// Keep Java NBT intact inside the same frames used by generated platforms.
+// The arena mounts these directly, without running a converter on a release.
+fn native_frame(nbt: &[u8]) -> Result<Vec<u8>> {
+    let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
+    frame.extend(xxh64(nbt, 0).to_be_bytes());
+    frame.extend(zrip::compress(nbt, 1).map_err(|_| invalid("chunk", "cannot compress a chunk"))?);
+    if frame.len() > MAX_NBT_BYTES {
+        return Err(invalid("chunk", "compressed chunk exceeds the size limit"));
+    }
+    Ok(frame)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Intake {
+    Import,
+    Overlay,
+    Writable,
+}
+
 struct Frame {
     slot: u16,
     compression: u8,
@@ -172,7 +191,7 @@ impl RegionIndex {
         Ok([x * 32 + i32::from(slot % 32), z * 32 + i32::from(slot / 32)])
     }
 
-    /// Read and check every chunk of a region file. In a `foreign` file, custom
+    /// Read and check every chunk of a region file. In an imported file, custom
     /// items lose their identity. Returns whether there were any.
     #[expect(clippy::too_many_arguments, reason = "one caller, all distinct")]
     pub(crate) fn read(
@@ -183,16 +202,17 @@ impl RegionIndex {
         blobs: &BlobStore,
         remaining: &mut u64,
         sidecars: &mut BTreeSet<String>,
-        foreign: bool,
+        intake: Intake,
     ) -> Result<bool> {
         let mut slots = BTreeMap::new();
         let mut reduced = false;
+        let wrap = intake == Intake::Writable && !self.native && self.kind != ChunkKind::Poi;
         self.frames(root, path, sidecars, |frame| {
             let Frame {
                 slot,
                 mut compression,
                 mut external,
-                timestamp,
+                mut timestamp,
                 mut payload,
             } = frame;
             let [x, z] = self.coordinates(slot)?;
@@ -201,7 +221,7 @@ impl RegionIndex {
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
                 .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
-            if foreign {
+            if intake == Intake::Import {
                 // Entity documents may have a root without a name.
                 let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
                 let clean = without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
@@ -232,11 +252,17 @@ impl RegionIndex {
                     return Err(invalid(label, "incompatible native terrain record"));
                 }
             } else {
-                if self.native {
+                if self.native || wrap {
                     crate::chunk::check_native_nbt(&nbt).map_err(|source| WorldError::Nbt {
                         path: label.clone(),
                         source,
                     })?;
+                }
+                if wrap {
+                    payload = native_frame(&nbt)?;
+                    compression = 0;
+                    external = false;
+                    timestamp = 0;
                 }
                 Chunk::decode(nbt, x, z, version, self.kind)
                     .into_data()
@@ -256,6 +282,7 @@ impl RegionIndex {
             );
             Ok(())
         })?;
+        self.native |= wrap;
         self.slots.extend(slots);
         Ok(reduced)
     }

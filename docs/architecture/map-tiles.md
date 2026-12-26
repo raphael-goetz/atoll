@@ -152,7 +152,8 @@ using the coarser edge for the transition.
    water. Fluids have a fixed 8/9-block surface, including a separate water
    layer on waterlogged models. Entity-specific banner patterns, player
    skins, flowing-fluid simulation and animation playback are outside this
-   preview. Native PCHK chunks remain explicitly unsupported.
+   preview. Build saves Java NBT in the same frames as generated platforms.
+   Older PCHK revisions need a new save in Build before they can be rendered.
 4. Composite surface colors top down. Reuse 32 × 32 column summaries for
    level 1, then reduce four children per parent. The 256 × 256 thumbnails
    use the overworld when present, otherwise the first available dimension.

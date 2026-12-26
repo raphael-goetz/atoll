@@ -219,6 +219,11 @@ impl Engine {
         if build.is_some() {
             // Admission and interaction privileges come from the project.
             basic.spawn_protection = 0;
+            // A hosted project always starts from a fresh private copy. Its
+            // checkpoint needs the Java terrain document for review and play.
+            if config.storage.writer_generation.is_some() {
+                advanced.world.chunk = storage::build_format();
+            }
         }
         let trusted_proxies = if let Some(forwarding) = config.forwarding {
             let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
@@ -234,6 +239,7 @@ impl Engine {
         let root = path::absolute(&config.data_dir)?;
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
+        let format = advanced.world.chunk.clone();
         let lobby = config.lobby;
         let seed = basic.seed;
         let storage = Arc::new(
@@ -241,7 +247,7 @@ impl Engine {
                 if let Some(policy) = lobby {
                     storage_config.open_static(&root, policy.spawn, seed)
                 } else {
-                    storage_config.open(&root)
+                    storage_config.open_with_format(&root, &format)
                 }
             })
             .await??,

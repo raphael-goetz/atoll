@@ -385,6 +385,13 @@ impl MapStore {
         }
         let mut remaining = MAX_EXPANDED_WORLD;
         let foreign = parent.is_none();
+        let intake = if foreign {
+            region::Intake::Import
+        } else if base.is_some() {
+            region::Intake::Overlay
+        } else {
+            region::Intake::Writable
+        };
         let mut skipped = Vec::new();
         let (bytes, level) = read_nbt(root, "level.dat", &mut remaining)?;
         let bytes = own_items(foreign, "level.dat", bytes, &level, &mut skipped)?;
@@ -450,12 +457,19 @@ impl MapStore {
                     blobs,
                     &mut remaining,
                     &mut sidecars,
-                    foreign,
+                    intake,
                 )?;
                 if reduced {
                     skipped.push(identities(path));
                 }
-                regions.insert(path.clone(), self.put(&index)?);
+                let name = match path.strip_suffix(".mca") {
+                    Some(stem) if index.native => format!("{stem}.pump"),
+                    _ => path.clone(),
+                };
+                if intake == region::Intake::Writable && regions.contains_key(&name) {
+                    return Err(invalid(path, "mixed native and Anvil region"));
+                }
+                regions.insert(name, self.put(&index)?);
             }
         }
         if let Some(path) = sidecars.first() {

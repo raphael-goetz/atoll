@@ -1,0 +1,319 @@
+//! Follow an imported spawn from a builder's live project into an arena.
+
+use std::fs;
+
+use atoll_mapgen::{RenderConfig, render, wire::Detail};
+use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, SaveOutcome, StorageConfig};
+use atoll_store::BlobId;
+use atoll_world::{
+    Compare, Cuboid, Decision, MapMetadata, MapSelector, MapSource, Marker, Platform, Prepared,
+    ReleaseRuntime, ReviewTarget, Roster, ValidationProfile, chunk::ChunkKind,
+};
+
+use super::*;
+
+#[path = "../../../../atoll-world/tests/support/arena_data.rs"]
+mod fixture;
+
+const DIM: &str = "minecraft:overworld";
+const FLOOR: [i32; 3] = [2, 63, 2];
+const CHEST: [i32; 3] = [7, 64, 2];
+
+fn import(store: &Store, maps: &MapStore) -> Result<Prepared> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    // Use the same level metadata as a small generated map, with one
+    // uncompressed Anvil chunk from the release fixtures.
+    let mut metadata = MapMetadata::default();
+    fixture::starts(&mut metadata);
+    metadata.markers.insert(
+        "entrance".into(),
+        Marker {
+            position: metadata.spawns["s1"].position.clone(),
+            label: "Entrance".into(),
+            public: false,
+        },
+    );
+    let platform = maps.stage_platform(&Platform {
+        blocks: vec![Cuboid {
+            min: FLOOR,
+            max: FLOOR,
+            block: "minecraft:stone",
+        }],
+        spawn: [2, 64, 2],
+        metadata: metadata.clone(),
+    })?;
+    let level = maps.manifest(platform.id())?.files["level.dat"];
+    fs::write(root.join("level.dat"), store.blobs().get(level)?)?;
+    let mut terrain = fixture::terrain(false);
+    // A glowstone ceiling with baked light in the air section beneath it.
+    let list = b"sections\x0a\0\0\0\x02";
+    let count = terrain
+        .windows(list.len())
+        .position(|v| v == list)
+        .ok_or("no sections")?
+        + list.len()
+        - 1;
+    terrain[count] = 3;
+    terrain.truncate(terrain.len() - 2);
+    terrain.extend(b"\x07\0\x0aBlockLight\0\0\x08\0");
+    for level in 0_u8..16 {
+        terrain.extend([level.saturating_sub(1) * 17; 128]);
+    }
+    terrain.extend(b"\0\x01\0\x01Y\x05\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01");
+    terrain.extend(b"\x08\0\x04Name\0\x13minecraft:glowstone\0\0\0\0");
+    let tags = b"\x03\0\x0bDataVersion\0\0\x14\x15\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0\x03\0\x04yPos\xff\xff\xff\xfc\x01\0\x09isLightOn\x01";
+    terrain.splice(3..3, tags.iter().copied());
+    let mut region = vec![0; 8192];
+    region[..4].copy_from_slice(&[0, 0, 2, 1]);
+    region.extend((terrain.len() as u32 + 1).to_be_bytes());
+    region.push(3);
+    region.extend(terrain);
+    assert!(region.len() <= 12288);
+    region.resize(12288, 0);
+    let regions = root.join("dimensions/minecraft/overworld/region");
+    fs::create_dir_all(&regions)?;
+    fs::write(regions.join("r.0.0.mca"), region)?;
+    let base = maps.stage_directory(root)?;
+    Ok(maps.stage_metadata(base.id(), &metadata)?)
+}
+
+fn preview(store: &Store, maps: &MapStore, map: MapId, before: BlobId, revision: BlobId) -> Result {
+    let chunk = maps
+        .chunk(revision, DIM, ChunkKind::Terrain, 0, 0)?
+        .into_data()?;
+    let light = chunk.sections[&4]
+        .block_light
+        .as_ref()
+        .ok_or("lost light")?;
+    assert_eq!(light[15 * 128 + 68], 0xee);
+    assert!(chunk.records().any(|record| {
+        record
+            .windows(b"minecraft:diamond".len())
+            .any(|s| s == b"minecraft:diamond")
+    }));
+    let mut input = Compare {
+        target: ReviewTarget {
+            map,
+            branch: "main".into(),
+            revision,
+        },
+        base: None,
+        cursor: None,
+    };
+    loop {
+        let page = maps.compare("local", "reviewer", input.clone())?;
+        assert_eq!(page.base, Some(before));
+        if let Some(diff) = page
+            .chunks
+            .iter()
+            .find(|d| d.chunk == [0, 0] && d.channel == ChunkKind::Terrain)
+        {
+            assert_eq!(diff.modified.positions, [FLOOR]);
+            assert!(diff.added.positions.contains(&CHEST));
+            assert!(diff.entities);
+            break;
+        }
+        input.cursor = Some(page.next.ok_or("missing spawn chunk delta")?);
+    }
+    let report = render(
+        store,
+        revision,
+        &RenderConfig {
+            levels: 1,
+            ..Default::default()
+        },
+    )?;
+    let tile = report
+        .tiles
+        .iter()
+        .find(|t| t.tile.dimension == DIM && (t.tile.level, t.tile.x, t.tile.z) == (0, 0, 0))
+        .ok_or("missing spawn tile")?;
+    assert_eq!(tile.coverage.unsupported, 0);
+    let detail = Detail::decode(&store.blobs().get(tile.blob)?)?;
+    assert!(
+        detail
+            .passes
+            .iter()
+            .flatten()
+            .any(|face| face.vertices.iter().any(|v| v.position == [7., 65., 2.]))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> Result {
+    let stage = Stage::new().await?;
+    let store = stage.fixture.store.clone();
+    let maps = MapStore::new(store.clone());
+    let base = import(&store, &maps)?;
+    let runtime_digest = store.blobs().put(b"arena runtime")?;
+    let profile = ValidationProfile::vanilla(runtime_digest);
+    maps.validate_release(base.id(), &profile)?;
+    let map = store.write(|tx| {
+        let map = maps.create(tx, "local", "Duel", None, &base)?.id;
+        maps.configure(tx, "local", "admin", map, None, &profile)?
+            .commit(tx)?;
+        Ok(map)
+    })?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage.say(builder, "open Duel", "You are in Duel.").await?;
+    stage
+        .fill(builder, Selection::new(FLOOR, FLOOR), "gold_block")
+        .await?;
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let chest = furnished()?.get([0; 3]).ok_or("no chest")?.clone();
+    let state = chest.state;
+    let paste = Operation::Paste {
+        clipboard: Arc::new(Clipboard::new([1; 3], [0; 3], vec![Some(chest)], vec![])?),
+        origin: CHEST,
+        transform: Transform::IDENTITY,
+        air: true,
+    };
+    let planned = plan(&edit, Selection::new(CHEST, CHEST), paste).await?;
+    let prepared = edit.prepare(planned, Arc::default()).await?;
+    assert_eq!(edit.apply(prepared, Arc::default()).await?.changed, 1);
+    drop(edit);
+    stage.say(builder, "save", "Saved.").await?;
+    let revision = maps.get("local", map)?.branches["main"];
+    assert_ne!(revision, base.id());
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    let instance = InstanceId::generate();
+    store.write(|tx| {
+        let key = maps
+            .submit(tx, "local", "builder", map, "main", revision)?
+            .commit(tx)?
+            .key();
+        let evidence = maps
+            .validate_candidate(tx, "local", "builder", key)?
+            .commit(tx)?;
+        maps.review(tx, "local", "reviewer", key, Decision::Approve)?
+            .commit(tx)?;
+        let release = maps
+            .publish(tx, "local", "publisher", key, evidence.digest)?
+            .commit(tx)?;
+        let source = MapSource {
+            map,
+            selector: MapSelector::Release(release.id),
+        };
+        let roster = Roster {
+            players: 2,
+            teams: Default::default(),
+            capabilities: Default::default(),
+        };
+        let runtime = ReleaseRuntime {
+            runtime_digest,
+            game: None,
+            pack: None,
+            registry: None,
+        };
+        let selection = maps.resolve_map(tx, "local", &[source], &roster, runtime)?;
+        MapStore::pin_instance(tx, instance, 1, &selection)?;
+        Ok(())
+    })?;
+    preview(&store, &maps, map, base.id(), revision)?;
+    let objects = maps.arena_objects(instance, 1, revision)?;
+    let root = tempfile::tempdir()?;
+    let snapshot = root.path().join("snapshot");
+    let (spawns, metadata) = MapStore::restore_arena_metadata(revision, objects, &snapshot)?;
+    assert!(spawns.contains(&[2, 64, 2]));
+    assert_eq!(metadata.markers, maps.metadata(base.id())?.markers);
+    stage.close().await?;
+    let server = Engine::start(EngineConfig {
+        data_dir: root.path().join("arena"),
+        port: 0,
+        online_mode: false,
+        ..Distro::Arena.settings()
+    })
+    .await?;
+    let template = MatchTemplate {
+        map: "duel".into(),
+        map_id: Some(map.to_string()),
+        revision: 1,
+        snapshot: Some(snapshot),
+    };
+    server.verify_match_template(&template, &spawns).await?;
+    let slot = server.create_match(template).await?.id;
+    server.start_match(slot)?;
+    assert_eq!(
+        Some(server.match_block(slot, FLOOR).await?),
+        state_from_name("minecraft:gold_block")
+    );
+    assert_eq!(server.match_block(slot, CHEST).await?, state);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_existing_native_revision_converts_on_a_private_build_copy() -> Result {
+    let fixture = Fixture::new()?;
+    let store = &fixture.store;
+    let maps = MapStore::new(store.clone());
+    let mut metadata = MapMetadata::default();
+    fixture::starts(&mut metadata);
+    let base = maps.stage_platform(&Platform {
+        spawn: [2, 64, 2],
+        metadata,
+        blocks: vec![Cuboid {
+            min: [0, 63, 0],
+            max: [15, 63, 15],
+            block: "minecraft:stone",
+        }],
+    })?;
+    let map = store.write(|tx| Ok(maps.create(tx, "local", "Duel", None, &base)?.id))?;
+    let workspace = maps.open_workspace("local", map, "main")?;
+    let source = fixture.root.path().join("import");
+    maps.export(base.id(), &source)?;
+    let instance = fixture.root.path().join("standalone");
+    // The standalone server uses the same native writer as older projects.
+    let engine = Engine::start(EngineConfig {
+        data_dir: instance.clone(),
+        port: 0,
+        online_mode: false,
+        storage: StorageConfig {
+            convert: true,
+            source: Some(source),
+            writer_generation: Some(workspace.generation()),
+            ..Default::default()
+        },
+        ..Distro::Build.settings()
+    })
+    .await?;
+    let SaveOutcome::Saved { digest, .. } = engine.drain(Duration::ZERO).await? else {
+        return Err("missing native save".into());
+    };
+    let native = maps.checkpoint_writable(
+        &workspace,
+        base.id(),
+        &instance.join("world"),
+        digest.parse()?,
+        None,
+    )?;
+    maps.close_workspace(&workspace)?;
+    let name = "dimensions/minecraft/overworld/region/r.0.0.pump";
+    let original = maps.manifest(native)?.regions[name];
+    assert!(matches!(
+        maps.chunk(native, DIM, ChunkKind::Terrain, 0, 0)?,
+        atoll_world::chunk::Chunk::Unsupported(atoll_world::chunk::ChunkError::Native)
+    ));
+    let project = fixture.host(map, Physics::default());
+    let edit = project.edit(writer()).await?;
+    let area = Selection::new(FLOOR, FLOOR);
+    let copied = edit.copy(area, Mask::Any, FLOOR, Arc::default()).await?;
+    assert_eq!(copied.get([0; 3]).unwrap().state, STONE);
+    drop(edit);
+    let now = Instant::now();
+    project.evict_idle(now).await?;
+    let converted = project
+        .evict_idle(now + GRACE)
+        .await?
+        .ok_or("no revision")?;
+    assert_eq!(maps.manifest(converted)?.parents, [native]);
+    maps.validate_release(
+        converted,
+        &ValidationProfile::vanilla(store.blobs().put(b"runtime")?),
+    )?;
+    assert_eq!(maps.verify(native)?.id(), native);
+    assert_eq!(maps.manifest(native)?.regions[name], original);
+    Ok(())
+}

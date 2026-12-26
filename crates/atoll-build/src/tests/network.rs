@@ -2,6 +2,7 @@
 //! server tells them.
 
 mod furniture;
+mod release;
 
 use std::{
     collections::HashMap,

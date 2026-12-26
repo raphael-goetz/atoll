@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use pumpkin_config::chunk::ChunkConfig;
+use pumpkin_config::chunk::{AnvilChunkConfig, ChunkCompression, ChunkConfig, Compression};
 use pumpkin_util::world_seed::Seed;
 use pumpkin_world::{
     chunk::io::converter::{convert_world, force_upgrade_world, requires_conversion},
@@ -294,7 +294,16 @@ impl StorageConfig {
         })
     }
 
-    pub(crate) fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
+    #[cfg(test)]
+    fn open(&self, instance_root: &Path) -> Result<Storage, EngineError> {
+        self.open_with_format(instance_root, &ChunkConfig::Pump)
+    }
+
+    pub(crate) fn open_with_format(
+        &self,
+        instance_root: &Path,
+        format: &ChunkConfig,
+    ) -> Result<Storage, EngineError> {
         self.validate()?;
         let readonly = self.mode == StorageMode::ReadOnly;
 
@@ -355,7 +364,7 @@ impl StorageConfig {
         let binding = root.join(".atoll-base");
         let base = if cfg!(feature = "world-write") && self.convert {
             if let Some(source) = &source {
-                import(source, &root)?;
+                import(source, &root, format)?;
             }
             None
         } else if let Some(source) = source {
@@ -387,7 +396,7 @@ impl StorageConfig {
             None
         };
         if root.join("level.dat").try_exists()? {
-            check_format(&root)?;
+            check_format_for(&root, format)?;
         }
         Ok(Storage {
             root,
@@ -412,7 +421,16 @@ fn require_empty(root: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn import(source: &Path, root: &Path) -> Result<(), EngineError> {
+pub(crate) fn build_format() -> ChunkConfig {
+    ChunkConfig::Anvil(AnvilChunkConfig {
+        compression: ChunkCompression {
+            algorithm: Compression::ZLib,
+            ..Default::default()
+        },
+    })
+}
+
+fn import(source: &Path, root: &Path, format: &ChunkConfig) -> Result<(), EngineError> {
     require_empty(root)?;
     if !source.join("level.dat").is_file() {
         return Err(EngineError::InvalidConfig(
@@ -422,12 +440,16 @@ fn import(source: &Path, root: &Path) -> Result<(), EngineError> {
     // A failed conversion cannot expose a half-converted map on the next boot.
     let staging = TempDir::new_in(root.join(".atoll"))?;
     copy_tree(source, staging.path(), false)?;
-    force_upgrade_world(staging.path(), &Default::default()).map_err(setup_error)?;
-    convert_world(staging.path(), &ChunkConfig::Pump, true).map_err(setup_error)?;
+    let anvil = match format {
+        ChunkConfig::Anvil(config) => config.clone(),
+        _ => AnvilChunkConfig::default(),
+    };
+    force_upgrade_world(staging.path(), &anvil).map_err(setup_error)?;
+    convert_world(staging.path(), format, true).map_err(setup_error)?;
     for directory in dimensions(staging.path())? {
         migrate_legacy_forced_chunks(&directory).map_err(setup_error)?;
     }
-    check_format(staging.path())?;
+    check_format_for(staging.path(), format)?;
     for entry in fs::read_dir(staging.path())? {
         let entry = entry?;
         if entry.file_name() != "level.dat" {
@@ -439,6 +461,10 @@ fn import(source: &Path, root: &Path) -> Result<(), EngineError> {
 }
 
 pub(crate) fn check_format(root: &Path) -> Result<(), EngineError> {
+    check_format_for(root, &ChunkConfig::Pump)
+}
+
+fn check_format_for(root: &Path, format: &ChunkConfig) -> Result<(), EngineError> {
     if AnvilLevelInfo::requires_conversion(root).map_err(setup_error)? {
         return Err(EngineError::ConversionRequired);
     }
@@ -451,9 +477,7 @@ pub(crate) fn check_format(root: &Path) -> Result<(), EngineError> {
         }
         for folder in ["region", "entities"] {
             let child = directory.join(folder);
-            if child.try_exists()?
-                && requires_conversion(&child, &ChunkConfig::Pump).map_err(setup_error)?
-            {
+            if child.try_exists()? && requires_conversion(&child, format).map_err(setup_error)? {
                 return Err(EngineError::ConversionRequired);
             }
         }
