@@ -43,16 +43,8 @@ Run from the workspace root with the usual shared Cargo target directory.
 
 ```sh
 cargo test -p atoll-model
-cargo test -p atoll-model --target wasm32-unknown-unknown --test animation_trace --no-run
+cargo xtask wasm-traces
 cargo bench -p atoll-model --bench animation
-```
-
-Set `TRACE_WASM` to the executable printed by the second command. Run the matching wasm-bindgen CLI and execute its generated loader.
-
-```sh
-trace_dir=$(mktemp -d)
-wasm-bindgen --target nodejs --out-dir "$trace_dir" --out-name animation_trace "$TRACE_WASM"
-node "$trace_dir/animation_trace.js"
 ```
 
 Both targets assert the same BLAKE3 digest over little-endian local channels, world matrices and ordered event times, types and IDs. A mismatch traps in WASM. [Golden tests](../../crates/atoll-model/tests/all/animation.rs) independently check numeric poses, marker sequences, skips, interruptions, rewinds and distant updates.

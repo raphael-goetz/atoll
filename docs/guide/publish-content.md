@@ -56,6 +56,12 @@ itself. See [Sounds](../development/sounds.md).
 
 ## Hand it to a player
 
+In Studio, open the published item or block and use **Give it to a player**
+under the preview. Enter the player and an amount, and choose a server if
+several run the release. A player's name needs the grant `players.identity`.
+Without it, enter the UUID.
+
+From a script or the CLI, use the operations.
 `item.deliver` puts one stack into the inventory of an online player. It
 takes the network, group, instance, its `generation`, the `release`, the
 player's UUID as `player`, the item's permanent ID as `id` and a `count`.
@@ -153,10 +159,22 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
    world.
    `mob.clear` removes your mobs again, for good. Its plan says how many.
 
+To look at a published mob in Studio, open **Kraken → Models** and choose it
+under **Mob entry**: its hitboxes on the moving model, and its goals and drops
+as a table. **Preview in game** on the same page spawns it on a server and
+removes it again, in place of the calls in step 6.
+
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read
 the instance log: it says why the server refused. Players see mobs only with
 the resource pack of the release. Mobs on a read-only map, such as the bundled
 lobby, are gone after a restart. In a writable world they are saved with it.
+
+Tern in Studio can draft the mob for you: choose **Draft**, the kind **Mob**,
+the model from step 3 and the items it may drop, then describe the mob. The
+model entry must be released first. Name a bone or clip in the description if
+the mob should use it. **Verify** in Tern checks a draft before you request
+review and names the entry and field of each problem. Do this for a mob: a
+review request does not notice a wrong bone or clip.
 
 Mobs can also appear by themselves with `spawn_rules`, but only on the
 survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the

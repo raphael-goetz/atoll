@@ -43,6 +43,7 @@ atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-chat.workspace = true
 atoll-kraken.workspace = true
+atoll-moderation.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true
 reqwest.workspace = true

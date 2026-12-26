@@ -47,6 +47,7 @@ mod sanctions;
 mod sealing;
 pub mod secrets;
 pub mod social;
+pub mod support;
 mod system;
 pub mod uploads;
 
@@ -214,12 +215,18 @@ pub struct Registry {
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
     uploads: uploads::Uploads,
+    turns: assistant::Turns,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Assistant turns in flight, shared by every transport.
+    pub(crate) fn turns(&self) -> &assistant::Turns {
+        &self.turns
     }
 
     /// Upload policy and in-flight accounting shared by every transport and
@@ -253,6 +260,7 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        support::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
@@ -457,6 +465,7 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| appeals::audit_target(name, &call.input))
+            .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
             .or_else(|| mutation::observation_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
@@ -520,8 +529,10 @@ impl Registry {
         // a response, a request or a console line belong in the audit trail.
         // Current values and handed-over clicks are no access to protected
         // data either. What a click runs has an audit row of its own.
+        // Studio asks for the step of a running turn every second. The turn
+        // itself is recorded when it ends, unless its connection broke before.
         if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
-            || (name == control::NODE_LIVE && result.is_ok())
+            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
         {
             return result.map_err(|error| ctx.annotate(error));
         }

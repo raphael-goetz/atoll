@@ -332,7 +332,7 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 
 | Route | Operation | Shows |
 | --- | --- | --- |
-| `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Live support conversations do not exist yet. |
+| `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Also open conversations, longest wait, first reply and resolution times of [live support](../guide/support.md), read from counters. |
 | `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. |
 | `/queues` | `queue.inspect`, `reservation.inspect` | Waiting players, oldest wait, rooms and matches (step 53). |
 
@@ -346,6 +346,9 @@ All three return numbers only.
 | `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. It works only together with `moderation.read`, which `duty.evidence` does not carry: the base role has to. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
 | `moderation.read` | moderator | Reads cases, the assist status and the support summary, and is needed for every assessment. No other built-in role except the owner carries it, so `supporter` with `duty.evidence` can use no assessment. |
+| `support.read` | supporter, moderator, admin | Reads [support conversations](../guide/support.md). |
+| `support.respond`, `support.notes` | supporter | Answering players is a duty of its own. |
+| `support.assign` | moderator, admin | Assigns and escalates conversations. |
 | `players.read` | supporter, moderator and every duty | Reads the player summary. |
 
 The owner holds every grant.

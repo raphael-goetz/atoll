@@ -23,4 +23,5 @@ mod registry;
 mod sanctions;
 mod sanctions_auth;
 mod social;
+mod support;
 mod webhooks;

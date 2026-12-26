@@ -752,6 +752,9 @@ fn Editor(doc: Document) -> Element {
                             if crate::content::supported(&family) {
                                 crate::content::ContentPreview { schema: family.clone(), payload: body.read().payload.clone() }
                             }
+                            if matches!(family.as_str(), "atoll.item" | "atoll.block") {
+                                crate::content::give::GiveToPlayer { schema: family.clone(), id: saved.id.clone() }
+                            }
                         }
                     }
                 }

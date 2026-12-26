@@ -88,7 +88,11 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
         .unwrap_or_else(|| panic!("missing control {id}"));
     let (name, data): (&str, Box<dyn Any>) = match value {
         Some(value) => (
-            if id.ends_with("-type") || id.ends_with("-kind") {
+            if ["-type", "-kind", "tern-model", "tern-draft"]
+                .iter()
+                .any(|end| id.ends_with(end))
+                || ["ce-appearance", "ce-mob"].contains(&id)
+            {
                 "change"
             } else {
                 "input"
@@ -975,6 +979,85 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     server.abort();
 }
 
+/// The whole inbox against the real registry: open, claim, answer, note, close.
+#[tokio::test]
+async fn staff_claim_answer_note_and_close_a_support_conversation() {
+    use atoll_moderation::support;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let player = atoll_types::players::PlayerRef::generate();
+    let ticket = store
+        .write(|tx| {
+            let (key, now) = (OperationId::generate(), atoll_types::Timestamp::now());
+            let sent = support::send(
+                tx,
+                network,
+                player,
+                key,
+                "I lost my items",
+                support::Via::Game,
+                now,
+            )?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    let path = format!("/support?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let entry = format!("open-{ticket}");
+    settle(&mut dom, "the conversation in the list", |html| {
+        html.contains(&entry) && !html.contains("I lost my items")
+    })
+    .await;
+    interact(&mut dom, &entry, None);
+    settle(&mut dom, "the thread before the claim", |html| {
+        html.contains("I lost my items")
+            && html.contains("Claim the conversation")
+            && html.contains("Players never see these notes.")
+    })
+    .await;
+    interact(&mut dom, "support-claim", None);
+    settle(&mut dom, "the claimed thread", |html| {
+        !html.contains("support-claim") && !html.contains("Claim the conversation")
+    })
+    .await;
+    interact(&mut dom, "support-reply", Some("Which\nworld?"));
+    interact(&mut dom, "support-reply-send", None);
+    settle(&mut dom, "the queued answer", |html| {
+        html.contains("Which world?") && html.contains("Waiting for the player")
+    })
+    .await;
+    interact(&mut dom, "support-note", Some("Known problem"));
+    interact(&mut dom, "support-note-add", None);
+    settle(&mut dom, "the note", |html| !html.contains("No notes yet.")).await;
+    interact(&mut dom, "support-close", None);
+    settle(&mut dom, "the question before closing", |html| {
+        html.contains("Close the conversation")
+    })
+    .await;
+    let seen = store
+        .read(|tx| {
+            Ok(support::mine(
+                tx,
+                network,
+                player,
+                10,
+                atoll_types::Timestamp::now(),
+            )?)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen.state, support::PlayerState::WaitingForYou);
+    let bodies: Vec<_> = seen.messages.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["I lost my items", "Which world?"]);
+    server.abort();
+}
+
 #[tokio::test]
 async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     use atoll_ai::fake::{FakeProvider, Reply};
@@ -1176,6 +1259,101 @@ async fn the_drawer_says_what_a_menu_needs_and_then_finishes_it() {
 }
 
 #[tokio::test]
+async fn the_drawer_drafts_a_mob_on_the_model_the_person_picks() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let mob = json!({"key":"demo:ash_wolf","name":"Ash wolf","assumptions":[],"questions":[],
+        "payload":{"stats":{"max_health":30.0,"movement_speed":0.25,"attack_damage":3.0},
+            "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.2,0.4]}]}});
+    let fake = FakeProvider::start([Reply::Answer(mob.to_string())])
+        .await
+        .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let drawer = async |needs: &str| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+            "/overview?network={id}"
+        )));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(owner.clone());
+        dom.rebuild_in_place();
+        settle(&mut dom, "the Tern button", |html| {
+            html.contains("studio-assistant-open")
+        })
+        .await;
+        interact(&mut dom, "studio-assistant-open", None);
+        settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+        interact(&mut dom, "tern-mode-option-draft", None);
+        interact(&mut dom, "tern-kind", Some("mob"));
+        settle(&mut dom, needs, |html| html.contains(needs)).await;
+        interact(&mut dom, "tern-prompt", Some("draft an ash wolf"));
+        dom
+    };
+
+    // Without a rigged model the form and the host both say what to do.
+    let mut dom = drawer("A mob needs a rigged model").await;
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "what is missing", |html| {
+        html.contains("Upload the .bbmodel file")
+    })
+    .await;
+    assert!(fake.requests().is_empty());
+
+    let cms = atoll_kraken::Kraken::new(store.clone(), id);
+    let [_, wolf] = ["demo:bear_rig", "demo:wolf_rig"].map(|key| {
+        let model = json!({"model":{"path":"demo:rig.bbmodel","hash":"a".repeat(64)}});
+        cms.create(key.parse().unwrap(), "atoll.rig", 1, model)
+            .unwrap()
+            .id
+            .to_string()
+    });
+    let mut dom = drawer("demo:wolf_rig").await;
+    // Tern does not guess between two models.
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "the question for a model", |html| {
+        html.contains("has several rigged models")
+    })
+    .await;
+    assert!(fake.requests().is_empty());
+    interact(&mut dom, "tern-model", Some(&wolf));
+    interact(&mut dom, "tern-prompt", Some("draft an ash wolf"));
+    interact(&mut dom, "tern-prompt-send", None);
+    let html = settle(&mut dom, "the plan for the draft", |html| {
+        html.contains("Review plan · Open draft")
+    })
+    .await;
+    assert!(html.contains(&wolf), "the preview names the chosen model");
+    interact(&mut dom, "tern-apply", None);
+    settle(&mut dom, "the staging plan", |html| {
+        html.contains("Review plan · Stage entry")
+    })
+    .await;
+    interact(&mut dom, "tern-apply", None);
+    let html = settle(&mut dom, "the staged mob", |html| {
+        html.contains("Open the staged mob in the entry editor")
+    })
+    .await;
+    let link = html
+        .split("href=\"")
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(href, _)| href.replace("&#38;", "&").replace("&amp;", "&"))
+        .find(|href| href.contains("screen=entry"))
+        .unwrap();
+    open(&owner, &link, &["demo:ash_wolf", "Save draft"]).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_turn_and_an_apply_never_overlap() {
     use atoll_ai::fake::{FakeProvider, Reply};
     let tmp = tempfile::tempdir().unwrap();
@@ -1369,5 +1547,149 @@ async fn tern_drafts_an_item_that_validates_and_publishes() {
     let published = change(&scoped, "kraken.release.publish", candidate).await;
     assert!(published["release_id"].is_string(), "{published}");
     assert_eq!(fake.requests().len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_drawer_checks_a_draft_and_leaves_it_alone() {
+    use atoll_ai::fake::FakeProvider;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let fake = FakeProvider::start([]).await.unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let opened = change(
+        &scoped,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Blades"}),
+    )
+    .await;
+    // The file of this model was never uploaded.
+    let mut payload = draft_reply()["payload"].clone();
+    payload["model"] = json!({"path":"demo:blade.json","hash":"a".repeat(64)});
+    change(
+        &scoped,
+        "kraken.draft.add",
+        json!({"draft_id":opened["draft_id"],"expected":opened["edit_version"],
+            "key":"demo:blade","schema":"atoll.item","version":1,"payload":payload}),
+    )
+    .await;
+    let read = json!({"draft_id":opened["draft_id"]});
+    let state = async || {
+        let read = scoped.read::<Value>("kraken.draft.get", &read).await;
+        read.unwrap().output
+    };
+    let before = state().await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-verify", None);
+    settle(&mut dom, "the open drafts", |html| html.contains("Blades")).await;
+    interact(&mut dom, "tern-draft", opened["draft_id"].as_str());
+    interact(&mut dom, "tern-check", None);
+    // Before the host was asked: the page says what it checks.
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Verify · dev · Blades"), "{html}");
+    let html = settle(&mut dom, "the findings", |html| {
+        html.contains("problem in Blades") || html.contains("problems in Blades")
+    })
+    .await;
+    assert!(html.contains("demo:blade, field /model"), "{html}");
+    assert!(!html.contains("Review plan"));
+    assert!(fake.requests().is_empty());
+    assert_eq!(state().await, before);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let answered = Reply::Answer(draft_reply().to_string());
+    let fake = FakeProvider::start([Reply::Stall, answered]).await.unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-draft", None);
+    interact(&mut dom, "tern-prompt", Some("draft a sword"));
+    interact(&mut dom, "tern-prompt-send", None);
+    let html = settle(&mut dom, "the running step", |html| {
+        html.contains("Asking the provider")
+    })
+    .await;
+    assert!(html.contains("tern-cancel") && html.contains("Draft · Item · dev"));
+    // The form may change. The running request keeps its scope.
+    interact(&mut dom, "tern-environment", Some("production"));
+    let html = settle(&mut dom, "the edited form", |html| {
+        html.contains("production")
+    })
+    .await;
+    assert!(html.contains("Draft · Item · dev"));
+    interact(&mut dom, "tern-cancel", None);
+    let html = settle(&mut dom, "the end of the turn", |html| {
+        html.contains("You cancelled this request")
+    })
+    .await;
+    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
+    let drafts = scoped
+        .read::<Value>("kraken.draft.list", &json!({"environment":"dev"}))
+        .await
+        .unwrap();
+    assert_eq!(drafts.output["items"], json!([]));
+    let status = scoped
+        .read::<Value>("assistant.status", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status.output["usage"]["tokens_reserved"], 0);
+
+    // An answer that arrives after Cancel was pressed offers no plan either.
+    interact(&mut dom, "tern-environment", Some("dev"));
+    interact(&mut dom, "tern-prompt", Some("draft a sword"));
+    interact(&mut dom, "tern-prompt-send", None);
+    interact(&mut dom, "tern-cancel", None);
+    let html = settle(&mut dom, "the end of the second turn", |html| {
+        html.matches("You cancelled this request").count() == 2
+    })
+    .await;
+    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
     server.abort();
 }

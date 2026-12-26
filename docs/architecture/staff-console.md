@@ -30,6 +30,12 @@ session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer
 matches and the action is refused without changing anything.
 
+## Support inbox
+
+`support.list` (capability `support.read`) is also a live subscription. Its
+events name only the network. Studio reads the list and the open conversation
+again after each one. See [live support](../guide/support.md).
+
 ## Chat stream
 
 `chat.stream` (capability `moderation.chat`) pages through delivered

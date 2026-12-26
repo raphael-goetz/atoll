@@ -116,8 +116,8 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
 | 71 | Instances and logs UI | Group and instance pages, scaling, live console, log streaming, file browser | 19 | ✅ |
-| 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ⬜ |
-| 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
+| 72 | Content editor UI | Items, blocks and furniture with live 3D preview using the shared model crate in WASM | 35, 37 | ✅ |
+| 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ✅ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ✅ |
 | 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
 | 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ✅ |
@@ -136,7 +136,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 84 | Reports and cases | `/report`, case timeline, conflict-safe claiming, evidence preservation | 83 | ✅ |
 | 85 | Appeals | Authenticated appeals, outcome rules, separation of duties | 84 | ✅ |
 | 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ✅ |
-| 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
+| 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ✅ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 |✅ |
 | 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ✅ |
 | 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | 🔄 |
@@ -150,7 +150,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ✅ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
-| 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | 🔄 |
+| 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ✅ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | 🔄 |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ✅ |
 | 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |

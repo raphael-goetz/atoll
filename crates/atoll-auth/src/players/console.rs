@@ -880,6 +880,22 @@ impl Authenticator {
         Ok(work)
     }
 
+    /// The game identity behind a network-local reference. `None` for an
+    /// unknown or erased player.
+    pub fn player_identity(
+        &self,
+        network: NetworkId,
+        reference: PlayerRef,
+    ) -> Result<Option<PlayerId>, ApiError> {
+        match self.store.read(|tx| Ok(resolve(tx, network, reference)?)) {
+            Ok(subject) => Ok(Some(subject.player)),
+            Err(error) => match ApiError::from(error) {
+                error if error.code == ErrorCode::NotFound => Ok(None),
+                error => Err(error),
+            },
+        }
+    }
+
     /// Whether any observation in the network is unfinished.
     pub fn observations_running(&self, network: NetworkId) -> Result<bool, ApiError> {
         self.store

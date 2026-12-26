@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{
     Context, Impact, Operation, Preview, Principal, Risk,
-    assistant::{self, StoreMeter},
+    assistant::{self, Held},
     cases, hooks,
     jobs::{self, JobId, JobOperation, JobRef, Maintenance, Step},
 };
@@ -307,19 +307,15 @@ fn smallest(max_tokens: u32) -> Estimate {
 /// already work on the request.
 struct Gate<'a> {
     ask: &'a Ask,
-    meter: &'a StoreMeter,
+    /// Settles an open request if the task ends before its answer.
+    meter: Held<'a>,
     /// Why nothing more may be sent.
     refused: OnceLock<Finding>,
     /// Not even the smallest request fits the budget any more.
     spent: AtomicBool,
-    open: Mutex<Option<Reservation>>,
 }
 
 impl Gate<'_> {
-    fn open(&self) -> MutexGuard<'_, Option<Reservation>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Is everybody in the case still known? An error when the request may not
     /// be sent for any other reason.
     fn allowed(&self) -> Result<bool, ApiError> {
@@ -340,16 +336,6 @@ impl Gate<'_> {
     }
 }
 
-impl Drop for Gate<'_> {
-    fn drop(&mut self) {
-        if let Some(reservation) = self.open().take()
-            && self.meter.settle(reservation, None).is_err()
-        {
-            tracing::warn!("a triage reservation could not be settled");
-        }
-    }
-}
-
 impl Meter for Gate<'_> {
     fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
         let refused = match self.allowed() {
@@ -365,22 +351,16 @@ impl Meter for Gate<'_> {
             return Err(MeterError::Unavailable);
         }
         let reserved = self.meter.reserve(estimate);
-        match reserved {
-            Ok(reservation) => *self.open() = Some(reservation),
-            Err(MeterError::Limit(LimitError::Tokens | LimitError::Cost)) => {
-                let spent = self.meter.spent(smallest(estimate.max_tokens));
-                self.spent.store(spent, Ordering::Release);
-            }
-            Err(_) => {}
+        if let Err(MeterError::Limit(LimitError::Tokens | LimitError::Cost)) = reserved {
+            let spent = self.meter.spent(smallest(estimate.max_tokens));
+            self.spent.store(spent, Ordering::Release);
         }
         reserved
     }
     fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError> {
-        self.open().take();
         self.meter.settle(reservation, usage)
     }
     fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
-        self.open().take();
         self.meter.release(reservation)
     }
 }
@@ -434,10 +414,9 @@ async fn ask(ask: Ask) -> Finding {
     };
     let gate = Gate {
         ask: &ask,
-        meter: &meter,
+        meter: Held::new(&meter),
         refused: OnceLock::new(),
         spent: AtomicBool::new(false),
-        open: Mutex::new(None),
     };
     let turn = atoll_ai::run(
         &provider,

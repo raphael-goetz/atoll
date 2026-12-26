@@ -1,12 +1,68 @@
 # Project status
 
-_Last updated 25 December 2026, in the afternoon. It describes `main`; work on open branches is not included._
+_Last updated 26 December 2026, at night. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
+## Landed on 26 December
+
+- **Tern drafts mobs, checks drafts and can be cancelled (96)**. In the Draft mode of
+  [Tern](architecture/ai.md#tern-the-studio-assistant) the kind Mob asks for a released rigged model
+  and, if wanted, for the items the mob may drop. An answer of the model is checked with the rules of
+  `kraken.draft.add` before anything is planned, and a refused answer goes back to the model with the
+  field that was wrong. The new Verify mode builds the resource pack of a draft as a test and runs
+  the checks of a review request. It asks no model, costs nothing and changes nothing. While a
+  request runs, Studio shows its step and a Cancel button, and a cancelled request stages nothing.
+  Checked in a browser on a network started with `atoll up`, against a scripted local endpoint: with
+  two rigs and none chosen the request was refused before the endpoint was asked; a mob on a chosen
+  rig was drafted, staged and verified without a finding; a second mob with a bone that the rig lacks
+  got one finding at `/hitboxes/0/bone`; a request that waited for the endpoint was cancelled. An
+  answer with an unknown field was refused and its correction accepted. The first mob was published,
+  reached a lobby after 9 seconds, was spawned with `mob.spawn` and seen by a bot player. The
+  endpoint received the key of the chosen rig and nothing else of it, and no account, network or
+  file name. No test used a real provider or a real key.
+  [Limits](#other-limits-and-follow-ups).
+
 ## Landed on 25 December
 
+- **Live support (87)**. A player writes `/support <message>` in the game, and staff answer on the
+  [Support page](guide/support.md) in Studio or over the API. A supporter claims a conversation, and
+  only its owner answers. Moderators and admins read, assign and escalate; they do not answer and see
+  no staff notes. An answer reaches the player at once, or in order at the next visit, and a line
+  points to `/support` when an answer may have been missed. Staff notes never reach a player. API
+  tokens, MCP clients and Tern get the states without the message text. For 14 days a player's next
+  message opens an ended conversation again. Muted players can write. A player is limited to 512
+  characters, one message in 3 seconds, 20 in 10 minutes and 30 in a row without an answer.
+  Conversations are part of privacy export and erasure, and they are deleted 180 days after their end
+  or after 180 days without a change. Checked on a running test network with a bot player, three staff
+  accounts, an API token and a browser: the message of a muted player arrived; a moderator could read
+  it and was refused the answer, the claim and the notes; the second supporter was refused with the
+  owner's account; an answer typed in Studio appeared in the game in the same second; two answers
+  given while the player was away arrived in order at the next join; and no note text reached the
+  player. [Limits](#other-limits-and-follow-ups).
+- **Model and mob editor (73)**. The Models page takes a Blockbench project, shows its bones and plays
+  its clips, and saves it to the asset library. For a published mob it draws the hitboxes on the rig
+  in the pose of the timeline, lists them in numbers, and shows what the entry tells the server to do:
+  health, speed, damage, goals in their order, drops and spawn rules. "Preview in game" spawns the mob
+  on a running server and removes it again, each as a plan that names mob, place, release and server
+  before it is confirmed. A rig that takes its textures from the asset library is drawn with them.
+  With reduced motion a clip moves one step per press. `cargo xtask wasm-traces` runs the pose sampler
+  as WASM and compares it with native code; both recorded traces give the same digest. Checked in a
+  browser on a running test network: a bot player saw the mob appear at the chosen place with its two
+  hitboxes and disappear again. [Limits](#other-limits-and-follow-ups).
+- **Content editor (72)**. In Studio an item, a block or a piece of furniture is edited in a
+  [form with checks next to each field](development/content-editors.md) and a 3D preview, drawn by the
+  model crate that the server uses. The preview also reads a block or item model in the game's own JSON
+  format (its elements, or one of eight full-cube parents), shows each appearance of a block with its
+  rotation, and opens with the front on the right, like the game's inventory. "The preview as text"
+  lists size, parts, textures and problems for people who do not see the picture. "Give it to a player"
+  hands the published item to a player who is online, with the rights of the signed-in person, and
+  waits for the server's answer. A texture that the asset library does not have is named as what stops
+  the pack, and when a group cannot run the release, the form shows that group's reason from the host.
+  Checked in a browser on a running test network: a block with two appearances, a block with a missing
+  texture, and an item given to a bot player, who got one stack for two presses of the button.
+  [Limits](#other-limits-and-follow-ups).
 - **A server takes players while its first one arrives or its last one leaves (86)**. Routing treated
   a server as offline from that change until its next heartbeat, so a join, a move or a staff member
   who started to spectate could be refused in that moment. The last sample that found the server ready
@@ -164,8 +220,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   Tern answered a question, proposed one change that was applied after its review, and drafted an item
   that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
   before any model is asked while the menu schema is missing, the content explorer has a button that
-  installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
-  stays open. No test used a real provider or a real key.
+  installs it, and the staged menu opens in the entry editor. Mob drafts were not built then; they
+  landed on 26 December. No test used a real provider or a real key.
 - **Discord links and webhook addresses (88 part)**. The supporter and moderator roles lost the grant
   to confirm a Discord link. Since 25 December
   [no grant confirms one](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
@@ -271,8 +327,8 @@ an unmodified Java client, and several do not reach a network started with `atol
 - **Content editors in Studio (72 part, 73 part)**. Items, blocks and furniture have
   [forms with checks next to each field](development/content-editors.md) and a 3D preview. The Models
   page shows the bones of a Blockbench project and plays its animations. A rig can be spawned on a
-  development server from there. The preview was tested with simple shapes only. Hitboxes, mob behaviour
-  and placed furniture are missing.
+  development server from there. Both steps were finished on
+  [25 December](#landed-on-25-december); placed furniture is still missing (step 38).
 - **Tern, first part (96)**. [Tern](architecture/ai.md#tern-the-studio-assistant) answers questions,
   drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
   model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
@@ -283,7 +339,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
   appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
   and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
-  was not usable then, and live support conversations do not exist.
+  was not usable then, and live support conversations did not exist; they landed on 25 December.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
   results. A two-team example plays a full round in the tests.
@@ -439,18 +495,14 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 ## Open roadmap work by area
 
-"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 72, 73 and 88 count
-as not started there, but a large part of their code is on main (see
-[22 December](#landed-on-22-december)). Read it before you begin one of them.
+"In progress" and "not started" follow the [roadmap](ROADMAP.md).
 
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
-| CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
 | Games | | 94 scaffolder |
-| AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -573,6 +625,40 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Tern (96): a mob in a draft has no 3D picture. The staged entry opens in the entry editor with
+  every field, and the Models page lists the mob once it is published. Only Verify mode or
+  `pack.check` names a bone or clip that the model lacks, or drops above the stack limit; review and
+  publication do not look for them. Verify counts an entry that was released after the draft was
+  opened as one problem and says that a review request accepts it. A cancelled request without a
+  usage report stays charged at its reservation. Everyone with `assistant.use` spends the one budget
+  of the network; there is no limit per person. A restart of the control process ends running
+  requests, and a reload of the page loses the conversation. The drawer offers the first 50 released
+  items as drops. Nobody has tried Tern with a real provider. These requirements name step 96 and
+  are not built, and no open step carries them: AI-030 in part (a mob draft pins the chosen model
+  and items, but nothing searches approved assets), AI-031 (a model generated from a brief), AI-036
+  (editing a proposal in the panel) and AI-046. AI-034, AI-035, AI-042, AI-043, AI-044 and AI-045
+  are not built either; steps 50, 94, 99 and 100 name them too. The
+  [assistant page](architecture/ai.md#not-built-yet) lists them.
+- Live support (87): players have no web session yet, so a banned player cannot reach support. That
+  is the web part of MD-041, and no open step carries it. There is no limit for a whole network, and
+  the inbox reads every stored conversation after each change. Staff cannot shut one player out of
+  support. A conversation stays with an owner who lost the role until someone assigns it, and Studio
+  assigns by account ID, not by name. The game's chat field holds about 250 characters. After a crash
+  a player can see one answer twice. Nobody has looked at the lines and at the clickable `[Reply]` in
+  a stock client yet. The [guide](guide/support.md#limits) lists every limit.
+- Model and mob editor (73): only published mobs can be chosen, not those in a draft. Group,
+  instance, generation and release are typed by hand, from `instance.list`. The table shows the newest
+  published revision of a mob, which a server on an older release may not run. CI does not run
+  `cargo xtask wasm-traces` yet; run it by hand before a change to the sampler is merged.
+  [Tern](architecture/ai.md#tern-the-studio-assistant) drafts a mob on a released rig (96). It does
+  not generate a model from a brief (AI-031), so a person brings the `.bbmodel` file.
+- Content editor (72): a model in the game's JSON format with another parent than the eight full
+  cubes (stairs, `item/generated`, a model of your own library) is not drawn, though it can be
+  published; tints, `display` and animated textures are not shown. Nobody has compared the preview
+  with the game's own picture. A block cannot be given, only an item that places it. A give form that
+  is closed and opened again while a delivery waits has forgotten it and is active again. Review and
+  publishing accept a release whose pack then does not validate; the group stays on its last release
+  and shows the reason.
 - Restore, smaller follow-ups from its reviews: one heartbeat of the node before its first reports
   would let the control plane replace the servers of every group by itself. While a restored folder is
   still matched, a server that ends is recorded as lost whatever its own reason was, and the node logs
@@ -643,8 +729,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   [game host](architecture/game-host.md#not-yet-covered) lists this, and no open step carries it.
 - Network: a running game cannot ask for a player to be moved to another server (NW-021). Steps 51, 55
   and 56 share the requirement, are marked done, and do not implement it.
-- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Steps 87 and 90 carry
-  what is left.
+- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Live support (87) added
+  the times of support conversations. Step 90 carries what is left.
 - Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
   Java client. A person has to do it.
 - Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
