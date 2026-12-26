@@ -380,6 +380,9 @@ pub enum MapEdit {
         category: Option<String>,
         /// Scoped upload handle.
         upload: UploadId,
+        /// Whether only the person who imports it can use the map at first.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restricted: Option<bool>,
     },
     /// Start a new independent map at the source branch's current revision.
     #[serde(rename = "clone")]
@@ -437,6 +440,7 @@ pub struct PreparedEdit {
     observed: MapObservation,
     policy_version: u64,
     snapshot: Option<Prepared>,
+    actor: Option<String>,
 }
 
 impl MapEdit {
@@ -448,6 +452,7 @@ impl MapEdit {
         maps: &MapStore,
         tx: &mut WriteTx,
         scope: &str,
+        actor: &str,
         check: UploadCheck,
     ) -> Result<MapRecord> {
         let Self::Import { upload, .. } = &self else {
@@ -465,6 +470,7 @@ impl MapEdit {
             observed,
             policy_version: 0,
             snapshot: Some(maps.prepared(revision, check.epoch)),
+            actor: Some(actor.to_owned()),
         }
         .commit(maps, tx)
     }
@@ -581,6 +587,7 @@ impl MapEdit {
             observed,
             policy_version,
             snapshot,
+            actor: actor.map(str::to_owned),
         })
     }
 }
@@ -609,6 +616,14 @@ impl PreparedEdit {
                 let created = maps.create(tx, scope, name, category.as_deref(), snapshot()?)?;
                 if let MapEdit::CloneMap { map, .. } = &self.edit {
                     crate::access::inherit_policy(tx, scope, *map, created.id)?;
+                }
+                if let MapEdit::Import {
+                    restricted: Some(true),
+                    ..
+                } = &self.edit
+                {
+                    let actor = self.actor.as_deref().ok_or(WorldError::Forbidden)?;
+                    crate::access::restrict_to(tx, scope, created.id, actor)?;
                 }
                 Ok(created)
             }
@@ -658,6 +673,7 @@ mod tests {
             .unwrap();
         let edit = MapEdit::Import {
             upload,
+            restricted: None,
             name: "Arena".into(),
             category: None,
         };
@@ -695,10 +711,11 @@ mod tests {
         let publish = |check| {
             let edit = MapEdit::Import {
                 upload,
+                restricted: None,
                 name: "Arena".into(),
                 category: None,
             };
-            store.write(|tx| Ok(edit.commit_upload(&maps, tx, "a", check)?))
+            store.write(|tx| Ok(edit.commit_upload(&maps, tx, "a", "builder", check)?))
         };
         assert!(publish(first).is_err());
         let (last, percent) = maps.check_upload("a", upload, Some(first)).unwrap();

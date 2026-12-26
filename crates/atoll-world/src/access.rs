@@ -92,6 +92,23 @@ pub(crate) fn inherit_policy(
     Ok(())
 }
 
+/// Give one person every action on a new map and nobody else any.
+pub(crate) fn restrict_to(tx: &mut WriteTx, scope: &str, map: MapId, actor: &str) -> Result<()> {
+    let actions = BTreeSet::from([
+        MapAction::Read,
+        MapAction::Edit,
+        MapAction::Review,
+        MapAction::Release,
+        MapAction::Admin,
+    ]);
+    let access = MapAccess {
+        world: MapGrants::from([(actor.to_owned(), actions)]),
+        regions: BTreeMap::new(),
+    };
+    tx.put(POLICIES, &(scope.into(), map), &Some(access), Some(0))?;
+    Ok(())
+}
+
 pub(crate) fn require_unrestricted(
     tx: &impl ReadTransaction,
     scope: &str,

@@ -74,9 +74,12 @@ atoll ops import-world --from-build build/session/instance/world --name Recovere
 ```
 
 The command converts older worlds on a private copy. It imports a new map
-through the usual upload checks. Review the result before using it. Edits
-that never reached disk, the old map's markers and its undo history cannot
-be recovered this way. A world with an unfinished bulk edit is refused.
+through the usual upload checks. Only the person who runs it can open the new
+map, until they share it in the map's access settings. The files hold the
+world alone. Access rules, protected regions, starts, objectives and markers
+have to be set again. Edits that never reached disk and the undo history are
+lost. A world with an unfinished bulk edit is refused. Review the result
+before using it.
 
 You need not leave before the network stops. It saves every open project
 first. An edit or undo that still runs then is taken back.

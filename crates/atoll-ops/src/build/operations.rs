@@ -684,7 +684,7 @@ impl Mutation for Abandon {
         let mut recovery = Vec::new();
         if session.kept {
             recovery.push(format!(
-                "Keep the stopped session's files. From the data directory, run atoll ops import-world --from-build {}/instance/world --name Recovered to import the blocks saved on disk as a separate map",
+                "Keep the stopped session's files. From the data directory, run atoll ops import-world --from-build {}/instance/world --name Recovered to import the blocks saved on disk as a separate map that only you can open. Its access rules, protected regions, starts, objectives, markers and undo history are missing and have to be set again",
                 session.folder
             ));
         } else {

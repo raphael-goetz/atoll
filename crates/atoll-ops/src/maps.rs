@@ -57,11 +57,11 @@ trait Edit: DeserializeOwned + Serialize + JsonSchema + Clone + Into<MapEdit> + 
 }
 
 macro_rules! edit {
-    ($variant:ident, $name:literal, $summary:literal, { $($field:ident: $ty:ty),+ }) => {
+    ($variant:ident, $name:literal, $summary:literal, { $($(#[$note:meta])* $field:ident: $ty:ty),+ }) => {
         #[derive(Clone, Deserialize, Serialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
         struct $variant {
-            $($field: $ty),+
+            $($(#[$note])* $field: $ty),+
         }
 
         impl From<$variant> for MapEdit {
@@ -81,7 +81,9 @@ edit!(Create, "map.create", "Create a void or flat map with a main branch", {
     name: String, category: Option<String>, generator: Generator
 });
 edit!(Import, "map.import", "Queue verification and import of a scoped Anvil upload", {
-    name: String, category: Option<String>, upload: UploadId
+    name: String, category: Option<String>, upload: UploadId,
+    /// Give only yourself access to the new map until you share it.
+    restricted: Option<bool>
 });
 edit!(CloneMap, "map.clone", "Copy a branch into a new independent map", {
     map: MapId, branch: String, name: String, category: Option<String>
@@ -123,6 +125,16 @@ fn preview_edit(
         warnings.push(format!(
             "Branch \"{branch}\" is open in a build session. The copy is its last saved revision, without what was built since"
         ));
+    }
+    if let MapEdit::Import {
+        restricted: Some(true),
+        ..
+    } = &edit
+    {
+        warnings.push(
+            "Only you can open the new map until you share it. An import brings the world alone. Access rules, protected regions, starts, objectives, markers and undo history of an earlier map are missing"
+                .into(),
+        );
     }
     Ok(Preview {
         observed: encode((&observed, policy))?,
@@ -234,6 +246,7 @@ impl JobOperation for ImportJob {
             &maps(ctx)?,
             tx,
             &ctx.principal.scope,
+            &ctx.principal.id,
             check,
         )?;
         Ok(Some(map.revision("main")?))

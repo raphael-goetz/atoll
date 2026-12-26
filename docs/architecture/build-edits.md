@@ -361,7 +361,9 @@ With such a note
   plan names the retained `instance/world` directory or says that it is gone.
   `atoll ops import-world --from-build` locks the stopped world, copies it
   without its checkpoints and converts native regions on the copy. It refuses
-  unfinished edits. The normal ZIP import then creates a separate map.
+  unfinished edits. The normal ZIP import then creates a separate map
+  with an access policy for the importing account alone, because the policy of
+  the old map is not in the files.
 
 A claim without a note belongs to a host that was killed. The next one retires
 all of them when it starts, so the metadata of those projects can be changed

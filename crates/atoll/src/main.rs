@@ -381,6 +381,7 @@ async fn execute(
                             .map_or(file.as_path(), |archive| archive.path()),
                         name,
                         args.get_one::<String>("category").map(String::as_str),
+                        archive.is_some(),
                     )
                     .await
             };
