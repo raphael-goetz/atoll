@@ -52,7 +52,7 @@ use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::{
     GameMode, Hand,
-    math::{position::BlockPos, vector3::Vector3},
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     permission::PermissionLvl,
     text::TextComponent,
 };
@@ -70,7 +70,7 @@ use crate::{
     blocks,
     items::{Accepted, ItemRuntime},
 };
-use limits::Turns;
+use limits::{MAX_FREED, SAVE_FREED, Turns};
 use seats::Seat;
 
 pub use limits::{MAX_CHUNK_BOXES, MAX_FURNITURE, MAX_OWNED};
@@ -343,7 +343,7 @@ impl Held<'_> {
     pub(crate) fn save(&self) -> Result<(), EngineError> {
         lock(&self.runtime.state)
             .freed
-            .retain(|_, settled| !*settled);
+            .retain(|_, settled| settled.is_none());
         self.runtime.persist()
     }
 
@@ -359,8 +359,11 @@ struct State {
     pieces: BTreeMap<Uuid, FurnitureRecord>,
     /// Piece that fills a cell.
     cells: HashMap<Cell, Uuid>,
-    /// Cells of removed pieces, and whether the terrain in memory is right.
-    freed: BTreeMap<Cell, bool>,
+    /// Cells that saved terrain may still block. The number says when the
+    /// terrain in memory became free; `None` waits for the chunk.
+    freed: BTreeMap<Cell, Option<u64>>,
+    /// Last number given out for `freed`.
+    settled: u64,
     /// Chunks not yet compared with the records in this run.
     waiting: BTreeSet<(i32, i32)>,
     actors: HashMap<Uuid, ActorId>,
@@ -371,6 +374,20 @@ struct State {
     unsaved: BTreeMap<Uuid, u64>,
     /// Occupied seats by piece.
     seats: HashMap<Uuid, Vec<Arc<Seat>>>,
+}
+
+impl State {
+    /// A cell is free in the terrain in memory.
+    fn settle(&mut self, cell: Cell) {
+        self.settled += 1;
+        self.freed.insert(cell, Some(self.settled));
+    }
+
+    /// Freed cells that only a save of the terrain still waits for.
+    fn unsaved_terrain(&self) -> impl Iterator<Item = (Cell, u64)> {
+        let freed = self.freed.iter();
+        freed.filter_map(|(cell, settled)| settled.map(|number| (*cell, number)))
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -421,7 +438,7 @@ pub(crate) struct FurnitureRuntime {
     /// Counts the writes of the records.
     writes: AtomicU64,
     ticks: AtomicU64,
-    /// Whether [`Self::settle`] runs.
+    /// Whether [`Self::settle`] or [`Self::trim`] runs.
     settling: AtomicBool,
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
@@ -552,8 +569,10 @@ impl FurnitureRuntime {
             let cleared = Self::write(world, cell, false, false);
             let mut state = lock(&self.state);
             state.cells.remove(&cell);
-            state.freed.insert(cell, cleared);
-            if !cleared {
+            if cleared {
+                state.settle(cell);
+            } else {
+                state.freed.insert(cell, None);
                 state.waiting.insert(chunk_of(cell));
             }
         }
@@ -961,6 +980,7 @@ impl FurnitureRuntime {
             return Err(Refusal::Room);
         }
         self.has_space(player.gameprofile.id, definition, cell, &cells)?;
+        self.may_free()?;
 
         let id = Uuid::new_v4();
         let mut record = FurnitureRecord {
@@ -1259,6 +1279,7 @@ impl FurnitureRuntime {
         if !self.fits(&world, &cells, Some(old.id)) {
             return Err(Refusal::Room);
         }
+        self.may_free()?;
         let mut record = FurnitureRecord {
             revision: kind.revision,
             model: kind.shape.model.hash.clone(),
@@ -1343,7 +1364,7 @@ impl FurnitureRuntime {
             state.freed = unsettled
                 .into_iter()
                 .filter(|cell| !state.cells.contains_key(cell))
-                .map(|cell| (cell, false))
+                .map(|cell| (cell, None))
                 .collect();
             let chunks: Vec<_> = state.freed.keys().map(|cell| chunk_of(*cell)).collect();
             state.waiting.extend(chunks);
@@ -1374,16 +1395,43 @@ impl FurnitureRuntime {
         Ok(())
     }
 
+    /// Forget freed cells whose saved terrain is free as well. Loaded chunks
+    /// are written for that, beside the tick and beside other changes: a cell
+    /// that a piece takes and frees again meanwhile has another number.
+    fn trim(&self, world: &World, server: &Server) {
+        let freed: Vec<_> = lock(&self.state).unsaved_terrain().collect();
+        let chunks: BTreeSet<_> = freed.iter().map(|(cell, _)| chunk_of(*cell)).collect();
+        let chunks: Vec<_> = chunks.iter().map(|(x, z)| Vector2::new(*x, *z)).collect();
+        // Terrain that is never saved has no barriers to take away.
+        if world.level.capabilities.chunk_saving
+            && let Err(error) = server
+                .runtime
+                .block_on(world.level.save_chunk_snapshot(&chunks))
+        {
+            // Another save has the chunk right now. Tried again soon.
+            tracing::debug!(%error, "cannot save the terrain below removed furniture yet");
+            return;
+        }
+        let mut state = lock(&self.state);
+        for (cell, number) in freed {
+            if state.freed.get(&cell) == Some(&Some(number)) {
+                state.freed.remove(&cell);
+            }
+        }
+    }
+
+    /// Whether more cells can be freed. Every change writes the whole list.
+    fn may_free(&self) -> Result<(), Refusal> {
+        if lock(&self.state).unsaved_terrain().count() < MAX_FREED {
+            Ok(())
+        } else {
+            Err(Refusal::Storage)
+        }
+    }
+
     /// Finish what earlier changes had to leave open.
     fn tick(self: &Arc<Self>, server: &Server) {
-        let (compare, show, settle) = {
-            let state = lock(&self.state);
-            (
-                !state.waiting.is_empty(),
-                !state.unshown.is_empty(),
-                !state.unsaved.is_empty(),
-            )
-        };
+        let compare = !lock(&self.state).waiting.is_empty();
         if compare {
             self.compare();
         }
@@ -1394,13 +1442,24 @@ impl FurnitureRuntime {
         {
             return;
         }
+        let (show, settle, trim) = {
+            let state = lock(&self.state);
+            (
+                !state.unshown.is_empty(),
+                !state.unsaved.is_empty(),
+                state.unsaved_terrain().count() >= SAVE_FREED,
+            )
+        };
         if show {
             self.show_rest();
         }
-        if settle && !self.settling.swap(true, Ordering::AcqRel) {
+        if (settle || trim) && !self.settling.swap(true, Ordering::AcqRel) {
             let runtime = Arc::clone(self);
             server.runtime.spawn_blocking(move || {
                 runtime.settle();
+                if trim && let Ok((world, server)) = runtime.place_of_change() {
+                    runtime.trim(&world, &server);
+                }
                 runtime.settling.store(false, Ordering::Release);
             });
         }
@@ -1433,7 +1492,7 @@ impl FurnitureRuntime {
                 let freed: Vec<Cell> = state
                     .freed
                     .iter()
-                    .filter(|(cell, settled)| !**settled && chunk_of(**cell) == (x, z))
+                    .filter(|(cell, settled)| settled.is_none() && chunk_of(**cell) == (x, z))
                     .map(|(cell, _)| *cell)
                     .collect();
                 (solid, freed)
@@ -1446,7 +1505,7 @@ impl FurnitureRuntime {
                 let cleared = Self::write(&world, cell, false, true);
                 complete &= cleared;
                 if cleared {
-                    lock(&self.state).freed.insert(cell, true);
+                    lock(&self.state).settle(cell);
                 }
             }
             if complete {

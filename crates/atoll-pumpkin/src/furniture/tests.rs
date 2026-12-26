@@ -831,6 +831,61 @@ async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
     Ok(())
 }
 
+/// Removed pieces leave cells behind that the records name until the terrain
+/// is saved. That list stays short, and what left it is free in saved terrain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn the_list_of_freed_cells_stays_short_while_the_server_runs() -> Result {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    let engine = &world.engine;
+    let shared = runtime(engine)?;
+    give(engine, &world.owner, 1)?;
+    let waiting = |shared: &FurnitureRuntime| lock(&shared.state).unsaved_terrain().count();
+    let around = async |x, z| -> Result {
+        place(engine, world.owner.player(), BlockPos::new(x, FLOOR, z)).await??;
+        world.change(FurnitureRuntime::remove).await??;
+        Ok(())
+    };
+    // The saved terrain has the barriers of the first piece.
+    world.place().await??;
+    engine.checkpoint().await?;
+    world.change(FurnitureRuntime::remove).await??;
+    assert!(lock(&shared.state).freed.contains_key(&SPOT));
+    for x in [2, 7, 9] {
+        for z in 7..=12 {
+            around(x, z).await?;
+        }
+    }
+    let short = Arc::clone(&shared);
+    until(engine, "terrain saved", &[], move |_| {
+        waiting(&short) < SAVE_FREED && !lock(&short.state).freed.contains_key(&SPOT)
+    })
+    .await?;
+    // The next change writes the shorter list. Then the process dies.
+    around(2, 7).await?;
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+    let listed = store::load(&shared.path)?.freed;
+    assert!(listed.len() < SAVE_FREED && !listed.contains(&SPOT));
+    assert_eq!(restart(left.path()).await?, outcome(0, 1, &[]));
+
+    // While the terrain cannot be saved, no change makes the list longer.
+    shared.settling.store(true, Ordering::Release);
+    for x in 0..MAX_FREED as i32 {
+        lock(&shared.state).settle([1000 + x, FLOOR, 0]);
+    }
+    assert_eq!(world.place().await?, Err(Refusal::Storage));
+    shared.settling.store(false, Ordering::Release);
+    let short = Arc::clone(&shared);
+    until(engine, "list shorter", &[], move |_| {
+        waiting(&short) < SAVE_FREED
+    })
+    .await?;
+    world.place().await??;
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// A quick reconnect: the player leaves while the removal waits for the lock on
 /// player saves. Their file must not be written again after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

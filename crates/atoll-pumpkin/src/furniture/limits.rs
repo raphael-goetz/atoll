@@ -15,6 +15,12 @@ pub const MAX_OWNED: usize = 500;
 /// an entity that every client in range tracks. A piece counts in the chunk
 /// that it was placed in.
 pub const MAX_CHUNK_BOXES: usize = 512;
+/// Freed cells at which the server saves their terrain to shorten the list.
+/// Until then each change writes them again with the records. Tests must not
+/// need a thousand pieces to get there.
+pub(super) const SAVE_FREED: usize = if cfg!(test) { 16 } else { 1024 };
+/// Freed cells at which pieces can only be removed, until that save is done.
+pub(super) const MAX_FREED: usize = 8 * SAVE_FREED;
 /// Changes of all players that wait for the one before them.
 const MAX_WAITING: usize = 256;
 /// Changes of one player that wait or run.
