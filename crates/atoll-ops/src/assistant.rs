@@ -1965,17 +1965,24 @@ impl TakeTurn {
             .checked_duration_since(Instant::now())
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
-        // A draft can only reference a model that exists in the library.
-        let models = LibraryModels::load(&store, &ctx.principal.scope)?;
+        // A draft can only reference a model that exists in the library. A
+        // caller who may not list the library learns no name from Tern.
+        let listed = kraken::unrestricted(ctx).is_ok();
+        let models = if listed {
+            LibraryModels::load(&store, &ctx.principal.scope)?
+        } else {
+            LibraryModels::default()
+        };
+        let listed = listed && settings.lists_library();
         let context = match &content {
             Some((kind, cms, _, mob)) => {
                 let local = settings.provider.kind == ProviderKind::Local;
                 let entries = match (kind, mob) {
-                    (_, Some(mob)) => mob.context(settings.lists_library(), local),
+                    (_, Some(mob)) => mob.context(listed, local),
                     (DraftKind::Menu, _) => menu_context(cms, &input.prompt, local)?,
                     _ => String::new(),
                 };
-                if settings.lists_library() {
+                if listed {
                     asset_context(&store, &ctx.principal.scope, *kind) + &entries
                 } else {
                     unlisted_context(*kind) + &entries
@@ -2277,6 +2284,7 @@ impl ReadOperation for Stage {
         // The library may have changed since the turn, and the user may have
         // edited the proposal.
         let (_, store) = scope(ctx)?;
+        kraken::unrestricted(ctx)?;
         let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let (schema, version) = draft_schema(draft.kind);
         // Without this grant the plan below is refused, so say nothing first.

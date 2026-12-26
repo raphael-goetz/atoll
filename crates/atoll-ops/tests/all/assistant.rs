@@ -1397,6 +1397,33 @@ async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
 }
 
 #[tokio::test]
+async fn a_restricted_view_gets_no_library_file_from_tern() {
+    use atoll_kraken::distribution::{ConsumerKind, Grant};
+
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let mut user = f.user(&grants);
+    upload_model(&user).await;
+    user.configure(json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"m"}}))
+        .await;
+    user.ctx = user
+        .ctx
+        .clone()
+        .with_service(Grant::new("translator", ConsumerKind::Studio, "dev"));
+    let draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"An ember blade"});
+    // The host may refuse the draft. What reaches the model names no file.
+    let answer = user.turn(draft).await;
+    assert!(!format!("{answer:?}").contains("demo:models/ember.json"));
+    for request in fake.requests() {
+        assert!(!request.body.to_string().contains("demo:models/ember.json"));
+    }
+}
+
+#[tokio::test]
 async fn a_provider_named_localhost_answers_on_ipv4_only() {
     let f = Fixture::new();
     let fake = FakeProvider::start([Reply::Answer(json!({"answer":"Hello."}).to_string())])
