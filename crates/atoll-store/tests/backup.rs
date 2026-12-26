@@ -234,7 +234,7 @@ fn an_incomplete_checkpoint_is_never_written_as_a_generation() -> TestResult {
         store.backup(&repo, &options(2_000)),
         Err(BackupError::DamagedSource(_))
     ));
-    assert_eq!(repo.generations()?, [good.clone()]);
+    assert_eq!(repo.generations()?, std::slice::from_ref(&good));
     assert!(repo.verify(&good.id, Some(&key))?.problems.is_empty());
     Ok(())
 }
@@ -525,16 +525,16 @@ fn a_damaged_manifest_is_named_and_the_others_stay_usable() -> TestResult {
     let manifest = repo_dir.path().join("generations").join(&name);
     fs::write(&manifest, b"{ damaged")?;
 
-    assert_eq!(repo.generations()?, [intact.clone()]);
+    assert_eq!(repo.generations()?, std::slice::from_ref(&intact));
     assert_eq!(repo.latest()?, intact);
     assert_eq!(
         repo.verify(&intact.id, Some(&key))?.unreadable,
-        [name.clone()]
+        std::slice::from_ref(&name)
     );
     let target = tempfile::tempdir()?;
     let report = repo.restore(None, &key, &target.path().join("newest"))?;
     assert_eq!(report.generation, intact.id);
-    assert_eq!(report.unreadable, [name.clone()]);
+    assert_eq!(report.unreadable, std::slice::from_ref(&name));
     // Asking for the damaged one is refused before anything is written.
     let refused = target.path().join("refused");
     for error in [

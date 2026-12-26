@@ -589,7 +589,10 @@ async fn a_prune_deletes_only_what_its_plan_listed_and_a_stale_plan_is_refused()
     let second = backup(start + 100);
     let third = backup(start + 3600);
     let plan = planned(&host, &owner, "backup.prune", json!({})).await;
-    assert_eq!(ids(&plan.impact.changes["removed"]), [first.clone()]);
+    assert_eq!(
+        ids(&plan.impact.changes["removed"]),
+        std::slice::from_ref(&first)
+    );
 
     // Another backup in the hour of the third one changes what goes.
     let fourth = backup(start + 3700);
