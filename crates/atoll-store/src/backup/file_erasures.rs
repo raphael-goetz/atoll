@@ -59,6 +59,10 @@ impl Erasure {
                 .collect(),
             key_check: String::new(),
         };
+        // The current profile also appears in retained name history. Keep
+        // only distinct matches, including across changes of letter case.
+        selector.winners.sort_unstable();
+        selector.winners.dedup();
         selector.key_check = selector.check(key)?;
         Ok(Self {
             erased_at,
