@@ -388,16 +388,32 @@ impl MapStore {
     /// state and operating-system files are left out and reported by
     /// [`Prepared::skipped`]; every refusal names the entry it is about.
     pub fn stage_zip(&self, reader: impl Read + Seek) -> Result<Prepared> {
+        self.stage_archive(reader, region::Intake::Import)
+    }
+
+    /// The same for the files of our own server that a failed save left on
+    /// disk. A chunk in them may hold as much as a save, and one crafted to
+    /// that limit needs about 1 GB of memory. So the caller must trust whoever
+    /// sent the archive.
+    pub fn stage_recovery(&self, reader: impl Read + Seek) -> Result<Prepared> {
+        self.stage_archive(reader, region::Intake::Recovery)
+    }
+
+    fn stage_archive(&self, reader: impl Read + Seek, intake: region::Intake) -> Result<Prepared> {
         let temp = TempDir::new()?;
         let (root, skipped) = archive::extract(reader, temp.path())?;
-        Ok(self.stage_directory(&root)?.with_skipped(skipped))
+        Ok(self.stage_foreign(&root, intake)?.with_skipped(skipped))
     }
 
     /// Import a quiescent, private Anvil tree. Do not pass an active server
     /// directory or a directory that another process can modify during intake.
     /// Custom items lose their identity, which [`Prepared::skipped`] reports.
     pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
-        self.stage_tree(root, None, None, None)
+        self.stage_foreign(root, region::Intake::Import)
+    }
+
+    fn stage_foreign(&self, root: &Path, intake: region::Intake) -> Result<Prepared> {
+        self.stage_with(root, None, None, None, intake)
     }
 
     /// Whether a revision has chunks in a region, in either container.
@@ -426,6 +442,24 @@ impl MapStore {
         base: Option<&Manifest>,
         placements: Option<BTreeMap<String, Placement>>,
     ) -> Result<Prepared> {
+        let intake = if parent.is_none() {
+            region::Intake::Import
+        } else if base.is_some() {
+            region::Intake::Overlay
+        } else {
+            region::Intake::Writable
+        };
+        self.stage_with(root, parent, base, placements, intake)
+    }
+
+    fn stage_with(
+        &self,
+        root: &Path,
+        parent: Option<BlobId>,
+        base: Option<&Manifest>,
+        placements: Option<BTreeMap<String, Placement>>,
+        intake: region::Intake,
+    ) -> Result<Prepared> {
         let mut tree = Tree::default();
         tree.walk(root, "", None)?;
         if tree.files.contains_key(".atoll-base") != base.is_some() {
@@ -439,13 +473,6 @@ impl MapStore {
         }
         let mut remaining = MAX_EXPANDED_WORLD;
         let foreign = parent.is_none();
-        let intake = if foreign {
-            region::Intake::Import
-        } else if base.is_some() {
-            region::Intake::Overlay
-        } else {
-            region::Intake::Writable
-        };
         let mut skipped = Vec::new();
         let (bytes, level) = read_nbt(root, "level.dat", &mut remaining)?;
         let bytes = own_items(foreign, "level.dat", bytes, &level, &mut skipped)?;
@@ -877,8 +904,12 @@ mod tests {
         let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
         let world = temp.path().join("world");
         filled(&world, 600_000)?;
+        // An upload may not need that much memory for a single chunk.
+        let error = maps.stage_directory(&world).err().unwrap();
+        assert_eq!(error.chunk(), Some([3, 5]), "{error}");
         // The intake of a recovered world, and then a save in Build.
-        let first = maps.stage_directory(&world)?.id();
+        let recovery = region::Intake::Recovery;
+        let first = maps.stage_foreign(&world, recovery)?.id();
         let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
         for revision in [first, saved] {
             maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
@@ -886,8 +917,11 @@ mod tests {
                 .unwrap();
         }
         filled(&world, 2_500_000)?;
-        for parent in [None, Some(first)] {
-            let error = maps.stage_tree(&world, parent, None, None).err().unwrap();
+        for intake in [
+            maps.stage_foreign(&world, recovery),
+            maps.stage_tree(&world, Some(first), None, None),
+        ] {
+            let error = intake.err().unwrap();
             assert_eq!(error.chunk(), Some([3, 5]), "{error}");
             let error = atoll_types::ApiError::from(error);
             assert!(error.message.contains("chunk 3, 5"), "{error}");

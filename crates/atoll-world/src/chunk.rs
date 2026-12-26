@@ -81,9 +81,18 @@ pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u
     nbt::without(nbt, named, nbt::MAX_TAGS, IDENTITY)
 }
 
-/// The same for a chunk of a region file, which may hold more.
-pub(crate) fn chunk_without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
-    nbt::without(nbt, named, nbt::MAX_CHUNK_TAGS, IDENTITY)
+/// Tags in one chunk of a world that anybody may have made.
+pub(crate) const UPLOAD_TAGS: usize = nbt::MAX_TAGS;
+/// Tags in one chunk of a world that our own servers saved.
+pub(crate) const SAVED_TAGS: usize = nbt::MAX_CHUNK_TAGS;
+
+/// The same for a chunk of a region file, which may hold up to `tags`.
+pub(crate) fn chunk_without_identities(
+    nbt: &[u8],
+    named: bool,
+    tags: usize,
+) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, tags, IDENTITY)
 }
 
 // Never serialize the raw player compound. Books, custom items and other
@@ -350,7 +359,18 @@ impl Chunk {
     /// Decode one expanded payload at its expected region location. A mixed-version
     /// save can contain chunks older than its level metadata.
     pub fn decode(nbt: Vec<u8>, x: i32, z: i32, world_version: i32, kind: ChunkKind) -> Self {
-        match decode(nbt, [x, z], world_version, kind) {
+        Self::decode_within(nbt, [x, z], world_version, kind, SAVED_TAGS)
+    }
+
+    /// Decode a chunk that may hold at most `tags`.
+    pub(crate) fn decode_within(
+        nbt: Vec<u8>,
+        position: [i32; 2],
+        world_version: i32,
+        kind: ChunkKind,
+        tags: usize,
+    ) -> Self {
+        match decode(nbt, position, world_version, kind, tags) {
             Ok(data) => {
                 let occupied = !data.records.is_empty()
                     || data
@@ -384,11 +404,13 @@ fn decode(
     position: [i32; 2],
     world_version: i32,
     kind: ChunkKind,
+    tags: usize,
 ) -> Result<ChunkData> {
     check_version(world_version)?;
-    let root = nbt::chunk(
+    let root = nbt::bounded(
         &nbt,
         kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]),
+        tags,
     )?;
     let data_version = root.int("DataVersion")?.unwrap_or(world_version);
     check_version(data_version)?;

@@ -49,7 +49,9 @@ that is about 4 seconds, longer if the disk is busy.
 
 A single chunk can hold about 500 chests full of filled shulker boxes. With
 more than that the project cannot be saved. The chat then names the place, and
-the next save works again after you have taken some of it out.
+the next save works again after you have taken some of it out. An uploaded
+world may hold about 60 such chests in a chunk, unless somebody with the grant
+`ops.production` uploads it.
 
 While a project is open, nobody can change the metadata, the regions or the
 dependencies of its branch, or archive the map. Such a change is refused and
@@ -81,7 +83,8 @@ not. Nobody else can share the map for them. So have an admin run the import,
 or ask an owner for a role with that grant. The files hold the
 world alone. Access rules, protected regions, starts, objectives and markers
 have to be set again. Edits that never reached disk and the undo history are
-lost. A world with an unfinished bulk edit is refused. Review the result
+lost. If a chunk holds more than an upload may, somebody with the grant
+`ops.production`, such as an owner, has to run the command. A world with an unfinished bulk edit is refused. Review the result
 before using it.
 
 You need not leave before the network stops. It saves every open project

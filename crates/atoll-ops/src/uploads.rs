@@ -563,7 +563,7 @@ impl Uploads {
     ) -> Result<UploadReceipt, ApiError> {
         let done = pending.done.clone().ok_or_else(unavailable)?;
         if pending.kind == UploadKind::World {
-            let staged = stage_world(store, &principal.scope, done.blob);
+            let staged = stage_world(store, principal, done.blob);
             // The ZIP itself is never needed again, whatever the outcome.
             store.write(|tx| {
                 tx.delete(FILES, &id, None)?;
@@ -794,14 +794,23 @@ fn world_refused(error: WorldError) -> ApiError {
 
 fn stage_world(
     store: &Store,
-    scope: &str,
+    principal: &Principal,
     blob: BlobId,
 ) -> Result<(UploadId, Vec<Finding>), ApiError> {
+    let scope = principal.scope.as_str();
     let file = upload_blobs(store)?
         .open_verified(blob)
         .map_err(|_| unavailable())?;
     let maps = MapStore::new(store.clone());
-    let prepared = maps.stage_zip(file).map_err(world_refused)?;
+    // Files of a failed save arrive as an upload like any other, and nothing
+    // in them proves where they come from. Whoever confirms what happens to
+    // such a session may import them with the higher limit of a save.
+    let prepared = if principal.allows("ops.production") {
+        maps.stage_recovery(file)
+    } else {
+        maps.stage_zip(file)
+    }
+    .map_err(world_refused)?;
     let findings = prepared
         .skipped()
         .iter()
@@ -1232,7 +1241,7 @@ impl Mutation for Finish {
                 .map_err(|_| unavailable())?;
             // Map staging writes on its own; it cannot run inside the commit.
             let map = match row.kind {
-                UploadKind::World => Some(stage_world(&store, &ctx.principal.scope, blob)?),
+                UploadKind::World => Some(stage_world(&store, &ctx.principal, blob)?),
                 UploadKind::Asset => None,
             };
             Ok((blob, row.received, map))

@@ -178,7 +178,11 @@ fn native_frame(nbt: &[u8]) -> Result<Vec<u8>> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Intake {
+    /// A world that anybody may have made.
     Import,
+    /// Files of our own server that somebody brings back by hand. They take
+    /// the way of an import, but may hold as much as a save.
+    Recovery,
     Overlay,
     Writable,
 }
@@ -217,6 +221,12 @@ impl RegionIndex {
         let mut slots = BTreeMap::new();
         let mut contents = Contents::default();
         let wrap = intake == Intake::Writable && !self.native && self.kind != ChunkKind::Poi;
+        let foreign = matches!(intake, Intake::Import | Intake::Recovery);
+        let tags = if intake == Intake::Import {
+            crate::chunk::UPLOAD_TAGS
+        } else {
+            crate::chunk::SAVED_TAGS
+        };
         self.frames(root, path, sidecars, |frame| {
             let Frame {
                 slot,
@@ -231,14 +241,15 @@ impl RegionIndex {
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
                 .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
-            if intake == Intake::Import {
+            if foreign {
                 // Entity documents may have a root without a name.
                 let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
-                let clean =
-                    chunk_without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
+                let clean = chunk_without_identities(&nbt, named, tags).map_err(|source| {
+                    WorldError::Nbt {
                         path: label.clone(),
                         source,
-                    })?;
+                    }
+                })?;
                 if let Some(clean) = clean {
                     let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
                     out.write_all(&clean)?;
@@ -275,7 +286,7 @@ impl RegionIndex {
                     external = false;
                     timestamp = 0;
                 }
-                let chunk = Chunk::decode(nbt, x, z, version, self.kind);
+                let chunk = Chunk::decode_within(nbt, [x, z], version, self.kind, tags);
                 let empty = intake == Intake::Writable && matches!(chunk, Chunk::Empty(_));
                 let data = chunk.into_data().map_err(|source| WorldError::Nbt {
                     path: label,
