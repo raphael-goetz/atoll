@@ -1,7 +1,6 @@
 //! Build only the authorized network's frozen Kraken inputs. Previewing a
 //! draft never stages bytes, and staging never publishes public ZIPs.
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     sync::{
         Mutex, MutexGuard, PoisonError, TryLockError,
@@ -260,14 +259,11 @@ fn summary(m: &PackManifest, base: Option<&(ReleaseId, PackManifest)>) -> Summar
 struct Assets<'a> {
     blobs: &'a BlobStore,
     allowed: HashSet<BlobId>,
-    /// What the compiler asked for.
-    used: RefCell<HashSet<BlobId>>,
 }
 
 impl AssetSource for Assets<'_> {
     fn read(&self, id: BlobId) -> Result<Option<Vec<u8>>, BlobError> {
         if self.allowed.contains(&id) {
-            self.used.borrow_mut().insert(id);
             self.blobs.read(id)
         } else {
             Ok(None)
@@ -277,6 +273,8 @@ impl AssetSource for Assets<'_> {
 
 struct Inputs {
     snapshot: PackSnapshot,
+    /// The files of the asset library when the snapshot was read.
+    library: Files,
     parent: Option<(ReleaseId, PackManifest)>,
     /// Build whose carrier table the next one extends.
     reserved: Option<PackManifest>,
@@ -439,8 +437,9 @@ fn read_inputs(
     source: DiffTarget,
     target: Target,
 ) -> Result<Inputs, ApiError> {
-    let (snapshot, base, reserved, staged, reusable) = store.read(|tx| {
+    let (snapshot, library, base, reserved, staged, reusable) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
+        let library = crate::assets::bindings(tx, scope)?.into_iter().collect();
         let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
         let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
         let staged = match source {
@@ -459,7 +458,7 @@ fn read_inputs(
             .map(|id| PackHost::inspect(tx, scope, id, target).map(|(info, _)| info))
             .transpose()
             .map_err(ApiError::from)?;
-        Ok((snapshot, base, reserved, staged, earlier))
+        Ok((snapshot, library, base, reserved, staged, earlier))
     })?;
     let parent = base
         .map(|(id, digest)| manifest(store, digest).map(|m| (id, m)))
@@ -469,6 +468,7 @@ fn read_inputs(
         .transpose()?;
     Ok(Inputs {
         snapshot,
+        library,
         parent,
         reserved,
         staged,
@@ -521,16 +521,44 @@ fn permit() -> Result<MutexGuard<'static, ()>, ApiError> {
 /// Files of the asset library by path.
 type Files = BTreeMap<String, BlobId>;
 
-/// Inputs of the last releases that compiled, with the files that each uses.
-/// A plan, its apply and the reads around them ask about the same release.
-/// The answer for equal inputs stays true, so the writer need not compile.
-static CHECKED: Mutex<VecDeque<(BlobId, Files)>> = Mutex::new(VecDeque::new());
+/// A pack that compiled and the files it uses.
+#[derive(Clone)]
+struct Answer {
+    /// Digest of the entries, of the files of the releases they come from and
+    /// of the carriers that are taken already.
+    inputs: BlobId,
+    /// What the library had under each path that the compiler looked up. Files
+    /// under other paths come and go without a change to the pack.
+    consulted: BTreeMap<String, Option<BlobId>>,
+    files: Files,
+}
+
+impl Answer {
+    fn find<'a>(
+        answers: impl IntoIterator<Item = &'a Self>,
+        inputs: BlobId,
+        library: &Files,
+    ) -> Option<Self> {
+        let mut answers = answers.into_iter();
+        answers
+            .find(|answer| {
+                let mut paths = answer.consulted.iter();
+                answer.inputs == inputs
+                    && paths.all(|(path, digest)| library.get(path) == digest.as_ref())
+            })
+            .cloned()
+    }
+}
+
+/// The last packs that compiled. A plan, its apply and the reads around them
+/// ask about the same release.
+static CHECKED: Mutex<VecDeque<Answer>> = Mutex::new(VecDeque::new());
 
 /// The packs that one operation checked before its write transaction. Closed
 /// inside it: a pack that is not among them is not compiled there.
 #[derive(Default)]
 pub(crate) struct Reviewed {
-    packs: Mutex<BTreeMap<BlobId, Files>>,
+    packs: Mutex<Vec<Answer>>,
     closed: AtomicBool,
 }
 
@@ -539,7 +567,7 @@ impl Reviewed {
         self.closed.store(true, Ordering::Release);
     }
 
-    fn packs(&self) -> MutexGuard<'_, BTreeMap<BlobId, Files>> {
+    fn packs(&self) -> MutexGuard<'_, Vec<Answer>> {
         self.packs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -579,7 +607,7 @@ pub(crate) fn review(
             parent,
             restores.map(|release| release.artifacts),
             base.map(|(_, manifest)| manifest),
-            library,
+            library.into_iter().collect::<Files>(),
         ))
     })?;
     // A draft without a change to the pack takes over what players have. A
@@ -601,34 +629,31 @@ pub(crate) fn review(
         proposed.content,
         &artifacts,
         &restores,
-        reserved,
-        library
+        reserved
     ]);
     let key = BlobId::digest(key.to_string().as_bytes());
     if let Some(reviewed) = reviewed {
-        if let Some(files) = reviewed.packs().get(&key) {
-            return Ok(files.clone());
+        if let Some(known) = Answer::find(&*reviewed.packs(), key, &library) {
+            return Ok(known.files);
         }
         if reviewed.closed.load(Ordering::Acquire) {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "The asset library or the content changed at the same moment. Create a new plan",
+                "The content or a file that it uses changed at the same moment. Create a new plan",
             ));
         }
     }
-    let answer = |files: Files| {
+    let keep = |answer: Answer| {
+        let files = answer.files.clone();
         if let Some(reviewed) = reviewed {
-            reviewed.packs().insert(key, files.clone());
+            reviewed.packs().push(answer);
         }
         Ok(files)
     };
     let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = checked()
-        .iter()
-        .find(|(inputs, _)| *inputs == key)
-        .map(|(_, files)| files.clone());
-    if let Some(files) = known {
-        return answer(files);
+    let known = Answer::find(&*checked(), key, &library);
+    if let Some(known) = known {
+        return keep(known);
     }
     let inputs = Inputs {
         snapshot: PackSnapshot {
@@ -640,17 +665,23 @@ pub(crate) fn review(
             edit_version: None,
             digest: None,
         },
+        library,
         parent: None,
         reserved: reserved.map(|id| manifest(store, id)).transpose()?,
         staged: None,
         reusable: None,
     };
     let compiled = compile_inputs(&site, &inputs, pinned())?;
+    let answer = Answer {
+        inputs: key,
+        consulted: compiled.consulted,
+        files: compiled.files,
+    };
     if compiled.pack.is_none() {
         // The running release is from before files were bound. The review
         // says that this one has none either.
         if unchanged {
-            return answer(Files::new());
+            return keep(answer);
         }
         return Err(refusal(&inputs.snapshot, compiled.issues));
     }
@@ -658,9 +689,9 @@ pub(crate) fn review(
     if checked.len() >= 64 {
         checked.pop_front();
     }
-    checked.push_back((key, compiled.files.clone()));
+    checked.push_back(answer.clone());
     drop(checked);
-    answer(compiled.files)
+    keep(answer)
 }
 
 /// The entries of a release that end up in its pack.
@@ -706,6 +737,8 @@ struct Compiled {
     issues: Vec<Issue>,
     /// Files that the content uses.
     files: Files,
+    /// See [Answer::consulted]. Empty without a pack.
+    consulted: BTreeMap<String, Option<BlobId>>,
 }
 
 /// The library files that a pack may read, one per path. A release that was
@@ -713,8 +746,8 @@ struct Compiled {
 /// long as it exists. A draft gets the current files, and for a path that the
 /// library no longer has the file of the release under it. The entries of a
 /// partial restore come with the files of their releases.
-fn available(snapshot: &PackSnapshot, library: Vec<(String, BlobId)>) -> BTreeMap<Key, BlobId> {
-    let library: Files = library.into_iter().collect();
+fn available(snapshot: &PackSnapshot, library: &Files) -> BTreeMap<Key, BlobId> {
+    let library = library.clone();
     let own = bound(&snapshot.artifacts);
     // A caller's own compiler can name its assets by their plain keys.
     let mut sources = vec![snapshot.artifacts.clone()];
@@ -740,12 +773,11 @@ fn asset_hash(digest: BlobId) -> Result<AssetHash, ApiError> {
 }
 
 fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compiled, ApiError> {
+    #[cfg(test)]
+    tests::asked().insert(site.scope.clone());
     let _permit = permit()?;
     let snapshot = &inputs.snapshot;
-    let library = site
-        .store
-        .read(|tx| crate::assets::bindings(tx, &site.scope))?;
-    let mut files = available(snapshot, library);
+    let mut files = available(snapshot, &inputs.library);
     // The entries come first. Which file each of them may use depends on what
     // they name, so only the compiler below compares the two.
     let mut content = match site.cms.pack_content(&snapshot.entries) {
@@ -757,6 +789,7 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
                 pack: None,
                 issues: vec![issue(snapshot, entry, path, e.message)],
                 files: Files::new(),
+                consulted: BTreeMap::new(),
             });
         }
         Err(e) => return Err(e),
@@ -819,7 +852,6 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
     let assets = Assets {
         blobs: site.store.blobs(),
         allowed: files.values().copied().collect(),
-        used: RefCell::default(),
     };
     let mut options = CompileOptions::new(target);
     options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
@@ -856,21 +888,19 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
             issue(snapshot, entry, finding.path, message)
         })
         .collect();
-    let mut used = assets.used.into_inner();
-    used.extend(
-        direct
-            .iter()
-            .filter_map(|(_, asset)| asset.hash.to_string().parse::<BlobId>().ok()),
-    );
-    let files = files
-        .into_iter()
-        .filter(|(_, digest)| used.contains(digest))
-        .map(|(key, digest)| (key.to_string(), digest))
+    let paths = pack.iter().flat_map(|pack| &pack.consulted);
+    let consulted = paths
+        .clone()
+        .map(|path| (path.to_string(), inputs.library.get(path.as_str()).copied()))
+        .collect();
+    let files = paths
+        .filter_map(|path| Some((path.to_string(), *files.get(path)?)))
         .collect();
     Ok(Compiled {
         pack,
         issues,
         files,
+        consulted,
     })
 }
 
@@ -987,6 +1017,12 @@ mod tests {
     /// Two plain textures, 16 by 16 pixels.
     const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mM4ISdHEmIY1TCqYfhqAADkYgQQ6ZuA8QAAAABJRU5ErkJggg==";
     const BLUE: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mOQkztBEmIY1TCqYfhqAACQUwQQlNl6vgAAAABJRU5ErkJggg==";
+
+    /// Networks that asked for the compiler.
+    pub(super) fn asked() -> MutexGuard<'static, BTreeSet<String>> {
+        static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        ASKED.lock().unwrap()
+    }
 
     struct Audit;
 
@@ -1282,18 +1318,24 @@ mod tests {
                 .unwrap();
             call.mode = Mode::Apply;
             call.plan_id = serde_json::from_value(plan["plan_id"].clone()).unwrap();
-            // With another file in the library the pack is compiled again.
+            // An upload that the pack does not use changes nothing. Without
+            // the last answers the pack is compiled again.
             bind(&format!("demo:textures/unused_{n}.png"));
             let ctx = f.ctx.fresh();
             let apply = {
                 let _compiling = permit().unwrap();
+                CHECKED.lock().unwrap().clear();
+                asked().remove(&f.scope());
                 let (registry, ctx, call) = (registry.clone(), ctx.clone(), call.clone());
                 let apply =
                     tokio::spawn(async move { registry.dispatch(&ctx, operation, call).await });
+                while !asked().contains(&f.scope()) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 for _ in 0..50 {
                     f.store.write(|_| Ok(())).unwrap();
-                    std::thread::sleep(Duration::from_millis(10));
                 }
+                assert!(!apply.is_finished());
                 apply
             };
             let done = apply.await.unwrap().unwrap();
@@ -1304,10 +1346,13 @@ mod tests {
     }
 
     #[test]
-    fn under_the_writer_no_pack_is_compiled() {
+    fn under_the_writer_only_a_change_to_a_file_of_the_pack_stops_an_operation() {
         let f = Fixture::new();
-        let texture = STANDARD.decode(RED).unwrap();
-        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &texture);
+        let bind = |path: &str, bytes: &[u8]| {
+            crate::assets::bind(&f.store, &f.scope(), path, bytes);
+        };
+        let [red, blue] = [RED, BLUE].map(|png| STANDARD.decode(png).unwrap());
+        bind("demo:textures/coin.png", &red);
         let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
         let content = f.cms.release(first).unwrap().content;
         let proposed = ProposedRelease {
@@ -1319,9 +1364,58 @@ mod tests {
         let review = || review(&f.store, f.network, &proposed, Some(&reviewed));
         let files = review().unwrap();
         reviewed.close();
-        assert_eq!(review().unwrap(), files);
-        crate::assets::bind(&f.store, &f.scope(), "demo:textures/gem.png", &texture);
-        assert_eq!(review().unwrap_err().code, ErrorCode::Conflict);
+        CHECKED.lock().unwrap().clear();
+        asked().remove(&f.scope());
+        let under_the_writer = || f.store.write(|_| Ok(review())).unwrap();
+        // The same bytes under another name are another file.
+        bind("demo:textures/gem.png", &red);
+        assert_eq!(under_the_writer().unwrap(), files);
+        assert!(!files.contains_key("demo:textures/gem.png"));
+        // The compiler looked for this one, and there was none.
+        bind("demo:textures/coin.png.mcmeta", b"{\"animation\":{}}");
+        let conflict = |result: Result<Files, ApiError>| {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+        };
+        conflict(under_the_writer());
+        bind("demo:textures/coin.png", &blue);
+        conflict(under_the_writer());
+        assert!(!asked().contains(&f.scope()));
+    }
+
+    #[test]
+    fn a_file_replaced_during_the_wait_does_not_become_the_answer_for_the_earlier_one() {
+        let f = Fixture::new();
+        let bind = |png: &str| {
+            let bytes = STANDARD.decode(png).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &bytes)
+        };
+        let red = bind(RED);
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        let content = f.cms.release(first).unwrap().content;
+        let review = || {
+            let proposed = ProposedRelease {
+                content: &content,
+                parent: None,
+                restores: None,
+            };
+            review(&f.store, f.network, &proposed, None).unwrap()
+        };
+        let compiling = permit().unwrap();
+        CHECKED.lock().unwrap().clear();
+        asked().remove(&f.scope());
+        std::thread::scope(|threads| {
+            let waiting = threads.spawn(review);
+            while !asked().contains(&f.scope()) {
+                pause();
+            }
+            bind(BLUE);
+            drop(compiling);
+            assert_eq!(waiting.join().unwrap()["demo:textures/coin.png"], red);
+        });
+        assert_ne!(review()["demo:textures/coin.png"], red);
+        bind(RED);
+        assert_eq!(review()["demo:textures/coin.png"], red);
     }
 
     #[test]
