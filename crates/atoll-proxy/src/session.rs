@@ -35,7 +35,7 @@ use crate::{
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
     routing::{Attempt, Standing},
-    sanctions::UNVERIFIED,
+    sanctions::{UNVERIFIED, worded},
     transport::Peer,
     waiting::{Pulse, Waiting, enqueue},
 };
@@ -537,7 +537,8 @@ impl<'a> Session<'a> {
                         if let Some(reason) = refusal(&error)
                             && !request.as_ref().is_some_and(Request::evacuates)
                         {
-                            self.play.client.link.send(limbo::status(reason)?).await?;
+                            let line = limbo::status(worded(reason, self.play.german()))?;
+                            self.play.client.link.send(line).await?;
                         }
                     }
                     Self::report(request, Err(SwitchError::Denied));
@@ -734,7 +735,8 @@ impl<'a> Session<'a> {
                 if !request.as_ref().is_some_and(Request::evacuates)
                     && let Some(reason) = refusal(&error)
                 {
-                    self.play.client.link.send(limbo::status(reason)?).await?;
+                    let line = limbo::status(worded(reason, self.play.german()))?;
+                    self.play.client.link.send(line).await?;
                 }
                 SwitchError::Denied
             }
@@ -1061,6 +1063,7 @@ impl Play<'_> {
     }
 
     async fn disconnect(&mut self, reason: &str) -> Result<(), ProxyError> {
+        let reason = worded(reason, self.german());
         let packet = if self.client.link.playing() {
             limbo::disconnect(reason)?
         } else {
@@ -1558,6 +1561,13 @@ impl Play<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_proxys_own_reason_is_translated() {
+        assert_eq!(worded(UNVERIFIED, false), UNVERIFIED);
+        assert_ne!(worded(UNVERIFIED, true), UNVERIFIED);
+        assert_eq!(worded("Access suspended", true), "Access suspended");
+    }
 
     #[test]
     fn managed_loading_never_relays_actions_before_confirmation() {

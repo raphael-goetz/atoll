@@ -44,6 +44,15 @@ pub(crate) struct Identity {
 /// What a player reads when nobody can say whether they may go on.
 pub(crate) const UNVERIFIED: &str = "Unable to verify access";
 
+/// The reason in the player's language. The text of a sanction stays as it is.
+pub(crate) fn worded(reason: &str, german: bool) -> &str {
+    if german && reason == UNVERIFIED {
+        "Dein Zugang kann gerade nicht geprüft werden"
+    } else {
+        reason
+    }
+}
+
 fn unavailable() -> ProxyError {
     ProxyError::Restricted(UNVERIFIED.into())
 }
