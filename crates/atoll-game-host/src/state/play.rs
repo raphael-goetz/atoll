@@ -123,16 +123,14 @@ impl MatchState {
     }
 
     fn resource(&self, name: &str, namespaced: bool) -> Checked {
+        let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        // Match the release Key grammar. Dots within a segment are allowed.
+        let segment = |text: &str| text.bytes().any(|b| b != b'.');
         valid(
             identifier(name, namespaced)
-                && !name.contains("..")
-                && !name.contains("//")
-                && !name.starts_with('/')
-                && !name.contains(":/")
-                && !name.ends_with('/')
-                && !name
-                    .split_once(':')
-                    .is_some_and(|(namespace, _)| namespace.contains('/'))
+                && !namespace.contains('/')
+                && segment(namespace)
+                && path.split('/').all(segment)
                 && !self.contains_secret(name),
         )
     }
@@ -658,6 +656,25 @@ mod tests {
             color: 0x11ffff,
             spread: 0.1,
         }
+    }
+
+    #[test]
+    fn game_sound_names_follow_the_release_key_grammar() {
+        let mut game = interactive();
+        for invalid in [
+            "...:bell",
+            "a/b:bell",
+            "a:./bell",
+            "a:bell//end",
+            "a:bell/..",
+        ] {
+            assert!(matches!(
+                sounds::Host::stop(&mut game, None, Some(invalid.into()), None),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.effects.is_empty());
+        assert!(sounds::Host::stop(&mut game, None, Some("a:bell..end".into()), None).is_ok());
     }
 
     #[test]
