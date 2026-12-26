@@ -17509,6 +17509,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -17768,6 +17773,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -17822,6 +17855,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutSettings",
@@ -17958,7 +18002,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -18904,6 +18948,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -19163,6 +19212,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -19217,6 +19294,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/RolloutSettings",
@@ -19353,7 +19441,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -20095,6 +20183,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -20354,6 +20447,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -20408,6 +20529,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/RolloutSettings",
@@ -20544,7 +20676,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -21246,6 +21378,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -21505,6 +21642,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -21559,6 +21724,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/RolloutSettings",
@@ -21695,7 +21871,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -22397,6 +22573,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -22656,6 +22837,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -22710,6 +22919,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/RolloutSettings",
@@ -22846,7 +23066,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -23532,6 +23752,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -23791,6 +24016,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -23845,6 +24098,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/RolloutSettings",
@@ -23981,7 +24245,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -24658,6 +24922,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -25041,6 +25310,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -25095,6 +25392,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/RolloutSettings",
@@ -25231,7 +25539,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -25806,6 +26114,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -26065,6 +26378,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -26119,6 +26460,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/RolloutSettings",
@@ -26255,7 +26607,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -26941,6 +27293,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -27200,6 +27557,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -27254,6 +27639,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/RolloutSettings",
@@ -27390,7 +27786,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -28202,6 +28598,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -28461,6 +28862,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -28515,6 +28944,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/RolloutSettings",
@@ -28651,7 +29091,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -29337,6 +29777,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -29596,6 +30041,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -29650,6 +30123,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/RolloutSettings",
@@ -29786,7 +30270,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -30495,6 +30979,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -30754,6 +31243,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -30808,6 +31325,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/RolloutSettings",
@@ -30944,7 +31472,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -32406,6 +32934,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -32665,6 +33198,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -32719,6 +33280,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/RolloutSettings",
@@ -32855,7 +33427,7 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until the previous template starts from that checkpoint.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
                 "type": "string"
               },
               {
@@ -70900,6 +71472,10 @@
                   "null"
                 ]
               },
+              "service_secrets": {
+                "description": "This agent can fetch assigned service secrets and pass them through stdin.",
+                "type": "boolean"
+              },
               "total_memory_bytes": {
                 "description": "Host memory in bytes.",
                 "format": "uint64",
@@ -72146,6 +72722,10 @@
               "integer",
               "null"
             ]
+          },
+          "service_secrets": {
+            "description": "This agent can fetch assigned service secrets and pass them through stdin.",
+            "type": "boolean"
           },
           "total_memory_bytes": {
             "description": "Host memory in bytes.",
@@ -84739,7 +85319,7 @@
             "type": "string"
           },
           "value": {
-            "description": "The new value. Setting an existing secret rotates it.",
+            "description": "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Setting an existing secret rotates it.",
             "format": "password",
             "type": "string",
             "writeOnly": true
@@ -125191,7 +125771,7 @@
     },
     "/v1/operations/secret.set": {
       "post": {
-        "description": "Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies.",
+        "description": "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies. Replacing a production value requires staff confirmation with ops.production.",
         "operationId": "secret.set",
         "parameters": [
           {

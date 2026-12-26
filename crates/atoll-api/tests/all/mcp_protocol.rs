@@ -145,6 +145,8 @@ impl Host {
             .all_descriptors()
             .map(|op| op.capability.to_owned())
             .filter(|grant| delegable(grant) && owned.contains(grant))
+            // Backups belong to the whole installation, this scope is one network.
+            .filter(|grant| !grant.starts_with("backups."))
             .collect()
     }
 

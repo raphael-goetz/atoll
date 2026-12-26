@@ -7,6 +7,42 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Service secrets reach a game (97, part)**. A game names the secrets it needs, an administrator grants
+  them with the deployment, and the server receives them through a pipe when it starts, never on a command
+  line or in a file. The game reads one with `ctx.secret`; without a grant the answer is `Denied`. A secret
+  belongs to one network, environment and service, and it is encrypted in the store. Replacing one in
+  production and deleting one need a staff member's confirmation. `secret.list` shows which running
+  servers still hold an old value, and the servers' logs mask exact values. `token.rotate` replaces the
+  bearer of a node or an API client without a new registration. The
+  [guide](guide/make-a-game.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
+  bundled game uses a secret. [Limits](#other-limits-and-follow-ups).
+- **A way back after an upgrade that changes a world (97, part)**. When a new server version rewrites a
+  world so that the old version cannot read it, the node keeps the world's last checkpoint from before.
+  `group.rollout.rollback` stops the new server, puts that world back and starts the old version from it,
+  after a staff member confirmed it: what happened since the upgrade is lost, and the plan says so. The
+  same program is not started on that world again. If a server dies in its final save, its last sound
+  checkpoint can be brought back the same way. An older Atoll opens the data folder again where every
+  [store migration](guide/upgrades.md#store-versions-and-migrations) in between allows it, and refuses it
+  otherwise. After a restore of the whole installation the servers that ran come back by themselves, the
+  lobby first. In the test, a survival server was killed and its data deleted; 18 seconds after the
+  restore began, a bot found its block, its chest, its inventory and its furniture again, and 3.8 seconds
+  of play were missing. The systemd services now create a backup folder that they may write to; nobody
+  has installed them on a host yet. Checked by tests only.
+  [How to go back](guide/upgrades.md#go-back-after-a-world-upgrade).
+  [Limits](#other-limits-and-follow-ups).
+- **Backups that hold up (97, part)**. Two reviews had found ways to lose a backup and ways to get one
+  that does not restore. A backup now lists its files after the database snapshot, and it is published
+  only when every world has a finished checkpoint and every asset, map preview and key file that the
+  database refers to is there. A repository has an identity: clean-up deletes only what Atoll wrote into
+  the configured repository, a swapped or missing disk stops it, and a clock that was set back no longer
+  lets it delete the newest generation. A damaged generation cannot push out a sound one, and a check of
+  the newest backup names what is damaged before it falls back to an older one. A restored installation
+  starts with its backups suspended, so that it cannot delete generations newer than itself, until an
+  owner connects a repository again. The next restore cleans up after one that was interrupted. Changes
+  that can delete backups need the confirmation of a staff member, and a role that is limited to one
+  project cannot touch them. A server that pauses for an announced save is no longer taken for a hung
+  one. `atoll` lists the recovery points of a repository without a running installation. Checked by tests
+  only. [What is still open](#data-loss-and-recovery).
 - **Insights (90, part)**. A page in Studio shows the players of a network by hour or day, an estimate of
   how many different people came each day, waits and abandoned tickets of managed queues, unresolved
   cases, and how long support takes to answer and to resolve. A second board for administrators and
@@ -39,8 +75,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   longer stops the other generations, and a clock that was ahead once no longer stops the schedule.
   `backup.configure` lists what a new retention deletes and then needs the production approval. Checked by
   tests only: a block that was placed on a running server stood in the restored backup although the
-  server's process had been killed. Two reviews found further faults, most of them older than this work:
-  [what is still open](#data-loss-and-recovery).
+  server's process had been killed. Two reviews found further faults, most of them older than this work;
+  the entry above says what was fixed.
 - **Furniture that players place, sit on, turn and take back (38)**. A furniture kind from Kraken
   (`atoll.furniture`: an item, a model, solid boxes, clickable boxes, seats and a rule for turning)
   can now be placed in the world of a server with writable terrain. A player places a piece with the
@@ -616,39 +652,32 @@ the problem.
 - **A bucket can still be emptied into a custom block from afar.** A bucket is no longer emptied into the
   cell of a custom slab or tripwire block, by hand or by a dispenser. A player whose reach is raised above
   4.5 blocks still loses the content when the block is further away than that.
-- **Backups: found by two reviews of the code on 26 December (97).** Fixes are being written.
-  - Give backups an empty folder. `backup.configure` accepts a folder that already holds one named
-    `objects`, and the first clean-up deletes files in it that Atoll did not write.
-  - A restored installation keeps the schedule and the retention of the old one and writes to the same
-    repository. It can delete generations that are newer than itself. Unmount the repository, or restore
-    from a copy of it, before you start a restored installation.
-  - A world has no checkpoint in its first minute. A backup in that minute copies its live files, and that
-    generation may not restore the world.
-  - A backup reports success although a template, a release or a key file that the database refers to is
-    missing in the data folder.
-  - After the clock was set back, retention can delete the newest backup and keep the one before it.
-  - A restore that is interrupted leaves a partial folder. Delete the folder and restore again.
-  - `backups.manage` in a role that is limited to one project still changes the backups of the whole
-    installation. Give it only to people who may do that.
+- **Backups: what the reviews left open (97).**
+  - Start a new repository for this version and keep the old one for recovery. A generation from an earlier
+    version cannot show its own damage without the key, an interrupted change-over of an old repository
+    can hold up a recovery, and an older Atoll program that is started on a restored installation ignores
+    that its backups are suspended. The [guide](guide/upgrades.md) says what to do.
+  - A backup checks that the identity key and the service key exist and have the right length, not that
+    they are the right ones.
+  - After a move to another repository, nothing follows the deadlines of later privacy erasures on the old
+    disk. Check that disk by hand.
+  - After the disk reported an error for a folder, a later backup can rely on a file that a power cut then
+    loses. Verify the repository after such an error.
+  - A backup that was asked for by hand can run twice when the process is killed right after it finished.
+  - A restore into another path of the repository's own folder, through a bind mount or through other
+    capitals on a disk that ignores them, can write readable data into the repository.
+  - Damaged or very large files of the repository's own lists are read whole and can use up the memory.
+  - Leftover temporary files in a repository are neither counted nor removed.
+  - The hourly clean-up reads the whole repository, also when there is nothing to delete.
 - **A server that is killed while it saves can lose or double an item.** It writes the player's file first
   and the chest's region after it. An item that a player holds on the cursor is missing in a checkpoint.
-- **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
-  time of the backup usually become `failed`, and nothing replaces a failed generation by itself: look
-  for them with `instance.list` and run `group.reconcile` once for each such group, as the
-  [upgrade guide](guide/upgrades.md#restore) shows. Logs of servers that had ended are not in the
-  restored folder; the backup keeps them. A node on another host is not part of a backup and refuses a
-  control plane that went back behind what it saw. On the test network of 25 December the second
-  group's server stayed `failed` until `group.reconcile` and was ready 6 seconds after it; a restore
-  within 30 seconds of the backup brought both groups back by themselves. A network with a persistent
-  world has not been restored that way. An installation that an earlier version restored and that
-  does not start:
+- **What a restore does not bring back (97).** Logs of servers that had ended are not in the restored
+  folder; the backup keeps them. A node on another host is not part of a backup and refuses a control
+  plane that went back behind what it saw, and its worlds need a backup of their own. An installation that
+  an earlier version restored and that does not start:
   [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
-- **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
-  only to Atoll's own state folder. Add the repository with `ReadWritePaths=` in a drop-in file.
-- **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
-  that the older binary refuses. No migration exists yet, so nothing is affected today.
 
 ### Found by the first stock client
 
@@ -705,11 +734,22 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
   type at each start. A MOTD, a kit and a network settings entry were published on a running network;
   games, maps and rewards were not.
-- **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
-  proxy can read one.
 
 ### Other limits and follow-ups
 
+- Service secrets (97): a deployment from Studio drops the secrets that the deployment before had, and
+  nothing warns about it; grant them again on the command line. When the bundled lobby cannot start
+  because a secret is missing, `atoll up` only points to the log. A plan names the secrets and the
+  revision, and not the program that receives them. A name with a dot for an environment or a service is
+  accepted and can never be used. Deleted names stay in the list for ever, and every start of a server
+  with secrets reads the whole list. Secrets from an earlier version have no upgrade test of their own.
+  The standalone proxy reads its keys from files as before.
+- Way back after an upgrade (97): it ends when the next rollout of that group starts, also when a published
+  release starts it; the plan of that rollout says so. The kept world holds the players' data of that day,
+  and a privacy erasure does not reach it. A plan to go back names the revisions, worlds and hosts, and
+  not the port and the environment, and Tern's panel leaves some of these details out. The audit does not
+  connect a confirmation with what the node did afterwards. Checking a large server program again can hold
+  up other changes for a moment.
 - Scenes (48): a play or a stop that still waits for its server also reaches a player who left and came
   back meanwhile. If 32 console lines wait for one server, further ones are lost, a stop included. The
   plan names the scene by its ID and does not say that it replaces a running one. The camera waits for the
