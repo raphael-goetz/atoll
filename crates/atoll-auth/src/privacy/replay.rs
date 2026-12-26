@@ -125,15 +125,11 @@ pub(super) fn prepare(
     let network = store.read(|tx| Ok(super::target(tx, ctx, input, true)?.subject.network))?;
     // Open the volumes outside the store writer. A missing one must not burn
     // the retry budget of an approved erasure.
-    let mounts = match super::world::prepare(store, network) {
-        Ok(mounts) => mounts,
-        Err(error) if error.retryable => {
-            return Ok(Step::Yield {
-                checkpoint: serde_json::json!(checkpoint),
-                retry_after: std::time::Duration::from_secs(5),
-            });
-        }
-        Err(error) => return Err(error),
+    let Ok(mounts) = super::world::prepare(store, network) else {
+        return Ok(Step::Yield {
+            checkpoint: serde_json::json!(checkpoint),
+            retry_after: std::time::Duration::from_secs(5),
+        });
     };
     let key = store.erasure_key()?;
     let mut entry = store.preview_write(|tx| {

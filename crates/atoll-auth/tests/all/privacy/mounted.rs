@@ -1,6 +1,6 @@
 //! Exercise the real preview, admission, staged projection and deferred sweep.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 
 use atoll_control::{Desired, Network, Node, Resources};
 use atoll_types::{NodeId, TokenId};
@@ -215,7 +215,23 @@ async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
 
     let erasure: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", input).await).unwrap();
-    while host.step() {}
+    for _ in sources {
+        assert!(host.step());
+    }
+    // The volume disappears just before the commit. Nothing is revoked yet,
+    // and the job continues by itself once the volume is back.
+    fs::rename(&root, &original).unwrap();
+    assert!(host.step());
+    assert_eq!(host.status(&staff, erasure).await.state, State::Running);
+    assert!(host.auth.player_context(&f.game).is_ok());
+    fs::rename(&original, &root).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.status(&staff, erasure).await.progress < 99 {
+        assert!(Instant::now() < deadline);
+        if !host.step() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     assert_eq!(host.status(&staff, erasure).await.progress, 99);
     assert!(stats.exists());
     fs::rename(&root, &original).unwrap();
