@@ -28,7 +28,11 @@ pub(super) fn source() -> Source {
             }
             Ok(())
         },
-        preview: |tx, limits| webhooks::expired(tx, limits.cutoff(limits.policy.webhooks)?),
-        retain: |tx, limits| webhooks::retain(tx, limits.cutoff(limits.policy.webhooks)?),
+        preview: |tx, limits| {
+            webhooks::expired(tx, limits.now, limits.cutoff(limits.policy.webhooks)?)
+        },
+        retain: |tx, limits| {
+            webhooks::retain(tx, limits.now, limits.cutoff(limits.policy.webhooks)?)
+        },
     }
 }

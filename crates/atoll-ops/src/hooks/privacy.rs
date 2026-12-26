@@ -5,7 +5,7 @@ use atoll_store::{ReadTransaction, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, Timestamp};
 use serde_json::{Value, json};
 
-use super::{DELIVERIES, DESTINATIONS, DeliveryKey, PENDING, Status};
+use super::{DELIVERIES, DESTINATIONS, DeliveryKey, PENDING, State, Status, worker};
 
 /// Delivery rows and their scheduling index share a lifetime.
 pub const TABLES: &[&str] = &[DESTINATIONS.name, DELIVERIES.name, PENDING.name];
@@ -47,30 +47,48 @@ pub fn erase(tx: &mut WriteTx, account: AccountId) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn due(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<Vec<(DeliveryKey, bool)>, ApiError> {
+fn due(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+    cutoff: Timestamp,
+) -> Result<Vec<(DeliveryKey, bool)>, ApiError> {
     let mut keys = Vec::new();
     tx.visit(DELIVERIES, |key, row| {
-        // Preserve the lease and retry contract. An explicit replay opens
-        // another cycle and moves the history deadline with it.
-        if row.value.updated_at <= cutoff
-            && !matches!(row.value.status, Status::InFlight | Status::Queued)
-        {
-            keys.push((key, row.value.status == Status::Failed));
+        if row.value.updated_at > cutoff {
+            return Ok(());
         }
+        // The worker handles failures on active destinations. Paused and
+        // disabled ones can otherwise retain pending rows forever. Wait for
+        // both the 24-hour retry window and the scheduled retry or 30-second
+        // lease. An explicit replay starts a fresh window.
+        if matches!(row.value.status, Status::InFlight | Status::Queued)
+            && (!worker::abandoned(&key, &row.value, now)
+                || tx.get(PENDING, &key)?.is_none_or(|due| due.value > now)
+                || tx
+                    .get(DESTINATIONS, &key.0)?
+                    .is_none_or(|dest| dest.value.view.state == State::Active))
+        {
+            return Ok(());
+        }
+        keys.push((key, row.value.status == Status::Failed));
         Ok(())
     })?;
     Ok(keys)
 }
 
-/// Count terminal deliveries due for removal.
-pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
-    Ok(due(tx, cutoff)?.len())
+/// Count terminal deliveries and abandoned inactive retries due for removal.
+pub fn expired(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+    cutoff: Timestamp,
+) -> Result<usize, ApiError> {
+    Ok(due(tx, now, cutoff)?.len())
 }
 
 /// Remove the attempts, envelope and index together. The durable intake
 /// cursor prevents expired events from being delivered again.
-pub fn retain(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
-    let keys = due(tx, cutoff)?;
+pub fn retain(tx: &mut WriteTx, now: Timestamp, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let keys = due(tx, now, cutoff)?;
     for (key, failed) in &keys {
         if *failed && let Some(mut row) = tx.get(DESTINATIONS, &key.0)? {
             let view = &mut row.value.view;

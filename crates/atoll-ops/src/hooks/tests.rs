@@ -536,7 +536,7 @@ async fn erase_only_the_creator_and_expire_history_without_replaying() {
             }
             privacy::erase(tx, account)?;
             assert!(!privacy::discover(tx, account)?);
-            assert_eq!(privacy::retain(tx, now)?, 0);
+            assert_eq!(privacy::retain(tx, now, now)?, 0);
             Ok(())
         })
         .unwrap();
@@ -546,9 +546,9 @@ async fn erase_only_the_creator_and_expire_history_without_replaying() {
     let cutoff = serde_json::from_value(history[0]["updated_at"].clone()).unwrap();
     store
         .write(|tx| {
-            assert_eq!(privacy::expired(tx, cutoff)?, 1);
-            assert_eq!(privacy::retain(tx, cutoff)?, 1);
-            assert_eq!(privacy::retain(tx, cutoff)?, 0);
+            assert_eq!(privacy::expired(tx, cutoff, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff, cutoff)?, 0);
             assert!(tx.scan(PENDING)?.is_empty());
             Ok(())
         })
@@ -556,4 +556,79 @@ async fn erase_only_the_creator_and_expire_history_without_replaying() {
     worker::ingest(&store).await.unwrap();
     assert_eq!(host.read("webhook.history", id).await, json!([]));
     assert_eq!(receiver.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inactive_retries_age_out_only_after_the_window_and_the_last_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    let url = format!("http://{}/", Ipv4Addr::LOCALHOST);
+    let (id, _) = host.subscribe(&url, &[]).await;
+    let key = (id, host.test_event(id).await);
+    worker::ingest(&store).await.unwrap();
+    let start = store
+        .read(|tx| Ok(tx.get(DELIVERIES, &key)?.unwrap().value.cycle_started_at))
+        .unwrap();
+    let end = start.checked_add(Duration::from_secs(24 * 3600)).unwrap();
+    let last = end.checked_sub(Duration::from_secs(1)).unwrap();
+    host.apply("webhook.disable", json!({"id": id}), false)
+        .await
+        .unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(privacy::retain(tx, last, last)?, 0, "still retryable");
+            assert_eq!(
+                privacy::expired(tx, end, end)?,
+                1,
+                "disabled at the deadline"
+            );
+            Ok(())
+        })
+        .unwrap();
+    host.apply("webhook.resume", json!({"id": id}), false)
+        .await
+        .unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(
+                privacy::retain(tx, end, end)?,
+                0,
+                "active failures use the worker"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let claim = worker::claim(&store, &Audit, last).unwrap().unwrap();
+    let lease = last.checked_add(Duration::from_secs(30)).unwrap();
+    store
+        .write(|tx| {
+            // A different delivery for this destination can trip the pause
+            // threshold while this one is still being sent.
+            let mut dest = tx.get(DESTINATIONS, &id)?.unwrap();
+            dest.value.view.state = State::Paused;
+            tx.put(DESTINATIONS, &id, &dest.value, Some(dest.version))?;
+            assert_eq!(privacy::retain(tx, lease, lease)?, 0, "sender still live");
+            Ok(())
+        })
+        .unwrap();
+    drop(claim);
+    store
+        .write(|tx| {
+            assert_eq!(privacy::retain(tx, end, end)?, 0, "lease not expired");
+            assert_eq!(privacy::retain(tx, lease, start)?, 0, "recent attempt");
+            assert_eq!(privacy::expired(tx, lease, last)?, 1);
+            assert_eq!(privacy::retain(tx, lease, last)?, 1);
+            assert_eq!(privacy::retain(tx, lease, last)?, 0);
+            assert!(tx.get(PENDING, &key)?.is_none());
+            assert!(tx.get(DELIVERIES, &key)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    host.apply("webhook.resume", json!({"id": id}), false)
+        .await
+        .unwrap();
+    worker::ingest(&store).await.unwrap();
+    assert_eq!(host.read("webhook.history", id).await, json!([]));
 }
