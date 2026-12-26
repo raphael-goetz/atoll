@@ -248,6 +248,7 @@ async fn dev_previews_require_related_grants_before_resolving_inputs() {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden);
+        assert!(error.guidance().unwrap().contains("system.read"));
     }
     assert_eq!(
         f.ctx
@@ -256,6 +257,17 @@ async fn dev_previews_require_related_grants_before_resolving_inputs() {
             .load(Ordering::SeqCst),
         0
     );
+    f.assert_unchanged();
+
+    // A role can lose the grant between plan and apply.
+    let plan = f.plan().await;
+    let error = f
+        .registry
+        .dispatch(&limited, Scale::NAME, apply(&plan))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(error.guidance().unwrap().contains("system.read"));
     f.assert_unchanged();
 }
 

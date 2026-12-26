@@ -418,7 +418,7 @@ pub(super) fn remember<O: Mutation>(
         excluded_reviewers,
     } = rules;
     for grant in &related_grants {
-        ctx.principal.authorize(grant, Some(tx))?;
+        ctx.principal.authorize_related(grant, Some(tx))?;
     }
     // Limit unconsumed summaries per subject. Purge expired entries lazily,
     // including proofs retained for publication by an asynchronous worker.
@@ -981,7 +981,7 @@ impl Mutation for Approve {
         let review = load(ctx, tx, input.plan_id, true)?;
         ctx.principal.authorize(&review.capability, Some(tx))?;
         for grant in &review.related_grants {
-            ctx.principal.authorize(grant, Some(tx))?;
+            ctx.principal.authorize_related(grant, Some(tx))?;
         }
         let approval = ctx
             .approval
