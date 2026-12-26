@@ -191,6 +191,7 @@ pub(crate) fn snapshot(
                 files: !current.artifacts.is_empty() || !restored.artifacts.is_empty(),
             });
             restored.artifacts.clear();
+            restored.bound &= current.bound;
             restored.content = content;
             restored.digest = publish::hash((
                 "kraken.snapshot.v1",

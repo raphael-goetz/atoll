@@ -136,6 +136,8 @@ type Entries = BTreeMap<ContentId, RevisionMetadata>;
 struct Snapshot {
     entries: Entries,
     build: Option<BuildOutput>,
+    /// See [ReleaseManifest::bound].
+    bound: bool,
 }
 
 impl From<ReleaseManifest> for Snapshot {
@@ -146,6 +148,7 @@ impl From<ReleaseManifest> for Snapshot {
                 artifacts: m.artifacts,
                 compatibility: m.compatibility,
             }),
+            bound: m.bound,
         }
     }
 }
@@ -200,6 +203,7 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
     Ok(Snapshot {
         entries,
         build: None,
+        bound: false,
     })
 }
 
@@ -214,6 +218,9 @@ pub struct PackSnapshot {
     /// Whether the artifacts belong to exactly these entries. The current
     /// files of the asset library then have no say.
     pub frozen: bool,
+    /// Whether frozen artifacts name every file that the entries use, which
+    /// can be none.
+    pub bound: bool,
     /// Artifacts of the earlier release that a partial restore takes entries
     /// from, until it is submitted.
     pub restores: Option<BTreeMap<String, BlobId>>,
@@ -263,6 +270,7 @@ impl<S: Storage> Kraken<S> {
             entries: snapshot.entries,
             artifacts,
             frozen,
+            bound: snapshot.bound,
             restores,
             base,
             edit_version,

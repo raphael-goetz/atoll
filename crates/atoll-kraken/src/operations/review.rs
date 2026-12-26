@@ -136,19 +136,15 @@ fn replaced_files(
     )))
 }
 
-/// Set if the release has entries of the resource pack and is bound to no file.
-/// The host's check lets it pass only without a change to the pack.
+/// Set if the release keeps a pack whose files nobody recorded. The host's
+/// check lets it pass only without a change to the pack.
 fn unbound_pack(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Option<String> {
-    let bound = manifest
-        .artifacts
-        .keys()
-        .any(|name| release::library_file(name).is_some());
     let packed = manifest
         .content
         .values()
         .any(|row| crate::builtin::in_pack(&row.schema, row.schema_version));
-    (cms.release_check.is_some() && packed && !bound).then(|| {
-        "This release is bound to no file of the asset library. If its items or blocks use files, no pack could be built from the files that are there now. The operation pack.check says why.".into()
+    (cms.release_check.is_some() && packed && !manifest.bound).then(|| {
+        "This release has a resource pack from before releases recorded the files they use. The next change to an item, a block or another entry of the pack records them.".into()
     })
 }
 

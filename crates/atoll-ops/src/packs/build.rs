@@ -584,13 +584,13 @@ pub(crate) fn review(
     network: NetworkId,
     proposed: &ProposedRelease<'_>,
     reviewed: Option<&Reviewed>,
-) -> Result<Files, ApiError> {
+) -> Result<Option<Files>, ApiError> {
     if !proposed
         .content
         .values()
         .any(|row| in_pack(&row.schema, row.schema_version))
     {
-        return Ok(Files::new());
+        return Ok(Some(Files::new()));
     }
     let site = Site {
         store: store.clone(),
@@ -616,12 +616,14 @@ pub(crate) fn review(
         && parent
             .as_ref()
             .is_some_and(|release| pack_rows(&release.entries).eq(pack_rows(proposed.content)));
-    let artifacts = parent.map(|release| release.artifacts).unwrap_or_default();
+    let (artifacts, recorded) = parent
+        .map(|release| (release.artifacts, release.bound))
+        .unwrap_or_default();
     if unchanged {
+        // A release from before files were recorded keeps its pack too, and
+        // its next release says no more about the files than it did.
         let files = bound(&artifacts);
-        if !files.is_empty() {
-            return Ok(files);
-        }
+        return Ok((recorded || !files.is_empty()).then_some(files));
     }
     let key = json!([
         &site.scope,
@@ -634,7 +636,7 @@ pub(crate) fn review(
     let key = BlobId::digest(key.to_string().as_bytes());
     if let Some(reviewed) = reviewed {
         if let Some(known) = Answer::find(&*reviewed.packs(), key, &library) {
-            return Ok(known.files);
+            return Ok(Some(known.files));
         }
         if reviewed.closed.load(Ordering::Acquire) {
             return Err(ApiError::new(
@@ -648,7 +650,7 @@ pub(crate) fn review(
         if let Some(reviewed) = reviewed {
             reviewed.packs().push(answer);
         }
-        Ok(files)
+        Ok(Some(files))
     };
     let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
     let known = Answer::find(&*checked(), key, &library);
@@ -660,6 +662,7 @@ pub(crate) fn review(
             entries: proposed.content.clone(),
             artifacts,
             frozen: false,
+            bound: false,
             restores,
             base: proposed.parent,
             edit_version: None,
@@ -678,11 +681,6 @@ pub(crate) fn review(
         files: compiled.files,
     };
     if compiled.pack.is_none() {
-        // The running release is from before files were bound. The review
-        // says that this one has none either.
-        if unchanged {
-            return keep(answer);
-        }
         return Err(refusal(&inputs.snapshot, compiled.issues));
     }
     let mut checked = checked();
@@ -752,8 +750,10 @@ fn available(snapshot: &PackSnapshot, library: &Files) -> BTreeMap<Key, BlobId> 
     // A caller's own compiler can name its assets by their plain keys.
     let mut sources = vec![snapshot.artifacts.clone()];
     if snapshot.frozen {
-        // Releases from before files were bound have only the library.
-        sources.push(if own.is_empty() { library } else { own });
+        // Releases from before files were recorded have only the library. One
+        // that uses no file stays without, whatever is uploaded later.
+        let known = snapshot.bound || !own.is_empty();
+        sources.push(if known { own } else { library });
     } else if let Some(earlier) = &snapshot.restores {
         sources.extend([own, bound(earlier), library]);
     } else {
@@ -1361,7 +1361,10 @@ mod tests {
             restores: None,
         };
         let reviewed = Reviewed::default();
-        let review = || review(&f.store, f.network, &proposed, Some(&reviewed));
+        let review = || {
+            let files = review(&f.store, f.network, &proposed, Some(&reviewed))?;
+            Ok::<_, ApiError>(files.unwrap())
+        };
         let files = review().unwrap();
         reviewed.close();
         CHECKED.lock().unwrap().clear();
@@ -1399,7 +1402,8 @@ mod tests {
                 parent: None,
                 restores: None,
             };
-            review(&f.store, f.network, &proposed, None).unwrap()
+            let files = review(&f.store, f.network, &proposed, None).unwrap();
+            files.unwrap()
         };
         let compiling = permit().unwrap();
         CHECKED.lock().unwrap().clear();
@@ -1495,9 +1499,40 @@ mod tests {
             review(&f.store, f.network, &proposed, None)
         };
         let parent = Some(unbound.release);
-        assert_eq!(review(&content, parent).unwrap(), Files::new());
+        assert_eq!(review(&content, parent).unwrap(), None);
         // An entry of the pack that is new still needs a pack that builds.
         assert!(review(&content, None).is_err());
+    }
+
+    #[test]
+    fn a_registry_names_no_file_that_its_release_does_not_use() {
+        let f = Fixture::new();
+        let bind = |path: &str| {
+            let bytes = STANDARD.decode(RED).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), path, &bytes);
+        };
+        // The same picture twice, once under a name nobody published.
+        bind("demo:textures/coin.png");
+        bind("demo:textures/surprise.png");
+        let coin = f.item("coin");
+        let key = "demo:ticket".parse().unwrap();
+        let payload = json!({"display_name": [{"text": "Ticket"}], "material": "minecraft:paper"});
+        let ticket = f.cms.create(key, ITEM, 1, payload).unwrap();
+        let old = f.unbound("staging", &ticket);
+        assert!(!old.bound);
+        let plain = f.release(&[DraftEdit::Pin(ticket.reference())]);
+        let manifest = f.cms.release(plain).unwrap();
+        assert!(manifest.bound && manifest.artifacts.is_empty());
+        let both = f.release(&[DraftEdit::Pin(coin.reference())]);
+        for release in [old.release, plain, both] {
+            let build = f.follow(release);
+            let registry = f.store.blobs().get(build.registry).unwrap();
+            let registry = String::from_utf8(registry).unwrap();
+            assert!(!registry.contains("surprise"));
+            assert_eq!(registry.contains("demo:textures/coin.png"), release == both);
+            let artifacts = f.cms.release(release).unwrap().artifacts;
+            assert!(!artifacts.contains_key("file:demo:textures/surprise.png"));
+        }
     }
 
     #[test]

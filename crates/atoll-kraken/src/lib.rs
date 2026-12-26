@@ -268,10 +268,11 @@ pub struct ProposedRelease<'a> {
 }
 
 /// Host check of a proposed release. It returns the files of the asset
-/// library that the release uses, by path. See [Kraken::with_release_check].
+/// library that the release uses, by path, or `None` if the release keeps a
+/// pack whose files nobody recorded. See [Kraken::with_release_check].
 #[cfg(not(target_arch = "wasm32"))]
 pub type ReleaseCheck =
-    dyn Fn(&ProposedRelease<'_>) -> Result<BTreeMap<String, BlobId>> + Send + Sync;
+    dyn Fn(&ProposedRelease<'_>) -> Result<Option<BTreeMap<String, BlobId>>> + Send + Sync;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
@@ -310,7 +311,10 @@ impl<S: Storage> Kraken<S> {
     /// changeset on top of a release with files.
     pub fn with_release_check(
         mut self,
-        check: impl Fn(&ProposedRelease<'_>) -> Result<BTreeMap<String, BlobId>> + Send + Sync + 'static,
+        check: impl Fn(&ProposedRelease<'_>) -> Result<Option<BTreeMap<String, BlobId>>>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.release_check = Some(Arc::new(check));
         self

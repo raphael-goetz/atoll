@@ -285,27 +285,29 @@ fn build_candidate(
     env: &Environment,
     inputs: Inputs,
     pending: &Content,
-    build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
+    build: impl FnOnce(&ProposedRelease<'_>) -> Result<Built>,
 ) -> Result<Candidate> {
-    let (content, artifacts, compatibility, digest) = match inputs {
+    let (content, artifacts, bound, compatibility, digest) = match inputs {
         Inputs::Changes { content, restores } => {
-            let BuildOutput {
-                artifacts,
-                compatibility,
-            } = build(&ProposedRelease {
+            let Built { output, bound } = build(&ProposedRelease {
                 content: &content,
                 parent: env.active,
                 restores,
             })?;
+            let BuildOutput {
+                artifacts,
+                compatibility,
+            } = output;
             if !valid_id(&compatibility.compiler) || artifacts.keys().any(|name| !valid_id(name)) {
                 return Err(invalid("provide a compiler identity and named artifacts"));
             }
             let digest = hash(("kraken.snapshot.v1", &content, &artifacts, &compatibility))?;
-            (content, artifacts, compatibility, digest)
+            (content, artifacts, bound, compatibility, digest)
         }
         Inputs::Retained(source) => (
             source.content,
             source.artifacts,
+            source.bound,
             source.compatibility,
             source.digest,
         ),
@@ -321,6 +323,7 @@ fn build_candidate(
         parent: env.active,
         content,
         artifacts,
+        bound,
         compatibility,
         digest,
     };
@@ -350,11 +353,20 @@ pub(crate) fn submission(
     })
 }
 
-fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<BuildOutput> {
-    let files = check.map(|check| check(proposed)).transpose()?;
-    Ok(BuildOutput {
-        artifacts: file_artifacts(files.unwrap_or_default()),
-        ..BuildOutput::default()
+/// The outputs of new content, and whether they name all files it uses.
+struct Built {
+    output: BuildOutput,
+    bound: bool,
+}
+
+fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<Built> {
+    let files = check.map(|check| check(proposed)).transpose()?.flatten();
+    Ok(Built {
+        bound: files.is_some(),
+        output: BuildOutput {
+            artifacts: file_artifacts(files.unwrap_or_default()),
+            ..BuildOutput::default()
+        },
     })
 }
 
@@ -609,7 +621,11 @@ impl<S: Storage> Kraken<S> {
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
         self.submit(id, expected, Provider::Caller, |proposed| {
-            build(proposed.content)
+            let output = build(proposed.content)?;
+            Ok(Built {
+                output,
+                bound: false,
+            })
         })
     }
 
@@ -618,7 +634,7 @@ impl<S: Storage> Kraken<S> {
         id: DraftId,
         expected: u64,
         provider: Provider,
-        build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
+        build: impl FnOnce(&ProposedRelease<'_>) -> Result<Built>,
     ) -> Result<Candidate> {
         let network = self.network;
         let (item, env, inputs, pending) = self.store.read(|tx| {

@@ -176,6 +176,11 @@ pub struct ReleaseManifest {
     /// Complete immutable build outputs by logical name.
     #[schemars(with = "BTreeMap<String, String>")]
     pub artifacts: BTreeMap<String, BlobId>,
+    /// Whether the artifacts name every file of the asset library that the
+    /// content uses, which can be none. Releases of earlier versions do not
+    /// say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bound: bool,
     /// Required runtime and pinned build inputs.
     pub compatibility: Compatibility,
     /// Canonical digest of content, artifacts and compatibility only.

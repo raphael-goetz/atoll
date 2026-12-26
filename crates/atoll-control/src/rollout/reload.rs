@@ -692,6 +692,7 @@ mod tests {
                 parent: None,
                 content: BTreeMap::from([(id, sound)]),
                 artifacts: BTreeMap::new(),
+                bound: false,
                 compatibility: Default::default(),
                 digest,
             }

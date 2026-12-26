@@ -384,6 +384,7 @@ mod tests {
             parent: None,
             content,
             artifacts: BTreeMap::new(),
+            bound: false,
             compatibility: Compatibility::default(),
             digest: BlobId::digest(&[]),
         };
