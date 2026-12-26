@@ -322,12 +322,18 @@ The last row did not move, because this scenario runs without the opt-in backend
 
 ## CPU work that is left
 
+In [a whole network](benchmarks.md#the-network) the largest part is `control`, the process with the proxy and
+the control plane: 0.29 of 0.60 CPU threads with 100 bots and 1.47 of 2.65 with 400. How much of that
+is the proxy is not known, because both share the process.
+
 1. **Compressed frames from the servers.** Measure the proxied scenario with backend
    compression on. Proof: `atoll_proxy_backend_bytes_in_total` and
    `atoll_wire_compress_in_bytes_total` per player-second.
 2. **A new profile.** The order of the hot spots above is out of date. Record one on the quiet
    machine with `--profile` before choosing the next change.
-3. **Release build settings.** The release profile uses `lto = "thin"` and the system
+3. **Split `control`.** Find out with a profile how its CPU and memory divide between the proxy and the
+   control plane.
+4. **Release build settings.** The release profile uses `lto = "thin"` and the system
    allocator. `lto = "fat"`, `codegen-units = 1` and mimalloc are not measured. Proof: CPU per player-second at unchanged work counters.
 
 ## Not measured

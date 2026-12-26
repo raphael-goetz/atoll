@@ -7,11 +7,6 @@ measurements go.
 
 ## One small network for 200 players
 
-<!-- BEGIN host numbers: 1.17 threads, 1.7 GiB, 2.8 threads and 15 TB come from the left-out step with 200 bots. -->
-
-The figures for 200 players in this section come from a step that the [benchmarks](benchmarks.md#the-network) leave
-out: too many deaths made extra work in it, so it probably shows more work than living players would cause.
-
 **Atoll's network of a lobby, two arenas and survival fitted into 8 GB. The same network on
 Paper needs a larger server if every Paper server gets the memory that PaperMC suggests.** On the
 cheapest offers below that could be ordered, that is €12.29 against €33.78 a month. The first shape is
@@ -20,8 +15,8 @@ measured, the second is a model, and its price follows from the assumed memory.
 | | Atoll, measured | Paper and Velocity, modelled |
 |---|---|---|
 | Processes | One `atoll up` with proxy and control plane, four servers with monitors, one node | Velocity and four Paper servers |
-| CPU threads at 200 players | 1.17 ([host records](benchmarks.md#the-network)) | About 2.8: 1.17 × 2.4 |
-| Memory, 2 GB heap per Paper server | 1.7 GiB in use | 11.0 GiB, from the memory measured per process |
+| CPU threads at 200 players | 1.06 ([network table](benchmarks.md#the-network), row with 200 bots) | About 2.6: 1.06 × 2.4 |
+| Memory, 2 GB heap per Paper server | 1,666 MiB in use, same row | 11.0 GiB, from the memory measured per process |
 | Memory, 4 GB heap per Paper server | | 19.5 GiB |
 | Smallest size in the table below | 4 vCPU, 8 GB | 16 GB with 2 GB heaps, 24 GB with 4 GB heaps |
 
@@ -29,7 +24,7 @@ Assumptions of the Paper column:
 
 - **Factor 2.4.** Velocity with two Paper servers used 21.34 CPU ms per player-second and Atoll's
   same setup 8.88, with 100 bots in [one round](performance.md#atoll-against-paper-and-velocity). The bots
-  did other things there than in the network, so the 2.8 threads are rough. A longer
+  did other things there than in the network, so the 2.6 threads are rough. A longer
   Java warm-up can lower them.
 - **Heap.** 2 GB is what the comparison used. 4 GB is the start command in PaperMC's
   [getting started][paper-start]. Its page on [startup flags][paper-flags] recommends
@@ -61,16 +56,14 @@ players online on average:
   With 1 GB per server and the same memory beside it, the sum would be about 7.0 GiB. If Paper runs well with that, both
   networks may fit on the same server at the same price.
 - It does not show how many players a rented server carries. The measured CPU is a
-  desktop processor, and no run was longer than two minutes per step. No target broke up to 200 bots,
-  so 200 is the most that was tried, not a limit.
+  desktop processor, and no run was longer than two minutes per step. No target broke in the steps
+  up to 400 bots. The next one ended at a connection limit of the proxy, so the limit of the machine is not known.
 - The bots saw 4 chunks far in the comparison. Real players see more, move more and stay longer.
 - Paper runs Bukkit plugins and is closer to vanilla, which Atoll does not offer. Atoll's shape
-  contains a control plane, match queue and Studio, which the Paper shape lacks.
+  contains a control plane, a match queue and Studio, which the Paper shape lacks.
 - The unmodified engine, which CL-051 also asks for, was not measured.
-- With 200 bots online all month, the measured traffic would be about 15 TB. That is within the
-  limits in the table below.
-
-<!-- END host numbers -->
+- With 200 bots online all month, the measured traffic would be about 12 TB, within the
+  limits in the table below. With 400 it would be about 42 TB, more than the 20 TB that Hetzner includes.
 
 ## What has to be rented
 

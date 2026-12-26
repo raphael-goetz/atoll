@@ -29,7 +29,7 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 | 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
 | p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
 | Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 220 MiB after five minutes without a game server: `control` 130, node 90 | **Met**, in one run |
-| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | <!-- host numbers --> 100 bots with 0.60 CPU threads and 1.4 GiB. No target broke | **Not decided.** The steps last two minutes, the tick p95 is not checked, and the CPU is no rented one |
+| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Not decided.** The steps last two minutes, the tick p95 is not checked, and the CPU is no rented one |
 | Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 | Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 
@@ -129,28 +129,56 @@ survival server, next to the control plane, proxy and waiting room.
 **Without a game server it used 220 MiB** after five minutes: 130 MiB in `control`, which is the
 control plane, API, Studio, proxy and waiting room, and 90 MiB in the node. The target is 256 MiB. This
 is one run, and the figure stands in [its records](benchmarks/host.jsonl) under `host.idle`.
+One second after the start of the later run it was 236 MiB. The load steps in the older file are not used,
+because a crowd on one block killed bots over and over in them.
 
-<!-- BEGIN host numbers: replace this block by the runs with 100 to 600 bots and 30 minutes. -->
+Then bots joined in steps, to the same processes. Each step was measured once, for two minutes
+([5 records](benchmarks/host-max.jsonl)). The bots ran on the same machine, on other CPUs.
 
-| Bots | Sent to arenas, queue, lobby, survival | CPU threads | Memory MiB | Late ticks | Lost bots | Deaths | First broken target |
-|---:|---|---:|---:|---:|---:|---:|---|
-| 50 | 32, 2, 11, 5 | 0.44 | 1,277 | 0 | 0 | 337 | none |
-| 100 | 32, 2, 44, 22 | 0.60 | 1,423 | 0 | 0 | 536 | none |
+| Bots asked for | Connected | In the waiting room, median | CPU threads of 4 | Memory MiB | Mbit/s to all bots | Deaths | First broken target |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 100 | 100 | 0 | 0.60 | 1,422 | 15 | 318 | none |
+| 200 | 200 | 0 | 1.06 | 1,666 | 36 | 539 | none |
+| 300 | 300 | 0 | 1.74 | 1,946 | 74 | 825 | none |
+| 400 | 400 | 0 | 2.65 | 2,229 | 127 | 1,316 | none |
+| 600 | 512 | 263 | 2.11 | 2,393 | 80 | 873 | 88 bots without a connection |
 
-Each step was measured once, for two minutes. How many bots the network carries is not known from it.
+Every server ran 20 ticks per second in every step. The most late ticks were 0.22 % on one
+server, below the target of 1 %. No bot lost its connection while it stood on a server.
 
-**Two steps are left out.** The records also hold 150 and 200 bots. All players of the survival
-server had joined on one block there, and the rule that hurts players in a crowd of more
-than 24 killed them again and again: 3,156 and 4,533 deaths. That made extra work, so
-these two steps do not show the load of that many players. The tool now
-spreads the bots before it measures.
+**The first limit was a setting, not the machine.** The proxy accepts 512 connections by default. `atoll up`
+uses that default and has no option for it, so its users cannot raise the limit today. The
+separate `atoll-proxy` can, with [`max_connections`](../../crates/atoll-proxy/README.md).
 
-<!-- END host numbers -->
+**The step with 600 bots says nothing about 512 players.** About half of the connected
+bots stood in the waiting room, so fewer played than in the step with 400.
 
+- Known: each of the two servers that bots wander between was configured for 620 players, so their player limit did not stop them.
+  While somebody waits, a new arrival has to wait as well. A waiting player checks once a
+  second whether it is their turn, and they enter one after the other. Bots left for the other server
+  1.6 times a second, and each of them came back as a new arrival.
+- Inferred: the line grew because arrivals came faster than it moved. What started it is not known.
+
+By process:
+
+| Process | CPU threads, 100 | 200 | 300 | 400 | MiB, 100 | 200 | 300 | 400 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `control` | 0.29 | 0.56 | 0.97 | 1.47 | 367 | 527 | 721 | 908 |
+| Lobby | 0.06 | 0.16 | 0.32 | 0.60 | 107 | 118 | 127 | 141 |
+| Survival | 0.06 | 0.13 | 0.24 | 0.37 | 171 | 241 | 319 | 402 |
+| Two arenas together | 0.19 | 0.19 | 0.19 | 0.20 | 316 | 319 | 318 | 318 |
+| Node and four monitors, one per server | 0.02 | 0.02 | 0.02 | 0.02 | 461 | 461 | 461 | 461 |
+
+- **`control` is the largest part**, with 2.8 to 3.7 CPU ms per player-second. Its memory grew from step to
+  step. Whether players or time cause that is not known, because the steps ran one after the other.
+- **What the bots do.** 32 fight in the arenas, two wait for a match, and the others start two thirds in the lobby
+  and one third in survival. In the lobby they walk, sprint, jump and chat, in survival they stand. About every five
+  minutes they change between the two. Fighters die and come back by design. Deaths also rose with the
+  number of bots while the attacks stayed at about 6,400, so bots died outside the arenas too. Why is not known.
 - The run checks lost bots, the waiting room, 20 ticks per second, late ticks and 8 GiB of
   memory. It cannot check the tick p95.
-- The bots stand still in survival. Real players will do more. What
-  else is missing is listed under [A network on one host](#a-network-on-one-host).
+- An endurance run is not published here yet. What else is missing is listed under
+  [A network on one host](#a-network-on-one-host).
 
 ## Scenarios
 
