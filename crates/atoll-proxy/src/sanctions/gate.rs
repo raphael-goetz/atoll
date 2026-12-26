@@ -652,7 +652,17 @@ pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<()
         .cache
         .check(context, Timestamp::now())
         .map_err(|_| ProxyError::Cache)?;
-    if !decision.policy.allowed {
+    let PolicyDecision {
+        allowed,
+        incomplete,
+        effects,
+    } = &decision.policy;
+    if !allowed {
+        // An outdated cache refuses everybody. That is no decision about this
+        // player, unless there is one besides.
+        if decision.unverified && !incomplete && effects.iter().all(|effect| !effect.blocks) {
+            return Err(ProxyError::Unverified);
+        }
         return Err(ProxyError::Restricted(reason(&decision)));
     }
     if local.catching_up() {

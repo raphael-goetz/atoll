@@ -1157,11 +1157,20 @@ impl Play<'_> {
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
-                self.target.check().await.map_err(|error| match error {
-                    ProxyError::Unverified => ProxyError::Backend,
-                    error => error,
-                })?;
+                let checked = self.target.check().await;
                 let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
+                match checked {
+                    // The player keeps the world as long as the server keeps
+                    // the seat, and does nothing there before the answer.
+                    Err(ProxyError::Unverified) => {
+                        if server.assignment.seat.claim.expires_at <= Timestamp::now() {
+                            return Err(ProxyError::Backend);
+                        }
+                        self.relay_until(sleep(PAUSE), Relay::AwaitingProof).await?;
+                        continue;
+                    }
+                    checked => checked?,
+                }
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.
                 // The world keeps running for the player in the meantime.

@@ -51,6 +51,11 @@ struct Fixture {
 }
 
 async fn network(login: Duration) -> Result<Fixture> {
+    network_with(login, Duration::from_secs(10)).await
+}
+
+/// `freshness` is how long the proxy trusts its copy of the network's rules.
+async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let node = Node::with_group(
@@ -148,7 +153,7 @@ async fn network(login: Duration) -> Result<Fixture> {
         endpoint,
         token,
         data_dir: root.path().join("edge"),
-        freshness: Duration::from_secs(10),
+        freshness,
         address_key: [31; 32],
         channels: Default::default(),
     })
@@ -304,7 +309,8 @@ async fn a_player_who_leaves_while_the_store_is_busy_is_noticed() -> Result {
 /// Silence is not a ban. The player waits for the answer and stays connected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Result {
-    let network = network(LOGIN).await?;
+    // The copy is outdated as well before the answer comes.
+    let network = network_with(LOGIN, Duration::from_secs(2)).await?;
     let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Unverified")).await?;
     network.seated(&mut bot).await?;
     network.answer.send_replace(false);
@@ -312,7 +318,7 @@ async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Re
     let kicked = bot
         .wait_for(
             |event| matches!(event, BotEvent::Disconnect { .. }),
-            Duration::from_secs(3),
+            Duration::from_secs(4),
         )
         .await;
     assert!(matches!(kicked, Err(BotError::Timeout(_))), "{kicked:?}");
