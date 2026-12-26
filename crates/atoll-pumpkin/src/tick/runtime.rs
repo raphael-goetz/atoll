@@ -2,7 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,14 +25,21 @@ pub(super) fn nanos(duration: Duration) -> u64 {
 pub(super) struct TickWindow {
     pub(super) latest: TickMetrics,
     pub(super) profile: Option<super::profile::Capture>,
+    /// Once the capture ends, world workers can skip the window lock entirely.
+    pub(super) sampling: Arc<AtomicBool>,
     missed_deadlines: u64,
     completed: VecDeque<Instant>,
 }
 
 impl TickWindow {
     pub(super) fn record(&mut self, tick: TickMetrics, now: Instant) {
-        if let Some(profile) = &mut self.profile {
+        if let Some(profile) = &mut self.profile
+            && self.sampling.load(Relaxed)
+        {
             profile.record(tick, now);
+            if !profile.active(now) {
+                self.sampling.store(false, Relaxed);
+            }
         }
         if self.completed.len() == COMPLETIONS {
             self.completed.pop_front();

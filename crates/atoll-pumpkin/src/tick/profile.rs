@@ -4,7 +4,7 @@
 
 use std::{
     cmp::Reverse,
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, atomic::Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
@@ -57,7 +57,7 @@ impl Capture {
         }
     }
 
-    fn active(&self, now: Instant) -> bool {
+    pub(super) fn active(&self, now: Instant) -> bool {
         now < self.end && self.ticks < MAX_PROFILE_TICKS
     }
 
@@ -132,19 +132,6 @@ impl RunningEngine {
         {
             return false;
         }
-        self.server.world_tick_observer.get_or_init(|| {
-            let latest = Arc::downgrade(&self.ticks.latest);
-            Box::new(move |work| {
-                if let Some(latest) = latest.upgrade()
-                    && let Some(profile) = &mut latest
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .profile
-                {
-                    profile.world(work, Instant::now());
-                }
-            })
-        });
         let mut window = self
             .ticks
             .latest
@@ -154,7 +141,23 @@ impl RunningEngine {
         if window.profile.is_some_and(|capture| capture.active(now)) {
             return false;
         }
+        self.server.world_tick_observer.get_or_init(|| {
+            let sampling = Arc::clone(&window.sampling);
+            let latest = Arc::downgrade(&self.ticks.latest);
+            Box::new(move |work| {
+                if sampling.load(Relaxed)
+                    && let Some(latest) = latest.upgrade()
+                    && let Some(profile) = &mut latest
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .profile
+                {
+                    profile.world(work, Instant::now());
+                }
+            })
+        });
         window.profile = Some(Capture::new(now, seconds));
+        window.sampling.store(true, Relaxed);
         true
     }
 
@@ -170,6 +173,7 @@ impl RunningEngine {
             && capture.active(now)
         {
             capture.end = now;
+            window.sampling.store(false, Relaxed);
             return true;
         }
         false
@@ -277,6 +281,15 @@ mod tests {
         assert!(!engine.start_profile(MAX_PROFILE_SECONDS + 1));
         assert!(engine.start_profile(MAX_PROFILE_SECONDS));
         assert!(!engine.start_profile(1));
+        let sampling = Arc::clone(
+            &engine
+                .ticks
+                .latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sampling,
+        );
+        assert!(sampling.load(Relaxed));
         let next = || engine.commands().try_enqueue(|_| ());
         tokio::time::timeout(Duration::from_secs(20), async {
             while engine.profile().is_none_or(|profile| profile.ticks == 0) {
@@ -286,6 +299,7 @@ mod tests {
         })
         .await??;
         assert!(engine.stop_profile());
+        assert!(!sampling.load(Relaxed));
         let summary = engine.profile().ok_or("missing capture")?;
         assert!(!summary.active && summary.valid());
         assert!(
@@ -297,6 +311,9 @@ mod tests {
         assert!(!engine.stop_profile());
         next()?.wait().await?;
         assert_eq!(engine.profile(), Some(summary));
+        assert!(engine.start_profile(MAX_PROFILE_SECONDS));
+        assert!(sampling.load(Relaxed));
+        assert!(engine.stop_profile());
         engine.shutdown().await?;
         Ok(())
     }
