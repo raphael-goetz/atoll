@@ -6,6 +6,7 @@
 //! loads the map on a loopback port and bots play the objective on it.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::Path,
@@ -455,24 +456,102 @@ fn verdict(results: &Path, scenario: &Scenario, limit: Duration, log: &Log) -> R
 
 /// The timeline of the run on the server, shared by the listeners.
 #[derive(Clone)]
-struct Log(Arc<Mutex<Timeline>>, Instant);
+struct Log(Arc<Mutex<Live>>, Instant);
+
+struct Live {
+    timeline: Timeline,
+    names: BTreeMap<i32, String>,
+}
 
 impl Log {
     fn new() -> Self {
-        let timeline = Timeline::new(Part::Server, 80);
-        Self(Arc::new(Mutex::new(timeline)), Instant::now())
+        let live = Live {
+            timeline: Timeline::new(Part::Server, 80),
+            names: BTreeMap::new(),
+        };
+        Self(Arc::new(Mutex::new(live)), Instant::now())
+    }
+
+    fn register(&self, entity: i32, name: &str) {
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.names.insert(entity, name.into());
     }
 
     fn note(&self, kind: MomentKind, text: &str) {
         // Ticks of 50 ms since the bots connected.
         let tick = u64::try_from(self.1.elapsed().as_millis() / 50).unwrap_or(u64::MAX);
-        let mut timeline = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        timeline.note(tick, kind, text);
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.timeline.note(tick, kind, text);
+    }
+
+    fn effect(&self, viewer: &str, effect: Effect, glowing: &mut BTreeSet<i32>) {
+        let player = |id| {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .names
+                .get(&id)
+                .cloned()
+        };
+        match effect {
+            Effect::Particles { kind, count } => self.note(
+                MomentKind::Particles,
+                &format!("{viewer} sees {count} {kind} particles"),
+            ),
+            Effect::Spawned {
+                kind: "lightning_bolt",
+                ..
+            } => self.note(MomentKind::Rules, &format!("{viewer} sees lightning")),
+            Effect::Condition {
+                entity_id,
+                name,
+                active,
+            } => {
+                let Some(subject) = player(entity_id) else {
+                    return;
+                };
+                let what = match active {
+                    Some((level, ticks)) => format!("{name} level {level} for {ticks} ticks"),
+                    None => format!("{name} removed"),
+                };
+                self.note(
+                    MomentKind::Player,
+                    &format!("{viewer} sees {what} on {subject}"),
+                );
+            }
+            Effect::Flags {
+                entity_id,
+                glowing: on,
+            } => {
+                let Some(subject) = player(entity_id) else {
+                    return;
+                };
+                // Ordinary movement can also update these flags. Report
+                // only the moments the outline appears or disappears.
+                if on && glowing.insert(entity_id) {
+                    self.note(MomentKind::Player, &format!("{viewer} sees {subject} glow"));
+                } else if !on && glowing.remove(&entity_id) {
+                    self.note(
+                        MomentKind::Player,
+                        &format!("{viewer} sees {subject} stop glowing"),
+                    );
+                }
+            }
+            Effect::Damage { entity_id } => {
+                if let Some(subject) = player(entity_id) {
+                    self.note(
+                        MomentKind::Player,
+                        &format!("{viewer} sees {subject} take damage"),
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     fn take(&self) -> Vec<Moment> {
-        let mut timeline = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut timeline.moments)
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut live.timeline.moments)
     }
 }
 
@@ -513,9 +592,11 @@ impl Player {
     /// Keep a private stream per bot. A title visible only to the second bot
     /// must neither disappear from the report nor unblock the first one.
     fn new(mut bot: Bot, name: String, log: Log) -> Self {
+        log.register(bot.entity_id(), &name);
         let ears = Arc::new(Mutex::new(Ears::default()));
         let (heard, mut events) = (ears.clone(), bot.events().resubscribe());
         let listener = tokio::spawn(async move {
+            let mut glowing = BTreeSet::new();
             loop {
                 match events.recv().await {
                     Ok(BotEvent::Heard(SoundPacket::Stop { name: sound, .. })) => log.note(
@@ -528,10 +609,12 @@ impl Player {
                     Ok(BotEvent::Hud(HudPacket::BossRemoved(_))) => {
                         log.note(MomentKind::Screen, &format!("{name} loses a boss bar"))
                     }
-                    Ok(BotEvent::Effect(Effect::Particles { kind, count })) => log.note(
-                        MomentKind::Particles,
-                        &format!("{name} sees {count} {kind} particles"),
-                    ),
+                    Ok(BotEvent::Effect(effect)) => log.effect(&name, effect, &mut glowing),
+                    Ok(BotEvent::EntitiesRemoved(ids)) => {
+                        for id in ids {
+                            glowing.remove(&id);
+                        }
+                    }
                     Ok(BotEvent::Item(ItemPacket::Cooldown { group, ticks })) => log.note(
                         MomentKind::Kit,
                         &format!("{name} sees a {ticks} tick cooldown on {group}"),
@@ -696,4 +779,39 @@ async fn play(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_timeline_names_both_the_subject_and_the_viewer() {
+        let log = Log::new();
+        let mut glowing = BTreeSet::new();
+        log.register(5, "Bot1");
+        log.register(7, "Bot2");
+        let flags = |glowing| Effect::Flags {
+            entity_id: 5,
+            glowing,
+        };
+        for on in [false, true, true, false] {
+            log.effect("Bot2", flags(on), &mut glowing);
+        }
+        let speed = Effect::Condition {
+            entity_id: 5,
+            name: "minecraft:speed",
+            active: Some((2, 40)),
+        };
+        log.effect("Bot1", speed, &mut glowing);
+        let texts: Vec<_> = log.take().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "Bot2 sees Bot1 glow",
+                "Bot2 sees Bot1 stop glowing",
+                "Bot1 sees minecraft:speed level 2 for 40 ticks on Bot1",
+            ]
+        );
+    }
 }
