@@ -408,7 +408,10 @@ pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
     ]
     .contains(&name)
         && !name.starts_with("actor.")
-        && !matches!(name, "hud.show" | "hud.clear" | "menu.open" | "menu.close")
+        && !matches!(
+            name,
+            "hud.show" | "hud.clear" | "menu.open" | "menu.close" | "scene.play" | "scene.stop"
+        )
     {
         return None;
     }

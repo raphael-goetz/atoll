@@ -250,6 +250,12 @@ where
                     "Use furniture.remove to remove furniture",
                 ));
             }
+            if first == Some(crate::scene_live::PREFIX.trim_end()) {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Use scene.play or scene.stop to control a viewer's scene",
+                ));
+            }
         }
         Ok(value)
     }
@@ -406,6 +412,8 @@ contracts! {
         crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Close> => "menu.close", crate::instances::CONSOLE_GRANT, Write, "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
+        crate::scene_live::Request<crate::scene_live::Play> => "scene.play", crate::instances::CONSOLE_GRANT, Write, "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection";
+        crate::scene_live::Request<crate::scene_live::Stop> => "scene.stop", crate::instances::CONSOLE_GRANT, Write, "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
         domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";

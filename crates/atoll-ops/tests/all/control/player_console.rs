@@ -6,6 +6,99 @@ use atoll_ops::instances::CONSOLE_GRANT;
 use atoll_types::ContentId;
 
 #[tokio::test]
+async fn a_private_scene_rechecks_every_seat_and_queues_one_reviewed_line() {
+    use atoll_ops::{
+        instances::{CONSOLE, NODE_ACCESS},
+        scene_live::{Command, PREFIX},
+    };
+
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let replica = f.ready_replica(&host).await;
+    let staff = host.client(Principal::new("tester", [CONSOLE_GRANT]).authenticated(
+        PrincipalKind::Staff,
+        TokenId::generate(),
+        TestAuthority,
+    ));
+    let seats = admission::Authority::managed(host.store.clone(), f.network);
+    let claims = ["First", "Second", "Third", "Fourth"].map(|name| {
+        let member = host.login(f.network, name);
+        let claim = seats
+            .reserve(
+                OperationId::generate(),
+                member,
+                &RouteRequest::default(),
+                &replica,
+                true,
+            )
+            .unwrap();
+        seats.redeem(&claim).unwrap();
+        seats.confirm(&claim, member.epoch).unwrap();
+        claim
+    });
+    let viewers: Vec<_> = claims.iter().map(|c| c.member.player).collect();
+    let mut target = f.group.clone();
+    target["instance_id"] = json!(replica.replica);
+    target["generation"] = json!(replica.generation);
+    let mut stop = target.clone();
+    stop["viewers"] = json!(viewers);
+    let mut play = stop.clone();
+    let scene = ContentId::generate();
+    play["scene"] = json!(scene);
+    host.operator().denied("scene.play", play.clone()).await;
+    host.operator().denied("scene.stop", stop.clone()).await;
+    for bad in [
+        json!([]),
+        json!([viewers[0], viewers[0]]),
+        json!(vec![viewers[0]; 5]),
+    ] {
+        let mut input = play.clone();
+        input["viewers"] = bad;
+        let error = staff.preview("scene.play", input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    let node = f.node.client(&host);
+    let mut cursor = f.node.reference();
+    cursor["console"] = json!([{
+        "instance_id": replica.replica, "generation": replica.generation, "after": 0
+    }]);
+    let queued = async || node.read(NODE_ACCESS, cursor.clone()).await["console"].clone();
+    let plan = staff.plan("scene.play", &play).await;
+    assert_eq!(
+        plan.impact.changes["action"]["play"]["viewers"],
+        json!(viewers)
+    );
+    assert_eq!(queued().await, json!([]));
+    let receipt = staff
+        .apply("scene.play", play.clone(), &plan)
+        .await
+        .unwrap();
+    assert_eq!(receipt["state"], "queued");
+    let lines = queued().await;
+    assert_eq!(lines.as_array().unwrap().len(), 1);
+    let line = lines[0]["command"].as_str().unwrap();
+    let command = serde_json::from_str::<Command>(line.strip_prefix(PREFIX).unwrap()).unwrap();
+    assert!(
+        matches!(command, Command::Play {scene: id, viewers: audience} if id == scene && audience == viewers)
+    );
+    target["command"] = json!(format!("/ {line}"));
+    staff.denied(CONSOLE, target).await;
+
+    let stale = staff.plan("scene.play", &play).await;
+    seats.release(&claims[3]).unwrap();
+    let error = staff.apply("scene.play", play, &stale).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(queued().await, lines);
+    stop["viewers"] = json!(&viewers[..3]);
+    assert_eq!(staff.change("scene.stop", stop).await["state"], "queued");
+    let lines = queued().await;
+    let line = lines[1]["command"].as_str().unwrap();
+    let command = serde_json::from_str::<Command>(line.strip_prefix(PREFIX).unwrap()).unwrap();
+    assert!(matches!(command, Command::Stop {viewers: audience} if audience == viewers[..3]));
+}
+
+#[tokio::test]
 async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
