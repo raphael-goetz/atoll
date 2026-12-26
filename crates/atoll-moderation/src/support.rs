@@ -66,7 +66,7 @@ pub const WINDOW: Duration = Duration::from_secs(600);
 pub const UNANSWERED: u32 = 30;
 /// How long a new player message reopens an ended conversation.
 pub const REOPEN: Duration = Duration::from_secs(14 * 24 * 3600);
-/// How long a conversation is kept after it ended, or without any change.
+/// Default lifetime after a conversation ended or last changed.
 pub const KEEP: Duration = Duration::from_secs(180 * 24 * 3600);
 const MAX_HISTORY: usize = 100;
 // Text that one page for a player holds at most, in bytes. The game sends it
@@ -326,7 +326,7 @@ pub enum Delivery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "SupportMessage")]
 pub struct StaffMessage {
-    /// Position in the conversation, without gaps.
+    /// Original position in the conversation. Older messages can expire.
     pub seq: u64,
     /// Commit time.
     pub at: Timestamp,
@@ -1148,6 +1148,9 @@ pub fn note(
     let before = load(tx, (network, id))?;
     let place = ((network, id), key);
     if let Some(row) = tx.get(NOTES, &place)? {
+        if row.value.body.is_empty() {
+            return Err(conflict("This staff note has expired"));
+        }
         return Ok(row.value);
     }
     let note = Note {
@@ -1172,14 +1175,16 @@ pub fn notes(
     load(tx, (network, id))?;
     let mut notes = vec![];
     tx.visit_group(NOTES, &(network, id), |_, row| {
-        notes.push(row.value);
+        if !row.value.body.is_empty() {
+            notes.push(row.value);
+        }
         Ok(())
     })?;
     notes.sort_by_key(|note| (note.at, note.id));
     Ok(notes)
 }
 
-// The messages in `(after, until]`, in order. Sequences have no gaps.
+// The messages in `(after, until]`, in order. Empty slots are expired.
 fn range(
     tx: &impl ReadTransaction,
     key: Key,
@@ -1191,7 +1196,9 @@ fn range(
         let row = tx
             .get(MESSAGES, &(key, seq))?
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
-        found.push((seq, row.value));
+        if !row.value.body.is_empty() {
+            found.push((seq, row.value));
+        }
     }
     Ok(found)
 }
@@ -1239,7 +1246,7 @@ pub fn thread(
         ticket,
         actions,
         messages,
-        more: after > 0,
+        more: after > 0 && !range(tx, (network, id), after - 1, after)?.is_empty(),
     })
 }
 
