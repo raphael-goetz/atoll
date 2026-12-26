@@ -220,7 +220,7 @@ impl Saved {
             "{pieces:?}"
         );
         assert_eq!(chest(&mut bot, self.chest, &[]).await?, self.slots);
-        sit_and_stand(&mut bot, self.stool, shown.context("missing stool")?).await?;
+        sit_and_stand(&mut bot, self.stool, shown.context("missing stool")?, None).await?;
         bot.disconnect().await?;
         Ok(())
     }
