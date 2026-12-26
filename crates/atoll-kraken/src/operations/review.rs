@@ -24,6 +24,10 @@ pub struct Validation {
     digest: String,
     entries: usize,
     artifacts: usize,
+    /// Effects outside the draft that a reviewer should know, such as files
+    /// with other contents than in the running release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 impl From<&Candidate> for Validation {
@@ -37,6 +41,7 @@ impl From<&Candidate> for Validation {
             digest: m.digest.to_string(),
             entries: m.content.len(),
             artifacts: m.artifacts.len(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -147,6 +152,22 @@ fn unbound_pack(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Option<Strin
     })
 }
 
+/// What changes in this release without being in the draft.
+fn side_effects(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: &Draft,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    let mut warnings = selected_references(tx, cms, item, manifest)?;
+    // A restore or a promotion brings its own files on purpose.
+    if item.kind == ReleaseKind::Changes {
+        warnings.extend(replaced_files(tx, cms.network, manifest)?);
+        warnings.extend(unbound_pack(cms, manifest));
+    }
+    Ok(warnings)
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -239,7 +260,11 @@ impl Query for Submission {
         grant: Option<&Grant>,
     ) -> Result<Validation> {
         authoring(grant)?;
-        Ok(Validation::from(&self.candidate(tx, cms)?))
+        let proposal = self.candidate(tx, cms)?;
+        let item = draft::draft(tx, cms.network, self.draft_id)?;
+        let mut report = Validation::from(&proposal);
+        report.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
+        Ok(report)
     }
 }
 
@@ -311,7 +336,8 @@ pub(super) fn prepare_submission(
     cms.verify_draft(&proposal.manifest, item.kind, &|cap| cms.editor_allows(cap))?;
     // The new deployment and promotion draft IDs are minted on apply. Bind
     // their complete deterministic inputs, including the verified snapshot.
-    let summary = Validation::from(&proposal);
+    let mut summary = Validation::from(&proposal);
+    summary.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
     let observed = json!((
         &env,
         &summary,
@@ -331,18 +357,7 @@ pub(super) fn prepare_submission(
     impact
         .warnings
         .extend(furniture_warnings(cms, &proposal.manifest)?);
-    impact
-        .warnings
-        .extend(selected_references(tx, cms, &item, &proposal.manifest)?);
-    // A restore or a promotion brings its own files on purpose.
-    if item.kind == ReleaseKind::Changes {
-        impact
-            .warnings
-            .extend(replaced_files(tx, n, &proposal.manifest)?);
-        impact
-            .warnings
-            .extend(unbound_pack(cms, &proposal.manifest));
-    }
+    impact.warnings.extend(summary.warnings);
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
@@ -476,6 +491,9 @@ impl Change for Publish {
         impact
             .warnings
             .extend(furniture_warnings(cms, &proposal.manifest)?);
+        impact
+            .warnings
+            .extend(side_effects(tx, cms, &item, &proposal.manifest)?);
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
         if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());

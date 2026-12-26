@@ -1166,6 +1166,57 @@ mod tests {
         assert!(f.cms.draft(draft.id).unwrap().candidate.is_none());
     }
 
+    #[tokio::test]
+    async fn the_checks_the_review_and_the_publication_name_a_replaced_file() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(BLUE).unwrap());
+        let author = f.ctx.principal.id.parse().unwrap();
+        let draft = f.cms.create_draft("dev", "Gem", author).unwrap();
+        let edits = [DraftEdit::Pin(f.item("gem").reference())];
+        let draft = f
+            .cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let registry = Registry::standard().unwrap();
+        let named = |warnings: &Value| {
+            let warnings = warnings.as_array().unwrap();
+            let named = |text: &Value| text.as_str().unwrap().contains(path);
+            assert_eq!(warnings.iter().filter(|w| named(w)).count(), 1);
+        };
+        let call = |mode, input: &Value| crate::Call {
+            mode,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let input = json!({"draft_id": draft.id, "expected": draft.edit_version});
+        let checks = registry
+            .dispatch(
+                &f.ctx,
+                "kraken.draft.validate",
+                call(Mode::default(), &input),
+            )
+            .await
+            .unwrap();
+        named(&checks["warnings"]);
+        let review = registry
+            .dispatch(&f.ctx, "kraken.review.request", call(Mode::Plan, &input))
+            .await
+            .unwrap();
+        named(&review["impact"]["warnings"]);
+        // Studio submits only what the checks showed.
+        assert_eq!(review["impact"]["changes"]["proposal"], checks);
+        let candidate = f.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let input = json!({"draft_id": draft.id, "candidate": candidate.digest});
+        let publish = registry
+            .dispatch(&f.ctx, "kraken.release.publish", call(Mode::Plan, &input))
+            .await
+            .unwrap();
+        named(&publish["impact"]["warnings"]);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn other_writes_go_on_while_a_review_waits_for_the_compiler() {
         let f = Fixture::new();

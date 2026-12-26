@@ -380,6 +380,12 @@ fn decision_input(item: &Value, op: &str, note: &str) -> Value {
     }
 }
 
+/// What the checks found outside the draft, such as replaced files.
+fn warnings(report: &Value) -> Vec<String> {
+    let rows = report["warnings"].as_array().into_iter().flatten();
+    rows.filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
 async fn decide(
     cms: Cms,
     op: &str,
@@ -492,6 +498,9 @@ fn Decision(
                                 StatusPill { status: Status::Healthy, label: "Checks passed" }
                                 span { {format!("Generation {} · {} entries · {} artifacts · Settings v{}",
                                     report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
+                            }
+                            for warning in warnings(report) {
+                                p { key: "{warning}", class: "ui-field-help", "{warning}" }
                             }
                             details { class: "ui-disclosure",
                                 summary { "Verified snapshot" }
