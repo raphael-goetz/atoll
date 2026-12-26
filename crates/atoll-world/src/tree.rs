@@ -2,7 +2,7 @@
 //! session locks, server configuration and executable datapacks stay outside.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{Read, Seek, Write},
     path::Path,
@@ -501,6 +501,8 @@ impl MapStore {
                 String::new()
             }
         });
+        let mut void = BTreeSet::new();
+        let mut terrain = Vec::new();
         for (path, &length) in &tree.files {
             if world_data(path) {
                 let (bytes, nbt) = read_nbt(root, path, &mut remaining)?;
@@ -508,6 +510,9 @@ impl MapStore {
                     path: path.clone(),
                     source,
                 })?;
+                if path == GENERATOR_SETTINGS {
+                    void = chunk::void_dimensions(&nbt).unwrap_or_default();
+                }
                 let bytes = own_items(foreign, path, bytes, &nbt, &mut skipped)?;
                 files.insert(path.clone(), blobs.put(&bytes)?);
             } else if path.ends_with(".mca") || path.ends_with(".pump") || path.ends_with(".linear")
@@ -533,7 +538,7 @@ impl MapStore {
                         "the region file is empty, but the last revision has chunks there",
                     ));
                 }
-                let reduced = index.read(
+                let contents = index.read(
                     root,
                     path,
                     data_version,
@@ -542,7 +547,7 @@ impl MapStore {
                     &mut sidecars,
                     intake,
                 )?;
-                if reduced {
+                if contents.reduced {
                     skipped.push(identities(path));
                 }
                 let name = match path.strip_suffix(".mca") {
@@ -552,6 +557,20 @@ impl MapStore {
                 if intake == region::Intake::Writable && regions.contains_key(&name) {
                     return Err(invalid(path, "mixed native and Anvil region"));
                 }
+                if intake == region::Intake::Writable && index.slots.is_empty() {
+                    continue;
+                }
+                regions.insert(name.clone(), self.put(&index)?);
+                if intake == region::Intake::Writable && index.kind == ChunkKind::Terrain {
+                    terrain.push((name, index, contents.vacant));
+                }
+            }
+        }
+        terrain.retain(|(_, index, _)| void.contains(&index.dimension));
+        for (name, index) in without_distant_void(terrain)? {
+            if index.slots.is_empty() {
+                regions.remove(&name);
+            } else {
                 regions.insert(name, self.put(&index)?);
             }
         }
@@ -641,6 +660,57 @@ impl MapStore {
     }
 }
 
+/// Chunks between the last block of a void world and the first empty chunk
+/// that a save leaves out. The light of a block ends in the next chunk, and a
+/// new void world may have a stone platform next to the origin.
+const VOID_MARGIN: i32 = 4;
+
+/// Take out the empty chunks that a builder only flew past. The generator
+/// makes them again, and a match can load only a limited number of chunks.
+/// Returns the regions that changed.
+fn without_distant_void(
+    mut regions: Vec<(String, RegionIndex, BTreeSet<u16>)>,
+) -> Result<Vec<(String, RegionIndex)>> {
+    let mut built = HashSet::new();
+    let mut empty = Vec::new();
+    for (at, (_, index, vacant)) in regions.iter().enumerate() {
+        let dimension = index.dimension.as_str();
+        built.insert((dimension, [0, 0]));
+        for &slot in index.slots.keys() {
+            let position = index.coordinates(slot)?;
+            if vacant.contains(&slot) {
+                empty.push((at, slot, dimension, position));
+            } else {
+                built.insert((dimension, position));
+            }
+        }
+    }
+    let margin = -VOID_MARGIN..=VOID_MARGIN;
+    let distant: Vec<_> = empty
+        .into_iter()
+        .filter(|&(_, _, dimension, [x, z])| {
+            !margin.clone().any(|dx| {
+                margin.clone().any(|dz| {
+                    built.contains(&(dimension, [x.saturating_add(dx), z.saturating_add(dz)]))
+                })
+            })
+        })
+        .map(|(at, slot, ..)| (at, slot))
+        .collect();
+    drop(built);
+    let mut changed = BTreeSet::new();
+    for (at, slot) in distant {
+        regions[at].1.slots.remove(&slot);
+        changed.insert(at);
+    }
+    Ok(regions
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| changed.contains(at))
+        .map(|(_, (name, index, _))| (name, index))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,6 +770,97 @@ mod tests {
             root.join("level.dat"),
             b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
         )?;
+        Ok(())
+    }
+
+    /// A region 0, 0 of uncompressed chunks that need one sector each.
+    fn region(chunks: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut region = vec![0; 8192];
+        for (at, (slot, nbt)) in chunks.iter().enumerate() {
+            let entry = 4 * usize::from(*slot);
+            region[entry..entry + 4].copy_from_slice(&[0, 0, 2 + at as u8, 1]);
+            region.extend((nbt.len() as u32 + 1).to_be_bytes());
+            region.push(3);
+            region.extend(nbt);
+            region.resize(8192 + 4096 * (at + 1), 0);
+        }
+        region
+    }
+
+    #[test]
+    fn a_save_leaves_out_what_a_builder_only_flew_past() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let platform = maps.stage_platform(&crate::Platform {
+            blocks: vec![crate::Cuboid {
+                min: [0, 63, 0],
+                max: [0, 63, 0],
+                block: "minecraft:stone",
+            }],
+            metadata: MapMetadata::default(),
+            spawn: [0, 64, 0],
+        })?;
+        let files = maps.manifest(platform.id())?.files;
+        let world = temp.path().join("world");
+        for name in ["level.dat", GENERATOR_SETTINGS] {
+            let file = world.join(name);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, maps.store.blobs().get(files[name])?)?;
+        }
+        // One section at Y 64 with one block and one biome.
+        let chunk = |block: &str, biome: &str| {
+            let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+            nbt.extend(b"\x08\0\x06Status\0\x0eminecraft:full");
+            nbt.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\x04");
+            nbt.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01\x08\0\x04Name");
+            nbt.extend((block.len() as u16).to_be_bytes());
+            nbt.extend(block.as_bytes());
+            nbt.extend(b"\0\0\x0a\0\x06biomes\x09\0\x07palette\x08\0\0\0\x01");
+            nbt.extend((biome.len() as u16).to_be_bytes());
+            nbt.extend(biome.as_bytes());
+            nbt.extend([0; 3]);
+            nbt
+        };
+        // A flight from west to east, five chunks south of the origin, past
+        // a chunk with another biome and one with blocks.
+        let row: Vec<_> = (0..32)
+            .map(|x| {
+                let nbt = match x {
+                    0 => chunk("minecraft:air", "minecraft:desert"),
+                    20 => chunk("minecraft:stone", "minecraft:the_void"),
+                    _ => chunk("minecraft:air", "minecraft:the_void"),
+                };
+                (5 * 32 + x, nbt)
+            })
+            .collect();
+        for folder in ["region", "entities"] {
+            fs::create_dir_all(world.join(folder))?;
+        }
+        fs::write(world.join("region/r.0.0.mca"), region(&row))?;
+        let none =
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\x09\0\x08Entities\x0a\0\0\0\0\0".to_vec();
+        let entities: Vec<_> = (0..32).map(|x| (5 * 32 + x, none.clone())).collect();
+        fs::write(world.join("entities/r.0.0.mca"), region(&entities))?;
+        let parent = Some(platform.id());
+        let kept = || -> Result<Vec<i32>> {
+            let saved = maps.stage_tree(&world, parent, None, None)?.id();
+            assert_eq!(maps.manifest(saved)?.regions.len(), 1, "empty entity lists");
+            let mut kept = Vec::new();
+            for x in 0..32 {
+                match maps.chunk(saved, OVERWORLD, ChunkKind::Terrain, x, 5)? {
+                    chunk::Chunk::Absent => {}
+                    found => {
+                        found.into_data().unwrap();
+                        kept.push(x);
+                    }
+                }
+            }
+            Ok(kept)
+        };
+        assert_eq!(kept()?, (0..=4).chain(16..=24).collect::<Vec<_>>());
+        // Another generator would put a landscape where the chunks were.
+        fs::remove_file(world.join(GENERATOR_SETTINGS))?;
+        assert_eq!(kept()?, (0..32).collect::<Vec<_>>());
         Ok(())
     }
 

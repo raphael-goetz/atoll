@@ -55,6 +55,15 @@ pub struct ChunkObject {
     pub timestamp: u32,
 }
 
+/// What the intake of a region found besides its chunks.
+#[derive(Default)]
+pub(crate) struct Contents {
+    /// Whether custom items lost their identity.
+    pub(crate) reduced: bool,
+    /// Terrain in a save that a void world would generate just the same.
+    pub(crate) vacant: BTreeSet<u16>,
+}
+
 fn be(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
@@ -192,7 +201,8 @@ impl RegionIndex {
     }
 
     /// Read and check every chunk of a region file. In an imported file, custom
-    /// items lose their identity. Returns whether there were any.
+    /// items lose their identity. A save leaves out lists of entities that are
+    /// empty: the engine writes one for each chunk that somebody looked at.
     #[expect(clippy::too_many_arguments, reason = "one caller, all distinct")]
     pub(crate) fn read(
         &mut self,
@@ -203,9 +213,9 @@ impl RegionIndex {
         remaining: &mut u64,
         sidecars: &mut BTreeSet<String>,
         intake: Intake,
-    ) -> Result<bool> {
+    ) -> Result<Contents> {
         let mut slots = BTreeMap::new();
-        let mut reduced = false;
+        let mut contents = Contents::default();
         let wrap = intake == Intake::Writable && !self.native && self.kind != ChunkKind::Poi;
         self.frames(root, path, sidecars, |frame| {
             let Frame {
@@ -237,7 +247,7 @@ impl RegionIndex {
                     // Another compressor may need more than a region can hold.
                     external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
                     nbt = clean;
-                    reduced = true;
+                    contents.reduced = true;
                 }
             }
             if self.native && nbt.starts_with(b"PCHK") {
@@ -265,12 +275,18 @@ impl RegionIndex {
                     external = false;
                     timestamp = 0;
                 }
-                Chunk::decode(nbt, x, z, version, self.kind)
-                    .into_data()
-                    .map_err(|source| WorldError::Nbt {
-                        path: label,
-                        source,
-                    })?;
+                let chunk = Chunk::decode(nbt, x, z, version, self.kind);
+                let empty = intake == Intake::Writable && matches!(chunk, Chunk::Empty(_));
+                let data = chunk.into_data().map_err(|source| WorldError::Nbt {
+                    path: label,
+                    source,
+                })?;
+                if empty && self.kind == ChunkKind::Entities {
+                    return Ok(());
+                }
+                if empty && self.kind == ChunkKind::Terrain && data.has_void_biomes() {
+                    contents.vacant.insert(slot);
+                }
             }
             slots.insert(
                 slot,
@@ -285,7 +301,7 @@ impl RegionIndex {
         })?;
         self.native |= wrap;
         self.slots.extend(slots);
-        Ok(reduced)
+        Ok(contents)
     }
 
     // Shared framing checks for map intake and private entity edits. The

@@ -6,7 +6,10 @@ pub(crate) mod links;
 mod nbt;
 pub mod schematic;
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use nbt::{Compound, Tag};
 use serde::{Deserialize, Serialize};
@@ -163,6 +166,49 @@ pub(crate) fn generator_settings(level: &[u8], version: i32) -> Result<Option<Ve
     Ok(Some(out))
 }
 
+const VOID: &str = "minecraft:the_void";
+
+/// Dimensions that the generator settings of a world leave without any block.
+/// Settings in another form name none, so nothing is taken for void by mistake.
+pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
+    fn is_void(dimension: &Tag<'_>) -> bool {
+        let Ok(Some(generator)) = dimension
+            .compound("dimensions")
+            .and_then(|dimension| dimension.child("generator"))
+        else {
+            return false;
+        };
+        if !matches!(generator.text("type"), Ok(Some("minecraft:flat"))) {
+            return false;
+        }
+        match generator.get("settings") {
+            Some(Tag::Text(preset)) => *preset == VOID.as_bytes(),
+            Some(Tag::Compound(settings)) => {
+                matches!(settings.text("biome"), Ok(Some(VOID)))
+                    && settings.list("layers", 10).is_ok_and(|layers| {
+                        layers.iter().all(|layer| {
+                            layer.compound("layers").is_ok_and(|layer| {
+                                matches!(layer.text("block"), Ok(Some("minecraft:air")))
+                            })
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+    let root = nbt::root(settings)?;
+    let data = root.child("data")?.unwrap_or(&root);
+    let Some(dimensions) = data.child("dimensions")? else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(dimensions
+        .fields
+        .iter()
+        .filter(|(_, field)| is_void(&field.value))
+        .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
+        .collect())
+}
+
 /// Independent Anvil indexes at the same chunk coordinates.
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
@@ -211,6 +257,16 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    /// Whether a void world has the same biome everywhere in this chunk.
+    pub(crate) fn has_void_biomes(&self) -> bool {
+        self.sections.values().all(|section| {
+            [&section.biomes, &section.noise_biomes]
+                .into_iter()
+                .flatten()
+                .all(|biomes| biomes.entries.iter().all(|biome| biome == VOID))
+        })
+    }
+
     /// Original compound payloads of block entities, entities or points of interest.
     /// Each slice starts at its first named tag and includes the end tag.
     pub fn records(&self) -> impl Iterator<Item = &[u8]> {
