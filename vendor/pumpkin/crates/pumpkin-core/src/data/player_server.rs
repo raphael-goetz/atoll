@@ -160,16 +160,8 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        let result = self.storage.load_player_data(uuid);
-
-        match result {
-            Ok((should_load, data)) => {
-                if !should_load {
-                    // No data to load, continue with default data
-                    return Ok(None);
-                }
-                Ok(Some(data))
-            }
+        match self.read_data(uuid) {
+            Ok(data) => Ok(data),
             Err(e) => {
                 if self.storage.is_save_enabled() {
                     // Only log as error if player data saving is enabled
@@ -184,6 +176,13 @@ impl ServerPlayerData {
         }
     }
 
+    /// [`Self::load_data`] that tells a player without data from one whose data
+    /// cannot be read.
+    pub fn read_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let (found, data) = self.storage.load_player_data(uuid)?;
+        Ok(found.then_some(data))
+    }
+
     /// Extracts and saves data from a player.
     ///
     /// This function extracts NBT data from a player and saves it to disk.
@@ -196,16 +195,29 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
-            return Ok(());
-        }
+        self.extract(player).map_or(Ok(()), |(uuid, nbt)| {
+            self.storage.save_player_data(&uuid, nbt)
+        })
+    }
 
-        let uuid = player.gameprofile.id;
+    /// [`Self::extract_data_and_save_player`] that returns once the data is on
+    /// the disk.
+    pub fn extract_data_and_save_player_synced(
+        &self,
+        player: &Player,
+    ) -> Result<(), PlayerDataError> {
+        self.extract(player).map_or(Ok(()), |(uuid, nbt)| {
+            self.storage.save_player_data_synced(&uuid, nbt)
+        })
+    }
+
+    fn extract(&self, player: &Player) -> Option<(uuid::Uuid, NbtCompound)> {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            return None;
+        }
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
-
-        self.storage.save_player_data(&uuid, nbt)?;
-        Ok(())
+        Some((player.gameprofile.id, nbt))
     }
 }
 
