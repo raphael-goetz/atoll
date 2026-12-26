@@ -71,6 +71,14 @@ impl Lease {
 }
 
 impl Book {
+    pub(crate) fn returning(&self, player: atoll_types::PlayerId, group: GroupId) -> bool {
+        self.leases.values().any(|lease| {
+            lease.view.phase == MatchPhase::Running
+                && lease.view.group == group
+                && lease.roster.iter().any(|p| p.member.player == player)
+        })
+    }
+
     pub(super) fn started(&self, ticket: ReservationId) -> bool {
         self.leases.values().any(|lease| {
             (lease.view.phase == MatchPhase::Running || lease.finished)

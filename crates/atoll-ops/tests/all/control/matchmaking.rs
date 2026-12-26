@@ -9,6 +9,9 @@ use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction
 #[path = "matchmaking/finish.rs"]
 mod finish;
 
+#[path = "matchmaking/reconnect.rs"]
+mod reconnect;
+
 #[path = "matchmaking/skips.rs"]
 mod skips;
 #[path = "matchmaking/startup.rs"]
