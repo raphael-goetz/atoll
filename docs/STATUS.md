@@ -1,12 +1,22 @@
 # Project status
 
-_Last updated 26 December 2026, in the afternoon. It describes `main`; work on open branches is not included._
+_Last updated 26 December 2026, in the evening. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 26 December
 
+- **Benchmarks (30)**. `cargo xtask bench` starts every server distro and a proxied network, puts 20 and
+  then 100 bots on each and records memory, CPU and tick times. The results of 26 December are published
+  with their raw records. On 4 threads of a desktop processor a server needs about 80 MiB before anybody
+  joins and 148 to 330 MiB with 100 bots, and no tick missed its deadline. In one round against Paper with
+  100 bots, Atoll used 7.0 CPU ms per player-second and Paper 15.2. Memory was not compared, because Java
+  takes its whole heap at the start. A whole network was measured with up to 600 bots. A new run can be
+  checked against a committed baseline. That check is started by hand, and it has not run on GitHub yet.
+  [Results](architecture/benchmarks.md#results).
+  [Against Paper](architecture/performance.md#atoll-against-paper-and-velocity).
+  [Limits](#other-limits-and-follow-ups).
 - **Content changes without a restart (50, part)**. Publish a change to an item, a menu, a HUD, a sound, an
   NPC, a piece of furniture or a mob, and a running server takes it over between two ticks. Everybody stays
   where they are and keeps their inventory. Each player sees a new look as soon as their client has the new
@@ -658,7 +668,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 | Area | In progress | Not started |
 |---|---|---|
-| Server distros | 30 benchmarks | |
 | Content creation | 50 content hot reload | |
 | Release | 99 acceptance and cost report | 100 v0.1 and organization readiness |
 
@@ -800,6 +809,11 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Benchmarks (30): short windows on one desktop computer. Repeated runs of 30 minutes for each distro
+  (RT-041) and a comparison with the unmodified engine (RT-042) are missing. The proxy accepts 512
+  connections by default, and `atoll up` has no option for more, so 88 of 600 bots were refused. About half
+  of the others stayed in the waiting room, where players enter one after the other. What started that line
+  is not known.
 - Content hot reload (50): update the control plane, the nodes and the servers together, because an older node
   loses menu clicks of a newer server. What others hold, wear or drop changes at the switch, so a player whose
   pack is not ready yet sees a missing model on them for a moment. A vanilla block that shares its state with
