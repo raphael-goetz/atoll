@@ -600,11 +600,7 @@ async fn apply_match(
             Ok(engine.create_match(match_template(map, revision)).await?.id)
         }
         ArenaAction::Start { match_id } => {
-            let id = engine.start_match(MatchId(match_id))?.id;
-            if let Some(games) = games {
-                games.start_round(id);
-            }
-            Ok(id)
+            MatchGames::start_match(engine, MatchId(match_id), games.map(Arc::as_ref))
         }
         ArenaAction::Reset { match_id } => {
             let (info, _) = engine.reset_match(MatchId(match_id)).await?;
@@ -947,6 +943,30 @@ mod tests {
         games.flush_results().await?;
         assert_eq!(games.pending_results(), 0);
         driver.abort();
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_refuses_a_guest_that_trapped_before_the_round() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "trap").await?;
+        games.step(&engine.commands()).await?;
+        assert!(matches!(
+            games.status(id),
+            Some(atoll_game_host::MatchStatus::Ended(_))
+        ));
+        let start = command(ArenaAction::Start { match_id: id.0 });
+        assert!(
+            apply_match(&engine, start, None, Some(&games))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            engine.match_info(id)?.state,
+            atoll_pumpkin::MatchState::Ready
+        );
         engine.shutdown().await?;
         Ok(())
     }

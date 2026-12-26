@@ -615,6 +615,32 @@ impl MatchGames {
             .advance(generation, matches.get_mut(&id));
     }
 
+    /// Publish the start only after the assigned guest accepts it. As in
+    /// reload, take the games lock before looking up the arena slot.
+    pub(crate) fn start_match(
+        engine: &RunningEngine,
+        id: MatchId,
+        games: Option<&Self>,
+    ) -> anyhow::Result<MatchId> {
+        let Some(games) = games else {
+            return Ok(engine.start_match(id)?.id);
+        };
+        let mut matches = games.lock();
+        engine.start_match_if(id, |generation| {
+            let Some(game) = matches.get_mut(&id) else {
+                // Slots without an assigned guest can also host plain maps.
+                return true;
+            };
+            games
+                .members()
+                .entry(id)
+                .or_default()
+                .advance(generation, Some(game));
+            games.start_game(game)
+        })?;
+        Ok(id)
+    }
+
     /// Start the next round of a match's game.
     pub fn start_round(&self, id: MatchId) -> bool {
         self.lock()
@@ -987,14 +1013,11 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
             }
         }
         "start" => {
-            engine.start_match(id)?;
             let games = CURRENT
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .upgrade();
-            if let Some(games) = games {
-                games.start_round(id);
-            }
+            MatchGames::start_match(engine, id, games.as_deref())?;
         }
         other => bail!("unknown game command {other}"),
     }
