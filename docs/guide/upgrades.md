@@ -106,7 +106,7 @@ A successful request queues work. Check `pending`, `last_success` and
 | Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
-| Console sequence cursors | Queued console commands, live reports, click queues and world erasure journals |
+| Console sequence cursors | Queued console commands, live reports, click queues, refused game reports and world erasure journals |
 | Other files of the data directory | Lock and staging files, detached node volumes under `privacy-nodes/` |
 
 A generation cannot start or finish while an erasure is waiting for a
@@ -269,13 +269,18 @@ or configure a new repository and handle the old deadlines manually.
 
 Keep a drill isolated from production. Start the recovered
 installation with `atoll up --data-dir /var/lib/atoll/control-restored`.
-**Backup writing, retention and expiry are suspended after restore.**
+**Backup writing, generation pruning and backup expiry are suspended after restore.**
 Studio and `backup.status` show this state. Once this installation should
 own backups, review and apply a fresh `backup.configure` plan. A separate
 destination keeps the original recovery points out of its retention policy.
 
-Check `privacy.retention.preview` for exceptions and compare them with any
-reviews made after the erasure.
+The first start prints a deadline **24 hours later** for reviewing privacy
+holds. Replay applies approved deletions immediately. It does not expire
+records by age. Before the deadline, use `privacy.retention.preview` to
+compare the restored holds with later releases and renewals. The list
+includes expired holds during this review period. Apply any extensions
+with `privacy.retention.change`. The first privacy sweep can run at the
+deadline. Restarting Atoll does not extend it.
 
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's

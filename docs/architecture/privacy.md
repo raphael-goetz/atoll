@@ -141,17 +141,23 @@ with the deletion. A failed commit leaves the previous state intact.
 
 The [backup repository](../../crates/atoll-store/src/backup/erasures.rs)
 keeps `erasures.json` outside the generations. Each entry is sealed for the
-same recovery recipient as the backups. It holds a job ID, decision time,
-deadline, rules, owner inventory, and the retention decisions used by the
-owners, including their grounds and review dates. The selectors for the
+same recovery recipient as the backups. It holds a job ID, decision sequence
+and time, deadline, rules, owner inventory and the retention decisions used
+by the owners, including their grounds and review dates. A keyed record
+digest identifies the action on each known case, appeal and sanction.
+A legal hold and an enforcement hold can both apply to the same decision. The selectors for the
 network's player, directory reference and linked account are keyed digests.
 There is no name, login credential or copy of the evidence in the list.
 The installation key lives in `.backup-erasures.key` and in each encrypted
 generation body. It authenticates the list and its repository identity.
 
 The repository lock covers generation creation and the final erasure
-transaction. An erasure records exactly which generations exist, so a clock
-change cannot exempt an older copy or select a newer one. Even with scheduled
+transaction. Owners first evaluate the erasure in a transaction that rolls
+back. The worker seals and syncs the draft outside the database writer,
+then rechecks authorization, repository binding and the decision in the
+commit. A busy repository defers the job without using a retry. The signed
+list identifies the generations it still covers. Recovery refuses a copy
+outside that list unless the operator explicitly accepts the risk. Even with scheduled
 backups disabled, the configured repository must be writable. A failed
 prepare aborts erasure. After a crash the original store can reconcile
 `erasures.pending` against its committed deadline on the next scheduler run.
@@ -161,11 +167,16 @@ recovery and the limits of an explicit override.
 
 Restore stages the matching decisions in `backup.replay`. Before opening
 listeners, the host [runs the checked registry](../../crates/atoll-auth/src/privacy/replay.rs)
-in decision order. It matches the player and account independently, even if
+in committed sequence, independent of clock changes. It matches the player
+and account independently, even if
 the restored account predates the link. Owners apply the recorded policy and
-exceptions to records that exist in the snapshot. Later changes to a hold
-are outside this decision. Review the restored queue against any subsequent
-releases or renewals. Kraken removes attribution through its privacy owner.
+exceptions to records that exist in the snapshot. A case closed before
+erasure, a decided appeal or a lifted ban follows the recorded action,
+even if it was open in the snapshot. Later changes to a hold are outside
+this decision. Replay does not sweep by age. Staff have 24 hours from the
+first start to review and renew restored holds, even ones whose original
+deadline has passed. Restarting does not renew this period. Kraken removes
+attribution through its privacy owner.
 Immutable content and release links keep their original digests.
 
 ### Managed worlds
@@ -203,10 +214,12 @@ an acknowledged delivery cannot delete progress made after a later login.
 Backups refuse to start or finish across a pending world cleanup.
 
 The collector discards unpublished queue files after 60 seconds and clears
-abandoned scratch saves under the writer lock. A damaged game report within
-its retention period blocks a complete scan. Repair the file or let it reach
-the `game_results` cutoff by file modification time. The collector retries
-pending erasures on later sweeps.
+abandoned scratch saves under the writer lock. A damaged report awaiting
+ingestion blocks a complete scan. Repair it or let it reach the
+`game_results` cutoff by file modification time. The collector sets aside
+malformed and oversized reports already in `refused` as `.invalid` files
+and warns without logging their contents. They expire by file age.
+Backups omit the refused queue.
 
 Active native player bans keep their enforcement ID with identifying prose
 removed. End the ban on the server to clear its hold. The next review must
@@ -285,8 +298,9 @@ of the round stays. Once a result expires, a digest of its key prevents
 duplicate ingestion. The host timestamps the result when the round ends,
 before disk writes. A winner label that uniquely identifies a player in
 the roster gets that player's identifier. Legacy and ambiguous labels
-can only be matched against current and retained names. An old name may
-have disappeared or been reused.
+can only be matched against current and retained names. Replay combines
+the network-bound name digests sealed at approval with names in the
+snapshot. An old name may have disappeared or been reused.
 
 The control host strips erased participants and summaries from delayed
 reports sealed before erasure. It keeps network-specific identity digests for
