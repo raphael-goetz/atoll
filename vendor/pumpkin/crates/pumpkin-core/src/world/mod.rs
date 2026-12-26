@@ -3199,7 +3199,12 @@ impl World {
             if viewers.peek().is_none() {
                 continue;
             }
-            let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|c| c.value().clone()) else {
+            let Some(chunk) = self
+                .level
+                .loaded_chunks
+                .get(&pos)
+                .map(|c| c.value().clone())
+            else {
                 continue;
             };
             match crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed) {

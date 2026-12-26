@@ -49,9 +49,10 @@ pub(crate) fn changed_light_packet(
     let mut sky = LayerMasks::default();
     let mut block = LayerMasks::default();
     for &index in &changed.sky {
-        let section = light.sky_light.get(index).ok_or_else(|| {
-            WritingError::Message("Updated sky light section is missing".into())
-        })?;
+        let section = light
+            .sky_light
+            .get(index)
+            .ok_or_else(|| WritingError::Message("Updated sky light section is missing".into()))?;
         sky.section(index + 1, section);
     }
     for &index in &changed.block {
@@ -280,7 +281,10 @@ mod tests {
         assert_eq!(data.sky_light_arrays, [vec![0xff; 2048]]);
         assert_eq!(data.block_light_mask.as_u64(), 0b10010);
         assert_eq!(data.empty_block_light_mask.as_u64(), 0b1000);
-        assert_eq!(data.block_light_arrays, [vec![0x33; 2048], vec![0xff; 2048]]);
+        assert_eq!(
+            data.block_light_arrays,
+            [vec![0x33; 2048], vec![0xff; 2048]]
+        );
         Ok(())
     }
 

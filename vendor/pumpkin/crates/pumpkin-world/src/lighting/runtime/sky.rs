@@ -194,9 +194,13 @@ impl DynamicLightEngine {
             return;
         };
         Self::for_each_neighbor(cursor, pos, false, |chunk, cell, neighbor_pos, dir| {
-            let Some(new_light) =
-                ChunkCursor::raise_light::<SkyLightProvider>(chunk, cell, from_id, dir, light_level)
-            else {
+            let Some(new_light) = ChunkCursor::raise_light::<SkyLightProvider>(
+                chunk,
+                cell,
+                from_id,
+                dir,
+                light_level,
+            ) else {
                 return false;
             };
             if new_light > 0 {
