@@ -355,7 +355,9 @@ pub(super) fn observe(
                         && old.generation == lifetime.generation
                         && old.ready
                         && old.runtime.as_ref().is_some_and(|r| {
-                            r.release == pin && r.metrics.tick_count < report.metrics.tick_count
+                            r.release == pin
+                                && r.reload_failure.is_none()
+                                && r.metrics.tick_count < report.metrics.tick_count
                         })
                 })
         });

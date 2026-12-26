@@ -28,9 +28,16 @@ impl Inventory {
         let logical_cpus = self.0.cpus().len() as u32;
         let mut instances = Vec::new();
         for w in &snapshot.assignments {
-            if let Some(s) = processes.status(w)?
+            if let Some(mut s) = processes.status(w)?
                 && s.exit.is_none()
             {
+                if let Some(report) = &mut s.runtime {
+                    crate::reload::guard_withdrawal(
+                        &processes.directory(w).join(crate::reload::FILE),
+                        w.manifest.content_release,
+                        report,
+                    );
+                }
                 instances.push(InstanceHealth {
                     instance_id: s.instance,
                     generation: s.generation,

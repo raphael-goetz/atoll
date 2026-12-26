@@ -147,6 +147,40 @@ impl Drop for Transfer {
 
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
+fn absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// A healthy process can still be preparing a canceled offer. Never confirm
+/// the withdrawal from a cached source report while that file can be read by
+/// the monitor. Keep the accepting phase and the actual serving pin intact.
+pub(super) fn guard_withdrawal(
+    path: &Path,
+    assigned: Option<ReleaseId>,
+    report: &mut RuntimeReport,
+) {
+    let Some(pin) = assigned.filter(|pin| report.release == Some(*pin)) else {
+        return;
+    };
+    if report.reload_failure.is_some()
+        || !report.capabilities.contains(RELOAD_CAPABILITY)
+        || absent(path)
+    {
+        return;
+    }
+    // A just-installed request cannot install again. If we cannot read the
+    // instruction, even the requested pin is not yet safe to confirm.
+    let release = match Reload::read(path) {
+        Some(offer) if offer.expected != pin || offer.release == pin => return,
+        Some(offer) => offer.release,
+        None => pin,
+    };
+    report.reload_failure = Some(atoll_control::ReloadFailure {
+        release,
+        message: "The node could not confirm withdrawal of a pending content update.".into(),
+    });
+}
+
 /// Return the serving pin only when we may stage an offer. The agent polls
 /// before each pass. A confirmed forward rejection changes that poll back
 /// to the serving pin. If control still asks for the rejected release it is
@@ -163,6 +197,15 @@ fn source_for_transfer(
     let Some(expected) = report.release else {
         return Ok(None);
     };
+    if expected == target {
+        transfers.remove(&key);
+        // Withdraw even an unreadable file: an I/O error here does not mean
+        // the monitor has stopped seeing a previously published request.
+        if !absent(path) {
+            fs::remove_file(path)?;
+        }
+        return Ok(None);
+    }
     if let Some(request) = Reload::read(path) {
         if (request.instance, request.generation) == key
             && request.release == target
@@ -189,10 +232,6 @@ fn source_for_transfer(
             return Ok(None);
         }
         fs::remove_file(path)?;
-    }
-    if expected == target {
-        transfers.remove(&key);
-        return Ok(None);
     }
     // Let the runtime observe the withdrawal and control acknowledge that
     // its rejection cleared before offering another copy of the same pin.
@@ -328,6 +367,58 @@ mod tests {
             ..Default::default()
         };
         (failed, report)
+    }
+
+    #[test]
+    fn a_stale_or_unreadable_offer_holds_only_the_acknowledgement_until_removed() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE);
+        let (mut offer, mut runtime) = rejection();
+        let key = (offer.instance, offer.generation);
+        offer.source = Ok(ReloadSource {
+            environment: "dev".into(),
+            projection: BlobId::digest(b"projection"),
+            manifest: None,
+            capabilities: Default::default(),
+        });
+        runtime.phase = atoll_control::RuntimePhase::Ready;
+        runtime.capabilities.insert(RELOAD_CAPABILITY.into());
+        runtime.reload_failure = None;
+        let sample = |path: &Path| {
+            let mut observed = runtime.clone();
+            guard_withdrawal(path, runtime.release, &mut observed);
+            assert!(observed.phase.accepting());
+            assert_eq!(observed.release, Some(offer.expected));
+            observed.reload_failure
+        };
+        let withdraw = || {
+            source_for_transfer(
+                &path,
+                key,
+                offer.expected,
+                &runtime,
+                None,
+                &mut HashMap::new(),
+                Instant::now(),
+            )
+        };
+        local::publish(&path, &offer)?;
+        assert_eq!(sample(&path).unwrap().release, offer.release);
+        assert_eq!(sample(&root.path().join("another")), None);
+        assert_eq!(withdraw()?, None);
+        assert_eq!(sample(&path), None);
+
+        // A directory in place of the file causes a deterministic unlink
+        // failure, even for privileged test runners.
+        fs::create_dir(&path)?;
+        assert!(withdraw().is_err());
+        assert!(sample(&path).is_some());
+        fs::remove_dir(&path)?;
+        local::publish(&path, &offer)?;
+        assert_eq!(withdraw()?, None);
+        assert_eq!(sample(&path), None);
+        Ok(())
     }
 
     #[test]
