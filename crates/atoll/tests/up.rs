@@ -5,6 +5,8 @@
 
 #[path = "up/client_rollout.rs"]
 mod client_rollout;
+#[path = "up/hot_reload.rs"]
+mod hot_reload;
 #[path = "up/live.rs"]
 mod live;
 mod support;
@@ -1749,6 +1751,23 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
     network.shutdown().await
 }
 
+async fn wolf_model(staff: &Client) -> Result<Value> {
+    let mut texture = Vec::new();
+    let mut writer = png::Encoder::new(&mut texture, 2, 2).write_header()?;
+    writer.write_image_data(&[90; 4])?;
+    writer.finish()?;
+    register(staff, "demo:textures/fur.png", "texture", texture).await?;
+    let side = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    let project = serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "skin", "name": "fur.png", "relative_path": "textures/fur.png"}],
+        "outliner": [{"uuid": "body", "name": "body", "origin": [0, 0, 0], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [-4, 0, -4], "to": [4, 16, 4],
+                      "faces": {"north": side, "south": side}}],
+    }))?;
+    register(staff, "demo:wolf.bbmodel", "blockbench", project).await
+}
+
 // CT-046 on a real network: a model from the asset library becomes a rig and a
 // mob, both reach the servers with the release, and an operator spawns the mob.
 // The player sees it, hits two boxes of it, and sees it die and drop its item.
@@ -1768,20 +1787,7 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -
     let scope = Scope::Network(ready.network_id);
     let staff = ready.studio(&password).await?.with_scope(scope);
     change(&staff, "kraken.schema.install_packs", json!({})).await?;
-    let mut texture = Vec::new();
-    let mut writer = png::Encoder::new(&mut texture, 2, 2).write_header()?;
-    writer.write_image_data(&[90; 4])?;
-    writer.finish()?;
-    register(&staff, "demo:textures/fur.png", "texture", texture).await?;
-    let side = json!({"texture": 0, "uv": [0, 0, 16, 16]});
-    let project = serde_json::to_vec(&json!({
-        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
-        "textures": [{"id": "skin", "name": "fur.png", "relative_path": "textures/fur.png"}],
-        "outliner": [{"uuid": "body", "name": "body", "origin": [0, 0, 0], "children": ["cube"]}],
-        "elements": [{"uuid": "cube", "from": [-4, 0, -4], "to": [4, 16, 4],
-                      "faces": {"north": side, "south": side}}],
-    }))?;
-    let model = register(&staff, "demo:wolf.bbmodel", "blockbench", project).await?;
+    let model = wolf_model(&staff).await?;
 
     let name = json!({"environment": "dev", "name": "Wolf"});
     let draft = change(&staff, "kraken.draft.create", name).await?["draft_id"].clone();
@@ -1847,20 +1853,8 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -
     .await
     .context("waiting for the refused spawn rule in the log")??;
 
-    let ready = flat_server(&staff, ready, &release).await?;
-    let entry = json!({
-        "network_id": ready.network_id, "expected_revision": 0,
-        "policy": {"rules": [{"name": "ground", "group": ready.group_id}]},
-    });
-    change(&staff, "routing.policy.publish", entry).await?;
-    timeout(WAIT, async {
-        while status(data.path()).await?.routing_revision != 1 {
-            sleep(Duration::from_millis(100)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await
-    .context("waiting for the route to the flat server")??;
+    let ready = writable_server(&staff, ready, &release, "dev").await?;
+    route_joins(&staff, &ready, data.path()).await?;
 
     let mut options = collector("Hunter");
     options.observe_sounds = true;
@@ -2008,9 +2002,13 @@ fn free_ports(range: std::ops::Range<u16>) -> Result<String> {
     Ok(format!("{first}-{}", first + 4))
 }
 
-/// Start a group of one flat development server with this release. It runs the
-/// lobby's bundled runtime under another distro.
-async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Ready> {
+/// Start one writable server using the lobby's release and bundled runtime.
+async fn writable_server(
+    staff: &Client,
+    ready: Ready,
+    release: &str,
+    distro: &str,
+) -> Result<Ready> {
     let network = json!(ready.network_id);
     let id = json!({"network_id": network});
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
@@ -2019,14 +2017,14 @@ async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Read
         .and_then(|all| all.values().find(|m| m["content_release"] == release))
         .context("no lobby revision with the release")?
         .clone();
-    manifest["distro"] = json!("dev");
+    manifest["distro"] = json!(distro);
     manifest["world"] = json!("writable");
     let input = json!({"network_id": network, "name": "field"});
     let template = replanned(staff, "template.create", input).await?;
     let input = json!({"network_id": network, "template_id": template["id"], "manifest": manifest});
     replanned(staff, "template.publish", input).await?;
     let input = json!({
-        "network_id": network, "name": "field", "environment": "dev", "kind": "dev",
+        "network_id": network, "name": "field", "environment": "dev", "kind": distro,
         "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 1}},
     });
     let group = replanned(staff, "group.create", input).await?;
@@ -2035,11 +2033,28 @@ async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Read
         ..ready
     };
     server
-        .until(staff, "the flat server", |row, _| {
+        .until(staff, "the writable server", |row, _| {
             row["phase"] == "ready" && row["runtime"]["release"] == release
         })
         .await?;
     Ok(server)
+}
+
+/// Send fresh connections to this group and wait for the proxy to catch up.
+async fn route_joins(staff: &Client, ready: &Ready, data: &Path) -> Result<()> {
+    let entry = json!({
+        "network_id": ready.network_id, "expected_revision": 0,
+        "policy": {"rules": [{"name": "ground", "group": ready.group_id}]},
+    });
+    change(staff, "routing.policy.publish", entry).await?;
+    timeout(WAIT, async {
+        while status(data).await?.routing_revision != 1 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for the route to the writable server")?
 }
 
 fn item_model(name: &str) -> String {
@@ -2898,9 +2913,14 @@ async fn aim(bot: &mut Bot, block: [i32; 3]) -> Result<()> {
     Ok(())
 }
 
-/// Use a piece with a seat, which also opens its menu, and stand up again with
-/// the sneak key, which stays held. The piece must not turn from that.
-async fn sit_and_stand(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<()> {
+/// Sit down, check the optional menu and stand up again with the sneak key,
+/// which stays held. Return the height of the actual seat above the floor.
+async fn sit_and_stand(
+    bot: &mut Bot,
+    cell: [i32; 3],
+    shown: i32,
+    menu: Option<&str>,
+) -> Result<f64> {
     use atoll_wire::menus::WindowPacket;
 
     let own = bot.entity_id();
@@ -2910,15 +2930,26 @@ async fn sit_and_stand(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<()> 
         BotEvent::Passengers { vehicle, riders } if riders.contains(&own) => Some(*vehicle),
         _ => None,
     };
+    let seat = |seen: &[BotEvent]| {
+        let vehicle = seen.iter().find_map(sits)?;
+        seen.iter().find_map(|event| match event {
+            BotEvent::DisplaySpawned {
+                entity_id,
+                position,
+                ..
+            } if *entity_id == vehicle => Some((vehicle, position[1] - f64::from(cell[1]))),
+            _ => None,
+        })
+    };
     let seen = until(bot, |seen| {
-        let menu = |event: &BotEvent| matches!(event, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Board");
-        seen.iter().any(menu) && seen.iter().any(|event| sits(event).is_some())
+        let opened = |event: &BotEvent| matches!(event, BotEvent::Window(WindowPacket::Open { title, .. }) if Some(title.as_str()) == menu);
+        (menu.is_none() || seen.iter().any(opened)) && seat(seen).is_some()
     })
     .await
     .context("sitting down")?;
     let gone = |event: &BotEvent, id: i32| matches!(event, BotEvent::EntitiesRemoved(ids) if ids.contains(&id));
     ensure!(!seen.iter().any(|event| gone(event, shown)), "it turned");
-    let seat = seen.iter().find_map(sits).context("no seat")?;
+    let (seat, height) = seat(&seen).context("no seat")?;
     bot.input(SNEAK).await?;
     let seen = until(bot, |seen| {
         // The way back to where the bot stood comes as a new position.
@@ -2930,7 +2961,7 @@ async fn sit_and_stand(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<()> 
     .await
     .context("standing up")?;
     ensure!(!seen.iter().any(|event| gone(event, shown)), "it turned");
-    Ok(())
+    Ok(height)
 }
 
 /// Turn a piece by one step, while sneaking with an empty hand. A client sees
@@ -3129,14 +3160,14 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let shown = piece(&mut builder).await.context("placing the stool")?;
     ensure!(piece(&mut guest).await? == shown, "two pieces");
     // A use sits down, and the same use while sneaking turns the piece.
-    sit_and_stand(&mut builder, cell, shown).await?;
+    sit_and_stand(&mut builder, cell, shown, Some("Board")).await?;
     let turned = turn(&mut builder, cell, shown).await?;
     builder.input(0).await?;
 
     // The guest may sit on it but gets neither the piece nor through it.
     let target = piece(&mut guest).await?;
     ensure!(target == turned, "{target} is not {turned}");
-    sit_and_stand(&mut guest, cell, target)
+    sit_and_stand(&mut guest, cell, target, Some("Board"))
         .await
         .context("the guest")?;
     guest.input(0).await?;
