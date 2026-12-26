@@ -63,9 +63,8 @@ pub(crate) struct Member {
     pub(crate) name: String,
 }
 
-/// State owned by the match rather than by one instance. A hot reload moves it
-/// to the replacement instance.
-#[derive(Default)]
+/// The candidate receives a private copy until all replay callbacks succeed.
+#[derive(Clone, Default)]
 pub(crate) struct MatchData {
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,

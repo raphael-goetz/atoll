@@ -334,6 +334,69 @@ fn a_hot_reload_takes_effect_at_the_next_safe_point() -> Result {
 }
 
 #[test]
+fn dev_reload_keeps_live_matches_and_new_joins_on_valid_builds() -> Result {
+    let fixtures = fixtures()?;
+    let (first, next) = (fs::read(&fixtures.first)?, fs::read(&fixtures.next)?);
+    let host = host()?;
+    let (initial, _) = host.activate(manifest("fixture", "1"), &first)?;
+    let mut matches = (1..=8)
+        .map(|id| host.create_match(id, 88, "fixture"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let player = Uuid::from_u128(1);
+    for game in &mut matches {
+        game.player_joined(player, "Alpha");
+        game.start_round();
+        game.tick();
+        game.take_effects();
+    }
+
+    let candidate = manifest("fixture", "2").with_reload(ReloadPolicy::BetweenRounds);
+    let staged = host.stage_reload(candidate.clone(), &next)?;
+    assert_eq!(
+        host.create_match(9, 0, "fixture")?.build().digest(),
+        initial.digest()
+    );
+    let (active, _) = staged.activate(Some(&mut matches[0]))?;
+    assert_ne!(active.digest(), initial.digest());
+    assert_eq!(matches[0].build().digest(), active.digest());
+    assert_eq!(matches[0].players(), [player]);
+    assert_eq!(matches[0].round(), 2);
+    assert!(matches[0].round_active());
+    let record = matches[0].unsettled().next().ok_or("lost old round")?;
+    assert_eq!(record.outcome, RoundOutcome::Aborted);
+    assert_eq!(record.digest, initial.digest());
+    assert!(matches[0].take_effects().contains(&Effect::Message {
+        player,
+        text: "welcome Alpha from build next".into()
+    }));
+
+    // Both corrupt bytes and a well-formed guest that traps on its first
+    // tick are rejected. A rejected request cannot steal a live timer.
+    assert!(host.stage_reload(candidate, b"broken").is_err());
+    assert!(matches!(
+        host.stage_reload(
+            manifest("fixture", "3").with_setting("mode", "trap"),
+            &first
+        ),
+        Err(BuildError::Trial(_))
+    ));
+    let wrong = host.stage_reload(manifest("other", "1"), &first)?;
+    assert!(wrong.activate(Some(&mut matches[1])).is_err());
+    assert!(host.active("other").is_none());
+    for game in &mut matches[1..] {
+        game.tick();
+        assert!(game.log().iter().any(|line| line == "timer 1"));
+        game.end_round(RoundOutcome::Finished);
+        assert_eq!(game.build().digest(), initial.digest());
+    }
+    let mut fresh = host.create_match(10, 0, "fixture")?;
+    assert_eq!(fresh.build().digest(), active.digest());
+    assert!(fresh.player_joined(player, "Late").is_some());
+    assert_eq!(fresh.status(), &MatchStatus::Running);
+    Ok(())
+}
+
+#[test]
 fn invalid_builds_fail_before_play_and_keep_the_previous_build() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let host = host()?;
