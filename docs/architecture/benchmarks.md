@@ -19,24 +19,73 @@ round to `target/atoll-bench/results.jsonl` and the tables to
 
 ## Results
 
-The results follow after a run on a quiet machine. Until then this page holds no
-numbers.
+Measured on 26 December 2026 with nothing else running on the machine. Every number
+is the median of all rounds with the range in brackets. The raw records are committed,
+and `cargo xtask bench --results <file>` prints the full tables from them.
 
-They will come from this machine, with nothing else running on it:
+| Target | Result | Met? |
+|---|---|---|
+| 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds. Three runs of 30 minutes are still to be done |
 
 | Part | Hardware and system |
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
+| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15 |
 | Memory | 24 GB available to the system under test |
 | System | Ubuntu 24.04 under WSL 2 |
-| Build | The release profile of this repository |
+| Build | The release profile of this repository at `c7d5ec09` |
 
-The table will list, per scenario, bot count and process: resident memory
-without players and under load, CPU ms per player-second, tick p50, p95 and p99,
-missed deadlines, and packets, bytes, compressions and socket writes per
-player-second. Each cell will show the median and the range over all rounds, and
-a second table how far every metric spread within and between two full runs. The
-raw records will be committed next to this page.
+This is a desktop processor, not a rented server. Its threads are probably faster
+than the virtual CPUs of a small VPS.
+
+### Server distros
+
+Three rounds, [39 records](benchmarks/distros-a.jsonl). Idle memory is before the
+first bot joins. The 100 bots join the servers that already hold 20.
+
+| Scenario | Bots | Process | Idle MiB | Loaded MiB | CPU ms per player-second | Tick p50 ms | Tick p95 ms | Tick p99 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `lobby` | 20 | server | 80 (80–82) | 110 (84–112) | 1.46 (1.42–1.50) | 0.4 (0.4–0.4) | 0.7 (0.6–0.9) | 0.8 (0.6–1.1) |
+| `lobby` | 100 | server | 80 (80–82) | 148 (124–149) | 1.63 (1.58–1.63) | 2.3 (2.2–2.3) | 3.2 (3.1–3.3) | 4.9 (3.3–5.0) |
+| `arena` | 20 | server | 80 (75–80) | 183 (178–183) | 2.25 (2.12–2.29) | 0.8 (0.7–0.8) | 1.2 (1.1–1.2) | 1.3 (1.3–1.4) |
+| `arena` | 100 | server | 80 (75–80) | 330 (324–332) | 3.83 (3.80–3.88) | 5.4 (5.3–5.5) | 7.6 (7.3–8.0) | 9.6 (8.2–9.7) |
+| `build` | 20 | server | 82 (81–82) | 172 (171–173) | 2.79 (2.79–2.83) | 0.9 (0.9–0.9) | 1.7 (1.6–1.7) | 1.9 (1.8–1.9) |
+| `build` | 100 | server | 82 (81–82) | 313 (313–314) | 2.93 (2.88–2.93) | 5.1 (5.0–5.1) | 6.8 (6.7–6.8) | 7.9 (7.8–8.0) |
+| `survival` | 20 | server | 77 (77–82) | 164 (163–168) | 4.50 (4.42–4.50) | 2.7 (2.7–2.8) | 3.7 (3.7–3.8) | 4.0 (3.9–4.1) |
+| `survival` | 100 | server | 77 (77–82) | 312 (311–313) | 3.38 (3.31–3.44) | 6.7 (6.6–6.9) | 9.0 (8.9–9.0) | 9.8 (9.7–10.9) |
+| `survival-terrain` | 20 | server | 83 (83–83) | 246 (242–255) | 3.46 (3.12–3.71) | 2.2 (1.9–2.4) | 3.2 (2.7–3.4) | 3.8 (3.1–3.9) |
+| `dev` | 20 | server | 82 (77–82) | 160 (157–161) | 3.04 (3.04–3.46) | 1.9 (1.8–2.2) | 2.6 (2.5–3.0) | 3.0 (2.7–3.3) |
+| `dev` | 100 | server | 82 (77–82) | 299 (298–300) | 2.67 (2.63–2.78) | 5.6 (5.6–6.1) | 7.5 (7.2–7.9) | 8.1 (8.0–9.3) |
+| `atoll-proxy` | 20 | proxy | 20 (20–20) | 42 (41–45) | 2.17 (2.12–2.17) | — | — | — |
+| `atoll-proxy` | 20 | lobby | 81 (81–82) | 149 (148–151) | 3.04 (3.04–3.08) | 2.1 (2.0–2.1) | 3.0 (2.8–3.3) | 3.6 (3.3–3.9) |
+| `atoll-proxy` | 20 | arena | 81 (81–82) | 138 (137–138) | 2.79 (2.63–2.88) | 1.8 (1.7–1.8) | 2.7 (2.6–2.7) | 3.7 (3.5–3.8) |
+| `atoll-proxy` | 100 | proxy | 20 (20–20) | 86 (83–86) | 2.48 (2.34–2.48) | — | — | — |
+| `atoll-proxy` | 100 | lobby | 81 (81–82) | 232 (228–234) | 2.31 (1.97–2.35) | 5.6 (5.2–5.7) | 7.6 (7.0–8.2) | 8.9 (8.2–9.6) |
+| `atoll-proxy` | 100 | arena | 81 (81–82) | 177 (177–178) | 1.28 (1.27–1.36) | 3.7 (3.6–3.7) | 5.6 (5.3–5.6) | 6.7 (6.3–7.1) |
+
+- **Memory.** A server needs about 80 MiB before anybody joins and between 148 and
+  330 MiB with 100 bots.
+- **CPU.** 100 bots cost a single server 0.16 to 0.38 of a CPU thread. With the
+  proxy, all three processes together use 0.60.
+- **Ticks.** No server missed a deadline in any round.
+
+What each bot received per second:
+
+| Scenario | Bots | Packets | KB |
+|---|---:|---:|---:|
+| `lobby` | 20 | 210 (210–210) | 2.6 (2.6–2.6) |
+| `lobby` | 100 | 1,023 (1,022–1,026) | 13.1 (13.0–13.1) |
+| `arena` | 20 | 887 (836–933) | 10.0 (9.5–10.5) |
+| `arena` | 100 | 4,227 (4,185–4,244) | 47.9 (47.6–48.1) |
+| `build` | 20 | 321 (321–321) | 5.1 (5.1–5.1) |
+| `build` | 100 | 1,441 (1,440–1,441) | 17.1 (17.1–17.1) |
+| `survival` | 20 | 1,129 (1,108–1,160) | 14.0 (13.7–14.3) |
+| `survival` | 100 | 3,107 (2,928–3,140) | 37.8 (35.6–38.7) |
+| `survival-terrain` | 20 | 739 (573–790) | 6.5 (4.6–6.6) |
+| `dev` | 20 | 717 (644–747) | 9.6 (8.7–9.6) |
+| `dev` | 100 | 1,471 (1,350–1,472) | 19.1 (17.7–19.2) |
+| `atoll-proxy` | 20 | 600 (581–618) | 12.0 (11.7–12.1) |
+| `atoll-proxy` | 100 | 1,758 (1,683–1,945) | 24.2 (24.1–26.6) |
 
 ## Scenarios
 
