@@ -208,7 +208,8 @@ fn bundle(
 }
 
 /// Whether `digest` belongs to the assignment's pinned content release:
-/// a release output, its allocation or the staged item build.
+/// a release output, its allocation or the staged item build. The files of the
+/// asset library went into the pack, so no node needs them.
 pub(crate) fn content_pin(
     store: &Store,
     network: NetworkId,
@@ -218,8 +219,9 @@ pub(crate) fn content_pin(
     let manifest = Kraken::new(store.clone(), network).release(release)?;
     if manifest
         .artifacts
-        .values()
-        .copied()
+        .iter()
+        .filter(|(name, _)| library_file(name).is_none())
+        .map(|(_, pin)| *pin)
         .chain(manifest.compatibility.allocation)
         .any(|pin| pin == digest)
     {
@@ -714,6 +716,35 @@ mod tests {
         let row = cms.create(key, SOUND, 1, payload).unwrap();
         let release = publish(&cms, &[row]);
         assert!(needs_pack(&store, network, release.release).unwrap());
+    }
+
+    #[test]
+    fn a_node_gets_the_outputs_of_its_release_but_no_library_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let [output, texture] =
+            [b"output".as_slice(), b"texture"].map(|bytes| store.blobs().put(bytes).unwrap());
+        let cms = author(&store, network);
+        let creator = AccountId::generate();
+        let draft = cms.create_draft("dev", "Pack", creator).unwrap();
+        let build = atoll_kraken::BuildOutput {
+            artifacts: [
+                ("registry".to_owned(), output),
+                ("file:demo:coin.png".to_owned(), texture),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let candidate = cms
+            .submit_with(draft.id, draft.edit_version, |_| Ok(build))
+            .unwrap();
+        let release = cms
+            .publish(draft.id, candidate.digest, creator)
+            .unwrap()
+            .release;
+        assert!(content_pin(&store, network, release, output).unwrap());
+        assert!(!content_pin(&store, network, release, texture).unwrap());
     }
 
     #[test]
