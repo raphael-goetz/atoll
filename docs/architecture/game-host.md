@@ -62,10 +62,16 @@ A failure keeps the previous build active. It cannot undo a credential read.
 
 Every host call is counted and checked against the match's grant, which is
 the manifest's capability set. A call to a capability the manifest did not
-request answers `denied` and is recorded as a `Refusal`; the match keeps
-running. WASI is answered by a closed context: no preopens, arguments,
-environment, network or host stdio, a random seed derived from the match
-seed, and clocks that advance only with match ticks.
+request answers `denied` and records a `Refusal`. The match keeps running.
+Push plans and the CLI name imports left ungranted, even if a game never
+uses them. The match log contains guest messages, denied grants and up
+to eight distinct delivery failures per boundary. `game check` puts these
+in the timeline. An operator can request the live ring of 256 lines with
+`game log <match>` through the server console.
+
+The WASI context has no preopens, arguments, environment, network or host
+stdio. Its random seed comes from the match seed and its clocks advance
+only with match ticks.
 
 The `secrets.read` import requires the `secrets` capability and a name in
 both the game manifest and the server template. The host resolves the
@@ -113,13 +119,21 @@ call queues nothing. A guest cannot use up the host's cleanup allowance.
 | `watching` | 64 / 128 | Change spectator state or revive at a point |
 | `world-view` | 64 / 128 | One per look, block or name query, eight per free path |
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
-| `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash |
+| `props` | 64 / 128 | Show, glide or remove a display in one of 32 slots |
+| `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash, at least 20 ticks between flashes |
 
-Sound, screen, dust and hide calls share 1,024 viewer units per tick.
-An audience of all players costs the current roster size, at least one.
-Multiply by three for a title, two for a boss bar and the sample count
-for a line. This bounds requests. The wire cost of a broad sound stop
-can reach 64 packets per viewer, one for each tracked event and channel.
+The original interfaces still share the callback's 64 effects. A match also
+has 4,096 message deliveries, 256 teleports and 256 block writes per tick.
+Broadcasts count the roster size, at least one.
+
+Sound, screen, dust, visibility, watching and props share 1,024 viewer units
+per tick. An audience of all players costs the roster size, at least one.
+Multiply by three for a title, two for a boss bar, the sample count for
+a line and eight for hide, glow, watch or revive. Watch and revive affect
+the whole roster. A prop costs two per viewer to show and one to move or
+remove. Replacement also pays for removing the previous audience and
+reserves both effects before queueing either. A broad sound stop can cost
+64 packets per viewer, one for each tracked event and channel.
 The stock client stops all instances of that pair together.
 
 A trap, exhausted fuel or a memory overrun ends only that match. The host
@@ -135,7 +149,7 @@ budget deterministic, so a replay of the same inputs ends at the same point.
 
 Writes validate arguments and handles and queue typed effects in call order.
 The host resolves both the subject and any named viewer. `Present` carries
-screen, audio, particle and environment requests. `Player` carries player
+screen, audio, particle, prop and environment requests. `Player` carries player
 actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
 `MatchGames::spawn` repeats the following steps.
 
@@ -144,6 +158,9 @@ actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
    only reach the world that produced them, and reads each match's players and inputs.
    The roster and its effects carry the completed reset count. A reset
    discards stale batches, even when the match number stays the same.
+   The world, count and actions come from one lookup under the arena lock.
+   A missing sample defers a running game and preserves its pending effects.
+   A stopped game still releases its players.
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then the active round's inputs, `tick` and due timers in due-tick and
    insertion order, and keeps the effects for the next step.
@@ -161,19 +178,24 @@ unassigned player is on side zero. Initially every pair is allowed. During
 a hit the engine reads this table and the active player states locally.
 The guest sees accepted hits afterwards, with the damage and the attacker's
 handle when available. An item event uses the actual inventory slot and
-item. A block click may also report the block. The ordinary queue holds 64
+item. Only the main hand reports a block click. The ordinary queue holds 64
 pending inputs per match and at most eight per producer. A hit counts
 against its attacker, or the victim for environmental damage. At capacity,
 a quieter player can displace the newest input of the busiest player when
 their counts differ by at least two. Other excess inputs are dropped.
 
-The host delivers up to 16 inputs per tick. Both real and intercepted
-deaths have reserved space. A full batch gives lethal pairs priority,
-leaving further pairs intact for the next tick. A normal lethal hit is
+The host accepts up to 16 inputs per tick. Once calls have consumed half
+the shared input fuel, the host defers the remainder until the next tick
+and leaves further batches in the engine. A single runaway callback can
+still trap. Real and intercepted deaths have reserved space. When a full
+batch promotes a lethal pair, earlier clicks and hits involving its victim
+are discarded. Further pairs stay together. A normal lethal hit is
 promoted only after the engine checks for a totem. If the hit was already
-delivered, the host sends just the confirmed `Down`. Real deaths wait for
-the client's respawn click. A dead player cannot be healed or seated by
-the guest. Active slot locks protect equipment during both death and respawn.
+delivered, the host sends just the confirmed `Down`. Arenas disable the death
+screen. Cleanup asks for an automatic respawn if a player is still dead.
+One respawn runs per connection at a time. The latest queued start teleport
+waits for the client to load. While dead a player cannot be healed or seated
+by the guest. Active slot locks protect equipment during death and respawn.
 
 Interception requires `combat`, `watching` and an active `events` export.
 The engine closes the inventory and keeps the victim alive and unable to
@@ -188,22 +210,26 @@ displacement, preserving the Java client's latest view.
 Watchers are absent from ordinary players' tracking and tab lists. They
 cannot interact, deal or receive damage, or score. A voluntary watcher
 returns to their saved pose. An eliminated player returns to world spawn,
-including on cleanup before a decision. A direct revive sets the destination
-and restores full health. Both paths reset motion, fall distance, fire and
-frost. At round cleanup an eliminated player gets their restored maximum
-health unless still awaiting a real respawn.
+including on cleanup before a decision. Returning an eliminated player
+to play restores full health even when the game skips the watcher seat.
+A direct revive also sets the destination. Both paths reset motion, fall
+distance, fire and frost. An upward game push resets the flight counter.
+The movement check otherwise uses the vanilla fall threshold of 0.03125
+blocks per tick.
 
 Hiding a player leaves their tab entry intact. The same viewer check gates
-tracking, body sounds and player damage. Arrows and tridents skip hidden
-bodies before choosing a collision. Unrelated world sounds still play.
+tracking, body sounds and player damage. Projectiles including thrown items
+and fishing hooks skip protected targets. A hook checks again before a pull.
+A mace checks each bystander before pushing them. Unrelated world sounds
+still play.
 
 The driver checks the world UUID and the entity IDs of named recipients
 again at delivery. An earlier connection cannot send a private cue to a
 replacement with the same account. Player departure releases that session
 and its viewer relationships before transfer. At round end, the engine
-restores controls and the environment immediately. Titles, action bars and
-lightning expire on their own clocks. Boss bars and sounds expire after
-100 more ticks unless replaced or explicitly removed. Refreshing a bar or
+restores controls and the environment and removes props immediately.
+Action bars and lightning expire on their own clocks. Titles, boss bars
+and sounds have at most 100 more ticks unless replaced. Refreshing a bar or
 replaying a sound on the same channel cancels its old deadline. Closing
 the match, replacing a build or trapping releases all remaining ownership.
 The arena takes the owned state before restoring it, so repeated releases
@@ -211,7 +237,28 @@ do nothing. An unsuccessful reload keeps the previous instance and its
 state. The game borrows the title surface and yields it to a scene. It
 has no camera control. On release the latest underlying HUD is visible
 again. A cue accepted by the host can still be skipped if a scene owns
-the surface, a client leaves or a required release sound is unavailable.
+the surface, a client leaves or a required release sound or item is unavailable.
+
+### Item display props
+
+A game can replace any of 32 match slots. A private slot binds to one
+connection. Public slots are paired with loaded Java clients in that world,
+including new arrivals. A client that returns gets the latest destination.
+The engine reserves an entity number but never creates a world entity,
+hitbox or save record. The figure writer sends a spawn and rig metadata.
+A glide sends one metadata packet with translation from the original
+anchor, rotation and a 0–59 tick interpolation window. The client animates
+the motion. Translation uses client floats, so use a new show to re-anchor
+a display after very long journeys.
+
+Release items use the inventory's socket pack gate and placeholder. The
+arena refreshes the model when the gate or release changes and retires a
+display if the item disappears. Catch-up and refresh share a separate
+1,024-packet allowance per boundary. Leaving removes private slots and the
+connection's public pairings. A reset retires the entire old presentation.
+Virtual bots and live probes keep visible item IDs and targets by slot for
+`see_prop`. A position check compares the commanded destination to within
+0.001 blocks per axis.
 
 ### Terrain and environment
 
