@@ -40,8 +40,9 @@ async fn join(server: &RunningEngine, id: MatchId, name: &str) -> Result<Bot> {
         ..BotOptions::named(name)
     };
     let mut bot = Bot::connect(server.local_addr(), options).await?;
-    bot.wait_for(|e| matches!(e, BotEvent::ChunkBatchFinished), WAIT)
-        .await?;
+    // Keep login packets in the event stream. A stale cue replayed on the
+    // returning connection would otherwise be consumed before we check it.
+    bot.first_batch_at(WAIT).await?;
     Ok(bot)
 }
 
