@@ -4,6 +4,8 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use pumpkin_config::chunk::ChunkConfig;
@@ -18,7 +20,7 @@ use tempfile::TempDir;
 
 use crate::{
     EngineError,
-    checkpoint::{Writer, copy_tree, digest},
+    checkpoint::{Draft, Writer, copy_tree, digest, digest_unless},
     instance,
     lighting::{Coverage, validate_snapshot},
     lobby::platform,
@@ -63,7 +65,7 @@ impl From<MissingChunkPolicy> for LevelPolicy {
 }
 
 /// World storage settings for the Rust host and `[server.storage]`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     /// Defaults to a writable world.
@@ -78,31 +80,102 @@ pub struct StorageConfig {
     pub writer_generation: Option<u64>,
     /// Policy for terrain outside saved regions.
     pub missing_chunks: MissingChunkPolicy,
+    /// Seconds between checkpoints of a writable world while it runs. Zero
+    /// leaves only the final checkpoint of a drain. Backups hold the world as
+    /// of its last checkpoint.
+    pub checkpoint_seconds: u32,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            mode: StorageMode::default(),
+            source: None,
+            directory: None,
+            convert: false,
+            writer_generation: None,
+            missing_chunks: MissingChunkPolicy::default(),
+            checkpoint_seconds: 15 * 60,
+        }
+    }
 }
 
 pub(crate) struct Storage {
     pub root: PathBuf,
     pub policy: StoragePolicy,
-    pub writer: Option<Writer>,
+    /// Shared with a checkpoint that is still being verified.
+    pub writer: Option<Arc<Writer>>,
     _instance: Option<File>,
     #[cfg(unix)]
     _source: Option<File>,
     scratch: Option<TempDir>,
 }
 
-impl Storage {
-    pub(crate) fn publish(&self) -> Result<crate::SaveOutcome, EngineError> {
-        if self.writer.is_some()
-            && let Some(base) = self.policy.base()
-        {
-            let binding = fs::read_to_string(self.root.join(".atoll-base"))?;
-            if digest(base)?.to_hex().as_str() != binding {
-                return Err(EngineError::Checkpoint("immutable base changed".into()));
+/// An overlay is only valid together with the exact base it was made from.
+fn check_base(root: &Path, base: &Path, stop: &dyn Fn() -> bool) -> Result<(), EngineError> {
+    let binding = fs::read_to_string(root.join(".atoll-base"))?;
+    if digest_unless(base, stop)?.to_hex().as_str() != binding {
+        return Err(EngineError::Checkpoint("immutable base changed".into()));
+    }
+    Ok(())
+}
+
+/// What a checkpoint beside the running world needs, without holding on to the
+/// storage itself: a shutdown must be able to take that over at any time.
+pub(crate) struct Background {
+    writer: Arc<Writer>,
+    root: PathBuf,
+    base: Option<PathBuf>,
+}
+
+impl Background {
+    pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
+        self.writer.draft()
+    }
+
+    pub(crate) fn refresh(&self, draft: &mut Draft) -> Result<(), EngineError> {
+        self.writer.refresh(draft)
+    }
+
+    pub(crate) fn settle(
+        &self,
+        draft: &mut Draft,
+        limit: u64,
+        budget: Duration,
+    ) -> Result<u64, EngineError> {
+        self.writer.settle(draft, limit, budget)
+    }
+
+    pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
+        if let Some(base) = &self.base {
+            let number = draft.number;
+            let checked = check_base(&self.root, base, &|| self.writer.is_superseded(number));
+            if let Err(error) = checked {
+                draft.remove();
+                return Err(error);
             }
         }
-        self.writer
-            .as_ref()
-            .map_or(Ok(crate::SaveOutcome::Discarded), Writer::publish)
+        self.writer.seal(draft)
+    }
+}
+
+impl Storage {
+    pub(crate) fn background(&self) -> Option<Background> {
+        Some(Background {
+            writer: Arc::clone(self.writer.as_ref()?),
+            root: self.root.clone(),
+            base: self.policy.base().map(Into::into),
+        })
+    }
+
+    pub(crate) fn publish(&self) -> Result<crate::SaveOutcome, EngineError> {
+        let Some(writer) = &self.writer else {
+            return Ok(crate::SaveOutcome::Discarded);
+        };
+        if let Some(base) = self.policy.base() {
+            check_base(&self.root, base, &|| false)?;
+        }
+        writer.publish()
     }
 
     pub(crate) fn finish(self, save_chunks: bool) -> Result<crate::SaveOutcome, EngineError> {
@@ -118,6 +191,12 @@ impl Storage {
 }
 
 impl StorageConfig {
+    /// Time between checkpoints of a running world, if it takes any.
+    pub(crate) fn checkpoint_interval(&self) -> Option<Duration> {
+        (self.mode != StorageMode::ReadOnly && self.checkpoint_seconds > 0)
+            .then(|| Duration::from_secs(self.checkpoint_seconds.into()))
+    }
+
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
         let readonly = self.mode == StorageMode::ReadOnly;
         match (self.mode, self.source.is_some(), self.convert) {
@@ -270,7 +349,7 @@ impl StorageConfig {
         let writer = if readonly {
             None
         } else {
-            Some(Writer::acquire(&root, self.writer_generation)?)
+            Some(Arc::new(Writer::acquire(&root, self.writer_generation)?))
         };
 
         let binding = root.join(".atoll-base");
@@ -590,6 +669,245 @@ mod tests {
         }
         assert_eq!(digest(&root)?, before);
         assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        Ok(())
+    }
+
+    /// Without the hand-over the tick command drops the draft, and the tick
+    /// waits until the copy of the whole world is deleted.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkpoint_given_up_deletes_its_copy_outside_the_tick() -> Result {
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let SaveOutcome::Saved { .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let root = temp.path().join("world");
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        // Never final because its time lies ahead, so the settling tick always
+        // finds more than it may copy.
+        let large = root.join("large");
+        let file = File::create(&large)?;
+        file.set_len(LIMIT + 1)?;
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))?;
+        drop(file);
+
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::from_secs(60))
+            .await;
+        assert!(
+            matches!(
+                save.outcome,
+                Err(EngineError::CheckpointTooLarge { limit: LIMIT, .. })
+            ),
+            "{save:?}"
+        );
+        // Measured although nothing was published.
+        assert!(!save.stalls.flush.is_zero() && !save.stalls.settle.is_zero());
+        assert_eq!(save.stalls.copied_bytes, 0);
+        let (_, ticker) = owner
+            .commands()
+            .try_enqueue(|_| std::thread::current().id())?
+            .wait()
+            .await?;
+        // Other tests of this process delete copies too.
+        let real = fs::canonicalize(&root)?;
+        let threads: Vec<_> = crate::checkpoint::DELETED
+            .lock()
+            .map_err(|_| "poisoned")?
+            .iter()
+            .filter(|(path, _)| path.starts_with(&root) || path.starts_with(&real))
+            .map(|(_, thread)| *thread)
+            .collect();
+        assert_eq!(threads.len(), 1);
+        assert_ne!(threads[0], ticker);
+        assert_ne!(threads[0], std::thread::current().id());
+        // It is gone before the checkpoint is reported as given up.
+        for entry in fs::read_dir(root.join(".atoll/checkpoints"))? {
+            assert_eq!(entry?.file_name().len(), 64);
+        }
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        fs::remove_file(&large)?;
+        owner.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkpoint_out_of_time_leaves_the_previous_one_current() -> Result {
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("world");
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let SaveOutcome::Saved { digest: first, .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        fs::write(root.join("extra"), b"changed since")?;
+
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::ZERO)
+            .await;
+        assert!(
+            matches!(save.outcome, Err(EngineError::CheckpointTooSlow { copied, .. })
+                if copied == save.stalls.copied_bytes),
+            "{save:?}"
+        );
+        assert!(!save.stalls.flush.is_zero() && !save.stalls.settle.is_zero());
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        assert!(root.join(".atoll/checkpoints").join(&first).is_dir());
+
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::from_secs(60))
+            .await;
+        let SaveOutcome::Saved { digest: second, .. } = save.outcome? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        assert_ne!(first, second);
+        let published = root.join(".atoll/checkpoints").join(&second);
+        assert_eq!(fs::read(published.join("extra"))?, b"changed since");
+        owner.shutdown().await?;
+        Ok(())
+    }
+
+    /// What a checkpoint costs a world that blocks change in on every tick.
+    /// Files dated ahead are never final, so they stand for region files that
+    /// the settling tick has to copy. Writes less than 2 GB in all.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measurement: writes less than 2 GB"]
+    async fn measure_checkpoints_of_a_changing_world() -> Result {
+        use std::{io::Read, sync::atomic, time::Instant};
+
+        use pumpkin_data::Block;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk_system::ChunkPos, world::BlockFlags};
+
+        use crate::{checkpoint, items::containers::on_tick};
+
+        const MIB: usize = 1024 * 1024;
+        const EDGE: i32 = 8;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("world");
+        let mut settings = config(temp.path().into(), StorageConfig::default());
+        settings.world = WorldKind::Flat;
+        let owner = Arc::new(Engine::start(settings).await?);
+        {
+            let worlds = owner.server.worlds.load();
+            let mut tickets = worlds[0]
+                .level
+                .chunk_loading
+                .lock()
+                .map_err(|_| "ticket lock")?;
+            for x in -EDGE..EDGE {
+                for z in -EDGE..EDGE {
+                    tickets.add_force_ticket(ChunkPos::new(x, z));
+                }
+            }
+            tickets.send_change();
+        }
+        for x in -EDGE..EDGE {
+            for z in -EDGE..EDGE {
+                owner.load_chunk(x, z, true).await?;
+            }
+        }
+        let ballast = |name: &str, mib: usize, ahead: bool| -> Result {
+            let folder = root.join(name);
+            fs::create_dir_all(&folder)?;
+            for file in 0..mib / 8 {
+                let file = File::create(folder.join(file.to_string()))?;
+                io::copy(&mut io::repeat(7).take((8 * MIB) as u64), &mut &file)?;
+                if ahead {
+                    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))?;
+                }
+            }
+            Ok(())
+        };
+        ballast("still", 64, false)?;
+
+        let stop = Arc::new(atomic::AtomicBool::new(false));
+        let changed = Arc::new(atomic::AtomicUsize::new(0));
+        let changes = tokio::spawn({
+            let (owner, stop, changed) = (owner.clone(), stop.clone(), changed.clone());
+            async move {
+                let mut state = 1_u32;
+                while !stop.load(atomic::Ordering::Relaxed) {
+                    let mut next = state;
+                    state = state.wrapping_mul(0x9E37_79B1).wrapping_add(0x7F4A_7C15);
+                    on_tick(&owner, move |world| {
+                        for _ in 0..500 {
+                            next = next.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            let [x, y, z, block] = next.to_be_bytes().map(i32::from);
+                            let block = if block < 128 {
+                                &Block::STONE
+                            } else {
+                                &Block::GOLD_BLOCK
+                            };
+                            world.set_block_state(
+                                &BlockPos::new(x - 128, y % 64, z - 128),
+                                block.default_state.id,
+                                BlockFlags::NOTIFY_ALL,
+                            );
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    changed.fetch_add(500, atomic::Ordering::Relaxed);
+                }
+                Ok::<_, String>(())
+            }
+        });
+
+        let default = checkpoint::SETTLE_BUDGET;
+        for (hot, budget, published) in [
+            (0, default, true),
+            (0, default, true),
+            (64, default, true),
+            (128, default, true),
+            (128, Duration::from_millis(20), false),
+        ] {
+            let _ = fs::remove_dir_all(root.join("hot"));
+            ballast("hot", hot, true)?;
+            let current = fs::read(root.join(".atoll/CURRENT")).ok();
+            let blocks = changed.load(atomic::Ordering::Relaxed);
+            let started = Instant::now();
+            let save = owner
+                .background_checkpoint_within(checkpoint::SETTLE_LIMIT, budget)
+                .await;
+            let elapsed = started.elapsed();
+            let blocks = changed.load(atomic::Ordering::Relaxed) - blocks;
+            let stalls = save.stalls;
+            #[expect(clippy::cast_precision_loss, reason = "printed only")]
+            let rate = stalls.copied_bytes as f64 / 1e6 / stalls.copy.as_secs_f64();
+            eprintln!(
+                "MEASURED hot={hot}MiB budget={budget:?} blocks_changed={blocks} \
+                 flush_ms={} stalled_ms={} settling_ms={} copied_bytes={} MB/s={rate:.0} \
+                 elapsed_ms={} outcome={:?}",
+                stalls.flush.as_millis(),
+                stalls.settle.as_millis(),
+                stalls.copy.as_millis(),
+                stalls.copied_bytes,
+                elapsed.as_millis(),
+                save.outcome,
+            );
+            if published {
+                assert!(matches!(save.outcome, Ok(SaveOutcome::Saved { .. })));
+            } else {
+                assert!(matches!(
+                    save.outcome,
+                    Err(EngineError::CheckpointTooSlow { .. })
+                ));
+                assert_eq!(fs::read(root.join(".atoll/CURRENT")).ok(), current);
+            }
+        }
+        stop.store(true, atomic::Ordering::Relaxed);
+        changes.await??;
+        Arc::try_unwrap(owner)
+            .map_err(|_| "the engine is still in use")?
+            .shutdown()
+            .await?;
         Ok(())
     }
 
