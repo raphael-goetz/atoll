@@ -120,7 +120,7 @@ impl MapStore {
             if !index.native && index.kind != ChunkKind::Poi {
                 return Err(invalid(
                     "map",
-                    "Anvil regions cannot be delivered directly. Open the map in Build, save it and publish the new revision",
+                    "it still has Anvil regions, which a match cannot load. Open the map in Build, save it and publish the new revision. Build opens worlds from Minecraft 1.21.11 on. Open and save an older one in a newer Minecraft first and import it again",
                 ));
             }
             for object in index.slots.values() {

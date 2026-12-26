@@ -101,6 +101,16 @@ pub enum WorldError {
         /// Invariant that failed.
         reason: &'static str,
     },
+    /// A released variant cannot be sent to the server of a match.
+    #[error("map \"{map}\" cannot start from {variant}: {reason}")]
+    Undeliverable {
+        /// Name of the map.
+        map: String,
+        /// The release or channel that selected the variant.
+        variant: String,
+        /// What is wrong and what helps.
+        reason: &'static str,
+    },
     /// A named object is missing, too large or damaged.
     #[error("{path}: {source}")]
     Object {
@@ -245,6 +255,11 @@ impl From<WorldError> for ApiError {
             }
             WorldError::Store(e) => e.into(),
             WorldError::Invalid { reason, .. } => Self::new(ErrorCode::InvalidInput, reason),
+            error @ WorldError::Undeliverable { .. } => {
+                // The text names no path, so it can start a sentence as it is.
+                let text = error.to_string();
+                Self::new(ErrorCode::InvalidInput, text.replacen("map", "Map", 1))
+            }
             WorldError::Metadata(_) | WorldError::Nbt { .. } | WorldError::Zip(_) => {
                 Self::new(ErrorCode::InvalidInput, "Invalid map input")
             }

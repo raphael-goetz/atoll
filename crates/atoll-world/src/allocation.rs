@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CandidateKey, MapAction, MapId, MapMetadata, MapRelease, MapReleaseId, MapStore, Result,
-    WorldError, invalid, release,
+    WorldError, catalog, invalid, release,
 };
 
 /// An immutable release or a channel resolved at allocation.
@@ -301,18 +301,22 @@ impl MapStore {
         }
         // A damaged variant must not keep another one from starting. Only the
         // database itself ends the selection.
-        let skip = |map: MapId, release: MapReleaseId, error: WorldError| match error {
-            WorldError::Store(_) => Err(error),
-            error => {
-                tracing::warn!(%map, %release, %error, "skipped a map variant that cannot start");
-                Ok(match error {
-                    WorldError::Invalid { .. } => error,
-                    _ => invalid(
-                        "sources",
-                        "stored data of a released variant is missing or damaged",
-                    ),
-                })
-            }
+        let skip = |choice: &MapSource, release: MapReleaseId, error: WorldError| {
+            let map = choice.map;
+            let reason = match error {
+                WorldError::Store(_) => return Err(error),
+                WorldError::Invalid { reason, .. } => reason,
+                _ => "stored data is missing or damaged",
+            };
+            tracing::warn!(%map, %release, %error, "skipped a map variant that cannot start");
+            Ok(WorldError::Undeliverable {
+                map: catalog::record(tx, scope, map)?.value.name,
+                variant: match &choice.selector {
+                    MapSelector::Release(id) => format!("release {id}"),
+                    MapSelector::Channel(name) => format!("channel \"{name}\", release {release}"),
+                },
+                reason,
+            })
         };
         let mut refusal = None;
         let mut choices = Vec::new();
@@ -334,7 +338,7 @@ impl MapStore {
             let (manifest, metadata) = match documents {
                 Ok(documents) => documents,
                 Err(error) => {
-                    let error = skip(source.map, record.id, error)?;
+                    let error = skip(source, record.id, error)?;
                     refusal.get_or_insert(error);
                     continue;
                 }
@@ -346,6 +350,7 @@ impl MapStore {
             if roster.fits(&metadata) && profile.check_metadata(&metadata).is_ok() {
                 choices.push((
                     metadata.players.max,
+                    source,
                     ResolvedMap {
                         scope: scope.into(),
                         map: source.map,
@@ -358,18 +363,18 @@ impl MapStore {
                 ));
             }
         }
-        choices.sort_by_key(|(max, choice)| {
+        choices.sort_by_key(|(max, _, choice)| {
             (*max, choice.map, choice.release, choice.channel.clone())
         });
         let mut tried = BTreeSet::new();
-        for (_, choice) in choices {
+        for (_, source, choice) in choices {
             if !tried.insert(choice.revision) {
                 continue;
             }
             match check(choice.revision) {
                 Ok(()) => return Ok(choice),
                 Err(error) => {
-                    let error = skip(choice.map, choice.release, error)?;
+                    let error = skip(source, choice.release, error)?;
                     refusal.get_or_insert(error);
                 }
             }

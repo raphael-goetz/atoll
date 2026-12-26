@@ -304,7 +304,10 @@ fn map_template_plans_refuse_incompatible_anvil_and_keep_a_playable_fallback() {
     template.sources[0].map = map;
     let error = s.plan(&template).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert!(error.message.contains("Anvil"), "{error}");
+    let variant = format!("Map \"Imported\" cannot start from release {release}");
+    for part in [&*variant, "Anvil", "1.21.11"] {
+        assert!(error.message.contains(part), "{error}");
+    }
 
     template.sources.push(MapSource {
         map: s.map,

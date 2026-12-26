@@ -225,6 +225,12 @@ fn a_damaged_variant_does_not_keep_another_one_from_starting() {
     damage(&large);
     let error = atoll_types::ApiError::from(world.resolve(&sources, &players).unwrap_err());
     assert_eq!(error.code, atoll_types::ErrorCode::InvalidInput);
+    assert!(
+        error
+            .message
+            .contains("Map \"Arena\" cannot start from channel \"live\""),
+        "{error}"
+    );
 }
 
 #[test]

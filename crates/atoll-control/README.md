@@ -467,6 +467,10 @@ Direct map digests cannot supply the reviewed world a node needs.
 Use the `arena` distro or a `dev` server with match slots. The plan checks
 the delivery limits and requires 1 to 128 overworld starts. If the map still
 has Anvil regions, open it in Build, save it and publish the new revision.
+Build opens worlds from Minecraft 1.21.11 on. Open and save an older one in a
+newer Minecraft first and import it again. The refusal names the map and its
+release. A variant that is damaged or cannot be delivered is skipped with a
+warning in the log as long as another one fits.
 
 Set `sources` to an array of allowed map variants. Each entry has a `map` ID
 and a `selector` such as `{"channel":"production"}` or `{"release":"<release ID>"}`.
