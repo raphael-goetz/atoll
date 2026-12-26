@@ -134,7 +134,7 @@ excluded from the settings report.
   capabilities, writability and the development flag. The
   [server](../../crates/atoll-server/src/runtime.rs) checks those requirements
   before loading content or accepting players. It reports enabled names to
-  the node. A requested game must load before readiness.
+  the node. Dev must load a requested game before readiness.
   The control plane's [manifest allowlist](../../crates/atoll-control/src/manifest.rs)
   is still a separate pre-scheduling check.
 - For mapless non-writable managed lobbies and arenas, omit `workers.generation`
@@ -173,6 +173,8 @@ guest. Active build overrides end with this process generation.
 
 Dev accepts Kraken releases targeted at other distros. Pin and capability
 checks still apply, including map, game and resource pack requirements.
+Use normal proxy pack delivery. A standalone raw `manifest.pack` pin
+still fails server activation.
 Follow an environment or pin a release in the template. The action bar reads
 the release the server reports as active. The managed `dev_debug` and
 `hot_reload` capabilities identify diagnostics and support for trying a new
@@ -184,7 +186,10 @@ nearby objects and regions without placing blocks or changing collisions.
 Each refresh considers up to three nearby objects of each kind within 12
 blocks and the first 128 regions of the assigned map. Region lines are
 clipped to 24 blocks on each axis. A frame has at most 180 object and 36
-region lines. A congested connection skips refreshes.
+region lines. A congested connection skips refreshes. Custom block and
+mutable furniture collisions belong to the main overworld. Match worlds
+show their paired interactions and region boundaries. Furniture baked
+into a map has no separate live collision record.
 
 The [tick sampler](../../crates/atoll-pumpkin/src/tick/profile.rs) folds
 completed ticks into one summary. [P150](../../vendor/PATCHES.md) forwards
