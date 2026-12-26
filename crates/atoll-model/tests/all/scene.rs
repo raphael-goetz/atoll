@@ -208,6 +208,45 @@ fn uneven_windows_preserve_authored_arrivals_and_full_turns() {
 }
 
 #[test]
+fn endpoints_fit_the_same_chunk_neighborhood_even_at_the_speed_limit() {
+    let scene = path(&[(0, -16., 0.), (4, 48., 680.)]);
+    assert!(scene.analyze().1.is_empty());
+    let mut timeline = Timeline::new(scene, 0);
+    for now in 0..4 {
+        let Some(SceneCue {
+            action:
+                Action::Camera {
+                    from,
+                    to,
+                    duration_ticks,
+                },
+            ..
+        }) = timeline.peek(now)
+        else {
+            unreachable!()
+        };
+        assert_eq!(duration_ticks, 1);
+        assert_eq!(to.yaw - from.yaw, 170.);
+        for origin in [-15.5, 0., 15.75] {
+            let chunk = |x: f32| ((x + origin) / 16.).floor() as i32;
+            assert_eq!(chunk(to.position[0]) - chunk(from.position[0]), 1);
+        }
+        timeline.commit();
+    }
+}
+
+#[test]
+fn an_unvalidated_instant_jump_never_reaches_the_camera_adapter() {
+    for points in [[(0, 0., 0.), (1, 200., 0.)], [(0, 0., 0.), (1, 0., 360.)]] {
+        let scene = path(&points);
+        assert!(!scene.analyze().1.is_empty());
+        let mut timeline = Timeline::new(scene, 0);
+        assert!(timeline.peek(0).is_none());
+        assert!(timeline.finished(0));
+    }
+}
+
+#[test]
 fn long_stationary_segment_is_lazy_and_can_be_interrupted_mid_window() {
     let mut timeline = Timeline::new(path(&[(0, 0., 0.), (u32::MAX, 0., 0.)]), 0);
     assert!(matches!(

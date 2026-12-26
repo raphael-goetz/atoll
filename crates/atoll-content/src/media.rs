@@ -403,6 +403,53 @@ pub struct CameraPose {
     pub pitch: f32,
 }
 
+impl CameraPose {
+    /// Longest whole-tick window on the linear move to `next` over `span`
+    /// ticks. Zero means the author needs to allow more time. The Java
+    /// display limit is 59 ticks. Keep both ends within a chunk's width
+    /// horizontally and vertically. Leave room below a half-turn for the
+    /// Java spawn packet's quantized angle so full turns keep their direction.
+    #[must_use]
+    pub fn window_ticks(&self, next: &Self, span: u32) -> u8 {
+        let delta = |axis: usize| f64::from(next.position[axis]) - f64::from(self.position[axis]);
+        let distance = delta(0).hypot(delta(2)).max(delta(1).abs());
+        let turn = (f64::from(next.yaw) - f64::from(self.yaw)).abs();
+        let ticks = f64::from(span);
+        // A stationary axis imposes no extra limit (positive infinity).
+        ticks
+            .min(59.0)
+            .min(16.0 * ticks / distance)
+            .min(170.0 * ticks / turn) as u8
+    }
+
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.position("/position", &self.position);
+        // Local offsets can span at most the full world. The server checks
+        // the absolute destination again with the actual viewer's origin.
+        for (axis, limit) in [59_999_968.0, 40_000_000.0, 59_999_968.0]
+            .into_iter()
+            .enumerate()
+        {
+            if self.position[axis].abs() > limit {
+                cx.invalid(
+                    &format!("/position/{axis}"),
+                    "Camera offset exceeds the world size",
+                );
+            }
+        }
+        // Beyond 2^24 even a one-degree step is lost in the Java float.
+        if !self.yaw.is_finite() || self.yaw.abs() > 16_777_216.0 {
+            cx.invalid(
+                "/yaw",
+                "Camera yaw must be between -16777216 and 16777216 degrees",
+            );
+        }
+        if !(-90.0..=90.0).contains(&self.pitch) {
+            cx.invalid("/pitch", "Camera pitch must be between -90 and 90 degrees");
+        }
+    }
+}
+
 /// A burst of particles at a scene-local position.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -432,15 +479,18 @@ impl Scene {
                         cx.invalid("/kind", "A scene can have only one camera track");
                     }
                     has_camera = true;
-                    self.inspect_cues(cx, cues, |cx, _, pose| {
-                        cx.position("/position", &pose.position);
-                        if !pose.yaw.is_finite() {
-                            cx.invalid("/yaw", "Camera yaw must be finite");
+                    self.inspect_cues(cx, cues, |cx, _, pose| pose.inspect(cx));
+                    for (n, [from, to]) in cues.array_windows::<2>().enumerate() {
+                        if to.tick > from.tick
+                            && from.value.window_ticks(&to.value, to.tick - from.tick) == 0
+                        {
+                            cx.invalid(
+                                &format!("/cues/{}/tick", n + 1),
+                                "Allow more time for this move. Each tick allows 16 blocks of \
+                                 horizontal travel, 16 vertically and 170 degrees of yaw.",
+                            );
                         }
-                        if !(-90.0..=90.0).contains(&pose.pitch) {
-                            cx.invalid("/pitch", "Camera pitch must be between -90 and 90 degrees");
-                        }
-                    });
+                    }
                 }
                 Track::Actor { actor, cues } => {
                     let (id, kind) = match actor {
@@ -699,6 +749,50 @@ mod tests {
                 "/tracks/6/cues/0/value",
                 "/tracks/6/cues/1/value",
                 "/tracks/7/kind",
+            ],
+        );
+    }
+
+    #[test]
+    fn camera_rejects_impossible_offsets_and_sub_tick_moves_at_their_source() {
+        let camera = |position: Vec3, yaw: f32, tick| Scene {
+            duration_ticks: 100,
+            cancellation: CancellationPolicy::RuntimeOnly,
+            tracks: vec![Track::Camera {
+                cues: vec![
+                    Cue {
+                        tick: 3,
+                        value: CameraPose {
+                            position: [0.; 3],
+                            yaw: 0.,
+                            pitch: 0.,
+                        },
+                    },
+                    Cue {
+                        tick,
+                        value: CameraPose {
+                            position,
+                            yaw,
+                            pitch: 0.,
+                        },
+                    },
+                ],
+            }],
+        };
+        assert!(camera([16., -16., 0.], -170., 4).analyze().1.is_empty());
+        for (position, yaw) in [([12., 0., -12.], 0.), ([0., -17., 0.], 0.), ([0.; 3], 171.)] {
+            let errors = camera(position, yaw, 4).analyze().1;
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].path, "/tracks/0/cues/1/tick");
+            assert!(camera(position, yaw, 5).analyze().1.is_empty());
+        }
+        let impossible = camera([f32::MAX, 0., 0.], f32::MAX, 4);
+        check_paths(
+            &set(Definition::Scene(impossible)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/tracks/0/cues/1/value/position/0",
+                "/tracks/0/cues/1/value/yaw",
             ],
         );
     }

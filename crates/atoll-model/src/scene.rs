@@ -120,7 +120,12 @@ impl Timeline {
         if now.checked_sub(self.start)? < u64::from(head.tick) {
             return None;
         }
-        let (action, advance) = head.read(&self.scene);
+        let Some((action, advance)) = head.read(&self.scene) else {
+            // A caller bypassed release validation. Never schedule a move
+            // whose endpoints cannot fit in a single streamed view.
+            self.cancel();
+            return None;
+        };
         self.prepared = Some(advance);
         Some(SceneCue {
             tick: head.tick,
@@ -189,7 +194,7 @@ impl Head {
         Some(Self { tick, track, key })
     }
 
-    fn read(self, scene: &Scene) -> (Action, Advance) {
+    fn read(self, scene: &Scene) -> Option<(Action, Advance)> {
         let key = self.key;
         let action = match &scene.tracks[self.track] {
             Track::Camera { cues } => {
@@ -205,38 +210,33 @@ impl Head {
             Track::Fade { cues } => Action::Fade(cues[key].value),
             Track::Event { cues } => Action::Event(cues[key].value.clone()),
         };
-        (action, Advance::NextKey)
+        Some((action, Advance::NextKey))
     }
 }
 
-// Java 26.4.1 display teleport duration is 0..=59 ticks. Bound horizontal
-// travel to one chunk and yaw to less than a half-turn per window as well.
-// A single authored tick is the shortest possible move. Compute every sample
+// Use the same window budget as release validation. Compute every sample
 // from the original pair so rounding never accumulates across windows.
 fn camera_window(
     a: &Cue<CameraPose>,
     next: Option<&Cue<CameraPose>>,
     tick: u32,
-) -> (Action, Advance) {
-    let Some(b) = next.filter(|b| b.tick > tick) else {
-        return (
+) -> Option<(Action, Advance)> {
+    let Some(b) = next else {
+        return Some((
             Action::Camera {
                 from: a.value.clone(),
                 to: a.value.clone(),
                 duration_ticks: 0,
             },
             Advance::NextKey,
-        );
+        ));
     };
-    let span = f64::from(b.tick - a.tick);
-    let delta = |axis: usize| f64::from(b.value.position[axis]) - f64::from(a.value.position[axis]);
-    let distance = delta(0).hypot(delta(2));
-    let turn = (f64::from(b.value.yaw) - f64::from(a.value.yaw)).abs();
-    // A stationary axis imposes no extra limit (positive infinity).
-    let window = (16.0 * span / distance)
-        .min(170.0 * span / turn)
-        .clamp(1.0, 59.0) as u32;
-    let duration = window.min(b.tick - tick);
+    let span = b.tick.checked_sub(a.tick)?;
+    let window = a.value.window_ticks(&b.value, span);
+    if window == 0 {
+        return None;
+    }
+    let duration = u32::from(window).min(b.tick - tick);
     let end = tick + duration;
     let sample = |at| {
         if at == a.tick {
@@ -245,7 +245,7 @@ fn camera_window(
         if at == b.tick {
             return b.value.clone();
         }
-        let fraction = f64::from(at - a.tick) / span;
+        let fraction = f64::from(at - a.tick) / f64::from(span);
         let mix =
             |x: f32, y: f32| (f64::from(x) * (1.0 - fraction) + f64::from(y) * fraction) as f32;
         CameraPose {
@@ -259,12 +259,12 @@ fn camera_window(
     } else {
         Advance::ContinueCamera(end)
     };
-    (
+    Some((
         Action::Camera {
             from: sample(tick),
             to: sample(end),
             duration_ticks: duration as u8,
         },
         advance,
-    )
+    ))
 }
