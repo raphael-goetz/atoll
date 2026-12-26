@@ -15,6 +15,7 @@ use super::{Retention, Source, Target, handlers::project_rows, unavailable};
 use crate::players;
 
 pub(super) const TABLES: &[&str] = &[PENDING.name];
+pub(super) const NAME: &str = "world";
 
 fn limits(policy: &Retention) -> Result<Limits, ApiError> {
     Ok(Limits {
@@ -40,7 +41,7 @@ fn inspect(
 
 pub(super) fn source() -> Source {
     Source {
-        name: "world",
+        name: NAME,
         tables: TABLES,
         discover: |tx, who| Ok(inspect(tx, who, &Retention::current(tx)?, false)?.0),
         export: |tx, who, policy| {
@@ -99,18 +100,18 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
     }
     files::stage(store, policy, &jobs).map_err(|_| unavailable())?;
     let pending = files::collect(store.data_dir(), now, &jobs).map_err(|_| unavailable())?;
-    if !keys.is_empty() {
-        store.write(|tx| {
-            for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
-                if !pending.contains(&id) {
-                    world_erased(tx, key, version)?;
-                } else if request.mark_staged() {
-                    tx.put(PENDING, &key, &request, Some(version))?;
-                }
+    let active = files::held_bans(store.data_dir(), now).map_err(|_| unavailable())?;
+    store.write(|tx| {
+        Retention::load(tx, now)?.reconcile_world_holds(tx, &active)?;
+        for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
+            if !pending.contains(&id) {
+                world_erased(tx, key, version)?;
+            } else if request.mark_staged() {
+                tx.put(PENDING, &key, &request, Some(version))?;
             }
-            Ok(())
-        })?;
-    }
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -204,6 +205,61 @@ mod tests {
         collect(&store, now)?;
         assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
         assert!(fs::read_to_string(&save)?.contains(PLAYER));
+        Ok(())
+    }
+
+    #[test]
+    fn native_enforcement_is_reviewed_until_the_server_removes_the_ban()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::privacy::{Registry, retention};
+        use atoll_ops::privacy::{Change, Grounds};
+        let temp = tempfile::tempdir()?;
+        let data = temp.path();
+        let store = Store::open(data)?;
+        let network = NetworkId::generate();
+        let who = target(network);
+        let id = InstanceId::generate();
+        let config = data.join(format!("node/dev/instances/{id}/data/data"));
+        fs::create_dir_all(&config)?;
+        fs::write(
+            data.join("node/identity.json"),
+            serde_json::to_vec(&("local", network, NodeId::generate(), "dev"))?,
+        )?;
+        let bans = config.join("banned-players.json");
+        fs::write(
+            &bans,
+            serde_json::to_vec(&json!([
+                {"uuid":PLAYER,"name":"private","reason":"private","source":PEER,"expires":"forever"}
+            ]))?,
+        )?;
+        let now = Timestamp::now();
+        store.write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            (source().erase)(tx, who, &limits, JobId::generate())?;
+            Ok(())
+        })?;
+        collect(&store, now)?;
+        let registry = Registry::default();
+        let hold = store.read(|tx| {
+            let mut active = registry.report(tx, now)?.protected;
+            assert_eq!(active.len(), 1);
+            let hold = active.remove(0);
+            assert_eq!(hold.source, NAME);
+            assert!(hold.reason == Grounds::ActiveCase);
+            assert_eq!(
+                hold.review_at,
+                now.checked_add(retention::days(30)).unwrap()
+            );
+            assert!(retention::review(tx, &Change::Release { id: hold.id }, now).is_err());
+            Ok(hold.id)
+        })?;
+        let next = now.checked_add(retention::days(1)).unwrap();
+        collect(&store, next)?;
+        assert!(store.read(|tx| Ok(registry.report(tx, next)?.protected[0].id == hold))?);
+        assert!(fs::read_to_string(&bans)?.contains(PLAYER));
+        fs::write(&bans, b"[]")?;
+        collect(&store, next)?;
+        assert!(store.read(|tx| Ok(registry.report(tx, next)?.protected.is_empty()))?);
         Ok(())
     }
 

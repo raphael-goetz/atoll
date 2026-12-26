@@ -3,6 +3,9 @@
 //! Only the engine's exclusive writer can replace files or retire checkpoints.
 
 mod checkpoints;
+mod lists;
+
+pub use lists::{expired_lists, held_bans};
 
 use std::{
     fs::{self, File, TryLockError},
@@ -271,52 +274,6 @@ fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> R
     Ok(found)
 }
 
-// Pumpkin saves these lists in the instance's data/ directory, apart from
-// terrain. Ban configuration is enforcement data and cannot be revoked here.
-fn lists(
-    instance: &Path,
-    who: Option<Selector>,
-    now: Timestamp,
-    action: Action,
-    rows: &mut Vec<Value>,
-) -> Result<bool> {
-    let root = instance.join("data");
-    if !directory(&root)? {
-        return Ok(false);
-    }
-    let mut found = false;
-    for name in ["usercache.json", "ops.json", "whitelist.json"] {
-        let path = root.join(name);
-        if !present(&path)? {
-            continue;
-        }
-        let mut data = json_file(&path)?;
-        let entries = data.as_array_mut().ok_or_else(damaged)?;
-        let before = entries.len();
-        entries.retain(|entry| {
-            let selected = entry["uuid"]
-                .as_str()
-                .is_some_and(|id| who.is_some_and(|w| w.matches(id)));
-            let expired = name == "usercache.json"
-                && entry["expiresOn"]
-                    .as_str()
-                    .and_then(|date| date.parse::<Timestamp>().ok())
-                    .is_none_or(|date| date <= now);
-            found |= selected;
-            if selected && !expired && action == Action::Export {
-                rows.push(json!({"membership":match name {
-                    "usercache.json" => "recent_player", "ops.json" => "operator", _ => "allowlist",
-                }}));
-            }
-            action != Action::Erase || (!selected && !expired)
-        });
-        if before != entries.len() {
-            replace_json(&path, &data)?;
-        }
-    }
-    Ok(found)
-}
-
 /// Discover even an interrupted save or a superseded checkpoint. Export only
 /// live records, excluding recovery copies, paths, peer IDs and arbitrary text.
 pub fn inspect(
@@ -327,7 +284,7 @@ pub fn inspect(
 ) -> Result<(bool, Vec<Value>)> {
     let action = if export { Action::Export } else { Action::Find };
     let mut rows = Vec::new();
-    let mut found = lists(instance, Some(who), now, action, &mut rows)?;
+    let mut found = lists::scan(instance, Some(who), now, action, &mut rows)?.0;
     let root = instance.join("world");
     if directory(&root)? {
         found |= world(&root, who, action, &mut rows)?;
@@ -366,7 +323,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
         return Ok(false);
     };
     if pending.is_empty() {
-        lists(instance, None, now, Action::Erase, &mut Vec::new())?;
+        lists::scan(instance, None, now, Action::Erase, &mut Vec::new())?;
         return Ok(true);
     }
     let root = instance.join("world");
@@ -391,7 +348,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
         }
     }
     for &who in pending {
-        lists(instance, Some(who), now, Action::Erase, &mut Vec::new())?;
+        lists::scan(instance, Some(who), now, Action::Erase, &mut Vec::new())?;
     }
     Ok(true)
 }

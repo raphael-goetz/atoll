@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use atoll_ops::{
     Context, Preview, PrincipalKind, Risk,
@@ -13,7 +16,7 @@ use atoll_types::{ApiError, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Registry, appeals, cases, files, sanctions, unavailable};
+use super::{Registry, appeals, cases, files, sanctions, unavailable, world};
 use crate::{audit, invalid, preview};
 
 const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
@@ -142,6 +145,32 @@ impl Retention {
         Ok(())
     }
 
+    // The world owner's only preservation exception is an active native ban.
+    // Finish a review when its last copy expires or the server revokes it.
+    pub(super) fn reconcile_world_holds(
+        &self,
+        tx: &mut WriteTx,
+        active: &HashMap<BlobId, Option<Timestamp>>,
+    ) -> Result<(), ApiError> {
+        let mut current = std::collections::BTreeSet::new();
+        for (binding, &until) in active {
+            current.insert(key(binding)?.to_string());
+            if self.disposition(world::NAME, binding)? == Disposition::Protected {
+                continue;
+            }
+            self.complete(tx, world::NAME, binding)?;
+            let next = self.now.checked_add(days(30)).ok_or_else(unavailable)?;
+            let review = until.map_or(next, |end| end.min(next));
+            self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
+        }
+        for index in self.holds.keys() {
+            if index.0 == world::NAME && !current.contains(&index.1) {
+                tx.delete(HOLDS, index, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Defer an eligible deletion, recording grounds and a mandatory review.
     /// Once released, the owning handler must delete on the next sweep.
     pub fn protect(
@@ -250,6 +279,11 @@ pub(super) fn review(
         }
         Change::Release { id } => {
             let (index, current) = hold(tx, *id, now)?;
+            if index.0 == world::NAME {
+                return Err(invalid(
+                    "End the restriction on the server. Its hold clears at the next sweep.",
+                ));
+            }
             if index.0 == sanctions::NAME
                 && atoll_moderation::privacy::requires_enforcement(tx, now, |decision| {
                     Ok(key(&sanctions::enforcement(decision))?.to_string() == index.1)
@@ -261,8 +295,22 @@ pub(super) fn review(
             }
             json!([version, current.version])
         }
-        Change::Renew { id, review_at, .. } => {
-            let (_, current) = hold(tx, *id, now)?;
+        Change::Renew {
+            id,
+            review_at,
+            reason,
+        } => {
+            let (index, current) = hold(tx, *id, now)?;
+            if index.0 == world::NAME
+                && (*reason != Grounds::ActiveCase
+                    || current
+                        .value
+                        .exception
+                        .until
+                        .is_some_and(|end| end < *review_at))
+            {
+                return Err(invalid("Review the active restriction before it ends"));
+            }
             if *review_at <= now
                 || *review_at > now.checked_add(days(365)).ok_or_else(unavailable)?
             {

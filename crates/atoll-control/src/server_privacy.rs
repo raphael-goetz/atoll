@@ -4,7 +4,7 @@
 //! generation loads the world.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -376,17 +376,32 @@ pub fn inspect(
     Ok((scan.found, scan.rows))
 }
 
-/// Count the expired click files, queue snapshots and outbox records.
+/// Count expired name cache and enforcement entries, clicks, live snapshots
+/// and outbox records.
 pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
     let mut scan = Scan::default();
     if let Some((network, roots)) = instances(tx.data_dir())? {
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
         for root in roots {
+            scan.expired +=
+                player_files::expired_lists(&root, limits.now).map_err(|_| invalid())?;
             scan.buffers(&root, limits, None, None)?;
             scan.rounds(&root, limits, network, &fences, None, false)?;
         }
     }
     Ok(scan.expired)
+}
+
+/// Active native restrictions preserved through an erasure. Only opaque
+/// review keys and deadlines cross the server file boundary.
+pub fn held_bans(data: &Path, now: Timestamp) -> io::Result<HashMap<BlobId, Option<Timestamp>>> {
+    let mut active = HashMap::new();
+    if let Some((network, roots)) = instances(data)? {
+        for root in roots {
+            active.extend(player_files::held_bans(&root, network, now).map_err(|_| invalid())?);
+        }
+    }
+    Ok(active)
 }
 
 /// Deliver only committed work, in a namespace hidden from workspace reads.
@@ -447,7 +462,7 @@ pub fn collect(
                 continue;
             }
             let _guard = journal_lock(&dir)?;
-            apply_pending(&root, now)?;
+            apply_pending(&root, now, true)?;
             for path in json_files(&dir)? {
                 let id = path
                     .file_stem()
@@ -487,12 +502,12 @@ pub fn before_start(root: &Path, now: Timestamp) -> io::Result<bool> {
         return Ok(true);
     }
     let _guard = journal_lock(&root.join(PENDING))?;
-    apply_pending(root, now)
+    apply_pending(root, now, false)
 }
 
 /// A new generation must finish deferred erasures before loading a world.
 /// A busy writer returns false and keeps every marker intact.
-fn apply_pending(root: &Path, now: Timestamp) -> io::Result<bool> {
+fn apply_pending(root: &Path, now: Timestamp, sweep: bool) -> io::Result<bool> {
     if !exists(root, true)? {
         return Ok(true);
     }
@@ -505,7 +520,7 @@ fn apply_pending(root: &Path, now: Timestamp) -> io::Result<bool> {
             selectors.push(selector);
         }
     }
-    if selectors.is_empty() {
+    if selectors.is_empty() && !sweep {
         return Ok(true);
     }
     if !player_files::clean(root, &selectors, now).map_err(|_| invalid())? {

@@ -196,3 +196,54 @@ fn linked_player_directory_is_never_read_or_erased() -> Result<()> {
     assert!(save.exists());
     Ok(())
 }
+
+#[test]
+fn active_restrictions_keep_only_enforcement_and_expired_entries_leave_both_lists() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let instance = dir.path();
+    let data = instance.join("data");
+    fs::create_dir(&data)?;
+    let network = NetworkId::generate();
+    let who = Selector::new(network, ONE.parse().unwrap());
+    let now = "2026-01-02T00:00:00Z".parse::<Timestamp>().unwrap();
+    let end = now.checked_add(Duration::from_secs(60)).unwrap();
+    let bans = data.join("banned-players.json");
+    let addresses = data.join("banned-ips.json");
+    replace_json(
+        &bans,
+        &json!([
+            {"uuid":ONE,"name":"private","reason":"private","source":TWO,
+             "expires":"2026-01-02 01:01:00+01:00"},
+            {"uuid":TWO,"name":"retained","expires":"forever"},
+            {"uuid":ONE,"name":"expired","expires":"2026-01-02 00:00:00+00:00"}
+        ]),
+    )?;
+    replace_json(
+        &addresses,
+        &json!([
+            {"expires":"2026-01-02 00:00:00+00:00"},
+            {"expires":"forever"}
+        ]),
+    )?;
+    assert_eq!(expired_lists(instance, now)?, 2);
+    let (found, rows) = inspect(instance, who, now, true)?;
+    assert!(found);
+    assert_eq!(rows, vec![json!({"membership":"restricted"})]);
+    assert!(clean(instance, &[who], now)?);
+    let entries = json_file(&bans)?;
+    assert_eq!(entries[0]["uuid"], ONE);
+    assert_eq!(entries[0]["source"], "");
+    assert_eq!(entries[1]["name"], "retained");
+    assert!(!entries.to_string().contains("private"));
+    assert_eq!(json_file(&addresses)?, json!([{"expires":"forever"}]));
+    let active = held_bans(instance, network, now)?;
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].1, Some(end));
+    assert!(clean(instance, &[], end)?);
+    assert_eq!(
+        json_file(&bans)?,
+        json!([{"uuid":TWO,"name":"retained","expires":"forever"}])
+    );
+    assert!(held_bans(instance, network, end)?.is_empty());
+    Ok(())
+}
