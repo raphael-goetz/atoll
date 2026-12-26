@@ -95,6 +95,7 @@ async fn publish(staff: &Client, arcade: &Ready) -> Result<(String, Vec<Value>)>
 
 struct Viewer {
     bot: Bot,
+    sequence: i32,
     mode: Option<i32>,
     camera: Option<i32>,
     chunks: BTreeSet<[i32; 2]>,
@@ -114,6 +115,7 @@ impl Viewer {
         client_rollout::seated(ready, staff, players).await?;
         let mut client = Self {
             bot,
+            sequence: 0,
             mode: None,
             camera: None,
             chunks: BTreeSet::new(),
@@ -130,14 +132,17 @@ impl Viewer {
         assert_eq!(self.camera, Some(self.bot.entity_id()), "own camera");
     }
 
-    // The proxy can echo chat before backend packets arrive. A denied
-    // command round trip drains this client's actual server connection.
+    // The proxy can echo chat before backend packets arrive. Both lobbies
+    // acknowledge an out-of-reach block use on the following server tick,
+    // including the transfer destination without any scene installed.
     async fn barrier(&mut self, text: &str) -> Result<()> {
-        let before = self.seen.len();
-        self.bot.command("scene stop").await?;
-        self.read_until(text, |seen| {
-            told(&seen[before..], "You cannot manage scenes.")
-        })
+        self.sequence += 1;
+        let sequence = self.sequence;
+        self.bot.use_item_on([0, 2000, 0], sequence).await?;
+        self.read_until(
+            text,
+            |seen| matches!(seen.last(), Some(BotEvent::BlockAck(n)) if *n == sequence),
+        )
         .await
     }
 
