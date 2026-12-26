@@ -19,10 +19,8 @@ include `{"kind": "scene", "id": "<scene entry_id>"}` in the game's
 `dependencies`. The dependency pins the content. Start playback with
 `scene.play` or the in-game staff command.
 
-An older installed `atoll.game` schema can lack the `scene` dependency
-kind. `kraken.schema.install_builtins` lists it under `differing` and keeps
-that schema. Staff can still play scenes and signal declared events
-without a game dependency.
+Staff can also play scenes without adding them as game dependencies.
+The viewer still needs `atoll:menu.emit` to signal a declared event.
 
 ```json
 {
