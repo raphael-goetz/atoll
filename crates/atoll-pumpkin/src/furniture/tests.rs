@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
-use atoll_content::{ContentSet, ItemRegistry};
+use atoll_content::{ContentSet, ItemRegistry, Rotation};
 use atoll_model::{
     RuntimeDisplay,
     rig::{Affine, Motion},
@@ -789,8 +789,18 @@ async fn a_piece_stays_while_its_owner_has_no_room_for_the_item() -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
+    refused_turn(Rotation::Cardinal).await?;
+    // The first step to the side changes no cell, but the model reaches over.
+    refused_turn(Rotation::SixteenWay).await
+}
+
+async fn refused_turn(rotation: Rotation) -> Result {
     let dir = tempfile::tempdir()?;
-    let world = Fixture::start(dir.path()).await?;
+    let mut content = content()?;
+    for kind in content.kinds.values_mut() {
+        kind.shape.rotation = rotation;
+    }
+    let world = Fixture::with(dir.path(), content, Some(items()?)).await?;
     let engine = &world.engine;
     let level = Arc::clone(&engine.server.worlds.load()[0]);
     give(engine, &world.owner, 1)?;
@@ -817,7 +827,7 @@ async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
         cell: spot,
         height: f64::from(spot[1]),
         turn: 0.,
-        cells: absolute(kind, spot, 0.),
+        cells: absolute(kind.shape.cells(0.), spot),
         stage: FurnitureStage::Ready,
     };
     shared.put(&piece);
@@ -1239,7 +1249,11 @@ fn a_map_gives_back_every_direction_and_height() -> Result {
     let (definition, mut kind) = content.kinds.into_iter().next().ok_or("no kind")?;
     kind.shape.display.translation = [0.25, 0.5, 0.];
     kind.shape.display.rotation = [0., 30., 10.];
-    for turn in [0., 90., 180., 270.] {
+    kind.shape.rotation = Rotation::Free;
+    // At 45 degrees and the like the two quarter turns are equally near.
+    for turn in [
+        0., 15., 45., 90., 135., 180., 225., 270., 315., 337.5, 12.346,
+    ] {
         let placed = FurnitureRecord {
             id: Uuid::new_v4(),
             definition,
@@ -1250,7 +1264,7 @@ fn a_map_gives_back_every_direction_and_height() -> Result {
             cell: [-4, 64, 7],
             height: 63.5,
             turn,
-            cells: absolute(&kind, [-4, 64, 7], turn),
+            cells: absolute(kind.shape.cells(turn), [-4, 64, 7]),
             stage: FurnitureStage::Ready,
         };
         let transform = kind.transform(turn);
@@ -1432,7 +1446,6 @@ async fn every_refusal_says_what_was_wrong() -> Result {
         Refusal::Room,
         Refusal::Reach,
         Refusal::Blocked,
-        Refusal::Size,
         Refusal::Full,
         Refusal::Chunk,
         Refusal::Owned,

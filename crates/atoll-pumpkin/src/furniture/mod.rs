@@ -244,8 +244,6 @@ enum Refusal {
     Reach,
     #[error("Something is in the way.")]
     Blocked,
-    #[error("This is too large at this angle. Turn a little and try again.")]
-    Size,
     #[error("This world has no room for more furniture.")]
     Full,
     #[error("There is too much furniture here. Place this farther away.")]
@@ -964,13 +962,11 @@ impl FurnitureRuntime {
         // model then faces the player.
         let yaw = f64::from(player.get_entity().yaw.load());
         let turn = kind.shape.rotation.snap(-yaw);
-        let cells = absolute(kind, cell, turn);
-        // A free angle can fill more blocks than those the release check saw.
-        if cells.len() > MAX_FURNITURE_CELLS {
-            return Err(Refusal::Size);
-        }
+        let cells = absolute(kind.shape.cells(turn), cell);
         let touched: BTreeSet<Cell> = cells.iter().copied().chain([cell]).collect();
-        if !Self::may_build(&world, player, &touched) {
+        // The corners of a slanted model hang over blocks that it does not fill.
+        let reach = &touched | &absolute(kind.shape.reach(turn), cell);
+        if !Self::may_build(&world, player, &reach) {
             return Err(Refusal::Build);
         }
         if !player.can_interact_with_block_at(&target, 1.) {
@@ -1267,12 +1263,10 @@ impl FurnitureRuntime {
             .ok_or(Refusal::Kind)?;
         let step = kind.shape.rotation.step().ok_or(Refusal::Fixed)?;
         let turn = kind.shape.rotation.snap(old.turn + step);
-        let cells = absolute(kind, old.cell, turn);
-        if cells.len() > MAX_FURNITURE_CELLS {
-            return Err(Refusal::Size);
-        }
-        // Owning a piece is no right to fill more blocks with it.
-        let new = &cells - &old.cells;
+        let cells = absolute(kind.shape.cells(turn), old.cell);
+        // Owning a piece is no right to reach into more blocks with it.
+        let reach = |turn| absolute(kind.shape.reach(turn), old.cell);
+        let new = &(&(&reach(turn) | &cells) - &reach(old.turn)) - &old.cells;
         if !new.is_empty() && !Self::may_build(&world, player, &new) {
             return Err(Refusal::Build);
         }
@@ -1694,9 +1688,9 @@ fn has_room(player: &Player, stack: &ItemStack) -> bool {
     })
 }
 
-fn absolute(kind: &FurnitureDefinition, [x, y, z]: Cell, turn: f64) -> BTreeSet<Cell> {
-    kind.shape
-        .cells(turn)
+/// Cells relative to the one a piece was placed in, as world blocks.
+fn absolute(cells: BTreeSet<Cell>, [x, y, z]: Cell) -> BTreeSet<Cell> {
+    cells
         .into_iter()
         .map(|[dx, dy, dz]| [x + dx, y + dy, z + dz])
         .collect()

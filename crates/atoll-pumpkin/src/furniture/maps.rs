@@ -104,7 +104,7 @@ impl FurnitureDefinition {
             cell,
             height: origin[1],
             turn,
-            cells: absolute(self, cell, turn),
+            cells: absolute(self.shape.cells(turn), cell),
             stage: FurnitureStage::Ready,
         })
     }

@@ -30,12 +30,14 @@ impl Rotation {
     }
 
     /// The nearest allowed turn, in degrees from 0 up to 360. Only
-    /// [`Self::Free`] keeps an angle between two steps.
+    /// [`Self::Free`] keeps an angle between two steps, to a thousandth of a
+    /// degree. A map stores less than that of it, and a piece from a map must
+    /// not come back on the other side of [`quarter`]'s border.
     #[must_use]
     pub fn snap(self, degrees: f64) -> f64 {
         let turn = match self {
             Self::Fixed => 0.,
-            Self::Free => degrees,
+            Self::Free => (degrees * 1000.).round() / 1000.,
             Self::Cardinal => (degrees / 90.).round() * 90.,
             Self::SixteenWay => (degrees / 22.5).round() * 22.5,
         };
@@ -47,6 +49,13 @@ impl Rotation {
             0.
         }
     }
+}
+
+/// The quarter turn whose cells a piece fills: the nearest one. Halfway, at 45,
+/// 135, 225 and 315 degrees, it is the next one counterclockwise.
+#[must_use]
+pub fn quarter(degrees: f64) -> f64 {
+    ((degrees + 45.) / 90.).floor().rem_euclid(4.) * 90.
 }
 
 /// Turn a point about the vertical axis, counterclockwise from above.
@@ -66,13 +75,28 @@ pub fn turned([x, y, z]: [f64; 3], degrees: f64) -> [f64; 3] {
 impl Furniture {
     /// The cells that a piece with this turn fills, relative to the cell it
     /// was placed in. The piece's origin is the middle of that cell's floor.
-    /// Stops after one cell more than [`MAX_FURNITURE_CELLS`], so an
-    /// oversized piece costs no more than a valid one.
+    /// A slanted piece fills those of its [`quarter`] turn, so a slim one
+    /// never blocks its neighbours. Stops after one cell more than
+    /// [`MAX_FURNITURE_CELLS`], so an oversized piece costs no more than a
+    /// valid one.
     #[must_use]
     pub fn cells(&self, degrees: f64) -> BTreeSet<[i32; 3]> {
+        self.filled(quarter(degrees), MAX_FURNITURE_CELLS)
+    }
+
+    /// The cells that the collision boxes touch at exactly this turn. Whoever
+    /// turns the piece needs the right to build in all of them, although a
+    /// slanted piece does not fill them all.
+    #[must_use]
+    pub fn reach(&self, degrees: f64) -> BTreeSet<[i32; 3]> {
+        // A turned cell touches no more than nine.
+        self.filled(degrees, 9 * MAX_FURNITURE_CELLS)
+    }
+
+    fn filled(&self, degrees: f64, limit: usize) -> BTreeSet<[i32; 3]> {
         let mut cells = BTreeSet::new();
         for bounds in &self.collision_boxes {
-            if !fill(bounds, degrees, &mut cells) {
+            if !fill(bounds, degrees, limit, &mut cells) {
                 break;
             }
         }
@@ -80,23 +104,18 @@ impl Furniture {
     }
 
     /// The largest number of cells over the directions this piece can take.
-    /// A freely turning piece is measured at every step in place. The server
-    /// checks the exact angle of a placement again.
     #[must_use]
     pub fn most_cells(&self) -> usize {
-        let step = self.rotation.step().unwrap_or(360.);
-        let mut most = 0;
-        let mut degrees = 0.;
-        while degrees < 360. {
-            most = most.max(self.cells(degrees).len());
-            degrees += step;
-        }
-        most
+        let quarters = if self.rotation.step().is_some() { 4 } else { 1 };
+        (0..quarters)
+            .map(|quarter| self.cells(f64::from(quarter) * 90.).len())
+            .max()
+            .unwrap_or(0)
     }
 }
 
 // Whether the limit still holds after this box.
-fn fill(bounds: &Bounds, degrees: f64, cells: &mut BTreeSet<[i32; 3]>) -> bool {
+fn fill(bounds: &Bounds, degrees: f64, limit: usize, cells: &mut BTreeSet<[i32; 3]>) -> bool {
     let low = bounds.min.map(f64::from);
     let high = bounds.max.map(f64::from);
     let corners = [
@@ -130,9 +149,9 @@ fn fill(bounds: &Bounds, degrees: f64, cells: &mut BTreeSet<[i32; 3]>) -> bool {
     // walk its whole surroundings to count them.
     if let Some(axis) = spans
         .iter()
-        .position(|(from, to)| to.saturating_sub(*from) >= MAX_FURNITURE_CELLS as i32)
+        .position(|(from, to)| to.saturating_sub(*from) >= limit as i32)
     {
-        cells.extend((0..=MAX_FURNITURE_CELLS as i32).map(|step| {
+        cells.extend((0..=limit as i32).map(|step| {
             let mut cell = [0; 3];
             cell[axis] = spans[axis].0.saturating_add(step);
             cell
@@ -152,7 +171,7 @@ fn fill(bounds: &Bounds, degrees: f64, cells: &mut BTreeSet<[i32; 3]>) -> bool {
             }
             for y in spans[1].0..=spans[1].1 {
                 cells.insert([x, y, z]);
-                if cells.len() > MAX_FURNITURE_CELLS {
+                if cells.len() > limit {
                     return false;
                 }
             }
@@ -186,20 +205,52 @@ mod tests {
     }
 
     #[test]
-    fn a_slanted_box_fills_only_the_cells_it_reaches() {
+    fn a_slanted_piece_fills_the_cells_of_the_nearest_quarter_turn() {
+        let beam = piece(json!([{"min": [-1.5, 0, -0.1], "max": [2.5, 0.4, 0.1]}]));
+        for (degrees, quarter) in [
+            (0., 0.),
+            (44.999, 0.),
+            (45., 90.),
+            (134.999, 90.),
+            (135., 180.),
+            (225., 270.),
+            (314.999, 270.),
+            (315., 0.),
+            (359.999, 0.),
+        ] {
+            assert_eq!(beam.cells(degrees), beam.cells(quarter), "{degrees}");
+        }
+        let straight = [0., 90., 180., 270.].map(|quarter| beam.cells(quarter));
+        assert!(straight.iter().all(|cells| cells.len() == 4));
+        assert_eq!(straight.iter().collect::<BTreeSet<_>>().len(), 4);
+        // Four tenths wide and in the middle, it fills its own block only.
+        let post = piece(json!([{"min": [-0.4, 0, -0.4], "max": [0.4, 1, 0.4]}]));
+        for step in 0..24 {
+            let cells = post.cells(f64::from(step) * 15.);
+            assert_eq!(cells, BTreeSet::from([[0, 0, 0]]));
+        }
+    }
+
+    #[test]
+    fn a_slanted_box_reaches_every_cell_it_touches() {
         let beam = piece(json!([{"min": [-1.5, 0, -0.1], "max": [1.5, 0.4, 0.1]}]));
-        assert_eq!(beam.cells(0.).len(), 3);
-        let slanted = beam.cells(45.);
+        assert_eq!(beam.reach(0.), beam.cells(0.));
+        let slanted = beam.reach(45.);
         assert!(slanted.contains(&[0, 0, 0]) && slanted.contains(&[1, 0, -1]));
         assert!(!slanted.contains(&[1, 0, 1]) && !slanted.contains(&[-1, 0, -1]));
+        // The largest piece is still measured as a whole.
+        let wide = piece(json!([{"min": [-4, 0, -4], "max": [4, 1, 4]}]));
+        let slanted = wide.reach(45.);
+        assert!(slanted.len() > MAX_FURNITURE_CELLS);
+        assert!(slanted.contains(&[5, 0, 0]) && slanted.contains(&[-5, 0, 0]));
+        assert!(slanted.contains(&[0, 0, 5]) && slanted.contains(&[0, 0, -5]));
     }
 
     #[test]
     fn height_counts_and_an_oversized_piece_stops_early() {
         let tall = piece(json!([{"min": [-0.4, 0, -0.4], "max": [0.4, 2.2, 0.4]}]));
         assert_eq!(tall.cells(0.).len(), 3);
-        // At a slant its corners reach the four cells around it.
-        assert_eq!(tall.most_cells(), 15);
+        assert_eq!(tall.most_cells(), 3);
         assert!(piece(json!([])).cells(0.).is_empty());
         let huge = piece(json!([{"min": [-900, 0, -900], "max": [900, 900, 900]}]));
         assert_eq!(huge.most_cells(), MAX_FURNITURE_CELLS + 1);
@@ -213,6 +264,9 @@ mod tests {
         assert_eq!(Rotation::SixteenWay.snap(30.), 22.5);
         assert_eq!(Rotation::Free.snap(-30.), 330.);
         assert_eq!(Rotation::Free.snap(-1e-20), 0.);
+        assert_eq!(Rotation::Free.snap(44.999_99), 45.);
+        assert_eq!(Rotation::Free.snap(359.999_99), 0.);
+        assert_eq!(Rotation::Free.snap(12.3456), 12.346);
         assert_eq!(turned([1., 2., 0.], 90.), [0., 2., -1.]);
     }
 }
