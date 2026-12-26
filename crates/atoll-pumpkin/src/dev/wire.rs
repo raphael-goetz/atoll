@@ -99,11 +99,15 @@ impl Displays {
             } else {
                 let id = Entity::reserve_ids(1);
                 if let (Some(add), Some(data)) = (spawn(id, line), metadata(id, line)) {
-                    // A saturated queue closes the connection.
-                    if !send(add) || !send(data) {
+                    if !send(add) {
                         return;
                     }
+                    // Track the ID as soon as the spawn is queued, even if
+                    // the writer then fails partway through this frame.
                     self.0.push((id, line));
+                    if !send(data) {
+                        return;
+                    }
                 }
             }
         }
@@ -116,6 +120,33 @@ mod tests {
     use pumpkin_util::math::boundingbox::BoundingBox;
 
     use super::*;
+
+    #[test]
+    fn interrupted_frame_clears_exactly_the_queued_spawns() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut frame = Frame::new(Vector3::default());
+        frame.outline(BoundingBox::full_block(), Layer::Collision);
+        let mut displays = Displays::default();
+        let mut packets = Vec::new();
+        displays.update(&frame, |data| {
+            packets.push(data);
+            packets.len() < 2
+        });
+        assert_eq!(packets.len(), 2);
+        let PlayPacket::OtherSpawned { entity_id, .. } = decode_play(&packets[0])? else {
+            return Err("expected a display spawn".into());
+        };
+        displays.clear(|data| {
+            packets.push(data);
+            true
+        });
+        assert_eq!(packets.len(), 3);
+        assert_eq!(
+            decode_play(&packets[2])?,
+            PlayPacket::EntitiesRemoved(vec![entity_id])
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_the_viewer_that_received_an_outline_removes_its_displays()

@@ -6,11 +6,14 @@ mod wire;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering::Relaxed},
 };
 
 use atoll_types::PlayerId;
-use pumpkin_core::{entity::player::Player, net::java::JavaClient};
+use pumpkin_core::{
+    entity::player::Player,
+    net::{MAX_PENDING_BYTES, java::JavaClient},
+};
 use pumpkin_protocol::{ConnectionState, java::client::play::CActionBar};
 use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
@@ -122,6 +125,13 @@ impl RunningEngine {
                 viewer.displays.clear(send);
                 viewer.world = world.uuid;
             }
+            // Avoid adding a frame to a congested connection. Withdraw stale
+            // edges in a single packet and resume once the writer catches up.
+            // Pumpkin closes the connection on overflow or writer failure.
+            if java.pending_bytes.load(Relaxed) >= MAX_PENDING_BYTES / 2 {
+                viewer.displays.clear(send);
+                return !java.is_closed();
+            }
             let mut frame = self.debug_frame(&player);
             let slot = self
                 .arena
@@ -131,8 +141,14 @@ impl RunningEngine {
                 frame.regions(world.dimension.minecraft_name, regions);
             }
             viewer.displays.update(&frame, send);
-            let text = TextComponent::text(line(slot));
-            java.try_send_packet(&CActionBar::new(&text))
+            let mut status = line(slot);
+            status.truncate(status.floor_char_boundary(512));
+            let text = TextComponent::text(status);
+            let sent = java.try_send_packet(&CActionBar::new(&text));
+            if !sent {
+                viewer.displays.clear(send);
+            }
+            sent
         });
     }
 
