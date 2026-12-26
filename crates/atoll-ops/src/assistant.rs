@@ -1684,7 +1684,7 @@ async fn verify(
                 format!("This draft removes entry {missing}, which is still needed here")
             } else if is_live(&cms, missing, &edge.schema) {
                 format!(
-                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked"
+                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked here. The review request checks them"
                 )
             } else {
                 format!(
@@ -1716,7 +1716,12 @@ async fn verify(
             true => subject,
             false => format!("{subject}, field {field}"),
         };
-        let message = message.trim_end_matches('.');
+        // A refused review request starts with the entry, like this sentence.
+        let message = key
+            .as_deref()
+            .and_then(|key| message.strip_prefix(key)?.strip_prefix(": "))
+            .unwrap_or(&message)
+            .trim_end_matches('.');
         findings.push(DraftFinding {
             message: format!("{place}: {message}."),
             entry,

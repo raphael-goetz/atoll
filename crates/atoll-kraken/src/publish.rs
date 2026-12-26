@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    BuildOutput, Draft, DraftId, DraftStatus, Environment, Kraken, ReleaseAudit, ReleaseKind,
-    ReleaseManifest, Result, Review, ReviewDecision, RevisionMetadata, canonical_json,
+    BuildOutput, Draft, DraftId, DraftStatus, Environment, Kraken, ProposedRelease, ReleaseAudit,
+    ReleaseCheck, ReleaseKind, ReleaseManifest, Result, Review, ReviewDecision, RevisionMetadata,
+    canonical_json,
     draft::{DRAFTS, draft, rebase},
     graph,
     release::{
@@ -231,14 +232,17 @@ fn build_candidate(
     env: &Environment,
     inputs: Inputs,
     pending: &Content,
-    build: impl FnOnce(&Content) -> Result<BuildOutput>,
+    build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
 ) -> Result<Candidate> {
     let (content, artifacts, compatibility, digest) = match inputs {
         Inputs::Changes(content) => {
             let BuildOutput {
                 artifacts,
                 compatibility,
-            } = build(&content)?;
+            } = build(&ProposedRelease {
+                content: &content,
+                parent: env.active,
+            })?;
             if !valid_id(&compatibility.compiler) || artifacts.keys().any(|name| !valid_id(name)) {
                 return Err(invalid("provide a compiler identity and named artifacts"));
             }
@@ -276,17 +280,27 @@ fn build_candidate(
     })
 }
 
+/// Resolve a JSON-only submission. A changeset passes the host's check, a
+/// retained snapshot keeps the outputs it was reviewed with.
 pub(crate) fn submission(
     tx: &impl ReadTransaction,
     network: NetworkId,
     item: &Draft,
     expected: u64,
     pending: &Content,
+    check: Option<&ReleaseCheck>,
 ) -> Result<Candidate> {
     let (env, inputs) = inputs(tx, network, item, expected, pending, true)?;
-    build_candidate(network, item, &env, inputs, pending, |_| {
-        Ok(BuildOutput::default())
+    build_candidate(network, item, &env, inputs, pending, |proposed| {
+        checked(check, proposed)
     })
+}
+
+fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<BuildOutput> {
+    if let Some(check) = check {
+        check(proposed)?;
+    }
+    Ok(BuildOutput::default())
 }
 
 pub(crate) fn check_submission(
@@ -523,7 +537,9 @@ impl<S: Storage> Kraken<S> {
     /// Submit a JSON-only changeset or a retained snapshot. A changeset on top
     /// of compiled outputs requires an explicit builder via [Self::submit_with].
     pub fn submit_draft(&self, id: DraftId, expected: u64) -> Result<Candidate> {
-        self.submit(id, expected, true, |_| Ok(BuildOutput::default()))
+        self.submit(id, expected, true, |proposed| {
+            checked(self.release_check.as_deref(), proposed)
+        })
     }
 
     /// Freeze and automatically rebase the draft, then build outside the
@@ -536,7 +552,7 @@ impl<S: Storage> Kraken<S> {
         expected: u64,
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
-        self.submit(id, expected, false, build)
+        self.submit(id, expected, false, |proposed| build(proposed.content))
     }
 
     fn submit(
@@ -544,7 +560,7 @@ impl<S: Storage> Kraken<S> {
         id: DraftId,
         expected: u64,
         json_only: bool,
-        build: impl FnOnce(&Content) -> Result<BuildOutput>,
+        build: impl FnOnce(&ProposedRelease<'_>) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
         let network = self.network;
         let (item, env, inputs, pending) = self.store.read(|tx| {

@@ -511,12 +511,15 @@ impl Inspect<'_> {
             None => self.error(
                 DiagnosticCode::MissingAsset,
                 &format!("{suffix}/path"),
-                format!("Asset {} is missing from this snapshot", asset.path),
+                format!("The file {} is not in the asset library", asset.path),
             ),
             Some(hash) if hash != &asset.hash => self.error(
                 DiagnosticCode::AssetMismatch,
                 &format!("{suffix}/hash"),
-                format!("Digest does not match the snapshot for {}", asset.path),
+                format!(
+                    "The file {} now has other contents. Select it again",
+                    asset.path
+                ),
             ),
             Some(_) => {}
         }

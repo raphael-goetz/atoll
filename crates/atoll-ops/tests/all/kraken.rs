@@ -646,8 +646,7 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
                 0,
                 builtin::ITEM,
                 json!({
-                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
-                    "model": {"path": "hub:ticket.json", "hash": "1".repeat(64)}
+                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper"
                 }),
             ),
         )

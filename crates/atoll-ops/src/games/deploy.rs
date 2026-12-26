@@ -629,9 +629,12 @@ impl Mutation for Publish {
             "suite": known.report(now.digest).map(|report| report.suite),
             "report": known.report(now.digest).map(|report| report.id),
         });
+        let mut warnings =
+            vec!["Every entry of the draft is published, not only the game's own.".into()];
         if draft.status == DraftStatus::Editing {
             let prepared = submission.preview(tx, &cms, kraken::actor(ctx)?)?;
             changes["release"] = prepared.impact.changes;
+            warnings.extend(prepared.impact.warnings);
         }
         Ok(Preview {
             observed: json!({
@@ -642,9 +645,7 @@ impl Mutation for Publish {
             impact: Impact {
                 resources: vec![format!("game:{}", input.key)],
                 changes,
-                warnings: vec![
-                    "Every entry of the draft is published, not only the game's own.".into(),
-                ],
+                warnings,
                 recovery: vec!["kraken.release.restore publishes the release before again.".into()],
                 ..Impact::default()
             },

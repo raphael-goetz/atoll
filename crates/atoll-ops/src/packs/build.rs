@@ -1,10 +1,15 @@
 //! Build only the authorized network's frozen Kraken inputs. Previewing a
 //! draft never stages bytes, and staging never publishes public ZIPs.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    time::{Duration, Instant},
+};
 
 use atoll_content::{AssetHash, ContentId, Key};
 use atoll_kraken::{
-    Kraken,
+    Kraken, ProposedRelease,
+    builtin::in_pack,
     operations::{DiffTarget, PackSnapshot},
 };
 use atoll_pack::{
@@ -12,7 +17,7 @@ use atoll_pack::{
     host::PreparedBuild,
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
-use atoll_types::{OperationId, Timestamp};
+use atoll_types::{NetworkId, OperationId, Timestamp};
 use serde_json::json;
 
 use super::*;
@@ -478,19 +483,135 @@ fn issue(
     }
 }
 
+/// Longest wait for the pack that another caller compiles.
+const PERMIT_WAIT: Duration = Duration::from_secs(10);
+
+/// Bound the number of expanded asset sets resident in the embedded host.
+/// Whoever holds the permit only reads, so a caller inside a write
+/// transaction can wait for it.
+fn permit() -> Result<MutexGuard<'static, ()>, ApiError> {
+    static COMPILER: Mutex<()> = Mutex::new(());
+    let end = Instant::now() + PERMIT_WAIT;
+    loop {
+        match COMPILER.try_lock() {
+            Ok(permit) => return Ok(permit),
+            // A compiler that panicked left nothing behind the lock.
+            Err(TryLockError::Poisoned(permit)) => return Ok(permit.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(ApiError::new(
+                    ErrorCode::RateLimited,
+                    "Another pack is compiling. Retry when it finishes.",
+                ));
+            }
+        }
+    }
+}
+
+/// Inputs of the last releases that compiled. A plan, its apply and the reads
+/// around them ask about the same release. The answer for equal inputs stays
+/// true, so the writer need not compile.
+static CHECKED: Mutex<VecDeque<BlobId>> = Mutex::new(VecDeque::new());
+
+/// Compile the pack that a changeset would lead to, before anybody reviews
+/// it. A missing file, bone or clip would otherwise show only after the
+/// publication, when servers cannot follow the release. The error names the
+/// entry and the file.
+pub(crate) fn review(
+    store: &Store,
+    network: NetworkId,
+    proposed: &ProposedRelease<'_>,
+) -> Result<(), ApiError> {
+    if !proposed
+        .content
+        .values()
+        .any(|row| in_pack(&row.schema, row.schema_version))
+    {
+        return Ok(());
+    }
+    let site = Site {
+        store: store.clone(),
+        cms: Kraken::new(store.clone(), network),
+        scope: format!("network:{network}"),
+    };
+    let (artifacts, reserved, library) = store.read(|tx| {
+        let artifacts = match proposed.parent {
+            Some(id) => {
+                let parent = site.cms.pack_snapshot(tx, DiffTarget::Release(id))?;
+                parent.artifacts
+            }
+            None => BTreeMap::new(),
+        };
+        let base = predecessor(tx, &site.cms, &site.scope, proposed.parent, pinned(), true)?;
+        let library = crate::assets::bindings(tx, &site.scope)?;
+        Ok((artifacts, base.map(|(_, manifest)| manifest), library))
+    })?;
+    let key = json!([
+        &site.scope,
+        proposed.parent,
+        proposed.content,
+        &artifacts,
+        reserved,
+        library
+    ]);
+    let key = BlobId::digest(key.to_string().as_bytes());
+    let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if checked().contains(&key) {
+        return Ok(());
+    }
+    let inputs = Inputs {
+        snapshot: PackSnapshot {
+            entries: proposed.content.clone(),
+            artifacts,
+            base: proposed.parent,
+            edit_version: None,
+            digest: None,
+        },
+        parent: None,
+        reserved: reserved.map(|id| manifest(store, id)).transpose()?,
+        staged: None,
+        reusable: None,
+    };
+    let (pack, issues) = compile_inputs(&site, &inputs, pinned())?;
+    if pack.is_none() {
+        return Err(refusal(&inputs.snapshot, issues));
+    }
+    let mut checked = checked();
+    if checked.len() >= 64 {
+        checked.pop_front();
+    }
+    checked.push_back(key);
+    Ok(())
+}
+
+// The first finding becomes the message, with its entry and field. The rest
+// is in the details.
+fn refusal(snapshot: &PackSnapshot, issues: Vec<Issue>) -> ApiError {
+    let first = issues.first();
+    let entry = first.and_then(|issue| issue.entry);
+    let message = first.map_or("Pack validation failed", |issue| issue.message.as_str());
+    let mut error = match entry.and_then(|id| snapshot.entries.get(&id)) {
+        Some(row) => ApiError::new(ErrorCode::InvalidInput, format!("{}: {message}", row.key)),
+        None => ApiError::new(ErrorCode::InvalidInput, message),
+    };
+    let path = first.map_or("", |issue| {
+        let inside = issue.path.strip_prefix("/entries/");
+        inside
+            .and_then(|path| path.split_once("/definition/data"))
+            .map_or(issue.path.as_str(), |(_, field)| field)
+    });
+    error.details = json!({"id": entry, "path": path, "issues": issues});
+    error
+}
+
 fn compile_inputs(
     site: &Site,
     inputs: &Inputs,
     target: Target,
 ) -> Result<(Option<CompiledPack>, Vec<Issue>), ApiError> {
-    // Bound the number of expanded asset sets resident in the embedded host.
-    static COMPILER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _permit = COMPILER.try_lock().map_err(|_| {
-        ApiError::new(
-            ErrorCode::RateLimited,
-            "Another pack is compiling. Retry when it finishes.",
-        )
-    })?;
+    let _permit = permit()?;
     let snapshot = &inputs.snapshot;
     let mut bindings = BTreeMap::new();
     let mut assets = Assets {
@@ -662,13 +783,19 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     use super::*;
-    use crate::AuditEvent;
+    use crate::{AuditEvent, Authority, Principal};
 
     /// Two plain textures, 16 by 16 pixels.
     const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mM4ISdHEmIY1TCqYfhqAADkYgQQ6ZuA8QAAAABJRU5ErkJggg==";
     const BLUE: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mOQkztBEmIY1TCqYfhqAACQUwQQlNl6vgAAAABJRU5ErkJggg==";
 
     struct Audit;
+
+    impl Authority for Audit {
+        fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
 
     impl AuditSink for Audit {
         fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
@@ -681,6 +808,7 @@ mod tests {
         store: Store,
         network: NetworkId,
         cms: Kraken,
+        ctx: Context,
     }
 
     impl Fixture {
@@ -688,7 +816,19 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let store = Store::open(dir.path()).unwrap();
             let network = NetworkId::generate();
-            let cms = Kraken::new(store.clone(), network);
+            let mut principal = Principal::new(
+                AccountId::generate().to_string(),
+                ["content.read", "cms.write"],
+            )
+            .authenticated(
+                PrincipalKind::Staff,
+                atoll_types::TokenId::generate(),
+                Audit,
+            );
+            principal.scope = format!("network:{network}");
+            let ctx =
+                Context::new(principal).with_service(WriteServices::new(store.clone(), Audit));
+            let cms = kraken::service(&ctx).unwrap();
             cms.register_items().unwrap();
             cms.register_blocks().unwrap();
             Self {
@@ -696,6 +836,7 @@ mod tests {
                 store,
                 network,
                 cms,
+                ctx,
             }
         }
 

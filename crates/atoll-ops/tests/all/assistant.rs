@@ -1731,6 +1731,85 @@ async fn a_warning_of_the_pack_build_is_a_note_and_no_problem() {
     );
 }
 
+#[tokio::test]
+async fn review_names_the_entry_and_file_missing_from_the_network_library() {
+    let f = Fixture::new();
+    let user = f.user(&producer());
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    // The bytes exist in shared storage but the network has no such asset.
+    let path = "demo:models/token.json";
+    let added = user
+        .change(
+            "kraken.draft.add",
+            json!({
+                "draft_id":draft,"expected":opened["edit_version"],"key":"demo:token",
+                "schema":builtin::ITEM,"version":1,"payload":{
+                    "material":"minecraft:paper","display_name":[{"text":"Token"}],
+                    "model":{"path":path,"hash":f.model_hash}
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    let request = json!({"draft_id":draft, "expected":added["edit_version"]});
+    let error = user
+        .change("kraken.review.request", request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
+    assert_eq!(error.details["id"], added["entry_id"], "{error:?}");
+    assert!(
+        error.message.contains(path) && error.message.contains("demo:token"),
+        "{error:?}"
+    );
+    let saved = user
+        .call("kraken.draft.get", Mode::DryRun, json!({"draft_id":draft}))
+        .await
+        .unwrap();
+    assert!(saved["candidate"].is_null());
+    assert!(f.cms.environment("dev").unwrap().active.is_none());
+}
+
+#[tokio::test]
+async fn review_checks_bones_even_when_the_draft_preview_could_not_load_the_rig() {
+    let f = Fixture::new();
+    let user = f.user(&producer());
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    let rig = released_rig(&user).await;
+    let mob = json!({"model":rig,
+        "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.2,0.4],"bone":"tail"}],
+        "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0}});
+    let added = user
+        .change(
+            "kraken.draft.add",
+            json!({
+                "draft_id":draft,"expected":opened["edit_version"],"key":"demo:wolf",
+                "schema":builtin::MOB,"version":1,"payload":mob
+            }),
+        )
+        .await
+        .unwrap();
+    let error = user
+        .change(
+            "kraken.review.request",
+            json!({
+                "draft_id":draft, "expected":added["edit_version"]
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
+    assert_eq!(error.details["id"], added["entry_id"], "{error:?}");
+    assert!(
+        error.details["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/hitboxes/0/bone")
+    );
+}
+
 /// The pack check looks at the release the draft was opened on. A review
 /// request takes the current version of an entry that came later.
 #[tokio::test]
@@ -1763,7 +1842,26 @@ async fn verify_says_when_an_entry_was_released_after_the_draft_was_opened() {
         assert!(sentence.contains(part), "{sentence}");
     }
     assert!(!sentence.contains("neither released"), "{sentence}");
-    // It is true: the request goes through and the mob can be released.
+    // Review must tell staff how the previously skipped check was resolved.
+    let impact = user
+        .call(
+            "kraken.review.request",
+            Mode::DryRun,
+            json!({"draft_id":draft, "expected":added["edit_version"]}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        impact["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                let text = message.as_str().unwrap();
+                text.contains("demo:wolf_rig") && text.contains("checked")
+            }),
+        "{impact}"
+    );
     release(&user, draft).await;
 
     // A draft that retires the model of a mob cannot be reviewed.

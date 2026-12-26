@@ -68,15 +68,15 @@ pub(super) fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
 
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let network = network(ctx)?;
-    Ok(
-        Kraken::new(ctx.service::<WriteServices>()?.store.clone(), network)
-            // Validation is a read, so it cannot assume the author's editing right.
-            .with_binding_permissions(
-                [EDIT]
-                    .into_iter()
-                    .filter(|grant| ctx.principal.allows(grant)),
-            ),
-    )
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    Ok(Kraken::new(store.clone(), network)
+        // Validation is a read, so it cannot assume the author's editing right.
+        .with_binding_permissions(
+            [EDIT]
+                .into_iter()
+                .filter(|grant| ctx.principal.allows(grant)),
+        )
+        .with_release_check(move |proposed| crate::packs::review(&store, network, proposed)))
 }
 
 pub(super) fn actor(ctx: &Context) -> Result<Actor, ApiError> {
@@ -206,9 +206,16 @@ where
     fn related_grants(_: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(vec![READ.into()])
     }
-    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         // Also protect the receipt fast path from a subsequently restricted view.
-        actor(ctx)?;
+        let caller = actor(ctx)?;
+        if Self::NAME == REQUEST_REVIEW {
+            // Compile the pack before the writer is taken. The preview inside
+            // it finds the answer and reports what is wrong.
+            let cms = service(ctx)?;
+            let store = &ctx.service::<WriteServices>()?.store;
+            let _ = store.read(|tx| Ok(input.preview(tx, &cms, caller).map(drop)?));
+        }
         Ok(ctx
             .clone()
             .with_service(Decision::<I::Output>(OnceLock::new())))
@@ -277,6 +284,7 @@ where
     }
 }
 
+const REQUEST_REVIEW: &str = "kraken.review.request";
 const PUBLISH_DRAFT: &str = "kraken.release.publish";
 
 /// The frozen candidate of an operation that brings one to players. Games in

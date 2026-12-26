@@ -212,7 +212,12 @@ does not migrate existing entries or move an environment head.
    `bindings`, for example `{"player":"Sailor"}`. Validate with
    `kraken_draft_validate` and submit with `kraken_review_request`. Both
    accept `draft_id` and `expected`. Submission freezes the revision graph,
-   target, settings, generation, artifacts and candidate digest.
+   target, settings, generation, artifacts and candidate digest. Both compile
+   the resource pack of everything the release would hold and refuse a
+   missing file, bone or clip. The error names the entry, the field and the
+   file. The plan of the submission also names each entry that the draft uses
+   but does not hold, if the release under the draft has another version of
+   it or none.
 
 ## Review and release
 

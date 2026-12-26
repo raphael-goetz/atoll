@@ -54,6 +54,52 @@ fn furniture_warnings(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Result
     Ok(crate::builtin::furniture_warnings(entries))
 }
 
+/// What the draft refers to without holding it, if the release the draft was
+/// opened on has another version or none. A check of the draft alone could not
+/// see it, so the reviewer reads which revision goes into the release.
+fn selected_references(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: &Draft,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    if item.kind != ReleaseKind::Changes {
+        return Ok(Vec::new());
+    }
+    let base = item
+        .base
+        .map(|id| release::release(tx, cms.network, id))
+        .transpose()?
+        .map(|m| m.content)
+        .unwrap_or_default();
+    let referenced: BTreeSet<_> = item
+        .changes
+        .keys()
+        .filter_map(|id| manifest.content.get(id))
+        .flat_map(|row| &row.dependencies)
+        .map(|edge| edge.id)
+        .collect();
+    Ok(referenced
+        .iter()
+        .filter(|id| !item.changes.contains_key(*id))
+        .filter_map(|id| manifest.content.get(id))
+        .filter(|row| base.get(&row.id) != Some(*row))
+        .take(16)
+        .map(|row| {
+            let packed = crate::builtin::in_pack(&row.schema, row.schema_version);
+            let checked = if packed && cms.release_check.is_some() {
+                " Its files, bones and clips were checked together with the draft."
+            } else {
+                ""
+            };
+            format!(
+                "The draft uses {}, which the release it was opened on has in another version or not at all. Revision {} goes into this release.{checked}",
+                row.key, row.revision
+            )
+        })
+        .collect())
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -99,7 +145,14 @@ impl Submission {
             frozen
         } else {
             let rows = pending(tx, cms.network, item.id)?;
-            let proposal = publish::submission(tx, cms.network, &item, self.expected, &rows)?;
+            let proposal = publish::submission(
+                tx,
+                cms.network,
+                &item,
+                self.expected,
+                &rows,
+                cms.release_check.as_deref(),
+            )?;
             // This read operation proves no editing capability. The host may
             // supply additional effective grants for the requesting principal.
             cms.verify_draft(&proposal.manifest, item.kind, &|cap| {
@@ -180,7 +233,14 @@ pub(super) fn prepare_submission(
     let n = cms.network;
     let env = release::environment(tx, n, &item.environment)?;
     let rows = pending(tx, n, item.id)?;
-    let proposal = publish::submission(tx, n, &item, item.edit_version, &rows)?;
+    let proposal = publish::submission(
+        tx,
+        n,
+        &item,
+        item.edit_version,
+        &rows,
+        cms.release_check.as_deref(),
+    )?;
     cms.verify_draft(&proposal.manifest, item.kind, &|cap| cms.editor_allows(cap))?;
     // The new deployment and promotion draft IDs are minted on apply. Bind
     // their complete deterministic inputs, including the verified snapshot.
@@ -204,6 +264,9 @@ pub(super) fn prepare_submission(
     impact
         .warnings
         .extend(furniture_warnings(cms, &proposal.manifest)?);
+    impact
+        .warnings
+        .extend(selected_references(tx, cms, &item, &proposal.manifest)?);
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }

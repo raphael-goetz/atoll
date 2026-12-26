@@ -162,7 +162,10 @@ mod schema;
 mod storage;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTransaction};
@@ -210,7 +213,21 @@ pub struct Kraken<S = Store> {
     binding_permissions: HashSet<String>,
     in_use: BTreeSet<ReleaseId>,
     servers: Vec<operations::ServerDelivery>,
+    release_check: Option<Arc<ReleaseCheck>>,
 }
+
+/// A changeset that asks for review, with everything it would release.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ProposedRelease<'a> {
+    /// Complete resolved graph, including pending edits of the draft.
+    pub content: &'a BTreeMap<ContentId, RevisionMetadata>,
+    /// Release that this one would follow in its environment.
+    pub parent: Option<ReleaseId>,
+}
+
+/// Host check of a proposed release. See [Kraken::with_release_check].
+#[cfg(not(target_arch = "wasm32"))]
+pub type ReleaseCheck = dyn Fn(&ProposedRelease<'_>) -> Result<()> + Send + Sync;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
@@ -223,7 +240,22 @@ impl<S: Storage> Kraken<S> {
             binding_permissions: HashSet::new(),
             in_use: BTreeSet::new(),
             servers: Vec::new(),
+            release_check: None,
         }
+    }
+
+    /// Check every changeset with the host's pack compiler before it can enter
+    /// review. Only the host knows the asset files that entries refer to. The
+    /// check sees the entries that the release would hold, including those
+    /// that came in through a reference, and names the entry at fault in the
+    /// details of its error. It may run inside a write transaction, so it must
+    /// only read. A handle without it checks definitions and references.
+    pub fn with_release_check(
+        mut self,
+        check: impl Fn(&ProposedRelease<'_>) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.release_check = Some(Arc::new(check));
+        self
     }
 
     /// Protect releases that other domains depend on, such as those that

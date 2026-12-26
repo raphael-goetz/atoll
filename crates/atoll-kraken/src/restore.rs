@@ -214,7 +214,7 @@ pub(crate) fn automatic(
         ));
     }
     let item = open(tx, network, baseline.release, None, actor)?;
-    let candidate = publish::submission(tx, network, &item, 0, &BTreeMap::new())?;
+    let candidate = publish::submission(tx, network, &item, 0, &BTreeMap::new(), None)?;
     if candidate.manifest.digest != baseline.digest {
         return Err(conflict("recovery baseline changed"));
     }
