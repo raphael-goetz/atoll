@@ -1,5 +1,8 @@
 //! Cast keys and the three implements from the scullery.
-use super::{art::*, model::Model};
+use super::{
+    art::*,
+    model::{Axis::Z, Cuboid, Model},
+};
 use serde_json::{Value, json};
 
 const STEEL: usize = 0;
@@ -61,13 +64,13 @@ pub(super) fn atlas() -> Image {
 
 // A smith's elevation. Each piece is centred through the thickness of the tool.
 impl Model {
-    fn bar(&mut self, tile: usize, x: f64, y: f64, w: f64, h: f64, depth: f64) {
+    fn bar(&mut self, tile: usize, x: f64, y: f64, w: f64, h: f64, depth: f64) -> &mut Cuboid {
         self.add(
             "ironwork",
             [x, y, 8. - depth / 2.],
             [x + w, y + h, 8. + depth / 2.],
             tile,
-        );
+        )
     }
 }
 
@@ -127,46 +130,32 @@ pub(super) fn implement(index: usize) -> Model {
         0 => {
             m.bar(PIT, 7.17, 11.3, 1.66, 2., 1.6);
             m.bar(EMBER, 7.6, 13.95, 0.8, 1.72, 0.8);
-            for j in 0..3 {
-                m.bar(
-                    STEEL,
-                    8.53 + j as f64 * 0.69,
-                    12.5 - j as f64 * 0.78,
-                    0.8,
-                    1.5,
-                    0.96,
-                );
-            }
-            m.bar(EMBER, 10.06, 9.96, 0.58, 1.45, 0.65);
+            m.bar(STEEL, 9.17, 10.32, 0.93, 3.8, 0.96).tilt(Z, 45.);
+            m.bar(EMBER, 10.40, 9.96, 0.58, 1.45, 0.65);
         }
         1 => {
             m.bar(STEEL, 3.5, 11.46, 6.3, 3., 2.8);
             m.bar(PIT, 3., 11.25, 1.31, 3.45, 2.99);
             m.bar(GREEN, 5., 11.52, 2., 2.93, 2.93);
             m.bar(BRASS, 5.5, 12.36, 1., 1., 3.12);
-            for (i, y) in [10.6, 9.8, 8.9, 8.35].into_iter().enumerate() {
-                let x = 9.6 + i as f64;
-                let top = 14.7 + i as f64 * 0.27;
-                m.bar(STEEL, x, y, 1., top - y, 2.35 - i as f64 * 0.3);
-                m.bar(EDGE, x, y - 0.35, 1., 0.65, 2.39 - i as f64 * 0.3);
-            }
-            m.bar(EDGE, 13.6, 8.87, 0.89, 6.27, 0.88);
-            m.bar(WRAP, 13.58, 10.38, 0.92, 1.12, 0.93);
+            m.bar(STEEL, 9.47, 10.5, 4.27, 4.03, 2.4);
+            m.bar(STEEL, 8.52, 9.97, 5.43, 2.15, 2.13).tilt(Z, -22.5);
+            m.bar(STEEL, 9.38, 13.49, 4.38, 1.32, 1.83).tilt(Z, 22.5);
+            m.bar(EDGE, 13.47, 9.05, 1., 6.38, 1.57);
+            m.bar(WRAP, 13.84, 9.01, 0.69, 1.34, 1.65);
+            m.bar(WRAP, 13.48, 10.59, 0.59, 0.46, 1.68);
         }
         _ => {
             m.bar(GREEN, 4.95, 11.3, 2.1, 2.93, 2.);
-            for (x, y, w, h) in [
-                (5., 14., 2., 1.),
-                (7., 14., 4.7, 1.69),
-                (11.7, 13., 1.63, 2.),
-                (13.33, 10., 1.42, 3.82),
-                (12.1, 8.66, 1.3, 2.),
-                (10.98, 7.95, 1.2, 1.25),
-            ] {
-                m.bar(STEEL, x, y, w, h, 1.);
-                m.bar(EDGE, x, y - 0.27, w, 0.54, 1.06);
-            }
-            m.bar(EDGE, 9.58, 7.53, 1.53, 0.61, 0.6);
+            m.bar(STEEL, 5.21, 13.88, 6.42, 1.75, 1.3);
+            m.bar(EDGE, 7.09, 13.68, 4.12, 0.56, 1.36);
+            m.bar(STEEL, 10.42, 12.95, 4.39, 1.55, 1.16).tilt(Z, -45.);
+            m.bar(EDGE, 10.35, 12.75, 3.61, 0.59, 1.23).tilt(Z, -45.);
+            m.bar(STEEL, 13.08, 9.68, 1.52, 3.49, 1.02);
+            m.bar(EDGE, 12.91, 10., 0.49, 2.52, 1.13);
+            m.bar(STEEL, 11.05, 8.41, 3.62, 1.16, 0.87).tilt(Z, 45.);
+            m.bar(EDGE, 10.82, 9., 3.02, 0.48, 0.93).tilt(Z, 45.);
+            m.bar(EDGE, 9.53, 7.38, 2.73, 0.61, 0.6).tilt(Z, 22.5);
         }
     }
     m
