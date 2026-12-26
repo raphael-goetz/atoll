@@ -114,12 +114,6 @@ pub(super) fn prepare_unless(
     cancelled: &dyn Fn() -> bool,
 ) -> Result {
     check(cancelled)?;
-    let expected = match change {
-        WorldChange::Verify(c) | WorldChange::Preserve(c) | WorldChange::Restore(c) => c,
-    };
-    if expected.generation == 0 || expected.digest.parse::<BlobId>().is_err() {
-        return Err(Error::Mismatch);
-    }
     directory(data)?;
     let lock = data.join(".atoll.lock");
     if lock.is_symlink() {
@@ -142,7 +136,19 @@ pub(super) fn prepare_unless(
     let generation: u64 = read(&control.join("generation"))?
         .parse()
         .map_err(|_| Error::Mismatch)?;
-    if generation < expected.generation {
+    let latest;
+    let expected = match change {
+        WorldChange::Verify(c) | WorldChange::Preserve(c) | WorldChange::Restore(c) => c,
+        WorldChange::RestoreLatest => {
+            latest = toml::from_str::<Checkpoint>(&read(&control.join("CURRENT"))?)
+                .map_err(|_| Error::Mismatch)?;
+            &latest
+        }
+    };
+    if expected.generation == 0
+        || expected.digest.parse::<BlobId>().is_err()
+        || generation < expected.generation
+    {
         return Err(Error::Mismatch);
     }
     let retained = data.join("rollout-checkpoint");
@@ -168,7 +174,7 @@ pub(super) fn prepare_unless(
     directory(&checkpoints)?;
     let source = checkpoints.join(&expected.digest);
     verify_unless(&source, expected, cancelled)?;
-    if matches!(change, WorldChange::Restore(_)) {
+    if matches!(change, WorldChange::Restore(_) | WorldChange::RestoreLatest) {
         return restore(data, &world, &source, expected, generation, cancelled);
     }
     if generation != expected.generation

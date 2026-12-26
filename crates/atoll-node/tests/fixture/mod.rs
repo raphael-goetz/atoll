@@ -178,6 +178,10 @@ pub(super) async fn server() -> io::Result<()> {
                     link.report(&report).await?;
                     report.phase = RuntimePhase::Stopped;
                     report.outcome = Some(if link.requirements().writable {
+                        if Path::new("fail-save").try_exists()? {
+                            fs::write("../data/world/inventory", "incomplete")?;
+                            std::process::exit(42);
+                        }
                         world::save()?
                     } else {
                         RuntimeOutcome::Discarded

@@ -617,9 +617,7 @@ fn restart_writer(
 ) -> Result<(), ApiError> {
     let Env { tx, now, .. } = *env;
     let previous = if restore {
-        slot.restore
-            .or(slot.new)
-            .ok_or_else(|| conflict("Missing upgraded writer"))?
+        slot.restore.or(slot.new).unwrap_or(slot.old)
     } else {
         slot.old
     };

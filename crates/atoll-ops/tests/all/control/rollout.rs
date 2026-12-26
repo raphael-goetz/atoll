@@ -575,6 +575,60 @@ async fn rolling_back_a_completed_upgrade_respects_scale_down_and_manual_overrid
 }
 
 #[tokio::test]
+async fn a_failed_final_save_halts_until_the_original_writer_recovers() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    let (f, from) = writable_group(&host, 2).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let to = publish(&host, &f.template, b"upgrade").await;
+    let mut request = begin(&f.group, from, to, settings(1, 1));
+    request["settings"]["migration"] = json!("restore_required");
+    op.change(BEGIN, request).await;
+    checkpoint_drained(&host, &f.node).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    let snapshot = f.node.poll(&host).await;
+    let failed = snapshot["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["intent"] == "drain")
+        .unwrap();
+    for phase in ["draining", "saving", "failed"] {
+        f.node.report(&host, failed, phase).await;
+    }
+    let halt = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(halt["rollout"]["status"], "halted");
+    checkpoint_drained(&host, &f.node).await;
+    let plan = op.plan(ROLLBACK, &f.group).await;
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
+    assert!(
+        plan.impact
+            .warnings
+            .iter()
+            .any(|w| w.contains("last verified"))
+    );
+    op.apply(ROLLBACK, f.group.clone(), &plan).await.unwrap();
+    let snapshot = f.node.poll(&host).await;
+    let restoring = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(restoring.len(), 2);
+    let original = restoring.iter().find(|a| a["id"] == failed["id"]).unwrap();
+    assert_eq!(original["world_change"], "restore_latest");
+    assert_eq!(original["revision"], from);
+    f.node.report(&host, original, "failed").await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let halt = op.read("group.get", f.group.clone()).await;
+    assert_eq!(halt["rollout"]["status"], "halted");
+    op.change(ROLLBACK, f.group.clone()).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let done = op.read("group.get", f.group.clone()).await;
+    assert_eq!(done["rollout"]["status"], "rolled_back");
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+}
+
+#[tokio::test]
 async fn a_restore_retries_only_the_worlds_that_failed_or_did_not_fit() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

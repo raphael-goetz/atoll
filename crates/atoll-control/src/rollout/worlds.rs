@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(super) const HALTED: &str = "Wait for the upgraded writers to stop in instance.list. Plan and apply group.rollout.rollback with this network_id and group_id to restore the recorded checkpoints and start the previous template. All world changes since those checkpoints will be lost.";
+pub(super) const HALTED: &str = "Wait for the writers to stop in instance.list. Plan and apply group.rollout.rollback with this network_id and group_id to restore the recorded checkpoints and start the previous template. A writer that failed its final save uses its last verified local checkpoint. Later world changes will be lost.";
 
 /// Work the owning node must finish before launching this exact generation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -15,13 +15,30 @@ pub enum WorldChange {
     Preserve(Checkpoint),
     /// Replace the world with this verified checkpoint before starting.
     Restore(Checkpoint),
+    /// The original writer stopped without a final save. Verify and restore
+    /// its last published checkpoint. No upgraded writer has started.
+    RestoreLatest,
+}
+
+impl Slot {
+    fn needs_restore(&self, migration: Option<Migration>) -> bool {
+        if self.new.is_some() {
+            migration == Some(Migration::RestoreRequired)
+        } else {
+            // Once the drain is issued, even cancelling mid-save must wait
+            // for the original writer and account for its exit.
+            self.state != SlotState::Queued
+        }
+    }
 }
 
 impl Rollout {
     pub(super) fn needs_restore(&self) -> bool {
         self.strategy == Strategy::InPlace
-            && self.settings.migration == Some(Migration::RestoreRequired)
-            && self.slots.iter().any(|slot| slot.new.is_some())
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.needs_restore(self.settings.migration))
     }
 
     pub(super) fn completed_irreversible(&self) -> bool {
@@ -50,6 +67,9 @@ impl Rollout {
             .iter()
             .find(|slot| slot.old.instance == a.id && slot.node_id == a.node_id)
             .ok_or_else(|| conflict("The world must start on its original host"))?;
+        if restore && slot.new.is_none() && slot.checkpoint.is_none() {
+            return Ok(Some(WorldChange::RestoreLatest));
+        }
         let checkpoint = slot
             .checkpoint
             .clone()
@@ -129,18 +149,35 @@ pub(super) fn restore(
     let previous = s.desired.manifest(group.template_id, rollout.from)?;
     previous.validate_runtime(env.store, s.desired.network.id)?;
     for slot in &mut rollout.slots {
-        let Some(new) = slot.new else { continue };
-        if slot.state == SlotState::Restored {
+        if !slot.needs_restore(rollout.settings.migration) || slot.state == SlotState::Restored {
             // A different world failed. Never roll back player writes on one
             // that has already resumed service.
             continue;
         }
-        if !exited(s, slot.restore.unwrap_or(new)) {
+        if !exited(s, slot.restore.or(slot.new).unwrap_or(slot.old)) {
             return Err(conflict(
-                "Wait for all upgraded writers and earlier restore attempts to stop",
+                "Wait for all draining writers and earlier restore attempts to stop",
             ));
         }
-        if slot.checkpoint.is_none() {
+        if slot.new.is_none() {
+            // If rollback raced a successful exit, pin the exact save.
+            if let Some(t) = s.observed.get(&slot.old.instance)
+                && t.generation == slot.old.generation
+                && t.phase == Phase::Stopped
+                && let Some(RuntimeOutcome::Saved { generation, digest }) = &t.outcome
+            {
+                slot.checkpoint = Some(Checkpoint {
+                    generation: *generation,
+                    digest: digest.clone(),
+                });
+            }
+            if slot.checkpoint.is_none() {
+                effects.impact.warnings.push(format!(
+                    "Writer {} has no confirmed final save. Restore its last verified local checkpoint. All later changes will be lost",
+                    slot.old.instance
+                ));
+            }
+        } else if slot.checkpoint.is_none() {
             return Err(conflict(
                 "Missing checkpoint. Restore the backup taken before the upgrade",
             ));
@@ -156,7 +193,7 @@ pub(super) fn restore(
     effects
         .impact
         .warnings
-        .push("Each world marked restoring loses all changes since its listed checkpoint".into());
+        .push("Each world marked restoring loses all changes since its checkpoint".into());
     let waiting = rollout
         .slots
         .iter()
@@ -210,7 +247,7 @@ pub(super) fn check_restore(
     if !has(SlotState::Restoring) {
         if has(SlotState::RestoreFailed) {
             rollout.status = RolloutStatus::Halted;
-            rollout.recovery = Some("Restore failed. Check the last transition in instance.list, correct the problem on the owning node and plan group.rollout.rollback again with this network_id and group_id. It retries only the worlds that did not start.".into());
+            rollout.recovery = Some("Restore failed. Check the last transition in instance.list, correct the problem on the owning node and plan group.rollout.rollback again with this network_id and group_id. It retries only the worlds that did not start. If the checkpoint is missing or damaged, recover it from the owning host's backup first.".into());
         } else if has(SlotState::WaitingForCapacity) {
             rollout.status = RolloutStatus::Halted;
             rollout.recovery = Some("Some writers still need capacity on their original hosts. Review group.rollout.rollback again with this network_id and group_id to restore the remaining worlds.".into());

@@ -243,7 +243,38 @@ pub(crate) async fn irreversible(
     let state = owner.read::<Value>("group.get", &host.group).await?.output;
     assert_eq!(state["rollout"]["status"], "rolled_back");
     assert_eq!(state["revision"], 1);
-    withdrawn_copy(&host, previous, agent, &data, begin).await?;
+    withdrawn_copy(&host, previous, agent, &data, begin.clone()).await?;
+
+    // Crash the original runtime after announcing Saving. It never gives
+    // the controller a final digest, and its live files are inconsistent.
+    let old = &host.instances().await?[0];
+    fs::write(host.dir(old).join("fail-save"), [])?;
+    change(owner, "group.rollout.begin", begin).await?;
+    host.until(agent, |items| {
+        matches!(items[0].phase, Phase::Failed | Phase::Stopped)
+    })
+    .await?;
+    assert_eq!(read_v1(&world)?, b"incomplete");
+    change(owner, "group.rollout.advance", host.group.clone()).await?;
+    halted(&host).await?;
+    let plan = owner.plan(ROLLBACK, &host.group).await?;
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
+    assert!(
+        plan.impact
+            .warnings
+            .iter()
+            .any(|w| w.contains("last verified"))
+    );
+    change(owner, ROLLBACK, host.group.clone()).await?;
+    let recovered = host.until(agent, ready).await?;
+    assert_eq!(recovered[0].assignment.revision, 1);
+    assert_eq!(
+        recovered[0].assignment.generation,
+        old.assignment.generation + 1
+    );
+    assert_eq!(read_v1(&world)?, before);
+    let state = owner.read::<Value>("group.get", &host.group).await?.output;
+    assert_eq!(state["rollout"]["status"], "rolled_back");
     host.scale(0).await?;
     host.until(agent, |items| items[0].phase == Phase::Stopped)
         .await?;
