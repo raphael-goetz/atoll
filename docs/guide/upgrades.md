@@ -451,7 +451,7 @@ Every store migration declares how to go back:
 | Declaration | Going back to the previous version |
 | --- | --- |
 | `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
-| `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+| `requires_restore` | Recover into a new directory with a version that supports the repository's erasure list. Follow the rollback limits below. |
 
 This version runs the following store migrations.
 
@@ -459,6 +459,7 @@ This version runs the following store migrations.
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 | `privacy.private-event-audiences` | `requires_restore` | Removes actor identifiers from private events. Replay requires the original live receipt. Case and appeal retries no longer keep a second copy of the conversation. |
+| `privacy.erasure-replay` | `requires_restore` | Prevents older hosts from opening a store that needs erasure replay and review. Restore sets this marker before publishing the directory. |
 
 Upgrade game nodes before they submit delayed results. A node now stamps
 each round when it ends. After the controller retires its first set of
@@ -469,8 +470,14 @@ affected server, check the job and retry the backup.
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.
 
-To roll back, stop Atoll, restore the generation taken in step 2 into a new
-directory and start the previous executable with that directory.
+Before a rollback, stop Atoll and follow [Restore](#restore) in isolation.
+Use a release that understands the repository and every recorded migration.
+Initializing the erasure list upgrades the repository marker to format 2.
+An older program cannot replay later deletions. Never give it the repository
+or a restored data directory, even for the backup taken before the upgrade.
+If no compatible release can run the store, keep it offline and repair the
+current installation. Reconcile later deletions and holds before admitting
+players or staff.
 
 ### Changes for scripts
 
