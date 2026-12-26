@@ -199,6 +199,7 @@ async fn acceptance(scenario: Scenario) -> Result {
                 let asked = asked.clone();
                 async move {
                     let artifact = request.uri().path() == "/v1/operations/node.artifact";
+                    let secret = request.uri().path() == "/v1/operations/node.secrets";
                     if artifact {
                         asked.fetch_add(1, Ordering::Relaxed);
                     }
@@ -207,11 +208,22 @@ async fn acceptance(scenario: Scenario) -> Result {
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
                         );
                     }
-                    while artifact && held.active.load(Ordering::Relaxed) {
+                    while artifact
+                        && !held.secret.load(Ordering::Relaxed)
+                        && held.active.load(Ordering::Relaxed)
+                    {
                         held.waiting.store(true, Ordering::Relaxed);
                         sleep(Duration::from_millis(50)).await;
                     }
                     let response = next.run(request).await;
+                    // Delay an already-authorized response so withdrawing the
+                    // assignment tests the agent's fence after delivery.
+                    if secret && response.status().is_success() {
+                        while held.active.load(Ordering::Relaxed) {
+                            held.waiting.store(true, Ordering::Relaxed);
+                            sleep(Duration::from_millis(50)).await;
+                        }
+                    }
                     if artifact && response.status().is_success() {
                         count.fetch_add(1, Ordering::Relaxed);
                     }
@@ -553,7 +565,17 @@ async fn acceptance(scenario: Scenario) -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
-    slow_transfer(&host, &store, &mut agent, &hold, (network, &reference)).await?;
+    for secret in [false, true] {
+        slow_transfer(
+            &host,
+            &store,
+            &mut agent,
+            &hold,
+            (network, &reference),
+            secret,
+        )
+        .await?;
+    }
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
@@ -669,9 +691,10 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
     Ok(())
 }
 
-/// Keep artifact responses back while active.
+/// Keep an artifact or secret response back while active.
 #[derive(Default)]
 struct Hold {
+    secret: AtomicBool,
     active: AtomicBool,
     waiting: AtomicBool,
 }
@@ -684,12 +707,29 @@ async fn slow_transfer(
     agent: &mut Agent,
     hold: &Hold,
     (network, node): (NetworkId, &Value),
+    secret: bool,
 ) -> Result {
     let owner = &running.owner;
+    hold.waiting.store(false, Ordering::Relaxed);
+    hold.secret.store(secret, Ordering::Relaxed);
+    let name = if secret { "slow-secret" } else { "slow" };
+    let mut names = Vec::new();
+    if secret {
+        change(
+            owner,
+            "secret.set",
+            json!({
+                "network_id":network, "environment":"dev", "service":name,
+                "name":"database", "value":OperationId::generate().to_string()
+            }),
+        )
+        .await?;
+        names.push("database");
+    }
     let template = change(
         owner,
         "template.create",
-        json!({"network_id":network,"name":"slow"}),
+        json!({"network_id":network,"name":name}),
     )
     .await?;
     let runtime = store
@@ -702,7 +742,7 @@ async fn slow_transfer(
     change(owner, "template.publish", json!({
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":configuration, "protocol":779,
-            "distro":"lobby","capacity":{"players":10},
+            "distro":"lobby","capacity":{"players":10},"secrets":names,
             "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
     })).await?;
     hold.active.store(true, Ordering::Relaxed);
@@ -710,7 +750,7 @@ async fn slow_transfer(
         owner,
         "group.create",
         json!({
-            "network_id":network,"name":"slow","environment":"dev","kind":"lobby",
+            "network_id":network,"name":name,"environment":"dev","kind":"lobby",
             "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -730,7 +770,12 @@ async fn slow_transfer(
         sleep(Duration::from_millis(50)).await;
     }
     let held = Instant::now();
-    while held.elapsed() < atoll_control::RUNTIME_LEASE + Duration::from_secs(1) {
+    let duration = if secret {
+        Duration::from_secs(17)
+    } else {
+        atoll_control::RUNTIME_LEASE + Duration::from_secs(1)
+    };
+    while held.elapsed() < duration {
         agent.tick().await?;
         let samples = owner
             .read::<Vec<HealthSample>>("node.health", node)
@@ -774,6 +819,27 @@ async fn slow_transfer(
         }
         assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
         sleep(Duration::from_millis(500)).await;
+    }
+    if secret {
+        let pending = host.instances().await?.remove(0);
+        let staging = host.dir(&pending);
+        assert!(staging.try_exists()?);
+        host.scale(0).await?;
+        hold.active.store(false, Ordering::Relaxed);
+        let stopped = host
+            .until(agent, |items| items[0].phase == Phase::Stopped)
+            .await?;
+        assert!(
+            !stopped[0]
+                .transitions
+                .iter()
+                .any(|t| t.phase == Phase::Starting)
+        );
+        assert!(
+            !staging.try_exists()?,
+            "a late reply must not launch a withdrawn server"
+        );
+        return Ok(());
     }
     hold.active.store(false, Ordering::Relaxed);
     let ready = host

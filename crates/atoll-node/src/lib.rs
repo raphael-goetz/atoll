@@ -31,12 +31,10 @@ use std::{
 use atoll_client::Client;
 use atoll_control::{
     Assignments, Enroll, Intent, MAX_RESTARTS, Node, Phase, Poll, Report, ReportResults,
-    ResultsReceipt, RuntimeOutcome, RuntimePhase, SecretRequest, ServiceSecrets, Transition, Work,
+    ResultsReceipt, RuntimeOutcome, RuntimePhase, Transition, Work,
 };
 use atoll_ops::{
-    control::{
-        NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS, NODE_SECRETS,
-    },
+    control::{NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS},
     instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
@@ -805,7 +803,9 @@ impl Agent {
         let policy = &self.config.supervision;
         let mut wait = Duration::ZERO;
         if !self.transfers.contains_key(&key) {
-            wait = Duration::from_millis(500);
+            if work.manifest.secrets.is_empty() {
+                wait = Duration::from_millis(500);
+            }
             let transfer = transfer::Transfer {
                 client: self.client.clone(),
                 limit: Duration::from_millis(policy.startup_ms),
@@ -829,8 +829,9 @@ impl Agent {
         if result.is_err() {
             self.processes.discard_staging(key)?;
         }
-        let executable = match result {
-            Ok(path) => path,
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(transfer::Failure::Secret(error)) => return self.secret_failure(work, error).await,
             Err(transfer::Failure::Agent(error)) => return Err(error),
             Err(transfer::Failure::Report { reason, retry }) => {
                 let retry = retry && a.restarts < policy.restart_limit;
@@ -843,28 +844,8 @@ impl Agent {
             self.processes.discard_staging(key)?;
             return Ok(false);
         }
-        // Fetch last. A completed transfer can sit through a control outage,
-        // by which time a credential could have been rotated or deleted.
-        let secrets = if work.manifest.secrets.is_empty() {
-            ServiceSecrets::new()
-        } else {
-            let request = SecretRequest {
-                network_id: self.config.network_id,
-                node_id: a.node_id,
-                instance_id: a.id,
-                generation: a.generation,
-            };
-            match self
-                .client
-                .read::<ServiceSecrets>(NODE_SECRETS, &request)
-                .await
-            {
-                Ok(reply) => reply.output,
-                Err(error) => return self.secret_failure(work, error).await,
-            }
-        };
         self.processes
-            .start(work, executable, &self.config, secrets)?;
+            .start(work, prepared.executable, &self.config, prepared.secrets)?;
         Ok(false)
     }
 
@@ -887,8 +868,6 @@ impl Agent {
     }
 
     async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
-        self.processes
-            .discard_staging((work.assignment.id, work.assignment.generation))?;
         // A stop, replacement or monitor claim during the request is not a
         // pre-spawn failure. A claimed generation needs an exit receipt.
         if !self.current(work).await? || self.processes.status(work)?.is_some() {
