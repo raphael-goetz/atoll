@@ -164,6 +164,39 @@ impl Bot {
 }
 
 #[test]
+fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
+    let mut inputs = Inputs::default();
+    assert!(inputs.drain(true).is_empty());
+    let player = Uuid::new_v4();
+    let bystander = Uuid::new_v4();
+    let click = |player| MatchInput::BlockUsed {
+        player,
+        pos: [1, 2, 3],
+    };
+    inputs.push(click(player));
+    inputs.push(click(bystander));
+    inputs.reserve(player, Some(bystander), 21.);
+    inputs.push(click(player));
+    inputs.leave(bystander);
+    assert_eq!(
+        inputs.drain(true),
+        [
+            click(player),
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 21.
+            },
+            MatchInput::Down {
+                player,
+                attacker: None
+            },
+            click(player),
+        ]
+    );
+}
+
+#[test]
 fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
     let mut inputs = Inputs::default();
     assert!(inputs.drain(true).is_empty());
@@ -175,7 +208,7 @@ fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
         });
     }
     assert_eq!(inputs.ordinary.len(), BACKLOG);
-    inputs.downs.push_back((player, None, 42.));
+    inputs.reserve(player, None, 42.);
     let batch = inputs.drain(true);
     assert_eq!(batch.len(), INPUTS_PER_TICK);
     assert!(matches!(

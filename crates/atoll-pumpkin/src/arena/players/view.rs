@@ -212,8 +212,14 @@ impl GamePlayers {
         {
             let mut state = self.state();
             let actor = state.actor(player);
-            actor.down = false;
             actor.condition.release_down(player);
+            if std::mem::take(&mut actor.down) {
+                // A scripted revive can arrive before a backlogged callback.
+                state
+                    .inputs
+                    .downs
+                    .retain(|down| down.player != player.gameprofile.id);
+            }
         }
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(player.entity_id()) {
             tracked.update_players(&world.players.load(), world);

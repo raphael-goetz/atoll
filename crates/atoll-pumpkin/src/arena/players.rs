@@ -77,19 +77,37 @@ const BACKLOG: usize = 64;
 #[derive(Default)]
 struct Inputs {
     active: bool,
-    ordinary: VecDeque<MatchInput>,
-    downs: VecDeque<(Uuid, Option<Uuid>, f32)>,
+    sequence: u64,
+    ordinary: VecDeque<(u64, MatchInput)>,
+    downs: VecDeque<Reserved>,
+}
+
+struct Reserved {
+    after: u64,
+    player: Uuid,
+    attacker: Option<Uuid>,
+    damage: f32,
 }
 
 impl Inputs {
     fn push(&mut self, event: MatchInput) {
         if self.active && self.ordinary.len() < BACKLOG {
-            self.ordinary.push_back(event);
+            self.sequence += 1;
+            self.ordinary.push_back((self.sequence, event));
         }
     }
 
+    fn reserve(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32) {
+        self.downs.push_back(Reserved {
+            after: self.sequence,
+            player,
+            attacker,
+            damage,
+        });
+    }
+
     fn leave(&mut self, id: Uuid) {
-        self.ordinary.retain_mut(|input| match input {
+        self.ordinary.retain_mut(|(_, input)| match input {
             MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
                 *player != id
             }
@@ -103,11 +121,11 @@ impl Inputs {
                 *player != id
             }
         });
-        self.downs.retain_mut(|(player, attacker, _)| {
-            if *attacker == Some(id) {
-                *attacker = None;
+        self.downs.retain_mut(|down| {
+            if down.attacker == Some(id) {
+                down.attacker = None;
             }
-            *player != id
+            down.player != id
         });
     }
 
@@ -118,10 +136,22 @@ impl Inputs {
         }
         self.active = true;
         let mut batch = Vec::new();
+        let backlog = self.ordinary.len() + 2 * self.downs.len() > INPUTS_PER_TICK;
         while batch.len() + 2 <= INPUTS_PER_TICK {
-            let Some((player, attacker, damage)) = self.downs.pop_front() else {
+            let Some(Reserved {
+                after,
+                player,
+                attacker,
+                damage,
+            }) = self.downs.pop_front()
+            else {
                 break;
             };
+            // Preserve capture order unless clicks would defer a downed player.
+            if !backlog {
+                let earlier = self.ordinary.partition_point(|(seq, _)| *seq <= after);
+                batch.extend(self.ordinary.drain(..earlier).map(|(_, event)| event));
+            }
             batch.push(MatchInput::Hit {
                 player,
                 attacker,
@@ -130,7 +160,7 @@ impl Inputs {
             batch.push(MatchInput::Down { player, attacker });
         }
         let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
-        batch.extend(self.ordinary.drain(..count));
+        batch.extend(self.ordinary.drain(..count).map(|(_, event)| event));
         batch
     }
 }
@@ -444,7 +474,7 @@ impl PlayerPolicy for GamePlayers {
             if !actor.down {
                 actor.down = true;
                 actor.condition.down(victim);
-                state.inputs.downs.push_back((player, attacker, damage));
+                state.inputs.reserve(player, attacker, damage);
                 drop(state);
                 victim.stop_interacting();
             }
