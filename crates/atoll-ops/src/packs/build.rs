@@ -1705,6 +1705,8 @@ mod tests {
         let changed = f.cms.update(coin.id, 1, 1, payload).unwrap();
         let gem = f.item("gem");
         f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
+        // Now only the running release still names the blue picture.
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
         let author = AccountId::generate();
         let draft = f
             .cms
