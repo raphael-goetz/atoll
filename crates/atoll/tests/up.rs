@@ -4692,6 +4692,68 @@ async fn game_server(staff: &Client, network: &NetworkId, component: &Value) -> 
     .context("waiting for the game's server")?
 }
 
+// A pushed component can be tried before a rollout. The process and its
+// template pin must survive the change, and game.get must follow the runtime.
+async fn reload_game(staff: &Client, network: NetworkId, game: &Value) -> Result<()> {
+    let group = json!({"network_id": network, "group_id": game["group_id"]});
+    let source = timeout(WAIT, async {
+        loop {
+            let rows = staff
+                .read::<Vec<Value>>("instance.list", &group)
+                .await?
+                .output;
+            if let Some(server) = rows
+                .into_iter()
+                .find(|row| row["phase"] == "ready" && row["runtime"]["dev"]["build"].is_string())
+            {
+                return anyhow::Ok(server);
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the game's development server")??;
+    ensure!(source["runtime"]["dev"]["build"] != game["component"]);
+    let target = json!({
+        "network_id": network,
+        "group_id": game["group_id"],
+        "instance_id": source["id"],
+        "generation": source["generation"],
+    });
+    let mut request = target.clone();
+    request["key"] = json!("hill");
+    let command = replanned(staff, "game.reload", request).await?;
+    timeout(WAIT * 3, async {
+        loop {
+            let report = staff
+                .read::<Value>("dev.profile.get", &target)
+                .await?
+                .output;
+            if report["sequence"] == command["sequence"] {
+                ensure!(
+                    report["accepted"] == true && report["build"] == game["component"],
+                    "{report}"
+                );
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the replacement game")??;
+    let active = game_server(staff, &network, &game["component"]).await?;
+    ensure!(
+        active["servers"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| {
+                row["instance"] == source["id"]
+                    && row["revision"] == source["revision"]
+                    && row["component"] == game["component"]
+            }))
+    );
+    Ok(())
+}
+
 async fn game_report(staff: &Client) -> Result<Value> {
     let job = change(staff, "game.test", json!({"key": "hill"})).await?;
     timeout(Duration::from_secs(600), async {
@@ -4971,6 +5033,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         "{game}"
     );
     ensure!(staff.plan("game.publish", &hill).await.is_err());
+    reload_game(&staff, ready.network_id, &game).await?;
     let report = game_report(&staff).await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     ensure!(report["report"]["suite"] == "author", "{report}");
