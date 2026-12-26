@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, SuiteBy, Trial, conflict,
+    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, Record, SuiteBy, Trial,
+    conflict,
     definition::{Definition, resolve},
     lab,
     operations::{current, drafted, open_draft},
@@ -186,9 +187,17 @@ fn definition(
 /// The draft that a test is about, with its edit version now.
 fn tested(ctx: &Context, input: &TestInput) -> Result<Option<(DraftId, u64)>, ApiError> {
     let network = super::network(ctx)?;
-    let cms = kraken::service(ctx)?;
     let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
-    match input.draft_id.or(open_draft(&cms, Some(&known))?) {
+    drafted_now(ctx, input, &known)
+}
+
+fn drafted_now(
+    ctx: &Context,
+    input: &TestInput,
+    known: &Record,
+) -> Result<Option<(DraftId, u64)>, ApiError> {
+    let cms = kraken::service(ctx)?;
+    match input.draft_id.or(open_draft(&cms, Some(known))?) {
         Some(id) => Ok(Some((id, cms.draft(id)?.edit_version))),
         None => Ok(None),
     }
@@ -207,9 +216,7 @@ fn release_check(
     }
     // The bots played the earlier version, and that says nothing about this one.
     if tested(ctx, input)? != draft {
-        return Ok(Some(Check::fail(
-            "the draft changed after the test began. Test it again",
-        )));
+        return Ok(Some(outdated()));
     }
     let Some((id, version)) = draft else {
         return Ok(Some(Check::pass("the published entries are unchanged")));
@@ -219,6 +226,32 @@ fn release_check(
     store(ctx)?
         .read(|tx| Ok(verdict(submission.query(tx, &cms, None).map(drop))))
         .map_err(Into::into)
+}
+
+fn outdated() -> Check {
+    Check::fail("the draft changed after the test began. Test it again")
+}
+
+/// A report on its way into the store, with the draft version that it is about.
+#[derive(Serialize, Deserialize)]
+struct Finished {
+    report: Report,
+    draft: Option<(DraftId, u64)>,
+}
+
+impl Finished {
+    /// The report to keep, given the version that is saved at that moment.
+    fn settle(self, now: Option<(DraftId, u64)>) -> Report {
+        let mut report = self.report;
+        if now != self.draft {
+            for row in &mut report.levels {
+                if row.level == Level::Release && row.check.passed {
+                    row.check = outdated();
+                }
+            }
+        }
+        report
+    }
 }
 
 fn verdict(submission: Result<(), ApiError>) -> Option<Check> {
@@ -344,7 +377,10 @@ impl JobOperation for Test {
             finished_at: Timestamp::now(),
             timeline: put(ctx, &timeline)?,
         };
-        Ok(Step::Ready(crate::encode(&report)?))
+        Ok(Step::Ready(crate::encode(&Finished {
+            report,
+            draft: run.draft,
+        })?))
     }
 
     fn publish(
@@ -354,10 +390,12 @@ impl JobOperation for Test {
         ready: Value,
         tx: &mut WriteTx,
     ) -> Result<Option<BlobId>, ApiError> {
-        let report: Report = serde_json::from_value(ready)
+        let finished: Finished = serde_json::from_value(ready)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test report"))?;
         let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
+        // Nobody else can save while this transaction holds the writer.
+        let report = finished.settle(drafted_now(ctx, input, &known)?);
         known.reports.insert(0, report);
         known.reports.truncate(MAX_REPORTS);
         save(tx, network, &input.key, known)?;
@@ -409,7 +447,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
                 finished_at: Timestamp::now(),
                 timeline: put(ctx, &Vec::<Moment>::new())?,
             };
-            return Ok(Step::Ready(crate::encode(&report)?));
+            return Ok(Step::Ready(crate::encode(&Finished { report, draft })?));
         }
     };
     let component = now.candidate.component;
@@ -518,5 +556,38 @@ mod tests {
         let broken = refused(ErrorCode::InvalidInput);
         assert_eq!(broken.map(|check| check.passed), Some(false));
         assert_eq!(refused(ErrorCode::RateLimited), None);
+    }
+    #[test]
+    fn a_draft_saved_before_the_report_is_written_fails_the_release_level() {
+        let draft = DraftId::generate();
+        let settle = |now| {
+            let levels = [
+                Level::Definition,
+                Level::Build,
+                Level::Startup,
+                Level::Playability,
+                Level::Release,
+            ];
+            let report = Report {
+                id: OperationId::generate(),
+                suite: SuiteBy::of(None),
+                candidate: None,
+                digest: BlobId::digest(b"game"),
+                levels: levels.map(|name| level(name, Check::pass("ok"))).into(),
+                problems: Vec::new(),
+                limit: None,
+                finished_at: Timestamp::now(),
+                timeline: BlobId::digest(b"timeline"),
+            };
+            let draft = Some((draft, 3));
+            let ready = crate::encode(&Finished { report, draft }).unwrap();
+            let finished: Finished = serde_json::from_value(ready).unwrap();
+            finished.settle(now)
+        };
+        assert!(settle(Some((draft, 3))).passed());
+        for now in [Some((draft, 4)), Some((DraftId::generate(), 3)), None] {
+            let report = settle(now);
+            assert!(!report.passed() && report.reached(Level::Playability));
+        }
     }
 }
