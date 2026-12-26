@@ -681,6 +681,10 @@ checkpoint stays in place. If the original
 writer failed during its final save, the plan asks to use its last verified
 local checkpoint instead. **Later changes to those worlds are lost.**
 
+Going back does not undo the erasure of a player. Atoll also removes erased
+players from the kept checkpoint. If that copy is damaged, the erasure
+deletes it and the rollback stops with `world_checkpoint_invalid`.
+
 If a checkpoint or its host is lost, or the next rollout has already begun,
 recover from the backups taken [before the upgrade](#before-an-irreversible-upgrade).
 For a remote world, recover the matching node and controller together,

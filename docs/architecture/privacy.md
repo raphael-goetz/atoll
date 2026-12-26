@@ -40,6 +40,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Delivery acknowledgements | `item-deliveries-v1.json` | Deduplicate grants | Last 32 request IDs and statuses, no recipient or item text | Server delivery ring, `operations` for the request |
 | Menu, NPC and furniture clicks, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions and show current positions | Clicks 10 seconds, snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
 | Inventory, position, statistics and advancements | World `players/{data,stats,advancements}`, legacy `playerdata`, `stats`, `advancements`, save variants and checkpoints | Restore progress | Life of the save, delete the selected player's files on erasure | `world` |
+| World from before an upgrade, and the new digests of cleaned saves | Instance `data/rollout-checkpoint/`, `data/.tmp-rollout-v1-*`, `data/rollout-checkpoint.json` | Go back after an upgrade that changes the world format | Until the next such upgrade replaces the copy. Erasure removes the player from it, exports omit it. The digest list holds no player ID | `world` |
 | Furniture ownership and pending changes | World `atoll-furniture.json` and instance furniture pages | Placement rights and staff inspection | Until removal or erasure. Keep the piece and clear its owner | `world`, dedicated furniture listing |
 | Cached profile names, operators, allowlist and native restrictions | Server `usercache.json`, `ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json` | Login, local rights and enforcement | Cache and ban deadlines, remove memberships on erasure. Active bans keep enforcement under review. No attribution by IP | `world` |
 | Mob and block IDs, NPC definitions and runtime actors | `atoll-mobs.json`, `atoll-blocks.json`, content releases, actor memory | Restore entities and render interactions | Save or release lifetime. Entity IDs identify the entity, with no player ownership field. Live interaction state ends with the session | World and content lifecycle, `world` for clicks |
@@ -213,6 +214,13 @@ network and load the old inventory. Other players and networks can still
 sign in. The collector takes the lock, removes the player's current,
 temporary and fallback files and clears furniture ownership. It replaces
 changed checkpoints under their new digests and switches the current pointer.
+The same step cleans the copy an upgrade keeps in `rollout-checkpoint`,
+because a rollback would otherwise bring the player back.
+`rollout-checkpoint.json` maps the digest recorded by the rollout to the
+cleaned save, so `group.rollout.rollback` still works. A copy that no longer
+matches its digest cannot be restored. Erasure deletes it, and a rollback of
+that upgrade stops with `world_checkpoint_invalid`. Exports read only the
+live world.
 The next managed launch checks the journal before loading a save. Cancellation
 after revocation records a late request and leaves cleanup in place. Retrying
 an acknowledged delivery cannot delete progress made after a later login.
