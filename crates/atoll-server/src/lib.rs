@@ -28,7 +28,7 @@ use atoll_pumpkin::{Distro, Engine, EngineConfig, RunningEngine, SettingsReport}
 use clap::Parser;
 use serde::Deserialize;
 use tracing::info;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
 #[derive(Parser)]
 #[command(version, about = "Run an embedded Atoll game server")]
@@ -204,14 +204,33 @@ impl Write for Diagnostics {
     }
 }
 
+// Engine messages from these modules can interpolate player names, command
+// arguments and profile data without a structured field or a chat prefix.
+// Enabling verbose tracing must not turn them into a second chat history.
+fn diagnostic_target(target: &str) -> bool {
+    !target.starts_with("pumpkin_core::net::")
+        && !matches!(
+            target,
+            "pumpkin_core::data::op"
+                | "pumpkin_core::data::usercache"
+                | "pumpkin_core::data::whitelist"
+                | "pumpkin_core::data::banned_player"
+                | "pumpkin_core::data::banned_ip"
+        )
+}
+
 fn init_tracing() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(false)
-        .with_writer(|| Diagnostics)
-        .try_init()
-        .map_err(anyhow::Error::from_boxed)
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(filter_fn(|metadata| diagnostic_target(metadata.target())))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(|| Diagnostics),
+        )
+        .try_init()?;
+    Ok(())
 }
 
 /// Run a dedicated server from this process's arguments and environment.
@@ -321,6 +340,21 @@ fn log_auth(config: &EngineConfig) {
 mod tests {
     use super::*;
     use atoll_pumpkin::{MissingChunkPolicy, StorageMode, WorldKind};
+
+    #[test]
+    fn engine_diagnostics_exclude_commands_and_profile_records() {
+        for target in [
+            "pumpkin_core::net::authentication",
+            "pumpkin_core::net::java::play::chat_command",
+            "pumpkin_core::net::java::play::chat_message",
+            "pumpkin_core::data::op",
+            "pumpkin_core::data::banned_player",
+        ] {
+            assert!(!diagnostic_target(target));
+        }
+        assert!(diagnostic_target("pumpkin_core::command::commands::say"));
+        assert!(diagnostic_target("atoll_server::console"));
+    }
 
     #[test]
     fn standalone_chat_toml_inherits_default_limits() -> Result<()> {
