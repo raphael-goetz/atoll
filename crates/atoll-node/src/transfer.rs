@@ -7,7 +7,7 @@
 
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -183,6 +183,15 @@ impl Transfer {
     }
 
     async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
+        if work.manifest.distro == "dev" {
+            prepare_dev_roots(&self.directory).await.map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    Failure::fixed("unsafe_instance_path")
+                } else {
+                    Failure::fixed("staging_failed")
+                }
+            })?;
+        }
         let fetched = match self.fetch(work).await {
             // Waiting for another transfer took none of this one's time.
             Ok(()) => {
@@ -291,6 +300,88 @@ impl Transfer {
             fs::create_dir_all(&self.directory)?;
             arena_map::stage(&self.directory, objects)?;
         }
+        Ok(())
+    }
+}
+
+// Inspect reused files before staging maps, games or content. Landlock
+// restricts the server later, not the agent doing the staging, and an
+// existing hard link would already be inside both trees.
+async fn prepare_dev_roots(directory: &Path) -> io::Result<()> {
+    let refused = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let instance = directory.parent().ok_or_else(refused)?;
+    let instances = instance.parent().ok_or_else(refused)?;
+    if instances.canonicalize()? != instances {
+        return Err(refused());
+    }
+    let data = instance.join("data");
+    for path in [instance, directory, &data] {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !path.symlink_metadata()?.is_dir() {
+                    return Err(refused());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut pending = vec![data, directory.to_owned()];
+    while let Some(dir) = pending.pop() {
+        tokio::task::yield_now().await;
+        for item in fs::read_dir(dir)? {
+            let entry = item?;
+            // DirEntry::metadata does not follow links.
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                if !meta.is_file() {
+                    return Err(refused());
+                }
+                #[cfg(unix)]
+                if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                    return Err(refused());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[tokio::test]
+    async fn dev_staging_leaves_other_environments_untouched() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let instances = root.join("dev/instances");
+        let other = root.join("production/instances/other/data");
+        fs::create_dir_all(&instances)?;
+        fs::create_dir_all(other.join("games"))?;
+        let private = other.join("games/build");
+        fs::write(&private, b"private")?;
+        let instance = instances.join("session");
+        let directory = instance.join("1");
+        symlink(&other, &instance)?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        assert!(!other.join("1").exists());
+        fs::remove_file(&instance)?;
+        fs::create_dir(&instance)?;
+        let data = instance.join("data");
+        symlink(&other, &data)?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        fs::remove_file(&data)?;
+        prepare_dev_roots(&directory).await?;
+        symlink(&other, data.join("world"))?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        fs::remove_file(data.join("world"))?;
+        fs::hard_link(&private, directory.join("linked"))?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        assert_eq!(fs::read(&private)?, b"private");
         Ok(())
     }
 }
