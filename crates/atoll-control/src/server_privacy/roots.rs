@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use atoll_store::{BlobId, ReadTransaction};
+use atoll_store::{BlobId, ReadTransaction, Snapshot};
 use atoll_types::{InstanceId, NetworkId, NodeId};
 use atoll_world::player_files;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ pub(super) struct Group {
 }
 
 impl Group {
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         !self.failed
             && self
                 .enrolled
@@ -204,11 +204,28 @@ fn generations(
 }
 
 impl Inventory {
-    pub(super) fn open(
+    // Validate only the part of desired state that determines ownership.
+    // Heartbeats and unrelated deployments must not invalidate a survey.
+    pub(super) fn current(
+        &self,
         tx: &impl ReadTransaction,
-        data: &Path,
-        scope: Option<NetworkId>,
-    ) -> io::Result<Self> {
+        network: NetworkId,
+    ) -> io::Result<bool> {
+        let enrolled: BTreeMap<_, _> = tx
+            .get(DESIRED, &network)
+            .map_err(|_| invalid())?
+            .into_iter()
+            .flat_map(|row| row.value.nodes)
+            .filter(|(_, node)| node.enrollment_id.is_none())
+            .map(|(id, node)| (id, node.environment))
+            .collect();
+        Ok(self
+            .groups
+            .get(&network)
+            .map_or_else(|| enrolled.is_empty(), |g| g.enrolled == enrolled))
+    }
+
+    pub(super) fn open(tx: &Snapshot, data: &Path, scope: Option<NetworkId>) -> io::Result<Self> {
         let mut inventory = Self::default();
         let mut owners = BTreeMap::new();
         tx.visit(DESIRED, |network, row| {
@@ -427,8 +444,31 @@ impl Inventory {
     }
 }
 
+/// A preflight inventory. Keep this value alive until the writer commits.
+pub struct Mounts {
+    pub(super) network: NetworkId,
+    pub(super) inventory: Inventory,
+}
+
+impl Mounts {
+    /// Walk and lease a single network outside the store writer.
+    pub fn open(tx: &Snapshot, network: NetworkId) -> io::Result<Self> {
+        let inventory = Inventory::open(tx, tx.data_dir(), Some(network))?;
+        inventory.binding(network)?;
+        Ok(Self { network, inventory })
+    }
+
+    /// Check the catalog only. This never accesses the filesystem.
+    pub fn checked(&self, tx: &impl ReadTransaction, network: NetworkId) -> io::Result<Binding> {
+        if self.network != network || !self.inventory.current(tx, network)? {
+            return Err(invalid());
+        }
+        self.inventory.binding(network)
+    }
+}
+
 /// Bind the same mounted installation to the plan, admission and publication.
-pub fn binding(tx: &impl ReadTransaction, data: &Path, network: NetworkId) -> io::Result<Binding> {
+pub fn binding(tx: &Snapshot, data: &Path, network: NetworkId) -> io::Result<Binding> {
     Inventory::open(tx, data, Some(network))?.binding(network)
 }
 

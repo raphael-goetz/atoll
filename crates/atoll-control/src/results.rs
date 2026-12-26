@@ -30,7 +30,7 @@ fn retired(tx: &impl ReadTransaction, network: NetworkId, key: &str) -> atoll_st
 pub const RESULTS_PER_REPORT: usize = 32;
 /// Bytes of records in one submission. The API refuses request bodies above
 /// 256 KiB; the rest is room for the request around the records.
-pub const RESULTS_REPORT_BYTES: usize = 160 * 1024;
+pub const RESULTS_REPORT_BYTES: usize = 176 * 1024;
 /// Most places in one record, as in the game host.
 pub const RESULT_PLACEMENTS: usize = 256;
 /// Most statistic changes in one record, as in the game host. A record with
@@ -66,6 +66,9 @@ pub struct GamePlacement {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GameStat {
+    /// First contribution from this roster session. Absent on legacy reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
     /// Player UUID, hyphenated.
     pub player: String,
     /// Statistic name.
@@ -98,6 +101,9 @@ pub struct GameRecord {
     /// Host-verified roster identity for an individual winner, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner_player: Option<atoll_types::PlayerId>,
+    /// Time the roster committed its places and winner, before sealing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_at: Option<Timestamp>,
     /// Time of sealing on the source server. Absent on legacy reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_at: Option<Timestamp>,
@@ -144,6 +150,18 @@ impl GameRecord {
         (expected == self.key).then_some((instance, generation))
     }
 
+    /// Classify a future seal as a problem with this record. The node splits
+    /// invalid batches, whereas an unavailable service delays the whole batch.
+    pub fn check_seal(&self, now: Timestamp) -> Result<(), ApiError> {
+        if self.sealed_at.is_some_and(|at| at > now) {
+            return Err(invalid(
+                "records.sealed_at",
+                "The round is newer than the control clock. Check the server clock",
+            ));
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         let text = |value: &str, max: usize| {
             !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
@@ -156,6 +174,11 @@ impl GameRecord {
             || !self.digest.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("Report the key, game, version and digest the host sealed");
+        }
+        if self.result_at > self.sealed_at
+            || self.stats.iter().any(|stat| stat.since > self.sealed_at)
+        {
+            return Err("Report only contributions made before the round was sealed");
         }
         if self.summary.len() > 256
             || self.winner_player.is_some() && self.winner.is_none()
@@ -352,12 +375,7 @@ impl Change for ReportResults {
             if !keys.insert(record.key.as_str()) {
                 return Err(invalid("records", "Report each key once"));
             }
-            if record.sealed_at.is_some_and(|at| at > now) {
-                return Err(ApiError::new(
-                    ErrorCode::Unavailable,
-                    "The round is newer than the control clock. Check the server clock and retry",
-                ));
-            }
+            record.check_seal(now)?;
             if erasures.requires_seal() && record.sealed_at.is_none() {
                 return Err(invalid(
                     "records",
@@ -594,36 +612,38 @@ pub mod privacy {
         }
 
         pub(crate) fn scrub(&self, network: NetworkId, record: &mut GameRecord) {
-            let sealed = record.sealed_at;
-            if !self
-                .erased
-                .values()
-                .any(|at| sealed.is_none_or(|end| end <= *at))
-            {
-                return;
-            }
-            let erased = |key| {
-                self.erased
-                    .get(&key)
-                    .is_some_and(|at| sealed.is_none_or(|end| end <= *at))
+            // The seal can be much later than a player's departure. Only
+            // membership in a new session proves a contribution is newer.
+            let expired = |at: Option<Timestamp>| {
+                self.floor
+                    .is_some_and(|floor| at.is_none_or(|t| t <= floor))
             };
-            let remove = |id: &str| id.parse().is_ok_and(|id| erased(identity(network, id)));
-            record.placements.retain(|p| !remove(&p.player));
-            record.stats.retain(|s| !remove(&s.player));
+            let erased = |key, at: Option<Timestamp>| {
+                expired(at)
+                    || self
+                        .erased
+                        .get(&key)
+                        .is_some_and(|end| at.is_none_or(|t| t <= *end))
+            };
+            let remove =
+                |id: &str, at| id.parse().is_ok_and(|id| erased(identity(network, id), at));
+            let at = record.result_at;
+            record.placements.retain(|p| !remove(&p.player, at));
+            record.stats.retain(|s| !remove(&s.player, s.since));
             let winner_erased = match record.winner_player {
-                Some(id) => erased(identity(network, id)),
+                Some(id) => erased(identity(network, id), at),
                 None => record
                     .winner
                     .as_deref()
-                    .is_some_and(|label| erased(name(network, label))),
+                    .is_some_and(|label| erased(name(network, label), at)),
             };
             if winner_erased {
                 record.winner = None;
                 record.winner_player = None;
             }
-            // A summary can name a non-participant in unstructured text. A
-            // delayed report predating an erasure cannot safely carry it.
-            record.summary.clear();
+            if expired(at) || self.erased.values().any(|end| at.is_none_or(|t| t <= *end)) {
+                record.summary.clear();
+            }
         }
 
         fn remember(&mut self, keys: &[BlobId], at: Timestamp) {
@@ -889,10 +909,12 @@ mod tests {
                 outcome: RoundEnd::Finished,
                 winner: Some("subject".into()),
                 winner_player: None,
+                result_at: None,
                 sealed_at: None,
                 summary: "subject won".into(),
                 placements: Vec::new(),
                 stats: vec![GameStat {
+                    since: None,
                     player: uuid::Uuid::from_u128(2).to_string(),
                     stat: "ticks".into(),
                     delta: 9,
@@ -1014,6 +1036,7 @@ mod tests {
         let report = |at| {
             let mut row = example(after);
             row.record.sealed_at = Some(at);
+            row.record.result_at = Some(at);
             row.record.winner_player = Some(who.player);
             row.record.placements.push(GamePlacement {
                 player: who.player.to_string(),
@@ -1022,7 +1045,20 @@ mod tests {
             });
             row
         };
-        let old = report(erased);
+        let mut old = report(erased);
+        // The player left, requested erasure and returned in the same round.
+        // The earlier contribution and result predate the seal.
+        old.record.sealed_at = Some(after);
+        old.record
+            .stats
+            .extend(
+                [(Some(erased), 40), (None, 42), (Some(after), 2)].map(|(since, delta)| GameStat {
+                    player: who.player.to_string(),
+                    since,
+                    delta,
+                    stat: "ticks".into(),
+                }),
+            );
         let new = report(after);
         store.write(|tx| {
             privacy::erase(tx, &who, erased)?;
@@ -1039,7 +1075,10 @@ mod tests {
             assert!(scrubbed.record.winner_player.is_none());
             assert!(scrubbed.record.summary.is_empty());
             assert!(scrubbed.record.placements.is_empty());
-            assert_eq!(scrubbed.record.stats, old.record.stats);
+            assert_eq!(
+                scrubbed.record.stats,
+                vec![old.record.stats[0].clone(), old.record.stats[3].clone()]
+            );
             assert_eq!(
                 tx.get(RESULTS, &(network, new.record.key.clone()))?
                     .unwrap()
@@ -1102,6 +1141,7 @@ mod tests {
         // Every byte of these texts doubles in JSON.
         let text = |len| "\"".repeat(len);
         let (game, digest) = (text(64), "f".repeat(64));
+        let at = "2026-01-01T00:00:00.123456789Z".parse().unwrap();
         let record = GameRecord {
             key: GameRecord::key_of(
                 InstanceId::generate(),
@@ -1119,7 +1159,8 @@ mod tests {
             outcome: RoundEnd::Finished,
             winner: Some(text(32)),
             winner_player: Some(atoll_types::PlayerId(uuid::Uuid::max())),
-            sealed_at: Some(Timestamp::now()),
+            result_at: Some(at),
+            sealed_at: Some(at),
             summary: text(256),
             placements: vec![
                 GamePlacement {
@@ -1131,6 +1172,7 @@ mod tests {
             ],
             stats: vec![
                 GameStat {
+                    since: Some(at),
                     player: player(),
                     stat: text(32),
                     delta: i64::MIN,

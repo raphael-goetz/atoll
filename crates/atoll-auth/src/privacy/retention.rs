@@ -15,7 +15,7 @@ use atoll_store::backup::ErasureKey;
 use atoll_store::{
     BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction, WriteTx,
 };
-use atoll_types::{ApiError, OperationId, Timestamp};
+use atoll_types::{ApiError, NetworkId, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -39,6 +39,8 @@ pub fn restore_review_until(tx: &impl ReadTransaction) -> atoll_store::Result<Op
 struct Hold {
     exception: Exception,
     released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_network: Option<NetworkId>,
 }
 
 // Only exceptions actually consulted or granted by an owner belong to this
@@ -77,6 +79,7 @@ pub enum Disposition {
 
 /// One consistent view of policy and pending exceptions for all owners.
 pub struct Retention {
+    pub(super) mounts: Option<std::sync::Arc<atoll_control::server_privacy::Mounts>>,
     /// Policy effective in the current transaction.
     pub policy: Policy,
     /// Evaluation instant. A deadline equal to this instant has expired.
@@ -109,6 +112,7 @@ impl Retention {
             Ok(())
         })?;
         Ok(Self {
+            mounts: None,
             policy: policy(tx)?.1,
             now,
             holds,
@@ -291,24 +295,36 @@ impl Retention {
     pub(super) fn reconcile_world_holds(
         &self,
         tx: &mut WriteTx,
-        active: &HashMap<BlobId, Option<Timestamp>>,
+        active: &HashMap<BlobId, (NetworkId, Option<Timestamp>)>,
+        surveyed: &std::collections::HashSet<NetworkId>,
         complete: bool,
     ) -> Result<(), ApiError> {
         let mut current = std::collections::BTreeSet::new();
-        for (binding, &until) in active {
-            current.insert(key(binding)?.to_string());
-            if self.disposition(world::NAME, binding)? == Disposition::Protected {
-                continue;
+        for (binding, &(network, until)) in active {
+            let hash = key(binding)?.to_string();
+            let index = (world::NAME.to_owned(), hash.clone());
+            current.insert(hash);
+            if self.disposition(world::NAME, binding)? != Disposition::Protected {
+                self.complete(tx, world::NAME, binding)?;
+                let next = self.now.checked_add(days(30)).ok_or_else(unavailable)?;
+                let review = until.map_or(next, |end| end.min(next));
+                self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
             }
-            self.complete(tx, world::NAME, binding)?;
-            let next = self.now.checked_add(days(30)).ok_or_else(unavailable)?;
-            let review = until.map_or(next, |end| end.min(next));
-            self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
+            // Upgrade earlier holds when their restriction is next observed.
+            let mut item = tx.get(HOLDS, &index)?.ok_or_else(unavailable)?;
+            if item.value.world_network.is_none() {
+                item.value.world_network = Some(network);
+                tx.put(HOLDS, &index, &item.value, Some(item.version))?;
+            }
         }
-        // An offline node can still own the restriction. Do not infer its
-        // removal from an incomplete installation survey.
-        for index in self.holds.keys() {
-            if complete && index.0 == world::NAME && !current.contains(&index.1) {
+        for (index, hold) in &self.holds {
+            // Only a legacy hold without a known owner needs a full survey.
+            if index.0 == world::NAME
+                && !current.contains(&index.1)
+                && hold
+                    .world_network
+                    .map_or(complete, |owner| surveyed.contains(&owner))
+            {
                 tx.delete(HOLDS, index, None)?;
             }
         }
@@ -363,6 +379,7 @@ impl Retention {
             .unwrap_or_else(ExceptionId::generate);
         let exception = Exception {
             id,
+            revision: 1,
             source: source.into(),
             reason,
             review_at,
@@ -374,6 +391,7 @@ impl Retention {
             &Hold {
                 exception,
                 released: false,
+                world_network: None,
             },
             Some(0),
         )?;
@@ -418,6 +436,7 @@ pub(super) fn review(
     now: Timestamp,
 ) -> Result<Preview, ApiError> {
     let (version, before) = policy(tx)?;
+    let mut changes = json!({"policy":before,"change":change});
     let observed = match change {
         Change::Configure(p) => {
             if [
@@ -443,8 +462,17 @@ pub(super) fn review(
             }
             json!(version)
         }
-        Change::Release { id } => {
+        Change::Release {
+            id,
+            expected_revision,
+        } => {
             let (index, current) = hold(tx, *id, now)?;
+            if current.value.exception.revision != *expected_revision {
+                return Err(crate::conflict(
+                    "This hold changed. Refresh the list and review it again.",
+                ));
+            }
+            changes["hold"] = json!(current.value.exception);
             if index.0 == world::NAME {
                 return Err(invalid(
                     "End the restriction on the server. Its hold clears at the next sweep.",
@@ -485,11 +513,7 @@ pub(super) fn review(
             json!([version, current.version])
         }
     };
-    Ok(preview(
-        "privacy.retention",
-        observed,
-        json!({"policy":before,"change":change}),
-    ))
+    Ok(preview("privacy.retention", observed, changes))
 }
 
 pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
@@ -504,7 +528,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
             atoll_store::insights::restrict_history(tx, now, policy.history)?;
             tx.put(POLICY, &(), &policy, None)?;
         }
-        Change::Release { id } => {
+        Change::Release { id, .. } => {
             let (key, mut item) = hold(tx, id, now)?;
             item.value.released = true;
             tx.put(HOLDS, &key, &item.value, Some(item.version))?;
@@ -516,6 +540,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
         } => {
             let (key, mut item) = hold(tx, id, now)?;
             let exception = &mut item.value.exception;
+            exception.revision = exception.revision.checked_add(1).ok_or_else(unavailable)?;
             exception.review_at = review_at;
             exception.reason = reason;
             // Do not unintentionally release a reviewed hold at its old deadline.
@@ -600,7 +625,11 @@ impl Registry {
         if let Some(sweep) = sweep {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
-            files::collect(store)?;
+            if files::collect(store).is_err() {
+                tracing::warn!(
+                    "Private export cleanup deferred. Check storage permissions. The next sweep will retry."
+                );
+            }
             let delivery = if sweep {
                 world::collect(store, now)
             } else {
@@ -647,6 +676,27 @@ fn audit_sweep(tx: &mut WriteTx, now: Timestamp, removed: usize) -> Result<(), A
     Ok(())
 }
 
+pub(super) fn acknowledge(tx: &mut WriteTx, job: JobId, scope: String) -> Result<(), ApiError> {
+    audit::append(
+        tx,
+        AuditRow {
+            actor: "local".into(),
+            kind: PrincipalKind::Local,
+            delegation: None,
+            scope,
+            operation: "privacy.erasure.completed".into(),
+            target: job.to_string(),
+            request_id: OperationId::generate(),
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(Risk::Destructive),
+                ..Default::default()
+            },
+        },
+    )
+}
+
 pub(super) fn outcome(
     tx: &mut WriteTx,
     ctx: &Context,
@@ -658,10 +708,13 @@ pub(super) fn outcome(
         // Deliver committed filesystem work on the next maintenance pass.
         tx.delete(NEXT, &(), None)?;
     }
+    if erase && tx.get(atoll_ops::privacy::WORLD_ERASURES, &job)?.is_none() {
+        acknowledge(tx, job, ctx.principal.scope.clone())?;
+    }
     let operation = match (erase, input.reason) {
-        (true, Some(Reason::LegalObligation)) => "privacy.erased.legal_obligation",
-        (true, Some(Reason::SubjectRequest)) => "privacy.erased.subject_request",
-        (true, None) => "privacy.erased.self",
+        (true, Some(Reason::LegalObligation)) => "privacy.erasure.published.legal_obligation",
+        (true, Some(Reason::SubjectRequest)) => "privacy.erasure.published.subject_request",
+        (true, None) => "privacy.erasure.published.self",
         (false, Some(Reason::LegalObligation)) => "privacy.exported.legal_obligation",
         (false, Some(Reason::SubjectRequest)) => "privacy.exported.subject_request",
         (false, None) => "privacy.exported.self",

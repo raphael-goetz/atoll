@@ -76,6 +76,7 @@ fn grounds(reason: &str) -> &'static str {
 #[derive(Clone, PartialEq, Deserialize)]
 struct Hold {
     id: String,
+    revision: u64,
     source: String,
     reason: String,
     review_at: Timestamp,
@@ -136,6 +137,19 @@ pub(crate) fn summary(changes: &Value) -> Element {
             renew["review_at"].as_str().unwrap_or_default().into(),
         ));
     } else {
+        let hold = &changes["hold"];
+        items.push((
+            "Current grounds".into(),
+            grounds(hold["reason"].as_str().unwrap_or_default()).into(),
+        ));
+        items.push((
+            "Review due".into(),
+            hold["review_at"].as_str().unwrap_or_default().into(),
+        ));
+        items.push((
+            "Expires".into(),
+            hold["until"].as_str().unwrap_or("When released").into(),
+        ));
         warn = true;
     }
     rsx! {
@@ -224,7 +238,7 @@ fn Settings() -> Element {
                                 p { "No records are on hold." }
                             }
                             for hold in &report.protected {
-                                HoldReview { key: "{hold.id}-{hold.review_at}", hold: hold.clone(), busy,
+                                HoldReview { key: "{hold.id}-{hold.revision}", hold: hold.clone(), busy,
                                     on_review: move |change| propose.call(change) }
                             }
                         }
@@ -304,6 +318,7 @@ fn HoldReview(
     let release = target.clone();
     let id = hold.id;
     let release_id = id.clone();
+    let revision = hold.revision;
     let mut facts = vec![
         ("Reason".into(), grounds(&hold.reason).to_owned()),
         ("Review due".into(), hold.review_at.to_string()),
@@ -343,7 +358,7 @@ fn HoldReview(
                 if !native_ban {
                     Button { id: "retention-{release_id}-release", label: "Review release", variant: ButtonVariant::Destructive,
                         disabled: busy, on_press: move |_| on_review.call(("Release hold".into(), release.clone(),
-                            json!({"release":{"id":release_id}}), true)) }
+                            json!({"release":{"id":release_id, "expected_revision":revision}}), true)) }
                 }
             }
         }
@@ -374,6 +389,7 @@ mod tests {
         fn example() -> Element {
             let hold = Hold {
                 id: "test".into(),
+                revision: 1,
                 source: "world".into(),
                 reason: "active_case".into(),
                 review_at: Timestamp::now(),

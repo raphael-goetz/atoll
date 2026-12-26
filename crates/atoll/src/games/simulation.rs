@@ -364,7 +364,17 @@ pub(super) fn play(
         game.tick();
         tick += 1;
     }
-    let records = game.take_unsettled();
+    let mut records = game.take_unsettled();
+    // These clocks protect stored results against delayed delivery. Equal
+    // gameplay must compare equal even when the simulations ran at different
+    // times. Keep all session boundaries, scores and player identities.
+    for record in &mut records {
+        record.sealed_at = None;
+        record.result_at = None;
+        for session in &mut record.sessions {
+            session.since = std::time::UNIX_EPOCH;
+        }
+    }
     digest.update(format!("{records:?}").as_bytes());
     let winner = records
         .first()

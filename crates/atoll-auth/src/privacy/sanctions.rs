@@ -94,6 +94,7 @@ pub(super) fn source() -> Source {
             )
         },
         erase: |tx, who, limits, _| {
+            atoll_moderation::appeals::privacy::settle(tx, subject(who), limits.now)?;
             let outcome = owner::erase_with(
                 tx,
                 subject(who),

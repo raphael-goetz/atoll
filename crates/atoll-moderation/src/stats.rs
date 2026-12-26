@@ -161,6 +161,7 @@ pub fn support(
     summary.median_unresolved_seconds = median(unresolved);
     summary.median_resolution_seconds = median(resolution);
     appeals::visit(tx, network, |appeal| match &appeal.verdict {
+        None if !appeal.pending() => {}
         None => {
             summary.appeals_pending += 1;
             summary.oldest_appeal_seconds =

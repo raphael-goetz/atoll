@@ -550,7 +550,8 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     assert_eq!(holds[0]["until"], json!(end));
     let review: Timestamp = serde_json::from_value(holds[0]["review_at"].clone()).unwrap();
     assert!(Timestamp::now() < review && review <= end);
-    let release = json!({"release": {"id": holds[0]["id"]}});
+    let release =
+        json!({"release": {"id": holds[0]["id"], "expected_revision":holds[0]["revision"]}});
     assert!(matches!(
         host.plan(&admin, "privacy.retention.change", &release).await,
         Err(error) if error.code == ErrorCode::InvalidInput
@@ -639,6 +640,39 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
             .iter()
             .any(|hold| hold["source"] == "sanctions")
     );
+}
+
+#[tokio::test]
+async fn erasure_discloses_installation_losses_and_rejects_changed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let admin = host.staff(&f.owner, Some(network));
+    let player = host.linked(&f.account, network);
+    Kraken::new(host.store.clone(), NetworkId::generate())
+        .create_draft("dev", "Another draft", f.account.account_id)
+        .unwrap();
+    let request = json!({"reference": f.reference, "reason":"subject_request"});
+    let plan = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    let impact = &plan.impact.changes["all_networks"];
+    assert_eq!(impact["delete_installation_account"], true);
+    assert_eq!(impact["remove_role_assignments"], 1);
+    assert_eq!(impact["delete_sessions"], 1);
+    assert_eq!(impact["delete_delegated_credentials"], 2);
+    assert_eq!(impact["delete_jobs"], 0);
+    assert_eq!(impact["discard_unfinished_drafts"], 2);
+    host.change(&player, "privacy.export", json!({})).await;
+    let approved = admin.fresh().with_approval(&plan, &admin.principal);
+    let error = host
+        .registry
+        .dispatch(&approved, "privacy.erase", apply(&plan, request.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let revised = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    assert_eq!(revised.impact.changes["all_networks"]["delete_jobs"], 1);
+    assert!(host.auth.player_context(&f.game).is_ok());
 }
 
 mod checkpoints;
@@ -1030,6 +1064,15 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
         let host = Host::open(&dir);
         let f = Fixture::seed(&host).await;
         let network = f.game.subject().network;
+        let node = host.store.data_dir().join("node");
+        let instance = f.game.session().destination.backend;
+        std::fs::create_dir_all(node.join(format!("dev/instances/{instance}/data/world"))).unwrap();
+        std::fs::write(
+            node.join("identity.json"),
+            serde_json::to_vec(&("local", network, atoll_types::NodeId::generate(), "dev"))
+                .unwrap(),
+        )
+        .unwrap();
         let player = host.linked(&f.account, network);
         let staff = host.staff(&f.owner, Some(network));
         let plan = host
@@ -1067,6 +1110,42 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
     assert!(!host.step());
     assert!(host.auth.player_context(&f.game).is_err());
     let admin = host.staff(&f.owner, None);
+    let staff = host.staff(&f.owner, Some(f.game.subject().network));
+    let other = host.staff(&f.owner, Some(NetworkId::generate()));
+    assert_eq!(
+        host.read(&other, "job.get", json!(job))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Running, 99));
+    assert!(!json!(status).to_string().contains(&f.reference.to_string()));
+    assert!(
+        !host
+            .read(&staff, "job.list", json!({}))
+            .await
+            .unwrap()
+            .to_string()
+            .contains(&job.job_id.to_string())
+    );
+    assert!(host.plan(&staff, "job.cancel", &json!(job)).await.is_err());
+    let completed = json!({"operation":"privacy.erasure.completed", "target":job.job_id});
+    assert_eq!(
+        host.read(&admin, "audit.query", completed.clone())
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    host.registry
+        .run_maintenance(&host.store, Timestamp::now())
+        .unwrap();
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Committed, 100));
+    let events = host.read(&admin, "audit.query", completed).await.unwrap();
+    assert_eq!(events["items"].as_array().unwrap().len(), 1);
+    assert!(!events.to_string().contains(&f.reference.to_string()));
     let receipt = host
         .read(
             &admin,
@@ -1200,6 +1279,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             outcome: RoundEnd::Finished,
             winner: Some(winner.into()),
             winner_player: None,
+            result_at: None,
             sealed_at: None,
             summary: format!("{winner} was fastest"),
             placements: (1..)
@@ -1213,6 +1293,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             stats: players
                 .iter()
                 .map(|(player, delta)| GameStat {
+                    since: None,
                     player: (*player).into(),
                     stat: "best_ticks".into(),
                     delta: *delta,

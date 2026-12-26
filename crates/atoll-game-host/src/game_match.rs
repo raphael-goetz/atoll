@@ -303,12 +303,26 @@ impl GameMatch {
 
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
-        let (result, stats) = {
-            let data = self.data_mut();
-            (data.result.take(), std::mem::take(&mut data.round_stats))
-        };
+        let data = self.data_mut();
+        let result = data.result.take();
+        let result_at = data.result_at.take();
+        let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
+            .into_values()
+            .collect();
+        let mut stats = std::collections::BTreeMap::new();
+        for session in &sessions {
+            let totals = stats
+                .entry(session.player)
+                .or_insert_with(std::collections::BTreeMap::new);
+            for (name, delta) in &session.changes {
+                let total = totals.entry(name.clone()).or_insert(0_i64);
+                *total = total.saturating_add(*delta);
+            }
+        }
         let record = RoundRecord {
             sealed_at: Some(std::time::SystemTime::now()),
+            result_at,
+            sessions,
             match_id: self.id,
             game: self.build.manifest.game.clone(),
             version: self.build.manifest.version.clone(),

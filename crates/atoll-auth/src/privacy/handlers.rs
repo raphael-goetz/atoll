@@ -256,7 +256,14 @@ pub(super) fn builtins() -> Vec<Source> {
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,
-            discover: |tx, who| atoll_ops::privacy::has_activity(tx, who.reference, who.account),
+            discover: |tx, who| {
+                atoll_ops::privacy::has_activity(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                )
+            },
             export: |tx, who, limits| {
                 let rows = atoll_ops::privacy::job_history(
                     tx,
@@ -270,7 +277,13 @@ pub(super) fn builtins() -> Vec<Source> {
                 project_rows(rows, &["operation", "submitted_at", "updated_at", "state"])
             },
             erase: |tx, who, _, job| {
-                atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)
+                atoll_ops::privacy::erase_derived(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                    job,
+                )
             },
             preview: |tx, limits| {
                 let cutoff = limits.cutoff(limits.policy.history)?;
@@ -502,7 +515,15 @@ fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_stor
         );
         Ok((holds[0].id, tx.get(audit::ROWS, &2)?.unwrap()))
     })?;
-    store.write(|tx| Ok(retention::change(tx, Change::Release { id })?))?;
+    store.write(|tx| {
+        Ok(retention::change(
+            tx,
+            Change::Release {
+                id,
+                expected_revision: 1,
+            },
+        )?)
+    })?;
     assert_eq!(export(now)?.unwrap().as_array().unwrap().len(), 2);
     registry.maintain(&store, end)?;
     assert!(export(end)?.is_none());

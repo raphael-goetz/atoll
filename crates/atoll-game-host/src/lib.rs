@@ -54,7 +54,7 @@ pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{
     KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement, ProgressSink, RoundRecord,
-    RoundResult,
+    RoundResult, StatSession,
 };
 
 use state::MatchState;

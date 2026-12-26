@@ -122,10 +122,24 @@ pub(super) fn prepare(
     checkpoint: usize,
 ) -> Result<Step, ApiError> {
     let store = super::store(ctx)?;
+    let network = store.read(|tx| Ok(super::target(tx, ctx, input, true)?.subject.network))?;
+    // Open the volumes outside the store writer. A missing one must not burn
+    // the retry budget of an approved erasure.
+    let mounts = match super::world::prepare(store, network) {
+        Ok(mounts) => mounts,
+        Err(error) if error.retryable => {
+            return Ok(Step::Yield {
+                checkpoint: serde_json::json!(checkpoint),
+                retry_after: std::time::Duration::from_secs(5),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let key = store.erasure_key()?;
     let mut entry = store.preview_write(|tx| {
         let who = super::target(tx, ctx, input, true)?;
         let mut limits = Retention::load(tx, Timestamp::now())?;
+        limits.mounts = Some(mounts);
         limits.record_holds(&key);
         Ok(decision(
             registry,
@@ -170,6 +184,10 @@ pub(super) fn record(
     let rules: Rules = serde_json::from_value(entry.replay.clone().ok_or_else(unavailable)?)
         .map_err(|_| unavailable())?;
     let mut limits = Retention::load(tx, entry.erased_at)?;
+    limits.mounts = Some(
+        ctx.service::<std::sync::Arc<atoll_control::server_privacy::Mounts>>()?
+            .clone(),
+    );
     limits.record_holds(&prepared.key);
     limits.reuse_ids(rules.holds)?;
     // Approval, authorization and binding have all been rechecked by now.
@@ -345,6 +363,15 @@ impl Registry {
         for (sequence, id) in pending {
             let key = key.as_ref().ok_or_else(unavailable)?;
             let mut owner = "the decision";
+            // Open the volumes before the writer. The decision is checked
+            // first below, so a missing volume is reported as its owner.
+            let network = store.read(|tx| {
+                Ok(tx.get(REPLAY, &id)?.and_then(|row| {
+                    let network = row.value.replay?.get("network")?.clone();
+                    serde_json::from_value::<NetworkId>(network).ok()
+                }))
+            })?;
+            let mounts = network.and_then(|network| super::world::prepare(store, network).ok());
             let committed = store
                 .write(|tx| {
                     let Some(row) = tx.get(REPLAY, &id)? else {
@@ -400,11 +427,12 @@ impl Registry {
                     // the world owner's sealed selector even without a profile.
                     if found.is_none_or(|(_, account_only)| account_only) {
                         owner = "world";
-                        super::world::queue(tx, JobId::generate(), rules.world)?;
+                        let mounts = mounts.as_deref().ok_or_else(unavailable)?;
+                        super::world::queue(tx, JobId::generate(), rules.world, mounts)?;
                     }
                     if let Some((who, account_only)) = found {
                         owner = "retention";
-                        let limits = Retention::replay(
+                        let mut limits = Retention::replay(
                             tx,
                             entry.erased_at,
                             rules.policy,
@@ -412,6 +440,7 @@ impl Registry {
                             rules.holds,
                             account_only,
                         )?;
+                        limits.mounts = mounts.clone();
                         // No live job owns this replay. A pending copy of the
                         // original request must be cancelled like any other.
                         self.erase(tx, who, &limits, JobId::generate()).map_err(

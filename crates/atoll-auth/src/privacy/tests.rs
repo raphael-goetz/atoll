@@ -223,6 +223,8 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
     assert_eq!(report["protected"][0]["id"], json!(id));
     assert_eq!(report["protected"][0]["review_at"], json!(review));
     assert_eq!(report["policy"]["export_hours"], 24);
+    let stale =
+        json!({"release":{"id":id, "expected_revision":report["protected"][0]["revision"]}});
     let remaining = || {
         store
             .read(|tx| {
@@ -246,9 +248,24 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
         .await
         .unwrap();
     assert_eq!(report["protected"][0]["reason"], "legal_obligation");
-    administer(&registry, &ctx, json!({"release":{"id":id}}))
+    let error = administer(&registry, &ctx, stale).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let hold = &report["protected"][0];
+    let release = json!({"release":{"id":id,"expected_revision":hold["revision"]}});
+    let plan = registry
+        .dispatch(
+            &ctx.fresh(),
+            "privacy.retention.change",
+            Call {
+                mode: Mode::Plan,
+                input: release.clone(),
+                plan_id: None,
+            },
+        )
         .await
         .unwrap();
+    assert_eq!(plan["impact"]["changes"]["hold"], *hold);
+    administer(&registry, &ctx, release).await.unwrap();
     store
         .write(|tx| {
             let limits = Retention::load(tx, now)?;

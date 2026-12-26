@@ -4,7 +4,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use atoll_store::{ReadTransaction, Store, Table, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, players::PlayerRef};
+use atoll_types::{
+    AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp, players::PlayerRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,13 +83,14 @@ impl Identities {
 /// Discover active or historic operations for the verified identities.
 pub fn has_activity(
     tx: &impl ReadTransaction,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
 ) -> Result<bool, ApiError> {
     let ids = Identities::new(player, account);
     Ok(crate::jobs::has_activity(tx, &ids)?
         || crate::mutation::has_receipt(tx, &ids)?
-        || crate::plans::has_activity(tx, &ids)?)
+        || crate::plans::has_activity(tx, &ids, game)?)
 }
 
 /// Return the subject's own job activity without private inputs, references,
@@ -123,17 +126,29 @@ pub fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiEr
     Ok(crate::jobs::prune_history(tx, cutoff)? + crate::mutation::prune_receipts(tx, cutoff)?)
 }
 
+/// Jobs removed and other people's jobs cancelled by erasure. Only expose
+/// totals in the plan. Bind the identifiers to its private preconditions.
+pub fn affected_jobs(
+    tx: &impl ReadTransaction,
+    player: PlayerRef,
+    account: Option<AccountId>,
+    current: Option<JobId>,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    crate::jobs::erasure_jobs(tx, &Identities::new(player, account), current)
+}
+
 /// Remove private operation state in the final, audited erasure transaction.
 /// The caller supplies the verified identities and the current fenced job.
 /// A staff requester erasing another account keeps their own job receipt.
 pub fn erase_derived(
     tx: &mut WriteTx,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
     current: JobId,
 ) -> Result<(), ApiError> {
     let ids = Identities::new(player, account);
-    crate::plans::erase_derived(tx, &ids)?;
+    crate::plans::erase_derived(tx, &ids, game)?;
     crate::mutation::erase_receipts(tx, &ids)?;
     crate::jobs::erase_derived(tx, &ids, current)
 }
@@ -272,6 +287,9 @@ pub enum Grounds {
 pub struct Exception {
     /// Opaque review handle.
     pub id: ExceptionId,
+    /// Revision to present when releasing this hold.
+    #[serde(default)]
+    pub revision: u64,
     /// Registered data owner.
     pub source: String,
     /// Recorded basis for continued retention.
@@ -303,6 +321,8 @@ pub enum Change {
     Release {
         /// Exception under review.
         id: ExceptionId,
+        /// Hold revision shown on the review page.
+        expected_revision: u64,
     },
     /// Confirm ongoing protection and set the next review.
     Renew {
@@ -322,6 +342,8 @@ pub struct Inspect {}
 
 /// Trusted callbacks installed by the authority that owns the data inventory.
 pub trait Service: Send + Sync + 'static {
+    /// Lease the reviewed installation before entering a writer.
+    fn prepare(&self, ctx: &Context) -> Result<Context, ApiError>;
     /// Validate ownership, policy and the scope of the requested job.
     fn preview(
         &self,
@@ -394,6 +416,10 @@ impl<S: Service, const ERASE: bool> Operation for Job<S, ERASE> {
 
 impl<S: Service, const ERASE: bool> JobOperation for Job<S, ERASE> {
     const PRIVATE_REVIEW: bool = !ERASE;
+
+    fn prepare_review(&self, ctx: &Context, _: &Request) -> Result<Context, ApiError> {
+        self.0.prepare(ctx).map_err(retry_storage)
+    }
 
     fn preview(
         &self,

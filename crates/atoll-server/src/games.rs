@@ -77,7 +77,33 @@ impl ResultFiles {
     /// Convert a round sealed by a generation of an instance to the control
     /// plane's record.
     pub fn record(round: &RoundRecord, (instance, generation): (InstanceId, u64)) -> GameRecord {
+        let timestamp = |time: std::time::SystemTime| {
+            let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>().ok()?;
+            match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(delta) => epoch.checked_add(delta),
+                Err(delta) => epoch.checked_sub(delta.duration()),
+            }
+        };
         let result = round.result.as_ref();
+        let mut stats = Vec::new();
+        let mut append =
+            |player: Uuid, since: Option<Timestamp>, changes: &BTreeMap<String, i64>| {
+                stats.extend(changes.iter().map(|(stat, delta)| GameStat {
+                    player: player.to_string(),
+                    since,
+                    stat: stat.clone(),
+                    delta: *delta,
+                }));
+            };
+        if round.sessions.is_empty() {
+            for (player, changes) in &round.stats {
+                append(*player, None, changes);
+            }
+        } else {
+            for session in &round.sessions {
+                append(session.player, timestamp(session.since), &session.changes);
+            }
+        }
         GameRecord {
             key: GameRecord::key_of(
                 instance,
@@ -98,13 +124,8 @@ impl ResultFiles {
             },
             winner: result.and_then(|r| r.winner.clone()),
             winner_player: result.and_then(|r| r.winner_player).map(PlayerId),
-            sealed_at: round.sealed_at.and_then(|time| {
-                let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>().ok()?;
-                match time.duration_since(std::time::UNIX_EPOCH) {
-                    Ok(delta) => epoch.checked_add(delta),
-                    Err(delta) => epoch.checked_sub(delta.duration()),
-                }
-            }),
+            sealed_at: round.sealed_at.and_then(timestamp),
+            result_at: round.result_at.and_then(timestamp),
             summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
             placements: result
                 .map(|r| {
@@ -118,17 +139,7 @@ impl ResultFiles {
                         .collect()
                 })
                 .unwrap_or_default(),
-            stats: round
-                .stats
-                .iter()
-                .flat_map(|(player, stats)| {
-                    stats.iter().map(|(stat, delta)| GameStat {
-                        player: player.to_string(),
-                        stat: stat.clone(),
-                        delta: *delta,
-                    })
-                })
-                .collect(),
+            stats,
         }
     }
 }
@@ -800,6 +811,8 @@ mod tests {
 
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
+            result_at: None,
+            sessions: vec![],
             sealed_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(60)),
             match_id: 1,
             game: "ring".into(),

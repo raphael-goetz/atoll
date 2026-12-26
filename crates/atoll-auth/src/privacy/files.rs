@@ -1,5 +1,5 @@
-//! Private content-addressed staging. Root changes and collection share the
-//! store writer lock. No ordinary artifact path can serve an export digest.
+//! Private content-addressed staging. Publication pins bytes before taking the
+//! store writer. Collection uses its own barrier and a read snapshot.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use atoll_control::server_privacy::Binding;
+use atoll_control::server_privacy::{Binding, Survey};
 use atoll_ops::{
     Context, PrincipalKind,
     jobs::{self, JobId, Step},
@@ -46,6 +46,10 @@ struct Files {
     link: Option<TokenId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     installation: Option<Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survey: Option<Survey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<BlobId>,
     sections: BTreeMap<String, Option<BlobId>>,
     archive: Option<BlobId>,
     published: Option<Timestamp>,
@@ -121,6 +125,12 @@ pub(super) struct Section {
     pub name: &'static str,
     pub section: Option<Value>,
     pub installation: Option<Binding>,
+    pub before: Option<Survey>,
+    pub after: Option<Survey>,
+}
+
+pub(super) fn resume(tx: &impl ReadTransaction, job: JobId) -> Result<Option<Survey>, ApiError> {
+    Ok(tx.get(FILES, &job)?.and_then(|row| row.value.survey))
 }
 
 pub(super) fn stage(
@@ -135,6 +145,8 @@ pub(super) fn stage(
         name,
         section,
         installation,
+        before,
+        after,
     } = projection;
     let bytes = section
         .as_ref()
@@ -143,8 +155,11 @@ pub(super) fn stage(
         .map_err(|_| unavailable())?;
     let owner = &ctx.principal;
     let binding = binding(who.reference, who.account)?;
-    store
-        .write(|tx| {
+    let mounts = installation
+        .map(|_| world::prepare(store, who.subject.network))
+        .transpose()?;
+    let commit = |hash| {
+        store.write(|tx| {
             let current = target(tx, ctx, input, false)?;
             if current.reference != who.reference
                 || current.account != who.account
@@ -153,7 +168,11 @@ pub(super) fn stage(
                 return Err(forbidden().into());
             }
             if let Some(expected) = installation
-                && world::binding(tx, store, who)? != expected
+                && mounts
+                    .as_ref()
+                    .ok_or_else(unavailable)?
+                    .checked(tx, who.subject.network)?
+                    != expected
             {
                 return Err(conflict("Mounted nodes changed during export").into());
             }
@@ -173,6 +192,8 @@ pub(super) fn stage(
                         None
                     },
                     installation: None,
+                    survey: None,
+                    pages: Vec::new(),
                     sections: BTreeMap::new(),
                     archive: None,
                     published: None,
@@ -184,18 +205,32 @@ pub(super) fn stage(
             // A crash between staging and the fenced cursor update can replay
             // this call. Never replace a section that already committed.
             if !files.sections.contains_key(name) {
-                let hash = bytes
-                    .map(|data| Ok::<_, atoll_store::Error>(blobs(store)?.put(&data)?))
-                    .transpose()?;
                 if installation.is_some() {
+                    if files.survey != before
+                        || (files.installation.is_some() && files.installation != installation)
+                    {
+                        return Err(conflict("World export progress changed").into());
+                    }
                     files.installation = installation;
+                    files.survey = after;
                 }
-                files.sections.insert(name.to_owned(), hash);
+                if after.is_some() {
+                    files.pages.extend(hash);
+                } else {
+                    files.sections.insert(name.to_owned(), hash);
+                }
                 tx.put(FILES, &job, &files, None)?;
             }
             Ok(())
         })
-        .map_err(Into::into)
+    };
+    match bytes {
+        Some(data) => blobs(store)?
+            .put_and_pin(&data, |id| commit(Some(id)))
+            .map_err(|_| unavailable())?,
+        None => commit(None),
+    }
+    .map_err(Into::into)
 }
 
 fn archive(files: &Files, blobs: BlobStore, locale: Locale) -> Result<Vec<u8>, ApiError> {
@@ -219,6 +254,25 @@ fn archive(files: &Files, blobs: BlobStore, locale: Locale) -> Result<Vec<u8>, A
     write!(zip, r#"{{"locale":"{language}","sections":{{"#).map_err(|_| unavailable())?;
     let mut separator = "";
     for (name, id) in &files.sections {
+        if name == world::NAME && !files.pages.is_empty() {
+            write!(zip, r#"{separator}"world":["#).map_err(|_| unavailable())?;
+            let mut comma = "";
+            for page in files.pages.iter().chain(id) {
+                let bytes = blobs.get(*page).map_err(|_| unavailable())?;
+                let rows = bytes
+                    .strip_prefix(b"[")
+                    .and_then(|s| s.strip_suffix(b"]"))
+                    .ok_or_else(unavailable)?;
+                if !rows.is_empty() {
+                    zip.write_all(comma.as_bytes()).map_err(|_| unavailable())?;
+                    zip.write_all(rows).map_err(|_| unavailable())?;
+                    comma = ",";
+                }
+            }
+            zip.write_all(b"]").map_err(|_| unavailable())?;
+            separator = ",";
+            continue;
+        }
         if let Some(id) = id {
             // Section names are restricted to ASCII letters and underscores.
             write!(zip, r#"{separator}"{name}":"#).map_err(|_| unavailable())?;
@@ -240,7 +294,8 @@ pub(super) fn assemble(
     let row = store
         .read(|tx| tx.get(FILES, &job))?
         .ok_or_else(unavailable)?;
-    if row.value.sections.len() != sources.len()
+    if row.value.survey.is_some()
+        || row.value.sections.len() != sources.len()
         || sources
             .iter()
             .any(|source| !row.value.sections.contains_key(source.name))
@@ -251,13 +306,16 @@ pub(super) fn assemble(
         return Ok(Step::Ready(json!(id)));
     }
     let bytes = archive(&row.value, blobs(store)?, locale)?;
-    let hash = store.write(|tx| {
-        let mut files = row.value;
-        let hash = blobs(store)?.put(&bytes)?;
-        files.archive = Some(hash);
-        tx.put(FILES, &job, &files, Some(row.version))?;
-        Ok(hash)
-    })?;
+    let hash = blobs(store)?
+        .put_and_pin(&bytes, |hash| {
+            store.write(|tx| {
+                let mut files = row.value;
+                files.archive = Some(hash);
+                tx.put(FILES, &job, &files, Some(row.version))?;
+                Ok(hash)
+            })
+        })
+        .map_err(|_| unavailable())??;
     Ok(Step::Ready(json!(hash)))
 }
 
@@ -275,7 +333,15 @@ pub(super) fn publish(
         return Err(forbidden());
     }
     if row.value.sections.contains_key(world::NAME)
-        && row.value.installation.take() != Some(world::binding(tx, store, who)?)
+        && row.value.installation.take()
+            != Some(
+                limits
+                    .mounts
+                    .as_ref()
+                    .ok_or_else(unavailable)?
+                    .checked(tx, who.subject.network)
+                    .map_err(|_| unavailable())?,
+            )
     {
         return Err(conflict("Mounted nodes changed during export"));
     }
@@ -283,8 +349,13 @@ pub(super) fn publish(
     if ready != json!(id) || row.value.published.is_some() {
         return Err(unavailable());
     }
-    blobs(store)?.verify(id).map_err(|_| unavailable())?;
+    // FILES already roots this archive. Never reacquire a publication pin
+    // while holding the writer that another pinned publisher may need.
+    blobs(store)?
+        .verify_referenced(id)
+        .map_err(|_| unavailable())?;
     row.value.sections.clear();
+    row.value.pages.clear();
     row.value.published = Some(limits.now);
     let lifetime = Duration::from_secs(u64::from(limits.policy.export_hours) * 3600);
     row.value.expires = Some(limits.now.checked_add(lifetime).ok_or_else(unavailable)?);
@@ -355,18 +426,19 @@ pub(super) fn download(
 }
 
 pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
-    store
-        .write(|tx| {
+    blobs(store)?.collect_snapshot(|| {
+        store.read(|tx| {
             let mut live = HashSet::new();
             tx.visit(FILES, |_, row| {
                 live.extend(row.value.archive);
+                live.extend(row.value.pages);
                 live.extend(row.value.sections.into_values().flatten());
                 Ok(())
             })?;
-            blobs(store)?.gc(&live, Duration::ZERO)?;
-            Ok(())
+            Ok(live)
         })
-        .map_err(Into::into)
+    })?;
+    Ok(())
 }
 
 // Persist reductions as upper bounds. Raising the policy later must never
@@ -588,6 +660,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::new(),
             archive: None,
             published: None,
@@ -619,6 +693,28 @@ mod tests {
     }
 
     #[test]
+    fn inaccessible_private_storage_defers_collection_without_stopping_jobs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let private = blobs(&store)?;
+        let orphan = private.put(b"unfinished")?;
+        let root = dir.path().join("blobs/private-exports");
+        let offline = dir.path().join("offline");
+        std::fs::rename(&root, &offline)?;
+        std::fs::write(&root, [])?;
+        let now = Timestamp::now();
+        let registry = crate::privacy::Registry::default();
+        registry.maintain(&store, now)?;
+        std::fs::remove_file(&root)?;
+        std::fs::rename(&offline, &root)?;
+        private.verify(orphan)?;
+        registry.maintain(&store, now.checked_add(Duration::from_secs(60)).unwrap())?;
+        assert!(private.get(orphan).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_collection_reclaims_only_abandoned_private_data()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
@@ -645,6 +741,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::from([("players".into(), Some(staged))]),
             archive: None,
             published: None,
@@ -792,6 +890,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::new(),
             archive: Some(id),
             published: Some(now),

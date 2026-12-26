@@ -128,7 +128,15 @@ fn releasing_an_open_case_preserves_the_pending_erasure_until_resolution() -> at
         let id = limits.protect(tx, NAME, &key, Grounds::ActiveCase, review, None)?;
         Ok((key, id))
     })?;
-    store.write(|tx| Ok(retention::change(tx, Change::Release { id })?))?;
+    store.write(|tx| {
+        Ok(retention::change(
+            tx,
+            Change::Release {
+                id,
+                expected_revision: 1,
+            },
+        )?)
+    })?;
     let registry = Registry::default();
     registry.maintain(&store, now)?;
     let later = now.checked_add(days(1)).unwrap();

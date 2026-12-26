@@ -15851,6 +15851,17 @@
                 },
                 "type": "array"
               },
+              "result_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time the roster committed its places and winner, before sealing."
+              },
               "round": {
                 "description": "Round number within the match.",
                 "format": "uint32",
@@ -15929,6 +15940,17 @@
               "player": {
                 "description": "Player UUID, hyphenated.",
                 "type": "string"
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First contribution from this roster session. Absent on legacy reports."
               },
               "stat": {
                 "description": "Statistic name.",
@@ -60559,7 +60581,7 @@
                 "type": "null"
               }
             ],
-            "description": "Absent while pending."
+            "description": "Absent while pending or settled by erasure."
           },
           "response": {
             "description": "Reasoned outcome, absent while pending.",
@@ -60571,6 +60593,17 @@
           "sanction": {
             "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/SanctionId",
             "description": "Appealed sanction."
+          },
+          "settled_by_erasure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When erasure settled an undecided appeal. Only held records survive."
           },
           "statement": {
             "description": "The player's own statement.",
@@ -60757,6 +60790,17 @@
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/SanctionId",
             "description": "Appealed sanction."
           },
+          "settled_by_erasure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When erasure settled an undecided appeal. Only held records survive."
+          },
           "statement": {
             "description": "Literal statement. Render as plain text.",
             "type": "string"
@@ -60774,7 +60818,7 @@
                 "type": "null"
               }
             ],
-            "description": "Absent while pending."
+            "description": "Absent while pending or settled by erasure."
           },
           "via": {
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Via",
@@ -60848,6 +60892,17 @@
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
               },
+              "settled_by_erasure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When erasure settled an undecided appeal. Only held records survive."
+              },
               "statement": {
                 "description": "Literal statement. Render as plain text.",
                 "type": "string"
@@ -60865,7 +60920,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Absent while pending."
+                "description": "Absent while pending or settled by erasure."
               },
               "via": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Via",
@@ -61121,7 +61176,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Absent while pending."
+                "description": "Absent while pending or settled by erasure."
               },
               "response": {
                 "description": "Reasoned outcome, absent while pending.",
@@ -61133,6 +61188,17 @@
               "sanction": {
                 "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
+              },
+              "settled_by_erasure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When erasure settled an undecided appeal. Only held records survive."
               },
               "statement": {
                 "description": "The player's own statement.",
@@ -62797,6 +62863,28 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "An independent reviewer decided the appeal and closed the case.",
                 "properties": {
                   "appeal_decided": {
@@ -63830,6 +63918,28 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "An independent reviewer decided the appeal and closed the case.",
                 "properties": {
                   "appeal_decided": {
@@ -64772,6 +64882,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -65774,6 +65906,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -67052,6 +67206,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -73435,6 +73611,17 @@
                 },
                 "type": "array"
               },
+              "result_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time the roster committed its places and winner, before sealing."
+              },
               "round": {
                 "description": "Round number within the match.",
                 "format": "uint32",
@@ -73512,6 +73699,17 @@
               "player": {
                 "description": "Player UUID, hyphenated.",
                 "type": "string"
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First contribution from this roster session. Absent on legacy reports."
               },
               "stat": {
                 "description": "Statistic name.",
@@ -77229,13 +77427,20 @@
               "release": {
                 "additionalProperties": false,
                 "properties": {
+                  "expected_revision": {
+                    "description": "Hold revision shown on the review page.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "id": {
                     "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/ExceptionId",
                     "description": "Exception under review."
                   }
                 },
                 "required": [
-                  "id"
+                  "id",
+                  "expected_revision"
                 ],
                 "type": "object"
               }
@@ -77308,6 +77513,13 @@
                 "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Timestamp",
                 "description": "The next mandatory staff review."
               },
+              "revision": {
+                "default": 0,
+                "description": "Revision to present when releasing this hold.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "source": {
                 "description": "Registered data owner.",
                 "type": "string"
@@ -77326,6 +77538,7 @@
             },
             "required": [
               "id",
+              "revision",
               "source",
               "reason",
               "review_at",
@@ -126161,7 +126374,7 @@
     },
     "/v1/operations/support.close": {
       "post": {
-        "description": "Within 14 days the player's next message opens it again, unassigned, unless 30 of their messages have no answer: then only staff can. It is deleted 180 days after it ended.",
+        "description": "The Support conversations period in Data retention runs from closing. The player's next message reopens the conversation unassigned for up to 14 days, or until deletion if earlier. After 30 unanswered messages only staff can reopen it.",
         "operationId": "support.close",
         "parameters": [
           {
@@ -127300,7 +127513,7 @@
     },
     "/v1/operations/support.resolve": {
       "post": {
-        "description": "Within 14 days the player's next message brings it back to its owner, unless 30 of their messages have no answer. After that a new one starts.",
+        "description": "For up to 14 days, or until deletion if earlier, the player's next message brings it back to its owner unless 30 messages are unanswered. The Support conversations period in Data retention runs from resolution.",
         "operationId": "support.resolve",
         "parameters": [
           {
@@ -127433,7 +127646,7 @@
     },
     "/v1/operations/support.send": {
       "post": {
-        "description": "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts 14 days after the end.",
+        "description": "Linked players only, including while banned. Continues your conversation, reopens it for up to 14 days while it is still stored, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts after 14 days or earlier deletion.",
         "operationId": "support.send",
         "parameters": [
           {

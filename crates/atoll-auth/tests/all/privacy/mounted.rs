@@ -57,6 +57,76 @@ fn mount(path: &Path, game: &PlayerSession, node: NodeId) {
 }
 
 #[tokio::test]
+async fn surveys_resume_between_regions_and_roots_without_repeating_the_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let node = NodeId::generate();
+    enroll(&host, network, node);
+    let root = dir.path().join("privacy-nodes").join(node.to_string());
+    mount(&root, &f.game, node);
+    let instances = root.join("dev/instances");
+    let original = instances
+        .join(f.game.session().destination.backend.to_string())
+        .join("data/world");
+    let second = instances
+        .join(InstanceId::generate().to_string())
+        .join("data/world");
+    fs::create_dir_all(second.join("stats")).unwrap();
+    let name = format!("stats/{}.json", f.game.subject().player);
+    fs::copy(original.join(&name), second.join(&name)).unwrap();
+    let regions = original.join("entities");
+    fs::create_dir_all(&regions).unwrap();
+    for x in 0..9 {
+        fs::write(regions.join(format!("r.{x}.0.mca")), [0; 8192]).unwrap();
+    }
+    let input = json!({"reference": f.reference, "reason": "subject_request"});
+    drop(host);
+    for op in ["privacy.export", "privacy.erase"] {
+        let job: JobRef = {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            serde_json::from_value(host.change(&staff, op, input.clone()).await).unwrap()
+        };
+        let mut previous = 0;
+        let mut yields = 0;
+        loop {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            if !host.step() {
+                break;
+            }
+            let status = host.status(&staff, job).await;
+            if status.progress == previous {
+                yields += 1;
+            }
+            previous = status.progress;
+        }
+        assert!(yields >= 3);
+        let host = Host::open(&dir);
+        let staff = host.staff(&f.owner, Some(network));
+        if op == "privacy.export" {
+            let download = host
+                .read(&staff, "privacy.download", json!(job))
+                .await
+                .unwrap();
+            let bytes = STANDARD
+                .decode(download["archive_base64"].as_str().unwrap())
+                .unwrap();
+            let (archive, _) = unpack(&bytes);
+            assert_eq!(archive["sections"]["world"].as_array().unwrap().len(), 2);
+        } else {
+            host.registry
+                .run_maintenance(&host.store, Timestamp::now())
+                .unwrap();
+            assert!(!original.join(&name).exists() && !second.join(&name).exists());
+            assert_eq!(host.status(&staff, job).await.state, State::Committed);
+        }
+    }
+}
+
+#[tokio::test]
 async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);
@@ -391,4 +461,66 @@ async fn a_staged_archive_must_still_belong_to_the_submitting_actor_and_requeste
                 .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn ending_a_native_ban_waits_for_its_network_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let node = NodeId::generate();
+    enroll(&host, network, node);
+    enroll(&host, NetworkId::generate(), NodeId::generate());
+    let root = dir.path().join("privacy-nodes").join(node.to_string());
+    mount(&root, &f.game, node);
+    let config = root.join(format!(
+        "dev/instances/{}/data/data",
+        f.game.session().destination.backend
+    ));
+    fs::create_dir_all(&config).unwrap();
+    let bans = config.join("banned-players.json");
+    fs::write(
+        &bans,
+        serde_json::to_vec(&json!([{
+            "uuid":f.game.subject().player, "name":"visitor", "reason":"rule",
+            "source":"console", "expires":"forever"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let staff = host.staff(&f.owner, Some(network));
+    host.change(
+        &staff,
+        "privacy.erase",
+        json!({"reference": f.reference, "reason":"subject_request"}),
+    )
+    .await;
+    while host.step() {}
+    let admin = host.staff(&f.owner, None);
+    let survey = |seconds| {
+        let now = Timestamp::now()
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap();
+        host.registry.run_maintenance(&host.store, now).unwrap();
+    };
+    let held = || async {
+        host.read(&admin, "privacy.retention.preview", json!({}))
+            .await
+            .unwrap()["protected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"] == "world")
+    };
+    survey(0);
+    assert!(held().await);
+    fs::write(&bans, b"[]").unwrap();
+    let offline = dir.path().join("offline");
+    fs::rename(&root, &offline).unwrap();
+    survey(120);
+    assert!(held().await);
+    fs::rename(offline, root).unwrap();
+    survey(240);
+    assert!(!held().await);
 }

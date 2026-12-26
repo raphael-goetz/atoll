@@ -256,6 +256,7 @@ async fn denied_exports_and_evidence_reads_leave_redacted_immutable_records_unti
     let secret = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &secret).unwrap();
     let f = Fixture {
+        store: store.clone(),
         owner: staff(&auth, "owner", &secret, None),
         auth,
         registry: registry().unwrap(),

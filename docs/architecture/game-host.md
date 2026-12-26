@@ -193,7 +193,7 @@ The arena driver gives the game host a `ResultFiles` sink: each sealed
 `RoundRecord` becomes one JSON file in the instance's `data/results`, written
 to a temporary file, synced and renamed. The node agent submits them with
 `node.results` (reporting grant), one report per instance and tick with up to
-32 records and 160 KiB, and deletes each file once control stored it. If
+32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a
 time and moves a record that is refused alone to `data/refused` with an error
 in its log. Other errors keep the files for the next tick; the remaining

@@ -85,6 +85,28 @@ impl Class {
         Ok(values)
     }
 
+    // A login refresh changes last_used, which is not an access change.
+    pub(crate) fn affected(
+        self,
+        tx: &impl ReadTransaction,
+        issuer: AccountId,
+    ) -> Result<Vec<Value>, ApiError> {
+        let mut keys = Vec::new();
+        tx.visit(CREDENTIALS, |id, row| {
+            let c = row.value;
+            if self.matches(&c) && c.issuer == issuer {
+                keys.push(json!([
+                    id,
+                    generation(&c.verifier),
+                    c.expires_at,
+                    c.revoked_at
+                ]));
+            }
+            Ok(())
+        })?;
+        Ok(keys)
+    }
+
     fn candidates(
         self,
         tx: &impl ReadTransaction,

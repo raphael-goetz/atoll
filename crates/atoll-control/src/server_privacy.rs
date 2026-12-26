@@ -9,7 +9,7 @@ mod roots;
 pub use atoll_world::player_files::live_report;
 pub use console::pending_commands;
 use roots::Inventory;
-pub use roots::{Binding, binding};
+pub use roots::{Binding, Mounts, binding};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -63,6 +63,11 @@ impl Erasure {
         }
     }
 
+    /// Scope of the acknowledgement after the last save.
+    pub fn network(&self) -> NetworkId {
+        self.network
+    }
+
     /// Rejoining this network before the final save is cleaned could restore
     /// the old inventory or erase progress from the new session.
     pub fn blocks_login(&self, network: NetworkId, player: PlayerId) -> bool {
@@ -71,9 +76,13 @@ impl Erasure {
 
     /// Bind a committed request to the same enrolled hosts and offline mounts
     /// that will be checked again before delivery and acknowledgment.
-    pub fn bind(&mut self, tx: &WriteTx) -> io::Result<bool> {
-        let inventory = Inventory::open(tx, tx.data_dir(), Some(self.network))?;
-        self.binding = Some(inventory.binding(self.network)?);
+    pub fn bind(
+        &mut self,
+        tx: &impl atoll_store::ReadTransaction,
+        mounts: &Mounts,
+    ) -> io::Result<bool> {
+        let inventory = &mounts.inventory;
+        self.binding = Some(mounts.checked(tx, self.network)?);
         self.hosts = inventory.pins(self.network);
         Ok(inventory
             .groups
@@ -366,6 +375,84 @@ impl Scan {
     }
 }
 
+/// A durable position in an ordered installation survey. The digest fences
+/// root insertion, removal and replacement between two pages.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Survey {
+    layout: BlobId,
+    root: usize,
+    region: Option<player_files::RegionCursor>,
+}
+
+impl Mounts {
+    /// Survey one instance and at most four entity regions in a worker turn.
+    pub fn page(
+        &self,
+        tx: &Snapshot,
+        who: &crate::console_privacy::Subject<'_>,
+        limits: Limits,
+        export: bool,
+        cursor: Option<Survey>,
+    ) -> io::Result<(Vec<Value>, Option<Survey>)> {
+        let network = who.network;
+        let binding = self.checked(tx, network)?;
+        let group = self.inventory.groups.get(&network);
+        let mut hash = blake3::Hasher::new();
+        hash.update(&serde_json::to_vec(&binding)?);
+        if let Some(group) = group {
+            for root in group.roots.keys() {
+                hash.update(root.as_os_str().as_encoded_bytes());
+                hash.update(&[0]);
+            }
+        }
+        let layout = BlobId::digest(hash.finalize().as_bytes());
+        if cursor.is_some_and(|c| c.layout != layout) {
+            return Err(invalid());
+        }
+        let index = cursor.map_or(0, |c| c.root);
+        let Some(group) = group else {
+            return Ok((Vec::new(), None));
+        };
+        let Some(root) = group.roots.keys().nth(index) else {
+            return Ok((Vec::new(), None));
+        };
+        let region = cursor.and_then(|c| c.region);
+        let (rows, more) = player_files::inspect_page(
+            root,
+            Selector::new(network, who.player),
+            limits.now,
+            export,
+            region,
+        )
+        .map_err(|_| invalid())?;
+        let mut scan = Scan {
+            rows,
+            ..Scan::default()
+        };
+        if region.is_none() {
+            let player = Subject {
+                network,
+                player: who.player,
+                names: who.names,
+            };
+            let fences = Fences::load(tx, network).map_err(|_| invalid())?;
+            scan.commands(root, limits.now, Some(who), None)?;
+            scan.buffers(root, limits, Some(&player), None)?;
+            scan.rounds(root, limits, network, &fences, Some(&player), false)?;
+            if scan.blocked {
+                return Err(invalid());
+            }
+        }
+        let root = index + usize::from(more.is_none());
+        let next = (root < group.roots.len()).then_some(Survey {
+            layout,
+            root,
+            region: more,
+        });
+        Ok((scan.rows, next))
+    }
+}
+
 /// Read only this network's saved state, including in-progress server files.
 pub fn inspect(
     tx: &Snapshot,
@@ -557,25 +644,60 @@ fn collect(
 /// acknowledgment transaction so a stopped agent cannot start in between.
 pub struct Delivery {
     inventory: Inventory,
+    checked: Option<Inventory>,
     /// Requests still waiting for a writer to drain.
     pub pending: HashSet<BlobId>,
     /// Requests not delivered because their original storage is unavailable.
     pub deferred: HashSet<BlobId>,
     /// Native restrictions that still require review.
-    pub active: HashMap<BlobId, Option<Timestamp>>,
+    pub active: HashMap<BlobId, (NetworkId, Option<Timestamp>)>,
+    /// Networks with complete surveys under unchanged enrollment and leases.
+    pub surveyed: HashSet<NetworkId>,
 }
 
 impl Delivery {
-    /// Recheck delivered jobs against the original hosts. A false result
-    /// means there may also be restrictions on a currently absent volume.
-    pub fn verify(&mut self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<bool> {
+    /// Reopen the mount points outside the writer, keeping both sets of leases
+    /// through the acknowledgment. A moved mount must not count as a receipt.
+    pub fn refresh(&mut self, tx: &Snapshot, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
         let current = Inventory::open(tx, tx.data_dir(), None)?;
         let blocked = uncovered(&current, jobs);
         self.deferred.extend(
             jobs.iter()
                 .filter_map(|(id, job)| blocked.contains(&job.network).then_some(*id)),
         );
-        Ok(self.deferred.is_empty() && self.inventory.unchanged(&current))
+        self.checked = Some(current);
+        Ok(())
+    }
+
+    /// Fence a concurrent enrollment change without touching any host.
+    pub fn verify(&mut self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<bool> {
+        let current = self.checked.as_ref().ok_or_else(invalid)?;
+        let mut complete = self.inventory.unchanged(current);
+        self.surveyed.clear();
+        let blocked: HashSet<_> = jobs
+            .iter()
+            .filter_map(|(id, job)| self.deferred.contains(id).then_some(job.network))
+            .collect();
+        for (&network, group) in &current.groups {
+            if !current.current(tx, network)? {
+                complete = false;
+                self.deferred.extend(
+                    jobs.iter()
+                        .filter_map(|(id, job)| (job.network == network).then_some(*id)),
+                );
+            } else if !blocked.contains(&network)
+                && group.complete()
+                && self
+                    .inventory
+                    .groups
+                    .get(&network)
+                    .is_some_and(roots::Group::complete)
+                && self.inventory.binding(network)? == current.binding(network)?
+            {
+                self.surveyed.insert(network);
+            }
+        }
+        Ok(self.deferred.is_empty() && complete)
     }
 
     /// Missing or damaged files delayed a request or a regular sweep.
@@ -635,7 +757,7 @@ fn deliver_with(
             Err(_) => group.failed = true,
         }
         match held_bans(network, group, limits.now) {
-            Ok(held) => active.extend(held),
+            Ok(held) => active.extend(held.into_iter().map(|(key, until)| (key, (network, until)))),
             Err(_) => group.failed = true,
         }
         if group.failed {
@@ -648,6 +770,8 @@ fn deliver_with(
         .collect();
     Ok(Delivery {
         inventory,
+        checked: None,
+        surveyed: HashSet::new(),
         pending,
         deferred,
         active,

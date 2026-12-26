@@ -116,7 +116,7 @@ impl Mutation for FileAppeal {
         if appeal.subject != subject
             || appeal.sanction != input.sanction
             || appeal.statement != input.statement.trim()
-            || appeal.verdict.is_some()
+            || !appeal.pending()
         {
             return Err(changed());
         }

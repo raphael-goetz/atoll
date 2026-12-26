@@ -85,13 +85,14 @@ is registered as the `appeals` source of the
 
 | Record | Kept | Then |
 | --- | --- | --- |
-| Pending appeal | Until decided | Never expires while pending |
+| Pending appeal | Until decision or appellant erasure | Closed by a decision or settled by erasure |
 | Decided appeal with statement and response | `audit` days from the decision | Deleted with its index entry |
 
-An erasure request deletes the player's decided appeals, replaces an erased
-staff account in other verdicts and defers pending appeals with an
-`active_case` exception reviewed every 30 days. Releasing the exception
-while an appeal is pending schedules deletion after the decision. An export
+Erasing an appellant settles any pending appeal and closes its case in the
+same transaction. This leaves enforcement unchanged. The appeal and index
+entry are removed unless a hold protects them. A protected appeal records
+the settlement time without a staff verdict. Erasing a staff account replaces
+its attribution in decided appeals. An export
 lists the player's own statements and outcomes, and only the role and date
 for staff. It omits free-form replies and expired decisions, even before a
 sweep. The case timeline keeps only appeal IDs, outcomes and the deciding

@@ -274,7 +274,13 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
         .find(|s| s.name == "operations")
         .unwrap();
     last.erase = |tx, who, _, job| {
-        atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)?;
+        atoll_ops::privacy::erase_derived(
+            tx,
+            (who.subject.network, who.subject.player),
+            who.reference,
+            who.account,
+            job,
+        )?;
         if who.subject.player.0.as_u128() == 2 {
             return Err(ApiError::new(
                 ErrorCode::Internal,
@@ -751,7 +757,13 @@ fn abrupt_exit_during_replay_preserves_only_complete_decisions() {
             .find(|s| s.name == "operations")
             .unwrap();
         operations.erase = |tx, who, _, job| {
-            atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)?;
+            atoll_ops::privacy::erase_derived(
+                tx,
+                (who.subject.network, who.subject.player),
+                who.reference,
+                who.account,
+                job,
+            )?;
             if who.subject.player.0.as_u128() == 2 {
                 process::exit(EXIT);
             }

@@ -180,11 +180,13 @@ mod tests {
             outcome: RoundEnd::Finished,
             winner: None,
             winner_player: None,
+            result_at: None,
             sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![
                 GameStat {
+                    since: None,
                     player: "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a".into(),
                     stat: "falls".into(),
                     delta: 1,
@@ -269,6 +271,40 @@ mod tests {
         assert!(refused.join("0000.json").is_file());
         assert!(refused.join("0002.json").is_file());
         assert_eq!(files(&refused), 2);
+    }
+
+    #[tokio::test]
+    async fn a_future_seal_only_sets_aside_its_own_round() {
+        let root = tempfile::tempdir().unwrap();
+        let outbox = outbox(root.path(), "arena");
+        for round in 1..=3 {
+            write(&outbox, round, 1);
+        }
+        let now = atoll_types::Timestamp::now();
+        let bad = outbox.dir.join("0001.json");
+        let mut record: GameRecord = serde_json::from_slice(&fs::read(&bad).unwrap()).unwrap();
+        record.sealed_at = now.checked_add(std::time::Duration::from_secs(86400));
+        fs::write(&bad, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut stored = Vec::new();
+        drain(std::slice::from_ref(&outbox), |_, _, records| {
+            let accepted = records.iter().try_for_each(|record| record.check_seal(now));
+            let result = accepted.map(|()| {
+                stored.extend(records.iter().map(|record| record.round));
+                receipt(&records)
+            });
+            async move { result }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stored, [2, 3]);
+        assert_eq!(files(&outbox.dir), 0);
+        assert!(
+            outbox
+                .dir
+                .with_file_name(REFUSED)
+                .join("0001.json")
+                .is_file()
+        );
     }
 
     #[tokio::test]

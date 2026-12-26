@@ -192,7 +192,7 @@ impl Records {
                     accepted_at: now,
                 };
                 let commands = vec![
-                    queued(1, "say OwnProfile hidden-command"),
+                    queued(1, "tell OwnProfile hidden-command"),
                     queued(2, "say OtherProfile"),
                 ];
                 tx.put(CONSOLE, &(network, instance), &commands, Some(0))?;
@@ -262,10 +262,10 @@ impl Records {
         assert_eq!(sections["social"]["blocked"], 1);
         assert_eq!(sections["chat"][0]["erased_at"], json!(self.notice));
         assert_eq!(sections["cases"][0]["role"], "subject");
-        assert_eq!(sections["cases"][0]["status"], "resolved");
+        assert_eq!(sections["cases"][0]["status"], "claimed");
         assert_eq!(sections["sanctions"][0]["kind"], "warn");
         assert_eq!(sections["appeals"][0]["statement"], "Please review");
-        assert_eq!(sections["appeals"][0]["outcome"], "uphold");
+        assert!(sections["appeals"][0]["outcome"].is_null());
         assert_eq!(sections["assist_annotations"][0]["labels"], json!(["spam"]));
         let messages = sections["support"][0]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
@@ -324,7 +324,12 @@ impl Records {
                 assert!(!uploads::privacy::discover(tx, account)?);
                 assert!(!assets::privacy::discover(tx, &actors)?);
                 assert!(!edits::discover(tx, &actors)?);
-                assert!(!privacy::has_activity(tx, f.reference, Some(account))?);
+                assert!(!privacy::has_activity(
+                    tx,
+                    (network, player),
+                    f.reference,
+                    Some(account)
+                )?);
                 // Check this before the independent maintenance sweep, which
                 // can expire the bystander's command on a slow machine.
                 let commands = tx
@@ -492,20 +497,8 @@ fn moderation(
         at,
     )?;
     let revision = cases::get(tx, net, case)?.revision;
-    let claimed = cases::edit(tx, net, case, revision, reviewer, cases::Edit::Claim, at)?;
-    appeals::decide(
-        tx,
-        net,
-        confirmation(reviewer),
-        &appeals::Decide {
-            id: appeal.id,
-            expected_revision: claimed.revision,
-            outcome: appeals::Outcome::Uphold,
-            reason: "hidden-verdict".into(),
-            response: "hidden-response".into(),
-        },
-        at,
-    )?;
+    cases::edit(tx, net, case, revision, reviewer, cases::Edit::Claim, at)?;
+    // Leave the appeal undecided. The erasure must also close its case.
     private.extend([
         case.to_string(),
         reviewer.to_string(),

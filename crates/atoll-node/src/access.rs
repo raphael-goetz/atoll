@@ -13,7 +13,7 @@ use std::{
     time::SystemTime,
 };
 
-use atoll_ops::instances::{Outcome, Request, Task};
+use atoll_ops::instances::{Outcome, Request, Task, private_entry};
 use atoll_types::{
     ErrorCode, InstanceId, Timestamp,
     instances::{
@@ -299,40 +299,10 @@ fn io_code(error: &io::Error) -> ErrorCode {
     }
 }
 
-// The workspace grant cannot stand in for permission to inspect player data.
-// Hide the entries as well as their contents: some names are player UUIDs.
-fn private(part: &str) -> bool {
-    let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-    name.starts_with(".tmp")
-        || crate::world::private_entry(&name)
-        || matches!(
-            name.as_str(),
-            "players"
-                | "playerdata"
-                | "stats"
-                | "advancements"
-                | "entities"
-                | "atoll-furniture.json"
-                | ".atoll"
-                | ".atoll-privacy"
-                | "results"
-                | "refused"
-                | "console"
-                | "clicks"
-                | "live.json"
-                | "arena.json"
-                | "usercache.json"
-                | "ops.json"
-                | "whitelist.json"
-                | "banned-players.json"
-                | "banned-ips.json"
-        )
-}
-
 /// Resolve a workspace path without following links at any component.
 fn resolve(workspace: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), ErrorCode> {
     let parts = workspace_path(path).map_err(|_| ErrorCode::Forbidden)?;
-    if parts.iter().any(|part| private(part)) {
+    if parts.iter().any(|part| private_entry(part)) {
         return Err(ErrorCode::Forbidden);
     }
     let root = workspace.canonicalize().map_err(|e| io_code(&e))?;
@@ -373,7 +343,7 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     let mut truncated = false;
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
-        if private(&entry.file_name().to_string_lossy())
+        if private_entry(&entry.file_name().to_string_lossy())
             || atoll_control::server_privacy::live_report(&entry.file_name().to_string_lossy())
         {
             continue;
@@ -631,11 +601,16 @@ mod tests {
     }
 
     #[test]
-    fn workspace_cannot_list_or_download_player_files() -> io::Result<()> {
+    fn privacy_workspace_cannot_list_or_download_player_files() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let ws = dir.path();
         for name in [
             "world/players/data/save.dat",
+            "world/players/stats/profile.json",
+            "world/players/advancements/profile.json",
+            "world/playerdata/save.dat",
+            "world/stats/profile.json",
+            "world/advancements/profile.json",
             "world/entities/r.0.0.pump",
             "world/entities/c.0.0.mcc",
             "world/.atoll/checkpoints/copy/save.dat",
