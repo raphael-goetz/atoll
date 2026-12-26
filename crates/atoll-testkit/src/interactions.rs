@@ -17,9 +17,10 @@ pub enum InteractionChange {
 
 impl Bot {
     /// Use an entity with the main hand, claiming a hit position at its
-    /// origin. The ID does not have to exist.
+    /// origin. The bot sneaks if it holds that key, see [`Bot::input`]. The ID
+    /// does not have to exist.
     pub async fn interact(&self, entity_id: i32) -> Result<(), BotError> {
-        self.send(serverbound::interact(entity_id, [0.; 3])?, Change::None)
-            .await
+        let packet = serverbound::interact(entity_id, [0.; 3], self.sneaking())?;
+        self.send(packet, Change::None).await
     }
 }

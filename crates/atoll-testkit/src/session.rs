@@ -191,6 +191,7 @@ pub(super) async fn connect(
         entity_id,
         position,
         first_batch,
+        sneaking: false.into(),
         actions,
         events,
         task,

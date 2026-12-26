@@ -39,6 +39,7 @@ mod terrain;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -362,6 +363,8 @@ pub struct Bot {
     entity_id: watch::Receiver<i32>,
     position: watch::Receiver<[f64; 3]>,
     first_batch: watch::Receiver<Option<std::time::Instant>>,
+    /// The sneak key of the last [`Bot::input`].
+    sneaking: AtomicBool,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
     task: JoinHandle<Result<(), BotError>>,
@@ -568,9 +571,18 @@ impl Bot {
         .await
     }
 
-    /// Report held movement keys, see [`atoll_wire::serverbound::input`].
+    /// Report held movement keys, see [`atoll_wire::serverbound::input`]. Later
+    /// uses of entities carry the sneak key.
     pub async fn input(&self, flags: i8) -> Result<(), BotError> {
-        self.send(serverbound::input(flags)?, Change::None).await
+        self.send(serverbound::input(flags)?, Change::None).await?;
+        self.sneaking
+            .store(flags & serverbound::SNEAK != 0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether the bot holds the sneak key.
+    pub fn sneaking(&self) -> bool {
+        self.sneaking.load(Ordering::Relaxed)
     }
 
     /// Start or stop sprinting.

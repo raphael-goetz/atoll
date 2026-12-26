@@ -22,7 +22,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, ChatMode, PackStore};
-use atoll_wire::packs::Status;
+use atoll_wire::{packs::Status, serverbound::SNEAK};
 use script::{Action, Line, Tail};
 use serde_json::{Value, json};
 use tokio::{
@@ -67,9 +67,6 @@ const WALK: f64 = 0.2158;
 /// Eyes over the feet, in blocks.
 const EYE: f64 = 1.62;
 const SNEAKING_EYE: f64 = 1.27;
-
-/// The sneak key in the held movement keys.
-const SNEAK: i8 = 32;
 
 /// Time between two looks at the command file.
 const POLL: Duration = Duration::from_millis(100);
@@ -223,7 +220,6 @@ struct Live {
     reader: JoinHandle<()>,
     /// Item uses so far, numbered as a client does.
     uses: i32,
-    sneaking: bool,
 }
 
 /// A connection ended on its own.
@@ -398,7 +394,6 @@ impl House {
             view,
             reader,
             uses: 0,
-            sneaking: false,
         })
     }
 
@@ -579,16 +574,17 @@ impl Live {
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
             }
             Action::UseOn(block) => {
-                let height = if self.sneaking { SNEAKING_EYE } else { EYE };
+                let height = if self.bot.sneaking() {
+                    SNEAKING_EYE
+                } else {
+                    EYE
+                };
                 let (yaw, pitch) = aim(self.bot.position(), height, *block);
                 self.turn(yaw, pitch).await?;
                 self.uses += 1;
                 self.bot.use_item_on(*block, self.uses).await?;
             }
-            Action::Sneak(on) => {
-                self.bot.input(if *on { SNEAK } else { 0 }).await?;
-                self.sneaking = *on;
-            }
+            Action::Sneak(on) => self.bot.input(if *on { SNEAK } else { 0 }).await?,
             Action::Interact(entity) => self.bot.interact(*entity).await?,
             Action::Answer(number) => {
                 let id = lock(&self.view).button(*number);

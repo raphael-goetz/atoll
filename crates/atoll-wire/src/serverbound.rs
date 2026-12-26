@@ -259,6 +259,9 @@ pub fn move_look(
     })
 }
 
+/// The sneak key in the held movement keys.
+pub const SNEAK: i8 = play::SPlayerInput::SNEAK;
+
 /// Report held movement keys as a bit set of [`play::SPlayerInput`] flags.
 pub fn input(flags: i8) -> Result<Vec<u8>, WireError> {
     encode(&play::SPlayerInput { input: flags })
@@ -290,14 +293,15 @@ pub fn attack(entity_id: i32) -> Result<Vec<u8>, WireError> {
 }
 
 /// Use an entity by its world-local ID with the main hand. The packet also
-/// claims a hit position, which a server must not trust.
-pub fn interact(entity_id: i32, claimed: [f64; 3]) -> Result<Vec<u8>, WireError> {
+/// claims a hit position, which a server must not trust, and says whether the
+/// player sneaks, which a server takes over from it.
+pub fn interact(entity_id: i32, claimed: [f64; 3], sneaking: bool) -> Result<Vec<u8>, WireError> {
     encode(&play::SInteract {
         entity_id: VarInt(entity_id),
         r#type: VarInt(play::ActionType::InteractAt as i32),
         target_position: Some(coordinates(claimed)?),
         hand: Some(VarInt(0)),
-        sneaking: false,
+        sneaking,
     })
 }
 
@@ -387,6 +391,15 @@ mod tests {
             decode::<play::SChatCommand>(&command("//wand")?)?.command,
             "/wand"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_use_of_an_entity_says_whether_the_player_sneaks() -> Result<(), WireError> {
+        for sneaking in [false, true] {
+            let packet = decode::<play::SInteract>(&interact(7, [0.; 3], sneaking)?)?;
+            assert_eq!((packet.entity_id.0, packet.sneaking), (7, sneaking));
+        }
         Ok(())
     }
 
