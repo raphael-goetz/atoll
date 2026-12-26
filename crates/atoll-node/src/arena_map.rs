@@ -109,6 +109,8 @@ impl ArenaMap {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
@@ -164,8 +166,8 @@ mod tests {
                     .map(|chunk| chunk.blob),
             );
         }
-        objects.sort_unstable();
-        objects.dedup();
+        let mut seen = HashSet::new();
+        objects.retain(|object| seen.insert(*object));
         let encoded = objects
             .into_iter()
             .map(|object| {
