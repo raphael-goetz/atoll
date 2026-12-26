@@ -509,6 +509,12 @@ async fn every_template_makes_a_definition_without_problems() {
     assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20");
     assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
     assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
+    assert_eq!(settings["house"], "1");
+    assert_eq!(settings["turns"], "0");
+    assert_eq!(settings["house_motion"], "24 39 46 50 10 20 3");
+    assert_eq!(settings["house_senses"], "16 8 24 12 4 8 45");
+    assert_eq!(settings["house_touch"], "10 8 7 2 12 15 24 12 10 5");
+    assert_eq!(house.scenario.players, 1);
     assert_eq!(settings["keys"], "carried");
     assert_eq!(settings["weapon"], "sword");
     assert_eq!(settings["face"], "true");
@@ -516,8 +522,8 @@ async fn every_template_makes_a_definition_without_problems() {
     assert!(settings["kit.escape"].contains("minecraft:arrow*2@3"));
     assert!(settings.len() <= 64 && settings.values().all(|v| v.len() <= 1024));
     for (name, minimum) in [
-        ("ghost", 3),
-        ("haunted", 15),
+        ("ghost", 6),
+        ("haunted", 16),
         ("lock", 16),
         ("key", 24),
         ("exit", 2),
@@ -545,7 +551,7 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     let f = Fixture::new().await;
     let input = |values: Value| json!({"template":"ghost-house", "key":"manor", "name":"Manor", "seed":17, "values":values});
     let error = f.call("game.scaffold", Mode::DryRun, &input(json!({
-        "players":1, "numbers":{"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49}
+        "players":1, "numbers":{"house":0,"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49}
     }))).await.unwrap_err();
     let paths = error.details["field_paths"].as_array().unwrap();
     for path in [
@@ -559,13 +565,14 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
         .change(
             "game.scaffold",
             input(json!({
-                "players":2,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
+                "players":1,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
             })),
         )
         .await;
     let manifest = &written["manifest"];
     let settings = &manifest["guest"]["settings"];
     assert_eq!(settings["keys"], "hidden");
+    assert_eq!(manifest["scenario"]["players"], 1);
     assert_eq!(
         f.read("game.get", json!({"key":"manor"})).await["values"]["dynamic_light"],
         false

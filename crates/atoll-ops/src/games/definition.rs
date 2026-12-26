@@ -281,7 +281,11 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
             objectives: source.metadata.objectives.keys().cloned().collect(),
         },
         players: PlayerBounds {
-            min: source.metadata.players.min,
+            min: if template == Template::GhostHouse && values.numbers["house"] == 0 {
+                2
+            } else {
+                source.metadata.players.min
+            },
             max: seats(values),
         },
         teams: values

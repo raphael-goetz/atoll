@@ -2,6 +2,10 @@
 
 mod bots;
 
+#[allow(dead_code)]
+#[path = "../../../../atoll-game-sdk/examples/ghost-house/tuning.rs"]
+mod tuning;
+
 // The vanilla props have one source of truth in the game. The template needs
 // the two equipped kits, not the sounds or the items given out during play.
 #[allow(dead_code)]
@@ -20,7 +24,7 @@ pub(super) use bots::scenario;
 pub(super) fn numbers() -> Vec<Number> {
     use NumberGroup::{Count, Duration, Strength};
 
-    vec![
+    let mut fields = vec![
         number("hide_seconds", Duration, "Hiding (seconds)", (20, 120, 45)),
         number("hunt_minutes", Duration, "Hunt (minutes)", (3, 20, 6)),
         number(
@@ -194,6 +198,12 @@ pub(super) fn numbers() -> Vec<Number> {
             "Ghosts (0 picks one per eight players)",
             (0, 3, 0),
         ),
+        number(
+            "house",
+            Strength,
+            "House hunts (0 never, 1 alone, 2 always)",
+            (0, 2, 1),
+        ),
         number("colours", Count, "Key colours", (2, 4, 4)),
         number(
             "turns",
@@ -289,10 +299,23 @@ pub(super) fn numbers() -> Vec<Number> {
             "Face when caught (0 off, 1 on)",
             (0, 1, 1),
         ),
-    ]
+    ];
+    for &(_, row) in tuning::ROWS {
+        fields.extend(
+            row.iter()
+                .map(|&(key, label, bounds)| number(key, Strength, label, bounds)),
+        );
+    }
+    fields
 }
 
 pub(super) fn check(values: &Values, issues: &mut Vec<Issue>) {
+    if values.players == Some(1) && values.numbers["house"] == 0 {
+        issues.push(Issue::new(
+            "/values/players",
+            "allow a second player or let the house hunt",
+        ));
+    }
     if values.numbers["whisper_min_seconds"] > values.numbers["whisper_max_seconds"] {
         issues.push(Issue::new(
             "/values/numbers/whisper_max_seconds",
@@ -338,6 +361,13 @@ pub(super) fn settings(
     kits: &Settings,
     map: &MapMetadata,
 ) -> Result<(), Issue> {
+    for &(name, row) in tuning::ROWS {
+        let keys = row.iter().map(|&(key, _, _)| key).collect::<Vec<_>>();
+        // Editions made before solo play have no such declarations.
+        if keys.iter().any(|&key| settings.contains_key(key)) {
+            pack(settings, name, &keys)?;
+        }
+    }
     pack(
         settings,
         "timing",
@@ -399,9 +429,12 @@ pub(super) fn settings(
         let mut points = Vec::new();
         let mut ids = sites(map, group);
         if group == "haunted" {
-            // A full game with one ghost can have fifteen haunted. The
-            // neutral arrival tiles are in the same hall as their starts.
+            // Co-op can fill all sixteen seats. Older maps have three
+            // neutral starts, all in the same hall as the haunted.
             ids.extend(["arrival", "arrival_2", "arrival_3"]);
+            if map.spawns.contains_key("arrival_4") {
+                ids.push("arrival_4");
+            }
         }
         for id in ids {
             let at = match group {

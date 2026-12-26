@@ -81,7 +81,9 @@ fn supported(b: &Build) -> usize {
 fn fixtures(b: &Build) {
     let m = &b.metadata;
     let count = |prefix: &str| m.markers.keys().filter(|id| id.starts_with(prefix)).count();
-    assert_eq!(count("ghost_"), 3);
+    assert_eq!(m.players.min, 1);
+    assert_eq!(count("ghost_"), 6);
+    assert!(m.spawns.contains_key("arrival_4"));
     assert_eq!(count("haunted_"), 12);
     assert_eq!(count("risk_"), 2);
     assert_eq!(count("hide_"), 16);

@@ -308,7 +308,7 @@ impl Template {
         let (title, summary) = match self {
             Self::GhostHouse => (
                 "Ghost House",
-                "Open your colour's lock before the ghosts catch you. When the lights come on, run for the exits or fight back.",
+                "Turn the coloured keys and escape. Alone, the house hunts you. With friends, one of you can be the ghost.",
             ),
             Self::Capture => (
                 "Capture",
@@ -467,8 +467,6 @@ impl Template {
                     "/values/players",
                     "set the seats of each team instead",
                 ));
-            } else if self == Self::GhostHouse && !(2..=16).contains(&players) {
-                issues.push(Issue::new("/values/players", "allow 2 to 16 players"));
             } else if !(1..=16).contains(&players) {
                 issues.push(Issue::new("/values/players", "allow 1 to 16 players"));
             }

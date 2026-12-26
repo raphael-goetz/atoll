@@ -87,7 +87,7 @@ impl Build {
 }
 
 pub(super) fn place(b: &mut Build) {
-    b.metadata.players = PlayerLimits { min: 2, max: 16 };
+    b.metadata.players = PlayerLimits { min: 1, max: 16 };
     if let Some(world) = b.metadata.dimensions.get_mut(OVERWORLD) {
         world.bounds = Some(MapBounds { min: MIN, max: MAX });
     }
@@ -97,7 +97,20 @@ pub(super) fn place(b: &mut Build) {
     b.spawn("arrival".into(), [0, 64, 13]);
     b.spawn("arrival_2".into(), [0, 64, 11]);
     b.spawn("arrival_3".into(), [0, 64, 15]);
-    b.points("ghost", &[[-9, 74, 0], [0, 74, 0], [13, 74, 0]]);
+    b.spawn("arrival_4".into(), [0, 64, 12]);
+    // The first three starts belong to human ghosts. The outer sites let
+    // the house return at a safe distance from players in the central hall.
+    b.points(
+        "ghost",
+        &[
+            [-9, 74, 0],
+            [0, 74, 0],
+            [13, 74, 0],
+            [-28, 64, 20],
+            [28, 64, 0],
+            [3, 64, -34],
+        ],
+    );
     let mut haunted = Vec::new();
     for z in [11, 13, 15] {
         for x in [-3, -1, 1, 3] {

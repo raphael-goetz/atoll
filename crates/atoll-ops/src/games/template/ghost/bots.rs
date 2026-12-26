@@ -153,6 +153,8 @@ fn script(
     carried: bool,
     turns: usize,
     colours: usize,
+    solo: bool,
+    open_ticks: u32,
 ) -> Option<(Vec<Step>, Vec<Step>)> {
     let platform = manor::generate(seed);
     let map = &platform.metadata;
@@ -176,7 +178,13 @@ fn script(
         .iter()
         .map(|id| map.objectives.get(*id).map(|p| tile(p.position.xyz)))
         .collect::<Option<Vec<_>>>()?;
-    let mut steps = vec![hear(None, "The hunt begins")];
+    // A lone player can choose Locksmith and get into position while
+    // hiding. A group must wait for the public cue before using selectors.
+    let mut steps = if solo {
+        vec![hear(None, HAUNTED), use_item(3)]
+    } else {
+        vec![hear(None, "The hunt begins")]
+    };
     let mut from = haunted;
     let mut colour = 0;
     let mut visited = 0;
@@ -190,6 +198,9 @@ fn script(
                     .into_iter()
                     .map(|p| walk(HAUNTED, centre(p))),
             );
+            if solo && turn == 0 {
+                steps.push(hear(None, "The hunt begins"));
+            }
             steps.push(hear(Some(HAUNTED), "Key nearby"));
             steps.push(use_item(0));
             steps.push(hear(Some(HAUNTED), "Key found"));
@@ -207,8 +218,25 @@ fn script(
         }
         steps.push(walk(HAUNTED, back));
         steps.push(walk(HAUNTED, centre(approach)));
+        if solo && carried && turn == 0 {
+            steps.push(hear(None, "The hunt begins"));
+        }
         steps.push(hear(Some(HAUNTED), "Lock in reach"));
         steps.push(use_item(8));
+        if solo {
+            // A touch breaks the turn. Step back to the same plate and
+            // retry once while the house is away. An already-spent key
+            // cannot turn the next plate from here.
+            steps.push(Step {
+                told: None,
+                act: Act::Wait {
+                    ticks: open_ticks + 4,
+                },
+            });
+            steps.push(walk(HAUNTED, back));
+            steps.push(walk(HAUNTED, centre(approach)));
+            steps.push(use_item(8));
+        }
         if turn + 1 < turns {
             steps.push(hear(Some(HAUNTED), "Lock open. Find"));
             colour = route::next_colour(colour, &mut visited, colours, |i| {
@@ -225,11 +253,17 @@ fn script(
             .into_iter()
             .map(|p| walk(HAUNTED, centre(p))),
     );
-    // Both bots must see a name on the roll. A ghost leaving also gives
+    // The roll must name an escapee. A ghost leaving also gives
     // the haunted a win, but would only report "Escaped · none".
     steps.push(hear(None, "Escaped · Bot"));
 
     let mut failure = vec![hear(None, "The hunt begins")];
+    if solo {
+        // Stay in the open hall. Being caught and running out of time
+        // are both legitimate losses, but neither counts as an escape.
+        failure.push(hear(None, "The house wins"));
+        return Some((steps, failure));
+    }
     failure.extend(
         path(&terrain, ghost, haunted)?
             .into_iter()
@@ -259,12 +293,27 @@ pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Sc
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(fallback)
     };
-    let turns = route::turns(setting("turns", 0), 1);
+    let solo = setting("house", 0) != 0;
+    let open_ticks = settings
+        .get("timing")
+        .and_then(|row| row.split_whitespace().nth(5))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(3)
+        .clamp(1, 10)
+        * 20;
+    let turns = route::turns(setting("turns", 1), 1);
     let required = (turns * setting("quota", 80)).div_ceil(100);
-    let (steps, failure) =
-        script(seed, carried, required, setting("colours", 4).clamp(2, 4)).unwrap_or_default();
+    let (steps, failure) = script(
+        seed,
+        carried,
+        required,
+        setting("colours", 4).clamp(2, 4),
+        solo,
+        open_ticks,
+    )
+    .unwrap_or_default();
     Scenario {
-        players: 2,
+        players: if solo { 1 } else { 2 },
         steps,
         expect: Expect::Opponents {
             winner: "haunted".into(),
@@ -282,7 +331,17 @@ mod tests {
     fn seeded_routes_fit_the_script_limit_and_visit_a_hidden_key() {
         for seed in [0, 1, 2, 9, 17, 91, u64::MAX] {
             for carried in [false, true] {
-                let (steps, failure) = script(seed, carried, 3, 4).unwrap();
+                let (solo, idle) = script(seed, carried, 3, 4, true, 60).unwrap();
+                assert!(solo.len() <= 256, "seed {seed}: {} steps", solo.len());
+                assert_eq!(solo.first(), Some(&hear(None, HAUNTED)));
+                assert_eq!(idle.last(), Some(&hear(None, "The house wins")));
+                assert_eq!(
+                    solo.iter()
+                        .filter(|s| s.act == Act::UseItem { slot: 8 })
+                        .count(),
+                    6
+                );
+                let (steps, failure) = script(seed, carried, 3, 4, false, 60).unwrap();
                 assert!(steps.len() <= 256 && failure.len() <= 256);
                 assert_eq!(
                     steps.iter().any(|s| s.act == Act::UseItem { slot: 0 }),
