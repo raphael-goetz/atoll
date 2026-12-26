@@ -265,6 +265,7 @@ impl Game for House {
         let now = ctx.tick();
         if !self.gear.prepared {
             self.gear.prepare(ctx);
+            haunting.released = self.gear.released();
         }
         if r.phase == Phase::End {
             if !r.committed {
@@ -288,10 +289,22 @@ impl Game for House {
         }
         observe(ctx, r, &self.gear);
         let changed = objectives::progress(ctx, r, &self.manor);
+        if changed != 0 && r.phase == Phase::Hunt {
+            // Confirm even simultaneous locks once, before the clock strikes.
+            check(
+                ctx,
+                ctx.sound(
+                    None,
+                    atoll_game_sdk::Sound::new(assets::sound(assets::LOCK, haunting.released)),
+                ),
+            );
+        }
         if r.advance(now, &self.settings) {
             transition(ctx, r, &self.gear);
             if r.phase == Phase::Escape {
                 haunting.lights_on(ctx);
+            } else if r.phase == Phase::End {
+                haunting.stop_hunt(ctx);
             }
             return;
         }
@@ -388,7 +401,7 @@ impl Game for House {
             InputEvent::Down(down) => {
                 let player = down.player;
                 if combat::down(ctx, r, &self.gear, down) && self.settings.face {
-                    haunting::caught(ctx, player);
+                    haunting::caught(ctx, player, self.gear.released());
                 }
             }
         }
@@ -396,7 +409,7 @@ impl Game for House {
 
     fn timer(&mut self, ctx: &Ctx, tag: u32) {
         if let Some(r) = &mut self.round {
-            abilities::timer(ctx, &mut r.seats, tag);
+            abilities::timer(ctx, &mut r.seats, tag, self.gear.released());
         }
     }
 

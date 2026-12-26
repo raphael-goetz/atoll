@@ -851,7 +851,7 @@ fn a_catch_has_one_private_scare_and_respects_the_switch() {
         assert_eq!(
             calls
                 .iter()
-                .filter(|a| matches!(a,Action::Title(Some(p),Some(_)) if *p==id))
+                .filter(|a| matches!(a,Action::Picture(Some(p), hud, text, 16) if *p==id && hud == assets::CAUGHT && text == "Caught"))
                 .count(),
             usize::from(face)
         );
@@ -938,8 +938,7 @@ fn a_full_house_stays_in_budget_through_the_lamp_wave_and_mass_escape() {
     );
 }
 
-#[test]
-fn a_released_mask_key_and_dash_keep_their_ids_after_returning() {
+fn released_house() -> Game {
     let mut g = just_started(2, &[]);
     let id = |n: usize| format!("cnt_{n:026}");
     g.mock().items.insert(assets::HEAD.into(), id(99));
@@ -947,6 +946,13 @@ fn a_released_mask_key_and_dash_keep_their_ids_after_returning() {
         g.mock().items.insert((*key).into(), id(i + 1));
     }
     g.tick(1);
+    g
+}
+
+#[test]
+fn a_released_mask_key_and_dash_keep_their_ids_after_returning() {
+    let mut g = released_house();
+    let id = |n: usize| format!("cnt_{n:026}");
     let ghost = state(&g).seats[0].id;
     let actions = g.mock().take();
     assert!(
@@ -1012,4 +1018,54 @@ fn an_incomplete_release_keeps_the_ghost_visible_and_the_original_kits_playable(
     begin_hunt(&mut g);
     aim(&mut g, 1);
     turn_key(&mut g, 1);
+}
+
+#[test]
+fn the_house_whispers_before_the_hunt_and_the_loop_stops_at_the_lights() {
+    let mut g = released_house();
+    let listener = state(&g).seats[1].id;
+    g.tick(100);
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Sound(None, clip)
+        if clip.name == assets::sound(assets::BEHIND[3], true)))
+    );
+    g.tick(280);
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Sound(Some(id), clip)
+        if *id == listener && clip.name == assets::sound(assets::BEHIND[0], true)
+        && clip.at.is_some_and(|p| p.z < state(&g).seats[1].pos.z)))
+    );
+    g.tick(900);
+    for now in [901, 1140, 1141] {
+        g.tick(now);
+        assert_eq!(
+            g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Sound(None, clip)
+            if clip.name == assets::HUNT && clip.pitch == 1.0)),
+            now != 1140
+        );
+    }
+    aim(&mut g, 1);
+    use_item(&mut g, 1, &format!("cnt_{:026}", 1), KEY_SLOT);
+    g.tick(1201);
+    assert_eq!(state(&g).phase, Phase::Escape);
+    let calls = g.mock().take();
+    assert!(
+        calls
+            .iter()
+            .any(|a| matches!(a, Action::StopSound(None, Some(name), _) if name == assets::HUNT))
+    );
+    for cue in [assets::LOCK, assets::CLOCK] {
+        assert!(calls.iter().any(
+            |a| matches!(a, Action::Sound(None, clip) if clip.name == assets::sound(cue, true))
+        ));
+    }
 }

@@ -6,9 +6,7 @@ mod fixtures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_game_sdk::{
-    Category, Ctx, Dust, HostError, PlayerId, Rng, Sound, TitleCard, Vec3, Weather,
-};
+use atoll_game_sdk::{Category, Ctx, Dust, HostError, PlayerId, Rng, Sound, Vec3, Weather};
 
 use super::{
     assets,
@@ -32,6 +30,7 @@ struct Frame<'a> {
     left: u8,
     queries: u8,
     quiet: bool,
+    released: bool,
     #[cfg(not(target_arch = "wasm32"))]
     writes: Vec<(atoll_game_sdk::BlockPos, u32)>,
 }
@@ -43,6 +42,7 @@ impl<'a> Frame<'a> {
             left: budget.min(16),
             queries: 16,
             quiet: false,
+            released: false,
             #[cfg(not(target_arch = "wasm32"))]
             writes: Vec::new(),
         }
@@ -76,12 +76,14 @@ impl<'a> Frame<'a> {
         volume: f32,
         pitch: f32,
     ) -> bool {
+        let clip = assets::sound(name, self.released);
+        let pitch = if clip == name { pitch } else { 1.0 };
         !self.quiet
             && self.emit(|ctx| {
                 ctx.sound(
                     viewer,
                     Sound {
-                        name: name.into(),
+                        name: clip.into(),
                         at,
                         volume,
                         pitch,
@@ -116,6 +118,10 @@ pub(super) struct Haunting {
     tuning: Tuning,
     fixtures: Fixtures,
     sounds: Sounds,
+    pub(super) released: bool,
+    music_box: Option<u64>,
+    first_whisper: Option<u64>,
+    hunt_loop: u64,
     next_flash: u64,
     thunder: Option<u64>,
     next_whisper: u64,
@@ -165,6 +171,10 @@ impl Haunting {
         let mut rng = Rng::new(ctx.rng().next_u64() ^ 0x6861_756e_7469_6e67);
         let now = ctx.tick();
         Self {
+            released: false,
+            music_box: Some(now + 100),
+            first_whisper: Some(now + 280),
+            hunt_loop: 0,
             next_flash: now + 320 + rng.below(480),
             next_whisper: now + whisper_min + rng.below(whisper_max - whisper_min + 1),
             quiet_until: 0,
@@ -186,6 +196,7 @@ impl Haunting {
         budget: u8,
     ) {
         let mut frame = Frame::new(ctx, budget);
+        frame.released = self.released;
         if self.quiet_until != 0
             && ctx.tick() >= self.quiet_until
             && frame.emit(|ctx| ctx.sky(18000, Weather::Thunder))
@@ -201,9 +212,38 @@ impl Haunting {
         }
         self.fixtures.tick(&mut frame, players);
         if !frame.quiet {
+            if hunt.is_some() {
+                if self.released
+                    && ctx.tick() >= self.hunt_loop
+                    && frame.sound(None, assets::HUNT, None, 0.6, 1.0)
+                {
+                    self.hunt_loop = ctx.tick() + 240;
+                }
+            } else {
+                self.opening(&mut frame, players);
+            }
             self.storm(&mut frame);
             self.behind(&mut frame, players, hunt);
             self.breath(&mut frame, players);
+        }
+    }
+
+    // The opening is timed independently of the recurring random whispers.
+    // Never use a real ghost's position as the source of a false alarm.
+    fn opening(&mut self, frame: &mut Frame<'_>, players: &[Presence]) {
+        let now = frame.ctx.tick();
+        if self.music_box.is_some_and(|due| now >= due)
+            && frame.sound(None, assets::BEHIND[3], None, 0.45, 0.55)
+        {
+            self.music_box = None;
+        }
+        if self.first_whisper.is_some_and(|due| now >= due)
+            && let Some(p) = players.iter().find(|p| !p.ghost)
+        {
+            let at = offset(frame, p, -0.8, 1.5);
+            if frame.sound(Some(p.id), assets::BEHIND[0], Some(at), 0.7, 0.7) {
+                self.first_whisper = None;
+            }
         }
     }
 
@@ -247,6 +287,7 @@ impl Haunting {
                 && now >= self.quiet_until
             {
                 self.quiet_until = now + self.tuning.silence;
+                self.hunt_loop = self.quiet_until;
                 p.seen = now;
                 frame.emit(|ctx| ctx.stop_sound(None, None, Some(Category::Ambient)));
                 // The client generates rain locally, outside our sound channel.
@@ -277,7 +318,18 @@ impl Haunting {
             {
                 continue;
             }
-            if frame.sound(Some(p.id), assets::HEART, None, volume, 0.92) {
+            let beat = if self.released && edge <= 0.35 {
+                assets::CLOSE
+            } else {
+                assets::HEART
+            };
+            if frame.sound(
+                Some(p.id),
+                beat,
+                None,
+                volume,
+                if self.released { 1.0 } else { 0.92 },
+            ) {
                 match last {
                     Some((_, tick)) => *tick = now,
                     None => self.pulses.push((p.id, now)),
@@ -373,6 +425,9 @@ impl Haunting {
                 dust.spread = 0.06;
                 // Private breath cannot give away a hidden Shade.
                 frame.emit(|ctx| ctx.particles(Some(p.id), dust));
+                if self.released && (frame.ctx.tick() + u64::from(p.id)).is_multiple_of(144) {
+                    frame.sound(Some(p.id), assets::BREATH, None, 0.48, 1.0);
+                }
             }
         }
     }
@@ -384,10 +439,22 @@ impl Haunting {
     }
 
     pub(super) fn lights_on(&mut self, ctx: &Ctx) {
-        let mut frame = Frame::new(ctx, 2);
+        let mut frame = Frame::new(ctx, 3);
+        frame.released = self.released;
+        self.stop_hunt(ctx);
         frame.emit(|ctx| ctx.sky(18000, Weather::Clear));
         frame.sound(None, assets::CLOCK, None, 1.0, 0.5);
         self.fixtures.lights_on();
+    }
+
+    pub(super) fn stop_hunt(&mut self, ctx: &Ctx) {
+        if self.released && self.hunt_loop != 0 {
+            self.hunt_loop = 0;
+            super::check(
+                ctx,
+                ctx.stop_sound(None, Some(assets::HUNT), Some(Category::Ambient)),
+            );
+        }
     }
 
     pub(super) fn tick_lights(&mut self, ctx: &Ctx, budget: u8) {
@@ -438,19 +505,9 @@ fn nearest(at: Vec3, players: &[Presence], ghost: bool) -> f64 {
 }
 
 // One short, fading title on elimination. No strobe or repeated screen effect.
-pub(super) fn caught(ctx: &Ctx, player: PlayerId) {
+pub(super) fn caught(ctx: &Ctx, player: PlayerId, released: bool) {
     let mut frame = Frame::new(ctx, 2);
-    frame.emit(|ctx| {
-        ctx.title(
-            Some(player),
-            Some(TitleCard {
-                text: "◣      ◢".into(),
-                subtitle: "▉ ▉ ▉ ▉ ▉".into(),
-                fade_in: 1,
-                stay: 8,
-                fade_out: 8,
-            }),
-        )
-    });
+    frame.released = released;
+    frame.emit(|ctx| ctx.picture(Some(player), assets::CAUGHT, "Caught", 16));
     frame.sound(Some(player), assets::SCREAM, None, 0.8, 0.76);
 }

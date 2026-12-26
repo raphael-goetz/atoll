@@ -64,3 +64,28 @@ pub(super) const BEHIND: [&str; 4] = [
     CREAK,
     "minecraft:block.note_block.chime",
 ];
+
+pub(super) const CAUGHT: &str = "ghost_house:caught";
+pub(super) const HUNT: &str = "ghost_house:sound/hunt";
+pub(super) const CLOSE: &str = "ghost_house:sound/heart_near";
+pub(super) const BREATH: &str = "ghost_house:sound/breath";
+pub(super) const PICKUP: &str = "minecraft:entity.item.pickup";
+pub(super) const LOCK: &str = "minecraft:block.iron_door.open";
+
+// These cues work without a pack, including on the native test host.
+pub(super) fn sound(name: &str, released: bool) -> &str {
+    if !released {
+        return name;
+    }
+    match name {
+        HEART => "ghost_house:sound/heart_far",
+        SCREAM | SHRIEK => "ghost_house:sound/shriek",
+        CREAK => "ghost_house:sound/creak",
+        CLOCK => "ghost_house:sound/clock",
+        PICKUP => "ghost_house:sound/key",
+        LOCK => "ghost_house:sound/lock",
+        _ if name == BEHIND[0] => "ghost_house:sound/whisper",
+        _ if name == BEHIND[3] => "ghost_house:sound/music_box",
+        _ => name,
+    }
+}

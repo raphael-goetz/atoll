@@ -295,7 +295,7 @@ pub(super) fn use_item(ctx: &Ctx, seats: &mut [Seat], used: &ItemUse, gear: &Gea
     check(ctx, ctx.item_cooldown(used.player, &used.item, ticks));
 }
 
-pub(super) fn timer(ctx: &Ctx, seats: &mut [Seat], tag: u32) {
+pub(super) fn timer(ctx: &Ctx, seats: &mut [Seat], tag: u32, released: bool) {
     if let Some(i) = tag.checked_sub(IMPACT) {
         let Some(wisp) = seats.get_mut(i as usize).and_then(|s| s.power.wisp.take()) else {
             return;
@@ -315,7 +315,10 @@ pub(super) fn timer(ctx: &Ctx, seats: &mut [Seat], tag: u32) {
         }
         check(
             ctx,
-            ctx.sound(None, Sound::new(assets::SHRIEK).at(wisp.end)),
+            ctx.sound(
+                None,
+                Sound::new(assets::sound(assets::SHRIEK, released)).at(wisp.end),
+            ),
         );
     } else if let Some(i) = tag.checked_sub(VISIBILITY)
         && let Some(seat) = seats.get_mut(i as usize)

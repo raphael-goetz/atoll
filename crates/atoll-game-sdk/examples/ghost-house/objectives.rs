@@ -20,6 +20,13 @@ pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
         return;
     }
     s.picked_at = Some(ctx.tick());
+    check(
+        ctx,
+        ctx.sound(
+            Some(s.id),
+            atoll_game_sdk::Sound::new(assets::sound(assets::PICKUP, gear.released())),
+        ),
+    );
     combat::stat(ctx, s.id, "keys", 1);
     combat::score(ctx, s.id, Score::Keys, 1);
     check(
