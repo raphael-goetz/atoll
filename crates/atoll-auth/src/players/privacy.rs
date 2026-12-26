@@ -67,6 +67,18 @@ pub(crate) fn restored_player(
         }
         Ok(())
     })?;
+    if matched.is_none() {
+        // A missing index must not turn a subject with a live profile into
+        // a successful no-op. An older copy can legitimately predate login.
+        tx.visit(PROFILES, |subject, row| {
+            if subject.network == network
+                && (matches_player(subject.player) || matches_reference(row.value.reference))
+            {
+                return Err(conflict("Incomplete restored player directory").into());
+            }
+            Ok(())
+        })?;
+    }
     Ok(matched)
 }
 

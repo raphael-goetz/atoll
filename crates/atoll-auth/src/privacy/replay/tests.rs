@@ -190,6 +190,38 @@ fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
 }
 
 #[test]
+fn a_missing_reverse_index_cannot_hide_a_restored_profile() {
+    const REFERENCES: Table<(NetworkId, atoll_types::players::PlayerRef), PlayerId> =
+        Table::new("players.references", 1);
+
+    let root = tempfile::tempdir().unwrap();
+    let source = Store::open(root.path().join("source")).unwrap();
+    let network = NetworkId::generate();
+    let (who, session) = login(&source, network, 1, "Fixture");
+    let restored = snapshot(&source, &root);
+    let job = stage(&source, &restored, who, Timestamp::now()).to_string();
+    let index = (network, who.reference);
+    restored
+        .write(|tx| tx.delete(REFERENCES, &index, None))
+        .unwrap();
+    let registry = Registry::default();
+    let error = registry
+        .replay(&restored, |_, _| unreachable!())
+        .unwrap_err();
+    assert!(error.message.contains("restored directory"));
+    assert!(restored.read(|tx| tx.get(REPLAY, &job)).unwrap().is_some());
+    restored
+        .write(|tx| tx.put(REFERENCES, &index, &who.subject.player, Some(0)))
+        .unwrap();
+    assert_eq!(registry.replay(&restored, |_, _| Ok(())).unwrap(), 1);
+    assert!(
+        Authenticator::new(restored)
+            .player_context(&session)
+            .is_err()
+    );
+}
+
+#[test]
 fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
     let root = tempfile::tempdir().unwrap();
     let source = Store::open(root.path().join("source")).unwrap();
