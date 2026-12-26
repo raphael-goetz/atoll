@@ -100,8 +100,9 @@ Outside a match they are in Creative. Redstone, water and light can
 
 For dark rooms and lamps that light up when the game changes a block, choose
 **Light → As on the map** in Studio or set `"dynamic_light": true` in the
-`values` of `game.scaffold`. Test and deploy the game again. Arena defaults
-to **Always bright**. Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
+`values` of `game.scaffold`. The bot arena follows this setting too. Ghost
+House selects it by default. Other templates start with **Always bright**.
+Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
 
 The scaffolder refuses to deploy when the environment `dev` is marked as
 production. An idle server stops after 30 minutes by default. To try the game again, use `group.scale` with
@@ -181,10 +182,20 @@ death screen, grant `combat`, `events` and `watching`, then call
 `revive`. Until then the downed player cannot act. A block click while
 holding an item can report both `BlockUsed` and `ItemUsed`.
 
-Item and outline feedback targets Java clients. Use a namespaced vanilla
-item name for cooldowns. A custom item that reaches the game reports its
-content ID. While a kit slot is locked the server also blocks bulk transfers,
-pick item and recipe autofill that could move its contents.
+Item and outline feedback targets Java clients. A kit takes a vanilla name
+like `minecraft:stick` or the item's permanent `cnt_…` ID. Slots 0–35 are
+inventory, 36–39 run from boots to head, and 40 is the offhand. Use that
+same item name or ID for cooldowns and to match `ItemUsed`. While a kit slot
+is locked the server also blocks bulk transfers, pick item and recipe autofill.
+For an explicit content ID, deploy checks the tested item against the active
+dev release and its published Java pack. For optional equipment, use
+`ctx.released_item(key)` with the `kits` grant and keep a vanilla fallback.
+
+With the `screen` grant, `ctx.picture(Some(player), hud_key, "Caught", 16)`
+shows a title HUD for 16 ticks. Use `None` for everyone. A player without
+the pack or with `/pictures off` gets the text instead. See the
+[example bundle](../../crates/atoll-game-sdk/examples/ghost-house/look/README.md)
+for the asset list and title binding.
 
 For example, to let the holder of a stick step forward, grant `positions`,
 `world-view`, `teleport`, `items`, `sounds` and `events`. Call this helper

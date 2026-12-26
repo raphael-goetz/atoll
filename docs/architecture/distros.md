@@ -456,7 +456,8 @@ Both changes survive unloading and reloading until reset.
 ### Dynamic lighting
 
 In Studio choose **Light → As on the map** for a game with dark rooms or
-working lamps. The default is **Always bright**. In `game.scaffold` set
+working lamps. Ghost House selects this by default. Other templates start
+with **Always bright**. In `game.scaffold` set
 `values.dynamic_light` to `true`. The Boolean setting `dynamic_light` in the
 tested game definition makes `game.deploy` add `"dynamic_light"` to the
 manifest's `required_capabilities`. An Arena group without a game can add
