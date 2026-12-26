@@ -7,6 +7,8 @@
 //! Every change goes through the same steps under one lock: write the record
 //! with a stage that says what is in progress, change the cells and the actor,
 //! change the player's inventory and save that player, write the final record.
+//! A removal gives its cells up last, so nobody builds in them while the piece
+//! can still come back.
 //! The saved player carries the ID of the last change it paid for. A start
 //! after a stop at any of these steps therefore knows which side was reached,
 //! and [`FurnitureRuntime::recover`] completes the change or takes it back.
@@ -471,17 +473,23 @@ impl FurnitureRuntime {
     }
 
     /// Change an inventory and save the player with the ID of the change, as
-    /// one step for every other save. Refused if `inventory` had nothing to
-    /// change. False if the player could not be saved: the record then keeps
-    /// its stage, and the next start compares again.
+    /// one step for every other save. Refused if the player has left or
+    /// `inventory` had nothing to change. False if the player could not be
+    /// saved: the record then keeps its stage, and the next start compares
+    /// again.
     fn pay(
         server: &Server,
-        player: &Player,
+        player: &Arc<Player>,
         change: String,
         inventory: impl FnOnce() -> bool,
     ) -> Result<bool, Refusal> {
         let storage = &server.player_data_storage;
         let _writes = storage.writes.blocking_lock();
+        // A disconnect holds the same lock until its player is saved and gone.
+        // Whoever left since the first check would now overwrite that save.
+        if !is_online(server, player) {
+            return Err(Refusal::Gone);
+        }
         if !inventory() {
             return Err(Refusal::Gone);
         }
@@ -502,10 +510,7 @@ impl FurnitureRuntime {
     /// names one change only, so an earlier one must have been completed.
     fn may_pay(&self, server: &Server, player: &Arc<Player>) -> Result<(), Refusal> {
         let id = player.gameprofile.id;
-        if !server
-            .get_player_by_uuid(id)
-            .is_some_and(|online| Arc::ptr_eq(&online, player))
-        {
+        if !is_online(server, player) {
             return Err(Refusal::Gone);
         }
         let open = lock(&self.state).pieces.values().any(|piece| {
@@ -715,10 +720,16 @@ impl FurnitureRuntime {
 
     /// Undo a placement that nobody has paid.
     fn take_back(&self, world: &Arc<World>, record: &FurnitureRecord) -> Result<(), Refusal> {
+        self.erase(world, record);
+        Ok(self.persist()?)
+    }
+
+    /// Take a piece out of the world and the records in memory.
+    fn erase(&self, world: &Arc<World>, record: &FurnitureRecord) {
+        self.stand_up(world, record.id);
         self.hide(record.id);
         self.free(world, &record.cells);
         lock(&self.state).pieces.remove(&record.id);
-        Ok(self.persist()?)
     }
 
     /// The piece behind an actor, if nothing is in progress for it.
@@ -776,26 +787,35 @@ impl FurnitureRuntime {
 
         self.stand_up(&world, id);
         self.hide(id);
-        self.free(&world, &record.cells);
         #[cfg(test)]
         self.stops(Step::World)?;
 
         let mut given = true;
-        let paid = Self::pay(&server, player, removed(id), || {
+        let paid = match Self::pay(&server, player, removed(id), || {
             if let Some(stack) = &mut stack {
                 given = player.inventory().insert_stack_anywhere(stack) && stack.is_empty();
             }
             true
-        })?;
+        }) {
+            Ok(paid) => paid,
+            Err(refusal) => {
+                // The player has left. The piece never gave up its cells.
+                record.stage = FurnitureStage::Ready;
+                self.put(&record);
+                self.show(&record);
+                self.persist()?;
+                return Err(refusal);
+            }
+        };
         #[cfg(test)]
         self.stops(Step::Paid)?;
         if !given && let Some(stack) = stack {
             // Another click filled the last slot in between.
-            world.drop_stack(&position(record.cell), stack);
+            world.drop_stack(&BlockPos::floored_v(player.position()), stack);
         }
         player.sync_inventory_to_client();
         if paid {
-            lock(&self.state).pieces.remove(&id);
+            self.erase(&world, &record);
             self.persist()?;
         }
         Ok(())
@@ -1051,6 +1071,13 @@ impl FurnitureRuntime {
             }
         });
     }
+}
+
+/// Whether this is the player's connection now, and not one before it.
+fn is_online(server: &Server, player: &Arc<Player>) -> bool {
+    server
+        .get_player_by_uuid(player.gameprofile.id)
+        .is_some_and(|online| Arc::ptr_eq(&online, player))
 }
 
 fn placed(id: Uuid) -> String {

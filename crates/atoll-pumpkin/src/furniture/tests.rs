@@ -2,7 +2,7 @@
 //! (CT-030, CT-031). A stop is a copy of the live world folder: it holds what
 //! a dead process leaves behind, and nothing that only memory knew.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use atoll_content::{ContentSet, ItemRegistry};
 use atoll_model::RuntimeDisplay;
@@ -537,6 +537,47 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
     }
     world.change(FurnitureRuntime::remove).await??;
     assert_eq!(world.benches(), 3);
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
+/// A quick reconnect: the player leaves while the removal waits for the lock on
+/// player saves. Their file must not be written again after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_player_who_left_during_a_removal_leaves_the_piece_standing() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 2)?;
+    world.place().await??;
+
+    let writes = engine.server.player_data_storage.writes.lock().await;
+    let removal = world.change(FurnitureRuntime::remove);
+    let leave = async {
+        let stage = |engine: &RunningEngine| engine.placed_furniture().remove(0).stage;
+        while !matches!(stage(engine), FurnitureStage::Removing { .. }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        world.owner.disconnect().await?;
+        drop(writes);
+        Result::Ok(())
+    };
+    let (removed, left) = tokio::join!(removal, leave);
+    left?;
+    assert_eq!(removed?, Err(Refusal::Gone));
+    assert_eq!(engine.placed_furniture()[0].stage, FurnitureStage::Ready);
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+
+    // The next connection has what the last one left with, and can remove.
+    let owner = join(engine, "Owner").await?;
+    assert_eq!(count(&owner), 1);
+    let world = Fixture {
+        owner,
+        engine: world.engine,
+    };
+    world.change(FurnitureRuntime::remove).await??;
+    assert_eq!(world.benches(), 2);
+    assert!(world.solid().await?.is_empty());
     world.engine.shutdown().await?;
     Ok(())
 }
