@@ -5,6 +5,7 @@ use std::io::Read as _;
 use atoll_store::{Storage as _, Store};
 use atoll_world::{
     Cuboid, MapMetadata, MapStore, Platform, PlayerLimits, Position, Spawn, ValidationProfile,
+    chunk::ChunkKind,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -88,6 +89,36 @@ fn the_world_around_a_platform_is_stored_as_void() -> Result {
     let settings =
         |id| -> Result<_> { Ok(maps.manifest(id)?.files["data/minecraft/world_gen_settings.dat"]) };
     assert_eq!(settings(again)?, settings(revision)?);
+    Ok(())
+}
+
+#[test]
+fn every_chunk_of_a_platform_stores_its_light() -> Result {
+    let dir = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(dir.path().join("store"))?);
+    let revision = maps.stage_platform(&platform("minecraft:stone"))?.id();
+    let sky = |x, z| -> Result<_> {
+        let chunk = maps
+            .chunk(revision, "minecraft:overworld", ChunkKind::Terrain, x, z)?
+            .into_data()?;
+        let lit = b"\x01\0\x09isLightOn\x01";
+        assert!(chunk.nbt.windows(lit.len()).any(|bytes| bytes == lit));
+        Ok(chunk
+            .sections
+            .into_iter()
+            .filter_map(|(y, section)| Some((y, section.sky_light?)))
+            .collect::<std::collections::BTreeMap<_, _>>())
+    };
+    // Open sky above the platform needs no array. Block 0, 63, 0 is solid. Below
+    // it light comes from the rim, six blocks from 15, 32, 0 and too far from 0.
+    let middle = sky(0, 0)?;
+    assert_eq!(middle.keys().next_back(), Some(&3));
+    assert_eq!(middle[&3][15 * 128] & 15, 0);
+    assert_eq!((middle[&2][0] & 15, middle[&2][7] >> 4), (0, 9));
+    // An empty chunk at the edge of the stored area is lit from top to bottom.
+    let edge = sky(-6, -6)?;
+    assert_eq!(edge.keys().collect::<Vec<_>>(), [&-4]);
+    assert!(edge[&-4].iter().all(|&levels| levels == 0xff));
     Ok(())
 }
 

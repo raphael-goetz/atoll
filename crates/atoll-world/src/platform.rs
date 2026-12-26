@@ -1,6 +1,8 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
+mod daylight;
+
 use std::{collections::BTreeMap, io::Write};
 
 use atoll_store::Storage as _;
@@ -9,8 +11,12 @@ use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     ChunkObject, DATA_VERSION, GAME_VERSION, Generator, MapMetadata, MapStore, Prepared,
-    RegionIndex, Result, chunk::ChunkKind, invalid,
+    RegionIndex, Result,
+    blocks::{self, Light},
+    chunk::ChunkKind,
+    invalid,
 };
+use daylight::ChunkLight;
 
 const DIMENSION: &str = "minecraft:overworld";
 const PREFIX: &str = "dimensions/minecraft/overworld";
@@ -130,7 +136,7 @@ fn void_settings() -> Result<Vec<u8>> {
 /// Block names of one 16 × 16 × 16 section, `None` for air.
 type Section = Box<[Option<&'static str>; 4096]>;
 
-fn section(out: &mut Vec<u8>, y: i32, blocks: Option<&Section>) {
+fn section(out: &mut Vec<u8>, y: i32, blocks: Option<&Section>, light: &ChunkLight) {
     named(out, 1, "Y");
     out.extend((y as i8).to_be_bytes());
     named(out, 10, "block_states");
@@ -158,16 +164,27 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: Option<&Section>) {
             out.extend(word.to_be_bytes());
         }
     }
-    out.extend([0, 0]);
+    out.push(0);
+    for (name, arrays) in [("BlockLight", &light.block), ("SkyLight", &light.sky)] {
+        if let Some(levels) = arrays.get(&y) {
+            named(out, 7, name);
+            out.extend((levels.len() as u32).to_be_bytes());
+            out.extend(levels.iter());
+        }
+    }
+    out.push(0);
 }
 
-fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>) -> Vec<u8> {
+fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>, light: &ChunkLight) -> Vec<u8> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
     int(&mut nbt, "xPos", x);
     int(&mut nbt, "zPos", z);
     int(&mut nbt, "yPos", -4);
     string(&mut nbt, "Status", "minecraft:full");
+    // The engine then keeps the light below instead of computing its own.
+    named(&mut nbt, 1, "isLightOn");
+    nbt.push(1);
     let mut all: BTreeMap<i32, Option<&Section>> = sections
         .into_iter()
         .flatten()
@@ -176,11 +193,14 @@ fn chunk(x: i32, z: i32, sections: Option<&BTreeMap<i32, Section>>) -> Vec<u8> {
     // Players stand in the section above the highest block.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
+    for &y in light.block.keys().chain(light.sky.keys()) {
+        all.entry(y).or_insert(None);
+    }
     named(&mut nbt, 9, "sections");
     nbt.push(10);
     nbt.extend((all.len() as u32).to_be_bytes());
     for (y, blocks) in all {
-        section(&mut nbt, y, blocks);
+        section(&mut nbt, y, blocks, light);
     }
     nbt.push(0);
     nbt
@@ -231,10 +251,21 @@ impl MapStore {
                 }
             }
         }
+        let lights = daylight::bake(&chunks, |block| {
+            block
+                .and_then(blocks::block)
+                .map_or_else(Light::default, |block| block.light(|_| None))
+        });
+        let open = ChunkLight::open();
         let mut regions: BTreeMap<[i32; 2], RegionIndex> = BTreeMap::new();
         for x in low[0] - MARGIN..=high[0] + MARGIN {
             for z in low[1] - MARGIN..=high[1] + MARGIN {
-                let nbt = chunk(x, z, chunks.get(&[x, z]));
+                let nbt = chunk(
+                    x,
+                    z,
+                    chunks.get(&[x, z]),
+                    lights.get(&[x, z]).unwrap_or(&open),
+                );
                 let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
                 frame.extend(xxh64(&nbt, 0).to_be_bytes());
                 frame.extend(

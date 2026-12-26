@@ -19,7 +19,8 @@ blocking workers, outside the simulation loop.
    Before Minecraft 26 the level named the generator of each dimension. The
    importer copies those settings to `data/minecraft/world_gen_settings.dat`,
    where the engine reads them, so a void or flat world keeps its surroundings
-   when somebody opens it in Build. Generated platforms store a void generator.
+   when somebody opens it in Build. Generated platforms store a void generator
+   and complete sky and block light in every chunk, which the engine keeps.
 3. The manifest pins parent addresses, game and data versions, dimension paths,
    region indexes, original level and auxiliary NBT files, authored metadata,
    pack, compiled registry and required capabilities. Empty pack and registry
