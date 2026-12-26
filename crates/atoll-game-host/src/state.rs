@@ -240,6 +240,9 @@ impl MatchState {
         if self.effects >= self.budget.effects_per_callback {
             return Err(HostError::LimitExceeded);
         }
+        self.data
+            .play
+            .charge_effect(&effect, self.data.roster.len())?;
         self.effects += 1;
         if matches!(effect, Effect::Player(_) | Effect::Present(_)) {
             self.data.play.owned = true;

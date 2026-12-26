@@ -47,6 +47,28 @@ impl Play {
         }
     }
 
+    // The original interfaces already share the callback's 64-effect cap.
+    // Bound a tick containing many joins, timers and inputs as well.
+    pub(super) fn charge_effect(&mut self, effect: &Effect, players: usize) -> Checked {
+        let (group, cost, limit) = match effect {
+            Effect::Broadcast { .. } => (
+                Capability::Messages,
+                u32::try_from(players.max(1)).unwrap_or(u32::MAX),
+                4096,
+            ),
+            Effect::Message { .. } => (Capability::Messages, 1, 4096),
+            Effect::Teleport { .. } => (Capability::Teleport, 1, 256),
+            Effect::SetBlock { .. } => (Capability::Blocks, 1, 256),
+            _ => return Ok(()),
+        };
+        let work = self.tick_work.entry(group).or_default();
+        if cost > limit - *work {
+            return Err(HostError::LimitExceeded);
+        }
+        *work += cost;
+        Ok(())
+    }
+
     fn charge(&mut self, group: Capability, units: u32) -> Checked {
         let limit = match group {
             Capability::Rules => 8,
@@ -926,6 +948,32 @@ mod tests {
         assert!(visibility::Host::hide(&mut game, 1, Some(2), true).is_ok());
         assert!(visibility::Host::glow(&mut game, 1, 2, true).is_ok());
         assert_eq!(game.data.play.recipients, 16);
+    }
+
+    #[test]
+    fn legacy_effects_have_independent_tick_limits_across_callbacks() {
+        use super::super::{blocks, messages, teleport};
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let tell = |g: &mut MatchState| messages::Host::broadcast(g, "go".into());
+        let move_one = |g: &mut MatchState| teleport::Host::teleport(g, 1, vector([1., 64., 2.]));
+        let place =
+            |g: &mut MatchState| blocks::Host::set_block(g, BlockPos { x: 1, y: 64, z: 2 }, 1);
+        for i in 0..256 {
+            game.begin_callback();
+            if i < 128 {
+                assert!(tell(&mut game).is_ok());
+            }
+            assert!(place(&mut game).is_ok());
+            assert!(move_one(&mut game).is_ok());
+        }
+        game.begin_callback();
+        for result in [tell(&mut game), place(&mut game), move_one(&mut game)] {
+            assert!(matches!(result, Err(LimitExceeded)));
+        }
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(tell(&mut game).is_ok() && place(&mut game).is_ok() && move_one(&mut game).is_ok());
     }
 
     #[test]
