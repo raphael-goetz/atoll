@@ -1,9 +1,13 @@
 //! Block state payloads of the pinned play protocol: whole chunk columns,
 //! single block updates and section updates. The engine rewrites them per
-//! viewer and test clients decode them with the same code. Payloads exclude
-//! the packet ID. Every function rejects truncated or trailing input.
+//! viewer and test clients decode them with the same code. Block payloads
+//! exclude the packet ID. [Light samples](LightSample) use the ID to tell
+//! complete chunks and sparse light updates apart.
 
 use crate::{WireError, read_varint, write_varint};
+
+mod light;
+pub use light::{LIGHT_UPDATE, LightSample};
 
 /// Clientbound `level_chunk_with_light` on the pinned profile.
 pub const LEVEL_CHUNK_WITH_LIGHT: i32 = 47;
@@ -266,27 +270,31 @@ fn unpack(
     Ok(())
 }
 
+// Light probes can skip the palette data without expanding every block.
+fn chunk_sections<'a>(input: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), WireError> {
+    let start = *input;
+    for _ in 0..length(input)? {
+        read_varint(input)?;
+        let longs = length(input)?;
+        take(
+            input,
+            longs
+                .checked_mul(8)
+                .ok_or(WireError::Invalid("heightmap"))?,
+        )?;
+    }
+    let heightmaps = &start[..start.len() - input.len()];
+    let size = length(input)?;
+    Ok((heightmaps, take(input, size)?))
+}
+
 impl ChunkColumn {
     /// Decode a `level_chunk_with_light` payload.
     pub fn decode(payload: &[u8]) -> Result<Self, WireError> {
         let mut input = payload;
         let x = i32::from_be_bytes(array(&mut input)?);
         let z = i32::from_be_bytes(array(&mut input)?);
-        let start = input;
-        let maps = length(&mut input)?;
-        for _ in 0..maps {
-            read_varint(&mut input)?;
-            let longs = length(&mut input)?;
-            take(
-                &mut input,
-                longs
-                    .checked_mul(8)
-                    .ok_or(WireError::Invalid("heightmap"))?,
-            )?;
-        }
-        let heightmaps = start[..start.len() - input.len()].to_vec();
-        let size = length(&mut input)?;
-        let mut data = take(&mut input, size)?;
+        let (heightmaps, mut data) = chunk_sections(&mut input)?;
         let mut sections = Vec::new();
         while !data.is_empty() {
             let non_air = i16::from_be_bytes(array(&mut data)?);
@@ -313,7 +321,7 @@ impl ChunkColumn {
         Ok(Self {
             x,
             z,
-            heightmaps,
+            heightmaps: heightmaps.to_vec(),
             sections,
             tail: input.to_vec(),
         })
