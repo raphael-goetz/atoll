@@ -150,6 +150,18 @@ impl GameRecord {
         (expected == self.key).then_some((instance, generation))
     }
 
+    /// Classify a future seal as a problem with this record. The node splits
+    /// invalid batches, whereas an unavailable service delays the whole batch.
+    pub fn check_seal(&self, now: Timestamp) -> Result<(), ApiError> {
+        if self.sealed_at.is_some_and(|at| at > now) {
+            return Err(invalid(
+                "records.sealed_at",
+                "The round is newer than the control clock. Check the server clock",
+            ));
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         let text = |value: &str, max: usize| {
             !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
@@ -363,12 +375,7 @@ impl Change for ReportResults {
             if !keys.insert(record.key.as_str()) {
                 return Err(invalid("records", "Report each key once"));
             }
-            if record.sealed_at.is_some_and(|at| at > now) {
-                return Err(ApiError::new(
-                    ErrorCode::Unavailable,
-                    "The round is newer than the control clock. Check the server clock and retry",
-                ));
-            }
+            record.check_seal(now)?;
             if erasures.requires_seal() && record.sealed_at.is_none() {
                 return Err(invalid(
                     "records",

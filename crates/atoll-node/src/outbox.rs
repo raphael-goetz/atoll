@@ -274,6 +274,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_future_seal_only_sets_aside_its_own_round() {
+        let root = tempfile::tempdir().unwrap();
+        let outbox = outbox(root.path(), "arena");
+        for round in 1..=3 {
+            write(&outbox, round, 1);
+        }
+        let now = atoll_types::Timestamp::now();
+        let bad = outbox.dir.join("0001.json");
+        let mut record: GameRecord = serde_json::from_slice(&fs::read(&bad).unwrap()).unwrap();
+        record.sealed_at = now.checked_add(std::time::Duration::from_secs(86400));
+        fs::write(&bad, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut stored = Vec::new();
+        drain(std::slice::from_ref(&outbox), |_, _, records| {
+            let accepted = records.iter().try_for_each(|record| record.check_seal(now));
+            let result = accepted.map(|()| {
+                stored.extend(records.iter().map(|record| record.round));
+                receipt(&records)
+            });
+            async move { result }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stored, [2, 3]);
+        assert_eq!(files(&outbox.dir), 0);
+        assert!(
+            outbox
+                .dir
+                .with_file_name(REFUSED)
+                .join("0001.json")
+                .is_file()
+        );
+    }
+
+    #[tokio::test]
     async fn an_error_for_one_arena_does_not_stop_the_next() {
         let root = tempfile::tempdir().unwrap();
         let outboxes = [outbox(root.path(), "first"), outbox(root.path(), "second")];
