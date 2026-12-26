@@ -138,7 +138,17 @@ pub(super) fn glint(ctx: &Ctx, s: &Seat) {
     if distance2(s.pos, at) > 36.0 {
         return;
     }
-    if !s.found {
+    if s.found {
+        // The plate is solid copper. Dust at its centre is occluded.
+        // Place the glint just outside the face nearest the viewer.
+        let dx = s.pos.x - at.x;
+        let dz = s.pos.z - at.z;
+        if dx.abs() > dz.abs() {
+            at.x += dx.signum() * 0.68;
+        } else {
+            at.z += dz.signum() * 0.68;
+        }
+    } else {
         at.y += 0.65;
     }
     let mut dust = Dust::point(at, 4, COLOURS[s.colour].1);

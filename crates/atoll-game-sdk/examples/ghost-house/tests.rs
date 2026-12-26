@@ -1021,6 +1021,24 @@ fn an_incomplete_release_keeps_the_ghost_visible_and_the_original_kits_playable(
 }
 
 #[test]
+fn a_nearby_lock_glints_on_the_viewers_side_of_the_copper() {
+    let mut g = with_options(2, &[]);
+    begin_hunt(&mut g);
+    let seat = state(&g).seats[1].clone();
+    g.tick(901);
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Particles(Some(id), _) if *id == seat.id))
+    );
+    aim(&mut g, 1);
+    g.tick(906);
+    assert!(g.mock().take().iter().any(|a| matches!(a, Action::Particles(Some(id), dust)
+        if *id == seat.id && dust.start.z < seat.lock_at.z - 0.5 && dust.start.y == seat.lock_at.y)));
+}
+
+#[test]
 fn the_house_whispers_before_the_hunt_and_the_loop_stops_at_the_lights() {
     let mut g = released_house();
     let listener = state(&g).seats[1].id;
