@@ -1062,6 +1062,79 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
     Ok(())
 }
 
+/// Players read every refusal, so none may be empty and no two the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn every_refusal_says_what_was_wrong() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    let shared = runtime(engine)?;
+    give(engine, &world.owner, 2)?;
+    let player = world.owner.player();
+    let far = place(engine, player, BlockPos::new(12, FLOOR, 40)).await?;
+    assert_eq!(far, Err(Refusal::Reach));
+    let id = world.place().await??;
+    let piece = engine.placed_furniture().remove(0);
+    let sit = || {
+        let (shared, player, piece) = (Arc::clone(&shared), Arc::clone(player), piece.clone());
+        tokio::task::spawn_blocking(move || shared.sit(&player, &piece))
+    };
+    sit().await??;
+    assert_eq!(sit().await?, Err(Refusal::Riding));
+    // Somebody else changes the same piece at this moment.
+    let turning = FurnitureRecord {
+        stage: FurnitureStage::Turning {
+            before: BTreeSet::new(),
+        },
+        ..piece.clone()
+    };
+    shared.put(&turning);
+    let busy = world.change(FurnitureRuntime::remove).await?;
+    assert_eq!(busy, Err(Refusal::Busy));
+    shared.put(&piece);
+    // The last one of a stack is dropped after the click.
+    let player = Arc::clone(player);
+    let taken = tokio::task::spawn_blocking(move || {
+        let server = player.world().server.upgrade().ok_or(Refusal::Stopping)?;
+        FurnitureRuntime::pay(&server, &player, placed(id), || false)
+    });
+    assert_eq!(taken.await?, Err(Refusal::Hand));
+
+    let mut texts = BTreeSet::new();
+    for refusal in [
+        Refusal::Build,
+        Refusal::Permission,
+        Refusal::Room,
+        Refusal::Reach,
+        Refusal::Blocked,
+        Refusal::Size,
+        Refusal::Full,
+        Refusal::Chunk,
+        Refusal::Owned,
+        Refusal::Owner,
+        Refusal::Inventory,
+        Refusal::Item,
+        Refusal::Hand,
+        Refusal::Kind,
+        Refusal::Fixed,
+        Refusal::Taken,
+        Refusal::Riding,
+        Refusal::Seat,
+        Refusal::Storage,
+        Refusal::Busy,
+        Refusal::Quick,
+        Refusal::Crowded,
+        Refusal::Stopping,
+        Refusal::Gone,
+    ] {
+        let text = refusal.to_string();
+        assert!(text.ends_with('.') && text.len() > 10, "{refusal:?}");
+        assert!(texts.insert(text), "{refusal:?}");
+    }
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 #[test]
 fn an_unreadable_record_file_is_never_replaced() -> Result {
     let dir = tempfile::tempdir()?;

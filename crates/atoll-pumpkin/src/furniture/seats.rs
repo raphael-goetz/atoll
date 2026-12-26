@@ -102,12 +102,13 @@ impl FurnitureRuntime {
             return Ok(());
         }
         // The change before this one may have removed or turned the piece.
-        if lock(&self.state).pieces.get(&piece.id) != Some(piece)
-            || player.get_entity().has_vehicle()
-        {
+        if lock(&self.state).pieces.get(&piece.id) != Some(piece) {
             return Err(Refusal::Gone);
         }
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        if player.get_entity().has_vehicle() {
+            return Err(Refusal::Riding);
+        }
+        let world = self.world.upgrade().ok_or(Refusal::Stopping)?;
         let taken: Vec<usize> = lock(&self.state)
             .seats
             .get(&piece.id)
@@ -144,7 +145,7 @@ impl FurnitureRuntime {
         });
         let vehicle: Arc<dyn EntityBase> = seat.clone();
         if !world.spawn_entity(Arc::clone(&vehicle)) {
-            return Err(Refusal::Gone);
+            return Err(Refusal::Seat);
         }
         let rider: Arc<dyn EntityBase> = player.clone();
         if !vehicle
@@ -152,7 +153,7 @@ impl FurnitureRuntime {
             .add_passenger(Arc::clone(&vehicle), rider)
         {
             world.remove_entity(vehicle.as_ref());
-            return Err(Refusal::Gone);
+            return Err(Refusal::Seat);
         }
         lock(&self.state)
             .seats

@@ -225,8 +225,12 @@ enum Refusal {
     Permission,
     #[error("There is not enough room.")]
     Room,
+    #[error("That is too far away.")]
+    Reach,
     #[error("Something is in the way.")]
     Blocked,
+    #[error("This is too large at this angle. Turn a little and try again.")]
+    Size,
     #[error("This world has no room for more furniture.")]
     Full,
     #[error("There is too much furniture here. Place this farther away.")]
@@ -239,18 +243,30 @@ enum Refusal {
     Inventory,
     #[error("The item of this piece no longer exists. Ask the staff to remove it.")]
     Item,
+    #[error("You no longer hold this item.")]
+    Hand,
+    #[error("This furniture is not available here.")]
+    Kind,
     #[error("This cannot be turned.")]
     Fixed,
     #[error("This seat is taken.")]
     Taken,
+    #[error("Stand up first.")]
+    Riding,
+    #[error("You cannot sit here now.")]
+    Seat,
     #[error("Furniture cannot be saved right now.")]
     Storage,
+    #[error("This piece is still being changed. Try again in a moment.")]
+    Busy,
     #[error("Not so fast. Try again in a moment.")]
     Quick,
     #[error("Too many players change furniture. Try again in a moment.")]
     Crowded,
-    /// The click has lost its subject, or the server stops.
-    #[error("")]
+    #[error("The server is stopping.")]
+    Stopping,
+    /// The click has lost its subject, or the player their connection.
+    #[error("That is no longer there.")]
     Gone,
 }
 
@@ -640,7 +656,7 @@ impl FurnitureRuntime {
             return Err(Refusal::Gone);
         }
         if !inventory() {
-            return Err(Refusal::Gone);
+            return Err(Refusal::Hand);
         }
         player
             .get_entity()
@@ -729,14 +745,14 @@ impl FurnitureRuntime {
     fn begin(&self) -> Result<MutexGuard<'_, bool>, Refusal> {
         let changes = lock(&self.changes);
         if *changes {
-            return Err(Refusal::Gone);
+            return Err(Refusal::Stopping);
         }
         Ok(changes)
     }
 
     fn place_of_change(&self) -> Result<(Arc<World>, Arc<Server>), Refusal> {
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
-        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        let world = self.world.upgrade().ok_or(Refusal::Stopping)?;
+        let server = world.server.upgrade().ok_or(Refusal::Stopping)?;
         Ok((world, server))
     }
 
@@ -790,10 +806,10 @@ impl FurnitureRuntime {
         // The click before this one may have taken the last item.
         let held = player.inventory().get_stack_in_hand(order.hand);
         if blocks::identity(&held).map(|item| item.id) != Some(order.item) {
-            return Err(Refusal::Gone);
+            return Err(Refusal::Hand);
         }
-        let definition = *self.by_item.get(&order.item).ok_or(Refusal::Gone)?;
-        let kind = self.content.kinds.get(&definition).ok_or(Refusal::Gone)?;
+        let definition = *self.by_item.get(&order.item).ok_or(Refusal::Kind)?;
+        let kind = self.content.kinds.get(&definition).ok_or(Refusal::Kind)?;
         if let Some(node) = &kind.permission
             && !server.permission_manager.has_permission(
                 &player.gameprofile.id,
@@ -836,11 +852,18 @@ impl FurnitureRuntime {
         let yaw = f64::from(player.get_entity().yaw.load());
         let turn = kind.shape.rotation.snap(-yaw);
         let cells = absolute(kind, cell, turn);
+        // A free angle can fill more blocks than those the release check saw.
+        if cells.len() > MAX_FURNITURE_CELLS {
+            return Err(Refusal::Size);
+        }
         let touched: BTreeSet<Cell> = cells.iter().copied().chain([cell]).collect();
         if !Self::may_build(&world, player, &touched) {
             return Err(Refusal::Build);
         }
-        if !player.can_interact_with_block_at(&target, 1.) || !self.fits(&world, &touched, None) {
+        if !player.can_interact_with_block_at(&target, 1.) {
+            return Err(Refusal::Reach);
+        }
+        if !self.fits(&world, &touched, None) {
             return Err(Refusal::Room);
         }
         self.has_space(player.gameprofile.id, definition, cell, &cells)?;
@@ -926,20 +949,28 @@ impl FurnitureRuntime {
     /// The piece behind an actor, if nothing is in progress for it.
     fn piece(&self, actor: ActorId) -> Result<FurnitureRecord, Refusal> {
         let state = lock(&self.state);
-        state
+        let piece = state
             .actors
             .iter()
             .find(|(_, shown)| **shown == actor)
             .and_then(|(id, _)| state.pieces.get(id))
-            .filter(|piece| piece.stage == FurnitureStage::Ready)
-            .cloned()
-            .ok_or(Refusal::Gone)
+            .ok_or(Refusal::Gone)?;
+        if piece.stage != FurnitureStage::Ready {
+            return Err(Refusal::Busy);
+        }
+        Ok(piece.clone())
     }
 
     /// The owner, and whoever could break a block there.
-    fn may_change(world: &World, player: &Player, piece: &FurnitureRecord) -> bool {
+    fn may_change(world: &World, player: &Player, piece: &FurnitureRecord) -> Result<(), Refusal> {
         let cells = piece.cells.iter().copied().chain([piece.cell]).collect();
-        piece.owner == player.gameprofile.id || Self::may_build(world, player, &cells)
+        if piece.owner == player.gameprofile.id || Self::may_build(world, player, &cells) {
+            Ok(())
+        } else if piece.owner.is_nil() {
+            Err(Refusal::Build)
+        } else {
+            Err(Refusal::Owner)
+        }
     }
 
     /// The item that comes back for a piece. `None` if it is not in this
@@ -953,9 +984,7 @@ impl FurnitureRuntime {
         let (world, server) = self.place_of_change()?;
         self.may_pay(&server, player)?;
         let record = self.piece(actor)?;
-        if !Self::may_change(&world, player, &record) {
-            return Err(Refusal::Owner);
-        }
+        Self::may_change(&world, player, &record)?;
         // Like a broken block, a piece gives nothing to a creative player.
         let stack = if player.gamemode.load() == GameMode::Creative {
             None
@@ -1056,7 +1085,7 @@ impl FurnitureRuntime {
         let state = lock(&self.state);
         let piece = state.pieces.get(&id).ok_or(Refusal::Gone)?;
         if piece.stage != FurnitureStage::Ready {
-            return Err(Refusal::Gone);
+            return Err(Refusal::Busy);
         }
         Ok(piece.clone())
     }
@@ -1111,17 +1140,18 @@ impl FurnitureRuntime {
         let _changes = self.begin()?;
         let world = self.world.upgrade().ok_or(Refusal::Gone)?;
         let old = self.piece(actor)?;
-        if !Self::may_change(&world, player, &old) {
-            return Err(Refusal::Owner);
-        }
+        Self::may_change(&world, player, &old)?;
         let kind = self
             .content
             .kinds
             .get(&old.definition)
-            .ok_or(Refusal::Gone)?;
+            .ok_or(Refusal::Kind)?;
         let step = kind.shape.rotation.step().ok_or(Refusal::Fixed)?;
         let turn = kind.shape.rotation.snap(old.turn + step);
         let cells = absolute(kind, old.cell, turn);
+        if cells.len() > MAX_FURNITURE_CELLS {
+            return Err(Refusal::Size);
+        }
         // Owning a piece is no right to fill more blocks with it.
         let new = &cells - &old.cells;
         if !new.is_empty() && !Self::may_build(&world, player, &new) {
@@ -1343,9 +1373,7 @@ impl FurnitureRuntime {
         server.runtime.spawn_blocking(move || {
             let result = change(&turn.runtime, &player);
             drop(turn);
-            if let Err(refusal) = result
-                && refusal != Refusal::Gone
-            {
+            if let Err(refusal) = result {
                 tell(&player, refusal);
             }
         });
@@ -1354,7 +1382,7 @@ impl FurnitureRuntime {
     /// The piece behind an actor, if the player who clicked could see it.
     fn seen(&self, actor: ActorId, ray: [[f64; 3]; 2]) -> Result<FurnitureRecord, Refusal> {
         let piece = self.piece(actor)?;
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let (world, _) = self.place_of_change()?;
         if clear_line(&world, &piece.cells, ray) {
             Ok(piece)
         } else {
