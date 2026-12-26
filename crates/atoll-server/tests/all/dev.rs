@@ -1,11 +1,15 @@
-//! A map boundary exists on one Java connection and never in the save.
+//! Diagnostic outlines exist on one Java connection and never in the save.
 
 use std::time::Duration;
 
 use anyhow::Result;
-use atoll_pumpkin::{DebugRegion, Distro, Engine, EngineConfig, RunningEngine};
-use atoll_testkit::{Bot, BotEvent, BotOptions};
-use atoll_types::PlayerId;
+use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig};
+use atoll_pumpkin::{
+    DebugRegion, Distro, Engine, EngineConfig, RunningEngine, WorldKind,
+    mobs::{MobContent, MobKind},
+};
+use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange};
+use atoll_types::{ContentId, PlayerId};
 use atoll_wire::hud::HudPacket;
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -17,6 +21,44 @@ async fn join(engine: &RunningEngine, name: &str) -> Result<Bot> {
         ..BotOptions::named(name)
     };
     Ok(Bot::connect_embedded(engine, options).await?)
+}
+
+// A real actor with one interaction box and a separate collision body.
+async fn spawn_probe(engine: &RunningEngine, viewer: &mut Bot) -> Result<()> {
+    let id = ContentId::generate();
+    let definition = serde_json::from_value(serde_json::json!({
+        "model": ContentId::generate(),
+        "hitboxes": [{"min": [-0.5, 0.0, -0.5], "max": [0.5, 2.0, 0.5]}],
+        "stats": {"max_health": 20.0, "movement_speed": 0.0, "attack_damage": 0.0}
+    }))?;
+    let rig = RuntimeRig {
+        nodes: vec![RigNode {
+            id: "bone:body".into(),
+            parent: None,
+            pivot: [0.; 3],
+            rotation: [0.; 3],
+            display: Some(RuntimeDisplay {
+                item_model: "test:rig/body".parse()?,
+                scale: 1.,
+                compensation: 1.,
+            }),
+        }],
+    };
+    let key = "test:probe".parse()?;
+    let kind = MobKind::new(id, key, definition, rig, Vec::new(), &Default::default())?;
+    let mobs = engine.install_mobs(MobContent {
+        release: None,
+        kinds: vec![kind],
+    })?;
+    let [x, y, z] = viewer.position();
+    mobs.spawn(id, [x, y, z + 2.], 0.)?;
+    viewer
+        .wait_for(
+            |event| matches!(event, BotEvent::Interaction(InteractionChange::Spawned(..))),
+            WAIT,
+        )
+        .await?;
+    Ok(())
 }
 
 // A later packet on this same stream is the barrier. No negative assertion
@@ -49,11 +91,13 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
         april_fools: false,
         view_distance: 2,
         simulation_distance: 2,
+        world: WorldKind::Flat,
         ..Distro::Dev.settings()
     })
     .await?;
     let mut viewer = join(&engine, "Viewer").await?;
     let mut other = join(&engine, "Bystander").await?;
+    spawn_probe(&engine, &mut viewer).await?;
     let id = PlayerId(viewer.uuid());
     let min = viewer.position().map(|value| value.floor() as i32);
     let regions = [DebugRegion::Cuboid {
@@ -79,7 +123,8 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
             WAIT,
         )
         .await?;
-    assert_eq!(shown.len(), 12);
+    // Twelve edges each for the mob's hitbox, body and the map region.
+    assert_eq!(shown.len(), 3 * 12);
     no_overlay(&engine, &mut other).await?;
     assert!(engine.toggle_debug(id, false));
     viewer
