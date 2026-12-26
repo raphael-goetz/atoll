@@ -34,6 +34,11 @@ pub struct Candidate {
     pub settings_version: u64,
     /// Approval token for this exact submission, distinct from the reusable snapshot digest.
     pub digest: BlobId,
+    /// Whether the check of a host saw this submission, see
+    /// [Kraken::with_release_check]. Submissions of earlier versions do not say
+    /// it, and a host with a check accepts none without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
     /// Fully resolved, verified proposal. Only publication adds it to history.
     pub manifest: ReleaseManifest,
 }
@@ -333,6 +338,7 @@ fn build_candidate(
         edit_version: item.edit_version,
         settings_version: env.settings_version,
         digest: candidate_digest(network, item, env, &manifest, pending)?,
+        checked: false,
         manifest,
     })
 }
@@ -348,9 +354,11 @@ pub(crate) fn submission(
     check: Option<&ReleaseCheck>,
 ) -> Result<Candidate> {
     let (env, inputs) = inputs(tx, network, item, expected, pending, check.into())?;
-    build_candidate(network, item, &env, inputs, pending, |proposed| {
+    let mut proposal = build_candidate(network, item, &env, inputs, pending, |proposed| {
         checked(check, proposed)
-    })
+    })?;
+    proposal.checked = check.is_some();
+    Ok(proposal)
 }
 
 /// The outputs of new content, and whether they name all files it uses.
@@ -643,7 +651,8 @@ impl<S: Storage> Kraken<S> {
             let (env, inputs) = inputs(tx, network, &item, expected, &pending, provider)?;
             Ok((item, env, inputs, pending))
         })?;
-        let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
+        let mut proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
+        proposal.checked = provider == Provider::Check;
         self.verify_draft(&proposal.manifest, item.kind, &|capability| {
             self.binding_permissions.contains(capability)
         })?;
@@ -661,6 +670,21 @@ impl<S: Storage> Kraken<S> {
             )
         })?;
         Ok(proposal)
+    }
+
+    /// Whether this handle's host may approve and publish the submission. An
+    /// earlier version let pass what the check of this one can refuse.
+    pub(crate) fn accepts(&self, proposal: &Candidate) -> bool {
+        self.release_check.is_none() || proposal.checked
+    }
+
+    pub(crate) fn accept(&self, proposal: &Candidate) -> Result<()> {
+        if self.accepts(proposal) {
+            return Ok(());
+        }
+        Err(conflict(
+            "This submission is from before the upgrade, and nobody checked the files of its resource pack. Submit the draft again and have it approved again",
+        ))
     }
 
     pub(crate) fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
@@ -862,6 +886,7 @@ impl<S: Storage> Kraken<S> {
         if item.status != DraftStatus::Approved {
             return Err(conflict("approval required before publication"));
         }
+        self.accept(&proposal)?;
         // Never hold the writer while hashing files. Re-read all mutable gates
         // inside the transaction, including votes cast during verification.
         self.verify(&proposal.manifest)?;

@@ -1056,7 +1056,7 @@ mod tests {
             let network = NetworkId::generate();
             let mut principal = Principal::new(
                 AccountId::generate().to_string(),
-                ["content.read", "cms.write", "content.publish"],
+                ["content.read", "cms.write", "cms.review", "content.publish"],
             )
             .authenticated(
                 PrincipalKind::Staff,
@@ -1271,6 +1271,57 @@ mod tests {
             .await
             .unwrap();
         named(&publish["impact"]["warnings"]);
+    }
+
+    #[tokio::test]
+    async fn a_submission_from_before_the_upgrade_is_submitted_again() {
+        let f = Fixture::new();
+        let author = f.ctx.principal.id.parse().unwrap();
+        let draft = f.cms.create_draft("dev", "Coin", author).unwrap();
+        let edits = [DraftEdit::Pin(f.item("coin").reference())];
+        let draft = f
+            .cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        // The model names a texture that the library does not have.
+        let old = Kraken::new(f.store.clone(), f.network)
+            .submit_draft(draft.id, draft.edit_version)
+            .unwrap();
+        let registry = Registry::standard().unwrap();
+        let send = async |operation: &str, input: Value| {
+            let mode = if operation == "kraken.draft.validate" {
+                Mode::default()
+            } else {
+                Mode::Plan
+            };
+            let call = crate::Call {
+                mode,
+                input,
+                plan_id: None,
+            };
+            registry.dispatch(&f.ctx.fresh(), operation, call).await
+        };
+        let decision = json!({"draft_id": draft.id, "candidate": old.digest});
+        for operation in ["kraken.review.approve", "kraken.release.publish"] {
+            let error = send(operation, decision.clone()).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+            assert!(error.message.contains("Submit the draft again"));
+        }
+        // The checks answer as they do for a draft that nobody submitted.
+        let version = json!({"draft_id": draft.id, "expected": draft.edit_version});
+        for operation in ["kraken.draft.validate", "kraken.review.request"] {
+            let error = send(operation, version.clone()).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{error:?}");
+        }
+        let red = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &red);
+        send("kraken.draft.validate", version.clone())
+            .await
+            .unwrap();
+        send("kraken.review.request", version).await.unwrap();
+        let next = f.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let decision = json!({"draft_id": draft.id, "candidate": next.digest});
+        send("kraken.release.publish", decision).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

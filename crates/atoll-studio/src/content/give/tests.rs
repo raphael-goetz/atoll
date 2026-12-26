@@ -629,15 +629,12 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     .await["entry_id"]
         .clone();
     let id = serde_json::from_value(draft.clone()).unwrap();
-    let unchecked = Kraken::new(store.clone(), n)
+    let cms = Kraken::new(store.clone(), n);
+    let unchecked = cms
         .submit_with(id, 1, |_| Ok(BuildOutput::default()))
         .unwrap();
-    change(
-        &staff,
-        "kraken.release.publish",
-        json!({"draft_id":draft,"candidate":unchecked.digest}),
-    )
-    .await;
+    let author = cms.draft(id).unwrap().author;
+    cms.publish(id, unchecked.digest, author).unwrap();
     assert_eq!(machine.follow().await, 1);
     open(
         &base,

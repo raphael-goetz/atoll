@@ -188,6 +188,17 @@ fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Res
     Ok(json!({"added":added,"updated":updated,"removed":removed}))
 }
 
+/// The frozen submission of a draft. One from before the upgrade has to be
+/// submitted again, so until then the draft counts as not submitted.
+fn submitted(tx: &impl ReadTransaction, cms: &Kraken, item: &Draft) -> Result<Option<Candidate>> {
+    let frozen = item
+        .candidate
+        .map(|digest| publish::candidate(tx, cms.network, digest))
+        .transpose()?;
+    let published = matches!(item.status, DraftStatus::Published(_));
+    Ok(frozen.filter(|frozen| published || cms.accepts(frozen)))
+}
+
 impl Submission {
     /// Name a draft at the edit version its reader saw.
     pub fn new(draft_id: DraftId, expected: u64) -> Self {
@@ -204,8 +215,7 @@ impl Submission {
         let n = cms.network;
         let item = draft::draft(tx, n, self.draft_id)?;
         item.check_version(self.expected)?;
-        if let Some(digest) = item.candidate {
-            let frozen = publish::candidate(tx, n, digest)?;
+        if let Some(frozen) = submitted(tx, cms, &item)? {
             let env = release::environment(tx, n, &item.environment)?;
             publish::check_submission(tx, n, &item, &frozen, &env)?;
             return Ok(frozen.manifest.content);
@@ -219,10 +229,9 @@ impl Submission {
     pub fn candidate(&self, tx: &impl ReadTransaction, cms: &Kraken) -> Result<Candidate> {
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         item.check_version(self.expected)?;
-        Ok(if let Some(digest) = item.candidate {
+        Ok(if let Some(frozen) = submitted(tx, cms, &item)? {
             // Validate what the reviewer will see, including the exact pinned
             // dependencies, even after a new authoring revision is available.
-            let frozen = publish::candidate(tx, cms.network, digest)?;
             let env = release::environment(tx, cms.network, &item.environment)?;
             publish::check_submission(tx, cms.network, &item, &frozen, &env)?;
             cms.verify(&frozen.manifest)?;
@@ -386,7 +395,7 @@ macro_rules! decisions {
             type Output = DraftSummary;
             fn preview(&self, tx: &impl ReadTransaction, cms: &Kraken, actor: Actor) -> Result<Prepared<DraftSummary>> {
                 let $input = self;
-                decide(tx, cms.network, actor, self.draft_id, self.candidate, $decision)
+                decide(tx, cms, actor, self.draft_id, self.candidate, $decision)
             }
         }
     )*};
@@ -403,12 +412,13 @@ decisions! {
 
 fn decide(
     tx: &impl ReadTransaction,
-    n: NetworkId,
+    cms: &Kraken,
     actor: Actor,
     id: DraftId,
     digest: BlobId,
     decision: ReviewDecision,
 ) -> Result<Prepared<DraftSummary>> {
+    let n = cms.network;
     // A delegated comment is an audit event, never a vote as the issuer.
     if !matches!(decision, ReviewDecision::Comment(_)) {
         actor.require_staff()?;
@@ -419,6 +429,9 @@ fn decide(
         return Err(invalid("limit review text to 2048 bytes"));
     }
     let item = draft::draft(tx, n, id)?;
+    if decision == ReviewDecision::Approve {
+        cms.accept(&publish::candidate(tx, n, digest)?)?;
+    }
     let reviewed = publish::reviewed(tx, n, &item, digest, actor.account, actor.agent, decision)?;
     let impact = impact(
         id,
@@ -465,6 +478,7 @@ impl Change for Publish {
         let n = cms.network;
         let item = draft::draft(tx, n, self.draft_id)?;
         let proposal = publish::approved(tx, n, &item, self.candidate)?;
+        cms.accept(&proposal)?;
         let rows = pending(tx, n, item.id)?;
         cms.verify(&proposal.manifest)?;
         let retirements = rows
