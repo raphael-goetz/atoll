@@ -9,11 +9,56 @@ use crate::chunk::io::{FileIO, LoadedData};
 use crate::chunk::palette::BlockPalette;
 use crate::chunk_system::{Cache, Chunk, ChunkPos, HashMapType};
 use crate::level::{Level, SyncChunk};
-use crate::lighting::{LightEngine, SkyLightHeightMigration};
+use crate::lighting::{LightEngine, SkyLightHeightMigration, decayed, sky_descended};
+use pumpkin_data::BlockDirection;
 use pumpkin_data::chunk::ChunkStatus;
 use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
 type Rim = HashMapType<ChunkPos, SyncChunk>;
+
+/// Absent NBT layers decode as dark. That is valid below an opaque roof,
+/// but not when light can enter through the section above or below.
+fn missing_layer(
+    blocks: &[BlockPalette],
+    layers: &[LightContainer],
+    index: usize,
+    sky: bool,
+) -> bool {
+    let dark = |layer: &LightContainer| match layer {
+        LightContainer::Empty(level) => *level == 0,
+        LightContainer::Full(data) => data.iter().all(|&b| b == 0),
+    };
+    if !dark(&layers[index]) {
+        return false;
+    }
+    for (other, y, face) in [
+        (index.checked_sub(1), 0, BlockDirection::Up),
+        (Some(index + 1), 15, BlockDirection::Down),
+    ] {
+        let Some(other) = other.filter(|&n| n < layers.len() && !dark(&layers[n])) else {
+            continue;
+        };
+        for i in 0..256 {
+            let (x, z) = (i % 16, i / 16);
+            let level = layers[other].get(x, 15 - y, z);
+            if level < 2 {
+                continue;
+            }
+            let from = blocks[other].get(x, 15 - y, z).to_state();
+            let into = blocks[index].get(x, y, z).to_state();
+            let opacity = LightEngine::get_light_dampening_into(from, into, face, into.opacity);
+            let incoming = if sky && face == BlockDirection::Down {
+                sky_descended(level, opacity)
+            } else {
+                decayed(level, opacity)
+            };
+            if incoming > 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// Complex block light alone is not evidence that the sky pass ran. A
 /// marked, populated overworld chunk may legitimately have no emitters.
@@ -39,13 +84,20 @@ pub(super) fn complete(chunk: &ChunkData) -> bool {
         {
             return false;
         }
-        let mut open = true;
         for (index, blocks) in sections.iter().enumerate().rev() {
-            open &= blocks.non_air_block_count() == 0;
-            if open && light.sky_light[index].uniform_level() == Some(0) {
+            if missing_layer(sections, &light.sky_light, index, true)
+                || missing_layer(sections, &light.block_light, index, false)
+            {
                 return false;
             }
-            if light.block_light[index].uniform_level() == Some(0) && blocks.max_luminance() > 0 {
+            // A palette can retain a removed emitter. Check the actual cells before
+            // discarding a complete bake, including partially written arrays.
+            if blocks.max_luminance() > 0
+                && (0..4096).any(|i| {
+                    let (x, y, z) = (i % 16, i / 256, (i / 16) % 16);
+                    blocks.get(x, y, z).to_state().luminance > light.block_light[index].get(x, y, z)
+                })
+            {
                 return false;
             }
         }
