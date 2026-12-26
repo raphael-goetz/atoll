@@ -2,7 +2,7 @@
 //! (CT-030, CT-031). A stop is a copy of the live world folder: it holds what
 //! a dead process leaves behind, and nothing that only memory knew.
 
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use atoll_content::{ContentSet, ItemRegistry};
 use atoll_model::RuntimeDisplay;

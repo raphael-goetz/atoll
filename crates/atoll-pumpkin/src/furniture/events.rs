@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use pumpkin_core::{
-    entity::EntityBase,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         block::block_break::BlockBreakEvent,
