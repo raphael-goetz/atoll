@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    Distro, Engine, EngineConfig, WorldKind,
+    Distro, Engine, EngineConfig, SaveOutcome, WorldKind,
     actors::{ActorHit, HitboxId},
     items::containers::{keep_loaded, on_tick, until},
 };
@@ -346,6 +346,18 @@ async fn interrupted(kind: Kind, step: Step, saved: bool) -> Result<Outcome> {
     Ok(outcome)
 }
 
+/// A checkpoint beside the running game, as the world folder of a server that
+/// was restored from it.
+async fn restored(engine: &RunningEngine, live: &Path) -> Result<tempfile::TempDir> {
+    let SaveOutcome::Saved { digest, .. } = engine.background_checkpoint().await.outcome? else {
+        return Err("nothing saved".into());
+    };
+    let left = tempfile::tempdir()?;
+    let checkpoint = live.join("world/.atoll/checkpoints").join(digest);
+    copy(&checkpoint, &left.path().join("world"))?;
+    Ok(left)
+}
+
 fn player_file(dir: &Path, player: &SimulatedPlayer) -> PathBuf {
     let id = player.player().gameprofile.id;
     dir.join(format!("world/players/data/{id}.dat"))
@@ -385,6 +397,74 @@ async fn an_interrupted_removal_returns_the_piece_or_the_item() -> Result {
         ],
     )
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_checkpoint_between_the_steps_of_a_change_holds_the_piece_or_the_item() -> Result {
+    let stands = || outcome(1, 1, &[SPOT, EAST]);
+    let gone = || outcome(0, 2, &[]);
+    for (kind, step, expected) in [
+        (Kind::Place, Step::World, gone()),
+        (Kind::Place, Step::Paid, stands()),
+        (Kind::Remove, Step::World, stands()),
+        (Kind::Remove, Step::Paid, gone()),
+    ] {
+        let live = tempfile::tempdir()?;
+        let world = Fixture::start(live.path()).await?;
+        give(&world.engine, &world.owner, 2)?;
+        let place = matches!(kind, Kind::Place);
+        if !place {
+            world.place().await??;
+        }
+        *lock(&runtime(&world.engine)?.stop_at) = Some(step);
+        let result = if place {
+            world.place().await?.map(|_| ())
+        } else {
+            world.change(FurnitureRuntime::remove).await?
+        };
+        assert_eq!(result, Err(Refusal::Gone), "{kind:?} ran past {step:?}");
+        // A process that was killed earlier left half a player file.
+        let half = player_file(live.path(), &world.owner).with_extension("dat.new");
+        fs::write(&half, b"half a player")?;
+        let left = restored(&world.engine, live.path()).await?;
+        assert!(!half.exists());
+        assert!(
+            !player_file(left.path(), &world.owner)
+                .with_extension("dat.new")
+                .exists()
+        );
+        assert_eq!(
+            restart(left.path()).await?,
+            expected,
+            "{kind:?} at {step:?}"
+        );
+        world.engine.shutdown().await?;
+    }
+    Ok(())
+}
+
+/// The records list freed cells until the terrain without their barriers is
+/// saved. A checkpoint saves that terrain, so its records need no list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_checkpoint_beside_the_game_saves_the_records_with_the_terrain() -> Result {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    give(&world.engine, &world.owner, 1)?;
+    world.place().await??;
+    world.change(FurnitureRuntime::remove).await??;
+    let shared = runtime(&world.engine)?;
+    assert!(lock(&shared.state).freed.contains_key(&SPOT));
+    let left = restored(&world.engine, live.path()).await?;
+    assert!(lock(&shared.state).freed.is_empty());
+    let name = shared.path.file_name().ok_or("no name")?;
+    assert_eq!(
+        fs::read(left.path().join("world").join(name))?,
+        fs::read(&shared.path)?
+    );
+    drop(shared);
+    assert_eq!(restart(left.path()).await?, outcome(0, 1, &[]));
+    world.engine.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

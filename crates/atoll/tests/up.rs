@@ -3777,11 +3777,13 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     )
     .await?;
     let world = data.join("node/worlds/drill");
-    let digest = "cd".repeat(32);
+    let staging = world.join(".atoll/checkpoints/.tmp-drill");
+    fs::create_dir_all(staging.join("region"))?;
+    fs::write(staging.join("level.dat"), b"drill level")?;
+    fs::write(staging.join("region/r.0.0.mca"), vec![5u8; 64 * 1024])?;
+    let digest = atoll_store::backup::checkpoint_digest(&staging)?;
     let checkpoint = world.join(".atoll/checkpoints").join(&digest);
-    fs::create_dir_all(checkpoint.join("region"))?;
-    fs::write(checkpoint.join("level.dat"), b"drill level")?;
-    fs::write(checkpoint.join("region/r.0.0.mca"), vec![5u8; 64 * 1024])?;
+    fs::rename(&staging, &checkpoint)?;
     fs::write(
         world.join(".atoll/CURRENT"),
         format!("generation = 3\ndigest = \"{digest}\"\n"),
