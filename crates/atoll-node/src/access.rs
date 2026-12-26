@@ -450,16 +450,18 @@ pub(crate) fn spool(
         return Ok(());
     }
     let pending = console_files(dir, false);
-    let accepted = SystemTime::from(accepted.into_jiff());
-    if pending.len() < SPOOL
-        && !accepted
-            .elapsed()
-            .is_ok_and(|age| age >= atoll_control::CONSOLE_TTL)
-    {
+    let now = SystemTime::now();
+    let age = Timestamp::now()
+        .duration_since(accepted)
+        .unwrap_or_default();
+    if pending.len() < SPOOL && age < atoll_control::CONSOLE_TTL {
         let mut file = tempfile::NamedTempFile::new_in(&spool)?;
         io::Write::write_all(&mut file, format!("{command}\n").as_bytes())?;
         // A late exchange must not reset the control plane's one-minute TTL.
-        file.as_file().set_modified(accepted)?;
+        let modified = now
+            .checked_sub(age)
+            .ok_or_else(|| io::Error::other("Invalid console acceptance time"))?;
+        file.as_file().set_modified(modified)?;
         file.persist(spool.join(format!("{sequence:020}.cmd")))?;
     }
     let mut last = tempfile::NamedTempFile::new_in(&spool)?;
