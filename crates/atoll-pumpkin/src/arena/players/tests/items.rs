@@ -7,6 +7,44 @@ use pumpkin_protocol::{
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn locked_hotbar_and_equipment_survive_the_death_and_respawn_passes() -> Result {
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    assert!(!f.world.level_info.load().game_rules.keep_inventory);
+    let player = bot.id();
+    for (slot, item) in [
+        (0, &Item::STICK),
+        (39, &Item::IRON_HELMET),
+        (40, &Item::APPLE),
+    ] {
+        bot.player
+            .inventory
+            .set_stack(usize::from(slot), ItemStack::new(1, item));
+        f.apply(PlayerAction::Lock {
+            player,
+            slot,
+            locked: true,
+        });
+    }
+    bot.player
+        .inventory
+        .set_stack(1, ItemStack::new(1, &Item::DIRT));
+    bot.player.kill();
+    assert!(bot.read().await?.killed);
+    assert!(bot.player.inventory.get_stack(1).is_empty());
+    assert_eq!(bot.player.inventory.held_item().item, &Item::STICK);
+    bot.click_respawn(&f.server).await?;
+    assert_eq!(bot.player.inventory.held_item().item, &Item::STICK);
+    assert_eq!(bot.player.inventory.get_stack(39).item, &Item::IRON_HELMET);
+    assert_eq!(bot.player.inventory.off_hand_item().item, &Item::APPLE);
+    assert!(bot.player.inventory.get_stack(1).is_empty());
+    f.game.clear(&f.world, None);
+    bot.player.swap_item();
+    assert_eq!(bot.player.inventory.held_item().item, &Item::APPLE);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expired_cooldown_returns_its_group_and_cleanup_preserves_a_later_owner() -> Result {
     let f = Fixture::new().await?;
     let mut a = f.bot(4.)?;

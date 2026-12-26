@@ -5932,7 +5932,21 @@ impl World {
         player.set_client_loaded(false);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
+            // The death drop pass deliberately left locked slots in place.
+            // Never empty and reinsert them across a window or hand update.
+            let locks = target_world
+                .player_policy
+                .get()
+                .map_or(0, |policy| policy.locked_slots(player));
+            if locks == 0 {
+                player.inventory.clear();
+            } else {
+                for slot in 0..player.inventory.size() {
+                    if locks & (1 << slot) == 0 {
+                        player.inventory.remove_stack(slot);
+                    }
+                }
+            }
         }
 
         player.get_entity().set_pos(position);
