@@ -905,12 +905,14 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
             issue(snapshot, entry, finding.path, message)
         })
         .collect();
-    let paths = pack.iter().flat_map(|pack| &pack.consulted);
-    let consulted = paths
-        .clone()
+    let consulted = pack
+        .iter()
+        .flat_map(|pack| &pack.consulted)
         .map(|path| (path.to_string(), inputs.library.get(path.as_str()).copied()))
         .collect();
-    let files = paths
+    let files = pack
+        .iter()
+        .flat_map(|pack| &pack.used)
         .filter_map(|path| Some((path.to_string(), *files.get(path)?)))
         .collect();
     Ok(Compiled {

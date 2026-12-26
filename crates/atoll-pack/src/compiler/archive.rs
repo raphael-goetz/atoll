@@ -159,6 +159,9 @@ pub struct CompiledPack {
     /// file under one of them, or a file under one that had none, can change
     /// the pack. Any other path cannot.
     pub consulted: BTreeSet<Key>,
+    /// Those that the pack or its registry is made from. A texture that a model
+    /// lists but shows on no face was only looked up.
+    pub used: BTreeSet<Key>,
 }
 
 /// What a server needs of an animated model besides its baked graph, so that
@@ -337,10 +340,12 @@ pub(super) fn package(
     // The caller may offer a whole library. Servers read the registry, so it
     // names only what this content uses.
     let mut consulted = renderer.consulted.into_inner();
+    let mut used = renderer.used.into_inner();
     for node in snapshot.analyze().0.nodes.into_values() {
-        consulted.extend(node.assets.into_iter().map(|asset| asset.path));
+        used.extend(node.assets.into_iter().map(|asset| asset.path));
     }
-    snapshot.assets.retain(|path, _| consulted.contains(path));
+    consulted.extend(used.iter().cloned());
+    snapshot.assets.retain(|path, _| used.contains(path));
     // Selectors are sets. Preserve order in model layers, sound variants, HUDs, etc.
     for entry in &mut snapshot.entries {
         if let Definition::Block(block) = &mut entry.definition {
@@ -408,6 +413,7 @@ pub(super) fn package(
         manifest,
         warnings,
         consulted,
+        used,
     })
 }
 

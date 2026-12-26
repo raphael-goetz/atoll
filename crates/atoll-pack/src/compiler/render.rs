@@ -29,6 +29,8 @@ pub(super) struct Renderer<'a> {
     blobs: &'a dyn AssetSource,
     /// Every path that the build looked up, also those that have no file.
     pub(super) consulted: RefCell<BTreeSet<Key>>,
+    /// Those whose file went into the build.
+    pub(super) used: RefCell<BTreeSet<Key>>,
     pub(super) plan: Plan,
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
     /// Authored bone names of each rig, repeats included.
@@ -80,6 +82,7 @@ impl<'a> Renderer<'a> {
             content,
             blobs,
             consulted: RefCell::default(),
+            used: RefCell::default(),
             profile,
             plan,
             rigs: BTreeMap::new(),
@@ -112,6 +115,7 @@ impl<'a> Renderer<'a> {
             )
         };
         self.consulted.borrow_mut().insert(asset.path.clone());
+        self.used.borrow_mut().insert(asset.path.clone());
         let id = asset.hash.to_string().parse().map_err(|_| invalid())?;
         let bytes = self
             .blobs

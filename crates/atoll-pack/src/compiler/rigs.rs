@@ -22,10 +22,8 @@ use crate::assets::TexturePurpose;
 
 enum Sprite {
     Embedded(Vec<u8>),
-    External {
-        asset: AssetRef,
-        meta: Option<AssetRef>,
-    },
+    /// Equal files, each with its animation sidecar.
+    External(Vec<(AssetRef, Option<AssetRef>)>),
 }
 
 fn import_error(pointer: &str, error: ImportError) -> Diagnostic {
@@ -192,7 +190,14 @@ impl Renderer<'_> {
                 None => asset.hash.clone(),
             };
             texture.hash = Some(hash.clone());
-            sprites.insert(hash, Sprite::External { asset, meta });
+            // Several paths can hold the same picture. A later build needs each
+            // of them to resolve the same slots.
+            match sprites.get_mut(&hash) {
+                Some(Sprite::External(sources)) => sources.push((asset, meta)),
+                _ => {
+                    sprites.insert(hash, Sprite::External(vec![(asset, meta)]));
+                }
+            }
         }
         if let Some(name) = bindings.keys().find(|name| !bound.contains(name)) {
             return Err(Diagnostic::error(
@@ -219,10 +224,18 @@ impl Renderer<'_> {
             if let Some(sprite) = sprites.remove(&hash) {
                 let (bytes, meta) = match sprite {
                     Sprite::Embedded(bytes) => (bytes, None),
-                    Sprite::External { asset, meta } => (
-                        self.read(&asset, pointer, DiagnosticCode::MissingTexture)?,
-                        meta,
-                    ),
+                    Sprite::External(sources) => {
+                        let mut first = None;
+                        for (asset, meta) in sources {
+                            let bytes =
+                                self.read(&asset, pointer, DiagnosticCode::MissingTexture)?;
+                            self.used
+                                .borrow_mut()
+                                .extend(meta.iter().map(|meta| meta.path.clone()));
+                            first.get_or_insert((bytes, meta));
+                        }
+                        first.unwrap_or_default()
+                    }
                 };
                 // Both clients' SpriteResourceLoader.create accepts rectangular PNGs.
                 self.write_texture(
