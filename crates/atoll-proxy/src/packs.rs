@@ -597,7 +597,13 @@ impl Client {
         }) else {
             return Ok(());
         };
-        if next.release == old.release {
+        // A phase change can publish the new pin just before a matching
+        // heartbeat restores readiness. Keep the existing session and retry
+        // with that heartbeat, just as we do while configuring a connection.
+        // The backend gates the new registry until we confirm its pack.
+        if next.release == old.release
+            || (!next.ready && !next.failed && !next.blocked && !next.draining)
+        {
             return Ok(());
         }
         let delivery = match viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)? {

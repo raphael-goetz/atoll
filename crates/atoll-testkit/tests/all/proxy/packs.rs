@@ -616,6 +616,52 @@ async fn a_required_replacement_blocks_switch_completion_until_loaded() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registry_change_waits_for_a_heartbeat_and_reuses_the_applied_pack() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish_base(&store, true)?;
+        let (edge, mut directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut bot =
+            Bot::connect(edge.addr, script("Registry", vec![vec![Status::Loaded]])).await?;
+        let applied = push(&mut bot, false).await?;
+        let first = gate(server, &bot, |g| g.base_usable(before)).await?;
+
+        let mut next = backend("lobby", server, after);
+        next.ready = false;
+        directory.replace(Snapshot::new(2, vec![next.clone()])?)?;
+        // Pack responses consume any pending directory update before the
+        // chat barrier. This one cannot activate the unconfirmed release.
+        bot.respond_pack(applied.uuid, Status::Loaded).await?;
+        chat_echo(&mut bot, "waiting").await?;
+        assert_eq!(events.activations(bot.uuid(), after), 0);
+        next.ready = true;
+        directory.replace(Snapshot::new(3, vec![next])?)?;
+        let current = gate(server, &bot, |g| g.base_usable(after)).await?;
+        assert_eq!(current.session, first.session);
+        assert!(current.revision > first.revision);
+        assert_eq!(current.layers, first.layers);
+        chat_echo(&mut bot, "updated").await?;
+        assert_eq!(events.activations(bot.uuid(), after), 1);
+        assert!(!events.all().iter().any(|e| {
+            e.phase == Phase::Play
+                && matches!(e.change, Change::Action(Action::Push(_) | Action::Pop(_)))
+        }));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;
