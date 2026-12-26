@@ -99,13 +99,22 @@ impl Ticket {
                 let Ok(change) = serde_json::from_value::<Applied>(event.payload) else {
                     return Ok(None);
                 };
-                if change.operation != *operation
-                    || change.scope != self.principal.scope
-                    || change.subject.is_some_and(|id| id != self.principal.id)
-                {
+                if change.operation != *operation || change.scope != self.principal.scope {
                     return Ok(None);
                 }
-                change.id
+                let id = change.id;
+                if change.subject.is_some() {
+                    let principal = self.principal.clone();
+                    let store = api.store.clone();
+                    let visible =
+                        tokio::task::spawn_blocking(move || change.visible(&store, &principal))
+                            .await
+                            .map_err(|_| internal())??;
+                    if !visible {
+                        return Ok(None);
+                    }
+                }
+                id
             }
             _ => return Ok(None),
         };
