@@ -61,17 +61,22 @@ fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
 
 fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) -> bool {
     let mut count = 0;
-    for s in r
-        .seats
-        .iter_mut()
-        .filter(|s| s.active() && !s.equipped)
-        .take(4)
-    {
+    for i in 0..r.seats.len() {
+        let s = &mut r.seats[i];
+        if !s.active() || s.equipped {
+            continue;
+        }
         if !s.ghost {
             check(ctx, ctx.set_health(s.id, s.hp));
         }
         gear.enter(ctx, s, r.phase);
+        if !s.ghost {
+            combat::conceal(ctx, r, i);
+        }
         count += 1;
+        if count == 4 {
+            break;
+        }
     }
     count != 0
 }
@@ -83,7 +88,11 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             s.kind = Some(kind);
             if s.active() {
                 s.equipped = gear.equip(ctx, s, r.phase);
-                check(ctx, ctx.send(s.id, kind.name()));
+                // If choice ends with hiding, reserve the hunt transition
+                // for visibility (39 pairs), 13 kits and 10 public effects.
+                if ctx.tick() < r.deadline {
+                    check(ctx, ctx.send(s.id, kind.name()));
+                }
             }
         }
         if !s.active() {
@@ -113,6 +122,9 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             for s in r.seats.iter().filter(|s| s.ghost && s.active()) {
                 check(ctx, ctx.hold(s.id, false));
                 check(ctx, ctx.effect(s.id, Status::Blindness, 0, 1));
+                for other in r.seats.iter().filter(|o| !o.ghost && o.active()) {
+                    check(ctx, ctx.hide(other.id, Some(s.id), false));
+                }
             }
         }
         Phase::Escape => {
@@ -206,6 +218,9 @@ impl Game for House {
             check(ctx, ctx.set_health(id, s.hp));
         }
         self.gear.enter(ctx, s, r.phase);
+        if r.phase == Phase::Hiding {
+            combat::conceal(ctx, r, i);
+        }
         abilities::restore(ctx, &r.seats, id);
     }
 

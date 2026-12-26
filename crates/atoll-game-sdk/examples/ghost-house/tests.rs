@@ -518,6 +518,38 @@ fn two_players_can_choose_a_locksmith_and_escape_with_a_carried_key() {
 }
 
 #[test]
+fn all_three_ghosts_lose_sight_during_hiding_even_after_rejoining() {
+    let mut g = with_options(
+        16,
+        &[
+            ("ghosts", "3"),
+            ("choice_seconds", "20"),
+            ("hide_seconds", "20"),
+        ],
+    );
+    let ghost = state(&g).seats[0].clone();
+    g.player_left(ghost.id);
+    g.player_joined(Player {
+        id: 90,
+        name: ghost.name,
+    });
+    let join = g.mock().take();
+    for seat in &state(&g).seats[3..] {
+        assert!(join.contains(&Action::Hide(seat.id, Some(90), true)));
+    }
+    g.tick(400);
+    let hunt = g.mock().take();
+    assert!(hunt.len() <= 64);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    for ghost in &state(&g).seats[..3] {
+        for seat in &state(&g).seats[3..] {
+            assert!(hunt.contains(&Action::Hide(seat.id, Some(ghost.id), false)));
+            assert!(seat.kind.is_some());
+        }
+    }
+}
+
+#[test]
 fn sixteen_players_draw_balanced_colours_distinct_keys_and_shared_plates() {
     let mut g = hunt(16);
     let replay = hunt(16);

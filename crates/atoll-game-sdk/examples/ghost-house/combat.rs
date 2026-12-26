@@ -67,6 +67,20 @@ pub(super) fn watch(ctx: &Ctx, id: PlayerId) {
     check(ctx, ctx.hide(id, None, true));
 }
 
+// Blindness alone leaves a small clear radius. Conceal nearby players too,
+// including either end of a pair restored after a disconnect.
+pub(super) fn conceal(ctx: &Ctx, round: &Round, i: usize) {
+    let s = &round.seats[i];
+    for other in round
+        .seats
+        .iter()
+        .filter(|o| o.active() && o.ghost != s.ghost)
+    {
+        let (subject, viewer) = if s.ghost { (other, s) } else { (s, other) };
+        check(ctx, ctx.hide(subject.id, Some(viewer.id), true));
+    }
+}
+
 pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool {
     let Some(i) = round.seat(down.player) else {
         return false;
