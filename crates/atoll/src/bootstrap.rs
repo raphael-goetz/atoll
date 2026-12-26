@@ -6,6 +6,7 @@ use std::{
 };
 
 use atoll_auth::Authenticator;
+use atoll_control::{Boundary, ListNetworks, Query};
 use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode};
 use clap::{ArgMatches, Command, arg, value_parser};
@@ -41,7 +42,7 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
 }
 
 /// Bring an opened store up to date. Every command that opens one does this
-/// first, and it refuses a store that a newer version has migrated.
+/// first, and refuses migrations incompatible with this version.
 pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     store.check_restore()?;
     // Resume or run store migrations before anything reads the data.
@@ -58,6 +59,14 @@ pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
         );
     }
     atoll_ops::assistant::charge_lost_requests(&store)?;
+    // Only the network directory is needed. Old events are never replayed.
+    let now = atoll_types::Timestamp::now();
+    store.write(|tx| {
+        for network in (ListNetworks {}).query(tx, Boundary::Installation)? {
+            atoll_store::insights::start(tx, network.id, now)?;
+        }
+        Ok(())
+    })?;
     Ok(store)
 }
 
@@ -114,7 +123,7 @@ pub(super) fn secret(label: &str) -> Result<String, ApiError> {
 mod tests {
     use std::ffi::OsStr;
 
-    use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction};
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
 
     use super::*;
 

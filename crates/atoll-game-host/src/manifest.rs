@@ -28,11 +28,13 @@ pub enum Capability {
     Positions,
     /// `atoll:game/figures`: NPCs and holograms of the release in the match.
     Figures,
+    /// `atoll:game/secrets`: read a named credential granted by the server.
+    Secrets,
 }
 
 impl Capability {
     /// Every capability, in interface order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Messages,
         Self::Teleport,
         Self::Blocks,
@@ -43,6 +45,7 @@ impl Capability {
         Self::Results,
         Self::Positions,
         Self::Figures,
+        Self::Secrets,
     ];
 
     /// The WIT interface name without package or version.
@@ -58,6 +61,7 @@ impl Capability {
             Self::Results => "results",
             Self::Positions => "positions",
             Self::Figures => "figures",
+            Self::Secrets => "secrets",
         }
     }
 
@@ -95,6 +99,9 @@ pub struct GameManifest {
     /// Host capabilities the game calls. Calls to any other capability are refused.
     #[serde(default)]
     pub capabilities: BTreeSet<Capability>,
+    /// Credential names requested from the server with the `secrets` capability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Immutable settings passed to every match.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
@@ -110,6 +117,7 @@ impl GameManifest {
             game: game.into(),
             version: version.into(),
             capabilities: BTreeSet::new(),
+            secrets: Vec::new(),
             settings: BTreeMap::new(),
             reload: ReloadPolicy::default(),
         }
@@ -118,6 +126,13 @@ impl GameManifest {
     /// Request a capability.
     pub fn with_capability(mut self, capability: Capability) -> Self {
         self.capabilities.insert(capability);
+        self
+    }
+
+    /// Request the secrets capability and one named credential.
+    pub fn with_secret(mut self, name: impl Into<String>) -> Self {
+        self.capabilities.insert(Capability::Secrets);
+        self.secrets.push(name.into());
         self
     }
 
@@ -134,14 +149,26 @@ impl GameManifest {
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
-        let game = self.game.as_bytes();
-        if game.is_empty()
-            || game.len() > 64
-            || !game
-                .iter()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
-        {
+        let valid_name = |name: &str| {
+            (1..=64).contains(&name.len())
+                && name
+                    .as_bytes()
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+        };
+        if !valid_name(&self.game) {
             return Err("game uses 1 to 64 lowercase letters, digits, '.', '_' or '-'");
+        }
+        if !self.secrets.is_empty() && !self.capabilities.contains(&Capability::Secrets) {
+            return Err("request the secrets capability to name credentials");
+        }
+        if self.secrets.len() > 16
+            || self.secrets.iter().any(|name| !valid_name(name))
+            || self.secrets.iter().collect::<BTreeSet<_>>().len() != self.secrets.len()
+        {
+            return Err(
+                "use up to 16 distinct secret names of 1 to 64 lowercase letters, digits, '.', '_' or '-'",
+            );
         }
         if self.version.is_empty()
             || self.version.len() > 64

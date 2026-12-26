@@ -397,6 +397,28 @@ impl SoundDirector {
         }
     }
 
+    /// A scene skips an already audible event on the same slider. It gains
+    /// no ownership of that playback and cannot stop it on cancellation.
+    pub fn play_scene(
+        &mut self,
+        viewer: PlayerId,
+        request: &SoundRequest,
+    ) -> Result<(Option<PlaybackId>, Vec<SoundCommand>), SoundError> {
+        let sound = self
+            .registry
+            .sound(request.sound)
+            .ok_or(SoundError::Unknown)?;
+        if self.viewers.get(&viewer).is_some_and(|state| {
+            state.uses.values().any(|u| {
+                u.until > self.tick && u.event == sound.key && u.channel == request.channel
+            })
+        }) {
+            return Ok((None, Vec::new()));
+        }
+        self.play(&[viewer], request)
+            .map(|(id, commands)| (Some(id), commands))
+    }
+
     /// Play a sound at once for exactly these viewers. Nobody else gets a
     /// packet. Duplicate viewers count once. A viewer on [`Self::hold`] hears
     /// the sound when the hold ends.
@@ -466,10 +488,22 @@ impl SoundDirector {
 
     /// Stop one playback for one member of its audience.
     pub fn stop_for(&mut self, id: PlaybackId, viewer: PlayerId) -> Vec<SoundCommand> {
+        self.stop_many_for([id], viewer)
+    }
+
+    /// End one viewer's playbacks together. Check which event and channel
+    /// pairs are still needed once, even when a scene owned many cues.
+    pub fn stop_many_for(
+        &mut self,
+        ids: impl IntoIterator<Item = PlaybackId>,
+        viewer: PlayerId,
+    ) -> Vec<SoundCommand> {
         let mut out = Vec::new();
         let tick = self.tick;
         if let Some(state) = self.viewers.get_mut(&viewer) {
-            state.end(Owner::Playback(id), tick);
+            for id in ids {
+                state.end(Owner::Playback(id), tick);
+            }
             state.reap(viewer, tick, &mut out);
         }
         self.count(&out);

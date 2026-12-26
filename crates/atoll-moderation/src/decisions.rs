@@ -588,6 +588,13 @@ pub fn commit_by(
                 expires_at,
             });
             tx.put(RECORDS, &(network, id), &sanction, None)?;
+            atoll_store::insights::record(
+                tx,
+                network,
+                (id, revision),
+                now,
+                atoll_store::insights::Fact::Reversal,
+            )?;
             projection.retain(|term| term.id != id);
             if let Some(terms) = current(&sanction) {
                 projection.push(terms);

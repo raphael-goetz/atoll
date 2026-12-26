@@ -15,7 +15,7 @@ use atoll_types::{
     chat::{
         Change, Configuration, Configure, DeliveryRecord, Evidence, MessageId, ParticipantView,
         Retention,
-        filter::{Action, FilterSet},
+        filter::{Action, FilterSet, Matcher},
     },
     players::PlayerRef,
 };
@@ -145,8 +145,58 @@ impl Mutation for Update {
 
     fn apply(&self, ctx: &Context, input: Configure, tx: &mut WriteTx) -> Result<u64, ApiError> {
         check_capture(tx, &input)?;
-        config::commit(tx, network(ctx)?, &input)
+        let network = network(ctx)?;
+        let before = match &input.change {
+            Change::Filter { name, rules } if rules.iter().any(|r| r.action == Action::Allow) => {
+                config::load(tx, network)?.filters.into_iter().find(|f| {
+                    f.name == *name
+                        && f.rules != *rules
+                        && f.rules.iter().any(|r| r.action != Action::Allow)
+                })
+            }
+            _ => None,
+        };
+        let revision = config::commit(tx, network, &input)?;
+        if let Some(old) = before {
+            // The commit just validated and stored this successor.
+            let new = config::version(tx, network, old.name.clone(), old.revision + 1)?;
+            if overrides_filter(&old, &new) {
+                atoll_store::insights::record(
+                    tx,
+                    network,
+                    (Self::NAME, revision),
+                    Timestamp::now(),
+                    atoll_store::insights::Fact::FilterOverride,
+                )?;
+            }
+        }
+        Ok(revision)
     }
+}
+
+// Count a publication only when an explicit exception demonstrates a change.
+// Each valid matcher matches its own literal after folding. Running that text
+// through the new filter therefore cannot return the no-match default. Earlier
+// rules still win, and a comparison over budget proves nothing.
+fn overrides_filter(old: &FilterSet, new: &FilterSet) -> bool {
+    let (Ok(before), Ok(after)) = (CompiledFilter::compile(old), CompiledFilter::compile(new))
+    else {
+        return false;
+    };
+    new.rules
+        .iter()
+        .filter(|rule| rule.action == Action::Allow)
+        .any(|rule| {
+            let text = match &rule.matcher {
+                Matcher::Exact(text) | Matcher::Pattern(text) | Matcher::Fuzzy { text, .. } => text,
+            };
+            before
+                .evaluate(text)
+                .is_ok_and(|r| r.action != Action::Allow)
+                && after
+                    .evaluate(text)
+                    .is_ok_and(|r| r.action == Action::Allow)
+        })
 }
 
 #[derive(Deserialize, JsonSchema)]

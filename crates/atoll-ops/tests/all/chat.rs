@@ -167,6 +167,76 @@ async fn proposal(registry: &Registry, ctx: &Context, input: &Value) -> (Plan, C
 }
 
 #[tokio::test]
+async fn insights_count_only_committed_filter_exceptions_that_change_the_ordered_result() {
+    use atoll_store::insights::oversight;
+    use atoll_types::insights::Range;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let ctx = staff(&store, network, "network.write");
+    let overrides = || {
+        store
+            .read(|tx| oversight(tx, network, Range::Hours24, Timestamp::now()))
+            .unwrap()
+            .filter_overrides
+    };
+    let block = Rule {
+        matcher: Matcher::Pattern("sample".into()),
+        action: Action::Hold,
+    };
+    let allow = Rule {
+        matcher: Matcher::Exact("sample exception".into()),
+        action: Action::Allow,
+    };
+    let unrelated = Rule {
+        matcher: Matcher::Exact("always allowed".into()),
+        action: Action::Allow,
+    };
+    for (revision, rules, expected) in [
+        (0, vec![block.clone()], 0),
+        (1, vec![block.clone(), allow.clone(), unrelated.clone()], 0),
+        (2, vec![allow.clone(), block.clone(), unrelated], 1),
+        (3, vec![allow, block], 1),
+        // Removing the restriction gives a default allow, not an exception.
+        (4, vec![], 1),
+    ] {
+        let input = json!(Configure {
+            expected_revision: revision,
+            change: Change::Filter {
+                name: "default".into(),
+                rules
+            },
+        });
+        let before = overrides();
+        let (plan, call) = proposal(&registry, &ctx, &input).await;
+        assert_eq!(overrides(), before);
+        let confirmed = ctx.fresh().with_approval(&plan, &ctx.principal);
+        if revision == 2 {
+            let failed = confirmed
+                .clone()
+                .with_service(WriteServices::new(store.clone(), Audit { fail: true }));
+            assert_eq!(
+                registry
+                    .dispatch(&failed, UPDATE, call.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Unavailable
+            );
+            assert_eq!(overrides(), before);
+        }
+        registry
+            .dispatch(&confirmed, UPDATE, call.clone())
+            .await
+            .unwrap();
+        registry.dispatch(&confirmed, UPDATE, call).await.unwrap();
+        assert_eq!(overrides(), expected);
+    }
+}
+
+#[tokio::test]
 async fn filter_preview_is_pure_and_publication_is_confirmed_atomic_and_revision_checked() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

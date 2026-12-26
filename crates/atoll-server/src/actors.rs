@@ -79,7 +79,7 @@ impl Commands {
     }
 }
 
-fn resolve(
+pub(crate) fn resolve(
     content: &Content,
     release: ReleaseId,
     digest: BlobId,

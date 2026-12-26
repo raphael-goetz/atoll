@@ -108,6 +108,7 @@ impl Default for Registry {
             files::TABLES,
             world::TABLES,
             atoll_store::edits::TABLES,
+            atoll_store::insights::TABLES,
         ]
         .into_iter()
         .flatten()

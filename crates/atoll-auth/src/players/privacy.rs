@@ -551,6 +551,15 @@ fn sessions() -> PrivacySource {
             ))
         },
         erase: |tx, subject| {
+            if let Some(live) = tx.get(LIVE, &subject)? {
+                super::insights::transition(
+                    tx,
+                    subject,
+                    Some(&live.value),
+                    None,
+                    Timestamp::now(),
+                )?;
+            }
             tx.delete(LIVE, &subject, None)?;
             tx.delete(SESSIONS, &subject, None)?;
             Ok(())

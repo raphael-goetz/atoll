@@ -5,7 +5,7 @@ use atoll_store::{ReadTransaction, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, NetworkId, PlayerId, Timestamp, players::PlayerRef};
 use serde_json::{Value, json};
 
-use super::{CONSOLE, Queued};
+use super::{CONSOLE, StoredLine};
 
 /// Queued console commands and delivery metadata.
 pub const TABLES: &[&str] = &[CONSOLE.name];
@@ -54,7 +54,10 @@ impl Subject<'_> {
 pub fn discover(tx: &impl ReadTransaction, who: &Subject<'_>) -> Result<bool, ApiError> {
     let mut found = false;
     tx.visit_group(CONSOLE, &who.network, |_, row| {
-        found |= row.value.iter().any(|item| who.mentioned(&item.command));
+        found |= row
+            .value
+            .iter()
+            .any(|item| who.mentioned(&item.line.command));
         Ok(())
     })?;
     Ok(found)
@@ -69,8 +72,8 @@ pub fn export(
     let mut times = Vec::new();
     tx.visit_group(CONSOLE, &who.network, |_, row| {
         for item in row.value {
-            if !item.expired(now) && who.mentioned(&item.command) {
-                times.push(json!({"accepted_at": item.accepted_at}));
+            if !item.expired(now) && who.mentioned(&item.line.command) {
+                times.push(json!({"accepted_at": item.line.accepted_at}));
             }
         }
         Ok(())
@@ -80,15 +83,15 @@ pub fn export(
 
 fn clear(
     tx: &mut WriteTx,
-    matches: impl Fn(NetworkId, &Queued) -> bool,
+    remove: impl Fn(NetworkId, &mut StoredLine) -> bool,
 ) -> Result<usize, ApiError> {
     let mut changed = Vec::new();
     let mut count = 0;
     tx.visit(CONSOLE, |key, mut row| {
         let before = count;
         for item in &mut row.value {
-            if !item.command.is_empty() && matches(key.0, item) {
-                item.command.clear();
+            // Delivery and expiry have already cleared the others.
+            if !item.line.command.is_empty() && remove(key.0, item) {
                 count += 1;
             }
         }
@@ -106,7 +109,11 @@ fn clear(
 /// Clear matching lines in the player's network, including expired bodies.
 pub fn erase(tx: &mut WriteTx, who: &Subject<'_>) -> Result<(), ApiError> {
     clear(tx, |network, item| {
-        network == who.network && who.mentioned(&item.command)
+        let found = network == who.network && who.mentioned(&item.line.command);
+        if found {
+            item.line.command.clear();
+        }
+        found
     })?;
     Ok(())
 }
@@ -118,7 +125,7 @@ pub fn expired(tx: &impl ReadTransaction, now: Timestamp) -> Result<usize, ApiEr
         count += row
             .value
             .iter()
-            .filter(|item| !item.command.is_empty() && item.expired(now))
+            .filter(|item| !item.line.command.is_empty() && item.expired(now))
             .count();
         Ok(())
     })?;
@@ -127,7 +134,7 @@ pub fn expired(tx: &impl ReadTransaction, now: Timestamp) -> Result<usize, ApiEr
 
 /// Remove stale text even if no operator sends another command.
 pub fn retain(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError> {
-    clear(tx, |_, item| item.expired(now))
+    clear(tx, |_, item| item.forget(now, false))
 }
 
 #[cfg(test)]
@@ -137,8 +144,8 @@ mod tests {
     use atoll_store::{Storage, Store};
     use atoll_types::InstanceId;
 
-    use super::*;
-    use crate::{CONSOLE_TTL, ConsoleCursor};
+    use super::{super::Queued, *};
+    use crate::CONSOLE_TTL;
 
     #[test]
     fn forgets_only_matching_arguments_without_reusing_a_sequence() -> atoll_store::Result<()> {
@@ -153,11 +160,6 @@ mod tests {
             names: &["Subject".into(), "say".into()],
         };
         let instance_id = InstanceId::generate();
-        let cursor = ConsoleCursor {
-            instance_id,
-            generation: 1,
-            after: 0,
-        };
         let key = (who.network, instance_id);
         let other = (NetworkId::generate(), InstanceId::generate());
         let now = Timestamp::now();
@@ -174,11 +176,14 @@ mod tests {
         let queue: Vec<_> = commands
             .into_iter()
             .enumerate()
-            .map(|(i, command)| Queued {
-                generation: 1,
-                sequence: i as u64 + 1,
-                command,
-                accepted_at: now,
+            .map(|(i, command)| StoredLine {
+                line: Queued {
+                    generation: 1,
+                    sequence: i as u64 + 1,
+                    command,
+                    accepted_at: now,
+                },
+                outcome: None,
             })
             .collect();
         store.write(|tx| {
@@ -193,15 +198,9 @@ mod tests {
             assert_eq!(tx.get(CONSOLE, &other)?.unwrap().value, queue);
             let entries = tx.get(CONSOLE, &key)?.unwrap().value;
             assert_eq!(entries[..2], queue[..2]);
-            assert!(
-                entries[2..]
-                    .iter()
-                    .all(|q| q.command.is_empty() && !q.deliverable(&cursor, now))
-            );
-            assert_eq!(entries.last().unwrap().sequence, 7);
-            assert_eq!(entries.last().unwrap().accepted_at, now);
-            assert!(entries[0].deliverable(&cursor, now));
-            assert!(!entries[0].deliverable(&cursor, due));
+            assert!(entries[2..].iter().all(|q| q.line.command.is_empty()));
+            assert_eq!(entries.last().unwrap().line.sequence, 7);
+            assert_eq!(entries.last().unwrap().line.accepted_at, now);
             Ok(())
         })?;
         drop(store);
@@ -216,8 +215,8 @@ mod tests {
             assert_eq!(retain(tx, due)?, 0);
             for key in [key, other] {
                 let entries = tx.get(CONSOLE, &key)?.unwrap().value;
-                assert!(entries.iter().all(|q| q.command.is_empty()));
-                assert_eq!(entries.last().unwrap().sequence, 7);
+                assert!(entries.iter().all(|q| q.line.command.is_empty()));
+                assert_eq!(entries.last().unwrap().line.sequence, 7);
             }
             Ok(())
         })

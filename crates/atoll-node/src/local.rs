@@ -9,13 +9,14 @@ use std::{
     time::SystemTime,
 };
 
-use atoll_control::{Intent, Phase, Work};
+use atoll_control::{Intent, Phase, ServiceSecrets, Work};
 use atoll_types::{InstanceId, Timestamp};
 use serde::Serialize;
 
 use crate::{
     Config, Error, Orphan,
     monitor::{self, Launch, Status, Survivor},
+    runtime,
 };
 
 type Key = (InstanceId, u64);
@@ -37,7 +38,7 @@ pub(super) struct Processes {
     cursor: u64,
     /// Whether the records come from a backup and were not matched with the
     /// assignments yet. See [`Processes::reconcile`].
-    restored: bool,
+    pub(super) restored: bool,
 }
 
 /// Written by a restore, next to the instance directories.
@@ -97,9 +98,11 @@ impl Processes {
         fs::create_dir_all(root.join("instances"))?;
         let mut active = BTreeSet::new();
         for (key, directory) in generations(&root)? {
-            if directory.join("launch.json").try_exists()?
-                && monitor::status(&directory)?.is_none_or(|status| status.exit.is_none())
-            {
+            if !directory.join("launch.json").try_exists()? {
+                // A crash may have left an incomplete transfer. The agent
+                // owns the data directory exclusively and can stage it anew.
+                discard_unclaimed(&directory)?;
+            } else if monitor::status(&directory)?.is_none_or(|status| status.exit.is_none()) {
                 active.insert(key);
             }
             atoll_control::server_privacy::pending_commands(
@@ -164,6 +167,7 @@ impl Processes {
                 || launch.port != a.port
                 || launch.startup != work.manifest.resources.startup
                 || launch.steady != work.manifest.resources.steady
+                || launch.secret_names != work.manifest.secrets
             {
                 return Err(Error::Assignment);
             }
@@ -189,7 +193,11 @@ impl Processes {
         work: &Work,
         executable: PathBuf,
         config: &Config,
+        secrets: ServiceSecrets,
     ) -> Result<(), Error> {
+        if !runtime::complete(&work.manifest.secrets, &secrets) {
+            return Err(Error::Assignment);
+        }
         let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
         // A fenced erasure can arrive while a server is saving. Reconcile
@@ -212,7 +220,15 @@ impl Processes {
             }
         }
         self.active.insert(key);
-        self.ensure_monitor(key)?;
+        self.ensure_monitor(key, secrets)?;
+        Ok(())
+    }
+
+    /// Called only after the staging task has stopped touching this directory.
+    pub(super) fn discard_staging(&self, key: Key) -> Result<(), Error> {
+        if !self.active.contains(&key) && !self.helpers.contains_key(&key) {
+            discard_unclaimed(&self.path(key))?;
+        }
         Ok(())
     }
 
@@ -239,10 +255,29 @@ impl Processes {
         Ok(())
     }
 
-    fn ensure_monitor(&mut self, key: Key) -> io::Result<()> {
+    pub(super) fn handing_off(&self, work: &Work) -> io::Result<bool> {
+        let key = (work.assignment.id, work.assignment.generation);
+        if self.helpers.contains_key(&key) {
+            return Ok(true);
+        }
+        // The helper handle does not survive an agent restart. Its input
+        // pipe may already contain the generation's credentials.
+        if self.active.contains(&key) && !work.manifest.secrets.is_empty() {
+            monitor::recover_handoff(&self.path(key))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn ensure_monitor(&mut self, key: Key, secrets: ServiceSecrets) -> io::Result<()> {
         if self.helpers.contains_key(&key) {
             return Ok(());
         }
+        let input = if secrets.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::from(runtime::start_pipe(&secrets)?)
+        };
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(unix)]
         {
@@ -254,7 +289,7 @@ impl Processes {
             .env("TOKIO_WORKER_THREADS", "1")
             .args(["node", "supervise", "--directory"])
             .arg(self.path(key))
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let child = monitor::spawn(&mut command, None)?;
@@ -286,7 +321,7 @@ impl Processes {
         }
         if !claimed {
             // Complete an interrupted handoff. The monitor sees stop before spawn.
-            self.ensure_monitor(key)?;
+            self.ensure_monitor(key, ServiceSecrets::new())?;
         }
         Ok(())
     }
@@ -337,9 +372,14 @@ impl Processes {
     /// A server that control wants to run can have ended for any reason after
     /// the snapshot. Control never heard of it, and to the restored network
     /// it was lost like all others.
-    pub(super) fn reconcile(&mut self, assignments: &[Work], config: &Config) -> Result<(), Error> {
+    /// Return whether the marker can go once the node has sent its reports.
+    pub(super) fn reconcile(
+        &mut self,
+        assignments: &[Work],
+        config: &Config,
+    ) -> Result<bool, Error> {
         if !self.restored {
-            return Ok(());
+            return Ok(false);
         }
         let begun = |work: &&Work| !matches!(work.phase, Phase::Assigned | Phase::Preparing);
         let started: BTreeSet<_> = assignments
@@ -375,11 +415,13 @@ impl Processes {
             let launch = launch(work, std::env::current_exe()?, config);
             monitor::lost(&directory, Status::new(&launch))?;
         }
-        if settled {
-            fs::remove_file(self.root.join(RESTORED))?;
-            File::open(&self.root)?.sync_all()?;
-            self.restored = false;
-        }
+        Ok(settled)
+    }
+
+    pub(super) fn finish_restore(&mut self) -> Result<(), Error> {
+        fs::remove_file(self.root.join(RESTORED))?;
+        File::open(&self.root)?.sync_all()?;
+        self.restored = false;
         Ok(())
     }
 
@@ -424,6 +466,7 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
         generation: a.generation,
         port: a.port,
         requirements: Some((&work.manifest).into()),
+        secret_names: work.manifest.secrets.clone(),
         executable,
         startup: work.manifest.resources.startup,
         steady: work.manifest.resources.steady,
@@ -431,6 +474,20 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
         startup_ms: config.supervision.startup_ms,
         log_bytes: config.supervision.log_bytes,
         cgroup_root: config.cgroup_root.clone(),
+    }
+}
+
+// A monitor may be between launch and its first receipt. Preserve every
+// sign of a claim, even an incomplete one. World data is a sibling.
+fn discard_unclaimed(directory: &Path) -> io::Result<()> {
+    for name in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
+        if directory.join(name).try_exists()? {
+            return Ok(());
+        }
+    }
+    match fs::remove_dir_all(directory) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -556,6 +613,29 @@ mod tests {
     }
 
     #[test]
+    fn reopening_discards_only_unclaimed_staging_and_keeps_world_data() -> Outcome {
+        let (root, config) = node()?;
+        let w = work()?;
+        let (processes, lease) = Processes::open(root.path(), "test", &config)?;
+        let staged = processes.directory(&w);
+        let instance = staged.parent().unwrap();
+        for name in ["1", "2", "3", "data"] {
+            fs::create_dir_all(instance.join(name))?;
+        }
+        fs::write(staged.join("atoll.toml"), [])?;
+        fs::write(instance.join("2/monitor.lock"), [])?;
+        fs::write(instance.join("3/launch.json"), [])?;
+        fs::write(instance.join("data/world"), [])?;
+        drop((processes, lease));
+        let _node = Processes::open(root.path(), "test", &config)?;
+        assert!(!staged.try_exists()?);
+        for name in ["2/monitor.lock", "3/launch.json", "data/world"] {
+            assert!(instance.join(name).try_exists()?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
         let (root, config) = node()?;
         let executable = std::env::current_exe()?;
@@ -581,7 +661,7 @@ mod tests {
 
         // Without a restore both are refused, as signs of a double assignment.
         let (mut processes, lease) = Processes::open(root.path(), "control", &config)?;
-        processes.reconcile(&assignments, &config)?;
+        assert!(!processes.reconcile(&assignments, &config)?);
         assert!(matches!(processes.status(&again), Err(Error::Assignment)));
         assert!(processes.status(&started)?.is_none());
         assert!(matches!(processes.stop(&started), Err(Error::Assignment)));
@@ -603,18 +683,20 @@ mod tests {
         held.try_lock()?;
 
         let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
-        processes.reconcile(&assignments, &config)?;
+        assert!(!processes.reconcile(&assignments, &config)?);
         assert!(marker.exists() && live.exists() && processes.retiring());
         fs::remove_dir_all(&live)?;
         drop(held);
-        processes.reconcile(&assignments, &config)?;
+        assert!(processes.reconcile(&assignments, &config)?);
+        assert!(marker.exists() && processes.retiring());
+        processes.finish_restore()?;
         assert!(!marker.exists() && !processes.retiring());
         assert!(!directory.exists());
         assert!(processes.status(&again)?.is_none());
         let ended = processes.status(&started)?.ok_or("no receipt")?;
         assert_eq!(ended.exit.as_deref(), Some(monitor::MONITOR_LOST));
         fs::create_dir_all(&directory)?;
-        processes.start(&again, executable, &config)?;
+        processes.start(&again, executable, &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
         Ok(())
     }
@@ -675,7 +757,7 @@ mod tests {
         let directory = processes.directory(&work);
         fs::create_dir_all(&directory)?;
         let executable = std::env::current_exe()?;
-        processes.start(&work, executable.clone(), &config)?;
+        processes.start(&work, executable.clone(), &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
 
         // The node before the upgrade wrote the same record without the IDs.
@@ -688,13 +770,13 @@ mod tests {
             Some(json!(work.assignment.template_id))
         );
         fs::write(&path, serde_json::to_vec(&record)?)?;
-        processes.start(&work, executable.clone(), &config)?;
+        processes.start(&work, executable.clone(), &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
 
         let mut moved = work.clone();
         moved.assignment.port += 1;
         assert!(matches!(
-            processes.start(&moved, executable, &config),
+            processes.start(&moved, executable, &config, ServiceSecrets::new()),
             Err(Error::Assignment)
         ));
         assert!(processes.reaped());

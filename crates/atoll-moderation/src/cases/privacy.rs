@@ -308,6 +308,7 @@ pub fn erase_with(
         if action == ErasureAction::Delete {
             super::close(tx, key.0, &case)?;
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
         } else {
             redact(key.0, &mut case, who, now)?;
             tx.put(CASES, &key, &case, Some(row.version))?;
@@ -457,6 +458,7 @@ pub fn retain(
             tx.put(CASES, &key, &case, Some(row.version))?;
         } else {
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
             swept.cases_deleted.push(key);
         }
     }

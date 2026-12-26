@@ -137,6 +137,11 @@ impl OperationServer {
             };
             return pages::mutation(self.registry.dispatch(&ctx, op.name, call).await?);
         };
+        if let Some(at) = pager.as_of() {
+            *ctx = ctx
+                .clone()
+                .with_service(atoll_ops::insights::SnapshotTime(at));
+        }
         let output = self
             .registry
             .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))

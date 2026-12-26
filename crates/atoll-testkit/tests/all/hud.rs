@@ -29,7 +29,7 @@ fn id(n: usize) -> ContentId {
 const FONT: usize = 1;
 const ACTION: usize = 2;
 const BOSS: usize = 3;
-const TITLE: usize = 4;
+pub(super) const TITLE: usize = 4;
 const SUBTITLE: usize = 5;
 const SIDEBAR: usize = 6;
 const NOTICE: usize = 7;
@@ -72,7 +72,7 @@ fn registry() -> Result<HudRegistry> {
     )?)
 }
 
-async fn start(
+pub(super) async fn start(
     dir: &Path,
     release: Option<ReleaseId>,
     direct_pack: bool,
@@ -95,7 +95,7 @@ async fn start(
     Ok((engine, huds))
 }
 
-fn view(release: ReleaseId, hud: usize, locale: &str, coins: i64) -> HudView {
+pub(super) fn view(release: ReleaseId, hud: usize, locale: &str, coins: i64) -> HudView {
     HudView {
         release,
         hud: id(hud),

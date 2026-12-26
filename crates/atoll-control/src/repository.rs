@@ -18,6 +18,23 @@ const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
 pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
     Table::new("control.transitions", 1);
 
+/// Parent group of each managed replica, including stopped instances.
+/// A replica keeps its group across restarts and generation changes.
+pub fn instance_groups(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> atoll_store::Result<BTreeMap<InstanceId, GroupId>> {
+    let Some(desired) = tx.get(DESIRED, &network)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(desired
+        .value
+        .assignments
+        .into_iter()
+        .map(|(instance, placement)| (instance, placement.group_id))
+        .collect())
+}
+
 /// All direct template pins, including prior revisions. Union with Kraken's
 /// retained releases and other domains' roots before collecting blobs.
 pub fn retained_blobs(tx: &impl ReadTransaction) -> Result<HashSet<BlobId>, ApiError> {
@@ -101,6 +118,12 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         false
     }
 
+    /// Names granted by publishing a revision or binding one to a service.
+    /// Scaling and restarting an existing binding do not change its grants.
+    fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(Vec::new())
+    }
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(
@@ -110,6 +133,21 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Self::Output>, ApiError>;
+}
+
+/// Retained revisions can be rebound without another template publication.
+pub(crate) fn revision_grants(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: GroupId,
+    revision: u64,
+) -> Result<Vec<String>, ApiError> {
+    let desired = tx
+        .get(DESIRED, &network)?
+        .ok_or_else(|| missing("Unknown network"))?
+        .value;
+    let template = desired.group(group)?.template_id;
+    Ok(desired.manifest(template, revision)?.secrets.clone())
 }
 
 /// A proposed change with internal writes kept out of the public preview.
@@ -131,6 +169,19 @@ pub struct Prepared<T> {
 }
 
 impl<T> Prepared<T> {
+    /// Before committing a writer drain, check all required names against
+    /// the secret store in the same transaction as the placement decision.
+    pub fn check_writer_secrets(
+        &mut self,
+        check: impl FnOnce(NetworkId, &crate::SecretGrant) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        if let Some(grant) = &self.snapshot.writer_grant {
+            check(self.snapshot.desired.network.id, grant)?;
+            self.snapshot.writer_grant = None;
+        }
+        Ok(())
+    }
+
     /// The same effects with another public answer.
     #[must_use]
     pub fn map<U>(self, answer: impl FnOnce(T) -> U) -> Prepared<U> {
@@ -164,6 +215,11 @@ impl<T: Clone> Prepared<T> {
     /// Stage only the exact effects rechecked by the registry on this writer.
     pub fn commit(&self, tx: &mut WriteTx) -> Result<T, ApiError> {
         let s = &self.snapshot;
+        if s.writer_grant.is_some() {
+            return Err(conflict(
+                "Check the replacement writer's secrets before draining",
+            ));
+        }
         self.changes_desired_state()?;
         let network = &s.desired.network;
         if s.dirty || !s.pending.is_empty() || self.sample.is_some() || self.routing.is_some() {
@@ -174,6 +230,7 @@ impl<T: Clone> Prepared<T> {
                 .get(NETWORKS, &())?
                 .map(|row| row.value)
                 .unwrap_or_default();
+            atoll_store::insights::start(tx, network.id, Timestamp::now())?;
             index.insert(network.id, network.clone());
             tx.put(NETWORKS, &(), &index, Some(version))?;
         }
@@ -227,6 +284,8 @@ pub(crate) struct Snapshot {
     pub observed: Observed,
     pub dirty: bool,
     pub blocked: bool,
+    // A rollout step addresses one group and one target revision.
+    pub writer_grant: Option<crate::SecretGrant>,
     desired_version: u64,
     observed_version: u64,
     index_version: Option<u64>,
@@ -241,6 +300,7 @@ impl Snapshot {
             observed: Observed::new(),
             dirty: true,
             blocked: false,
+            writer_grant: None,
             desired_version: 0,
             observed_version: 0,
             index_version: Some(index_version),
@@ -262,6 +322,7 @@ impl Snapshot {
             observed,
             dirty: false,
             blocked: false,
+            writer_grant: None,
             desired_version: row.version,
             observed_version,
             index_version: None,
@@ -301,6 +362,23 @@ impl Snapshot {
 
     pub(crate) fn prepare<T>(self, output: T, mut impact: Impact) -> Prepared<T> {
         self.maps.describe(&mut impact);
+        // Make the exact grants visible on start, scale and rollout plans,
+        // including revisions that differ from the group's current one.
+        let mut grants = BTreeMap::new();
+        for (id, transitions) in &self.pending {
+            if transitions
+                .iter()
+                .any(|entry| entry.phase == crate::Phase::Assigned)
+                && let Some(a) = self.desired.assignments.get(id)
+                && let Ok(manifest) = self.desired.manifest(a.template_id, a.revision)
+                && !manifest.secrets.is_empty()
+            {
+                grants.insert(*id, &manifest.secrets);
+            }
+        }
+        if !grants.is_empty() && impact.changes.is_object() {
+            impact.changes["service_secrets"] = json!(grants);
+        }
         Prepared {
             observed: json!({
                 "desired": self.desired_version,

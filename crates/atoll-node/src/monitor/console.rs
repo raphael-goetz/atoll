@@ -59,6 +59,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn expired_console_files_are_removed_without_delivery() -> std::io::Result<()> {
+        use crate::access::{console_after, spool};
+        use atoll_control::server_privacy::pending_commands;
+        use atoll_types::Timestamp;
+        let dir = tempfile::tempdir()?;
+        let now = Timestamp::now();
+        spool(dir.path(), 1, "say earlier", now)?;
+        let old = dir.path().join("console/00000000000000000001.cmd");
+        fs::File::open(&old)?.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+        assert!(pending(dir.path(), None).is_empty());
+        assert!(!old.exists());
+        let expired = now
+            .checked_sub(atoll_control::CONSOLE_TTL)
+            .ok_or_else(|| std::io::Error::other("time"))?;
+        spool(dir.path(), 2, "say late", expired)?;
+        assert!(!dir.path().join("console/00000000000000000002.cmd").exists());
+        assert_eq!(console_after(dir.path()), 2);
+        spool(dir.path(), 3, "list", now)?;
+        assert_eq!(pending(dir.path(), None).len(), 1);
+        assert!(pending_commands(dir.path(), SystemTime::now(), true)?.is_empty());
+        assert!(pending(dir.path(), None).is_empty());
+        assert_eq!(console_after(dir.path()), 3);
+        Ok(())
+    }
+
+    #[test]
     fn spooled_lines_are_offered_in_order_once() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
         let spool = dir.path().join("console");

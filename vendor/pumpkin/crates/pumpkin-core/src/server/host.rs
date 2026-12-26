@@ -51,7 +51,7 @@ impl Server {
                     .held_chunk_tickets
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some((pos, _, Some(old))) = held.as_mut() {
+                if let Some((_, _, pos, Some(old))) = held.as_mut() {
                     let mut loading = world
                         .level
                         .chunk_loading

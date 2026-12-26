@@ -43,9 +43,8 @@ pub use repo::{
     RestoreReport, VerifyReport,
 };
 pub use retention::Retention;
-#[doc(hidden)]
-pub use source::checkpoint_digest;
 pub(crate) use source::open_blob;
+pub use source::{checkpoint_digest, live_world_digest, world_digest_unless};
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]
@@ -185,7 +184,7 @@ impl crate::Store {
         const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
         // The entire restore is still private. Fence pre-replay binaries
         // before publication, independently of the first host startup.
-        self.migration_batch(&REPLAY_MIGRATION)?;
+        self.fence_migration(&REPLAY_MIGRATION)?;
         self.write(|tx| {
             tx.put(REVIEW_PENDING, &(), &(), None)?;
             if tx.get(CONFIG, &())?.is_some() {

@@ -20,7 +20,7 @@ The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
 per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
-`positions`, `kits`, `stats`, `results` and `figures`. `figures` shows and
+`positions`, `kits`, `stats`, `results`, `figures` and `secrets`. `figures` shows and
 removes [NPCs and holograms](hud-menu-runtime.md#npcs-holograms-and-dialogues)
 of the release in the world of the match. `positions` answers a player's
 position at the start of the current tick from the roster the arena driver
@@ -45,8 +45,9 @@ before play when:
 - the component does not export the `callbacks` interface with matching types.
 
 `GameHost::activate` also instantiates the build in a throwaway store and
-delivers a probe `match-created`; only then does the build become the active
-build of its game. A failure keeps the previous build active.
+delivers a probe `match-created`. On a managed arena this probe can already
+read the live secrets granted to the component, before activation succeeds.
+A failure keeps the previous build active. It cannot undo a credential read.
 
 Every host call is counted and checked against the match's grant, which is
 the manifest's capability set. A call to a capability the manifest did not
@@ -54,6 +55,20 @@ request answers `denied` and is recorded as a `Refusal`; the match keeps
 running. WASI is answered by a closed context: no preopens, arguments,
 environment, network or host stdio, a random seed derived from the match
 seed, and clocks that advance only with match ticks.
+
+The `secrets.read` import requires the `secrets` capability and a name in
+both the game manifest and the server template. The host resolves the
+name in the managed server's in-memory startup values. Other requests
+answer `denied` without identifying which grant was missing. A game reload
+uses the replacement's own manifest and the same server snapshot.
+Offline checks, development build validation and the game test suite run
+without deployment credentials. Bots playing on a managed arena exercise
+that arena's live build and grants.
+
+The host rejects or masks direct echoes of values read by the guest in
+messages, logs, errors and results. A game can still encode a value in
+other output. Only [grant credentials](../guide/make-a-game.md#give-a-game-a-service-secret)
+to trusted components.
 
 ## Budgets
 

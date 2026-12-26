@@ -23,6 +23,8 @@ mod results;
 mod rollout;
 #[path = "control/scaling.rs"]
 mod scaling;
+#[path = "control/secrets.rs"]
+mod secrets;
 
 use atoll_auth::{Authenticator, players::Subject};
 use atoll_control::{
@@ -239,8 +241,10 @@ impl FakeNode {
     }
 
     async fn poll(&self, host: &Host) -> Value {
+        let mut input = self.reference();
+        input["world_recovery"] = json!(true);
         self.client(host)
-            .read(control::NODE_ASSIGNMENTS, self.reference())
+            .read(control::NODE_ASSIGNMENTS, input)
             .await
     }
 

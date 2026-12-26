@@ -60,6 +60,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         "supporter",
         &[
             "support.read",
+            "insights.read",
             "support.respond",
             "support.notes",
             "players.read",
@@ -77,6 +78,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "players.sessions",
             "moderation.assist",
             "support.read",
+            "insights.read",
             "support.assign",
         ],
     );
@@ -91,7 +93,16 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.appeals", &["players.read", "moderation.appeal"]);
     add("duty.privacy", &["privacy.export", "privacy.erase"]);
     // No content grant: tokens and linked characters could use it as well.
-    add("duty.audit", &["audit.read", "cms.audit", MAPS_AUDIT]);
+    add(
+        "duty.audit",
+        &[
+            "audit.read",
+            "cms.audit",
+            MAPS_AUDIT,
+            "insights.read",
+            "insights.oversight",
+        ],
+    );
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
@@ -124,6 +135,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         &[
             "auth.admin",
             "audit.read",
+            "insights.oversight",
             "network.write",
             "network.scale",
             "instance.logs",
@@ -157,6 +169,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.assist.manage",
             "moderation.staff",
             "support.read",
+            "insights.read",
             "support.assign",
             // Removes what players placed. An owner confirms every removal.
             "furniture.manage",

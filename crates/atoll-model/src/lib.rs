@@ -36,6 +36,7 @@ mod input;
 mod java;
 mod report;
 pub mod rig;
+pub mod scene;
 mod texture;
 
 pub use animation::{

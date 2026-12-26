@@ -160,6 +160,7 @@ pub(super) fn router(
             for path in [
                 "/",
                 "/overview",
+                "/insights",
                 "/queues",
                 "/games",
                 "/chat",

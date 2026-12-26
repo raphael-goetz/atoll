@@ -2,7 +2,7 @@
 //! counts, ages and outcomes. The board reads one aggregate operation that
 //! returns numbers, never text or identities. With a `case`
 //! parameter, as in the links of Discord notifications, the page also shows
-//! that case's AI moderation assist annotations ([assist]). Accounts that may
+//! that case’s assist annotations or the timeline for case readers without assist access. Accounts that may
 //! manage the moderation staff directory ([staff]) also list and edit it here,
 //! even without access to the cases themselves.
 
@@ -10,6 +10,7 @@ mod assist;
 mod inbox;
 pub(crate) use inbox::new_key;
 mod staff;
+mod timeline;
 
 use atoll_ui::{
     Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, EmptyKind, EmptyState, SeriesSlot,

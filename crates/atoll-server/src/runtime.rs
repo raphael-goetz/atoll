@@ -224,7 +224,8 @@ async fn serve(
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
-        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+        let games = MatchGames::with_secrets(HostPolicy::default(), link.take_secrets())
+            .context("starting the game host")?;
         let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
@@ -292,6 +293,15 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+        crate::scenes::install(
+            &engine,
+            content,
+            &actors.hud,
+            sounds.clone(),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

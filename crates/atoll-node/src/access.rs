@@ -304,6 +304,7 @@ fn io_code(error: &io::Error) -> ErrorCode {
 fn private(part: &str) -> bool {
     let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     name.starts_with(".tmp")
+        || crate::world::private_entry(&name)
         || matches!(
             name.as_str(),
             "players"

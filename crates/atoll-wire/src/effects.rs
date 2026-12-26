@@ -5,9 +5,10 @@
 use pumpkin_data::{
     entity::EntityType,
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
+    particle::Particle,
 };
 use pumpkin_protocol::{
-    java::client::play::{CSetEquipment, CSpawnEntity},
+    java::client::play::{CParticle, CSetEquipment, CSpawnEntity},
     ser::NetworkReadExt,
 };
 
@@ -59,6 +60,13 @@ pub enum Effect {
     },
     /// Any positioned or entity-bound sound.
     Sound,
+    /// A burst of particles.
+    Particles {
+        /// Registry name without the Minecraft namespace.
+        kind: &'static str,
+        /// Number requested by the server.
+        count: i32,
+    },
 }
 
 /// Decode a clientbound play packet, including its ID, if it shows an effect.
@@ -103,6 +111,17 @@ pub fn decode(packet: &[u8]) -> Result<Option<Effect>, WireError> {
             status: body.get_i8().map_err(WireError::codec)?,
         },
         id::SOUND | id::SOUND_ENTITY => Effect::Sound,
+        id::LEVEL_PARTICLES => {
+            let burst = crate::decode::<CParticle<'_>>(packet)?;
+            let kind = u16::try_from(burst.particle_id.0)
+                .ok()
+                .and_then(Particle::from_id)
+                .ok_or(WireError::Invalid("unknown particle type"))?;
+            Effect::Particles {
+                kind: kind.to_name(),
+                count: burst.particle_count,
+            }
+        }
         _ => return Ok(None),
     }))
 }
@@ -116,6 +135,32 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn identifies_a_particle_burst() -> Result<(), WireError> {
+        use pumpkin_util::math::vector3::Vector3;
+
+        let burst = CParticle::new(
+            false,
+            true,
+            Vector3::new(0.5, 65.0, 0.5),
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            7,
+            i32::from(Particle::Flame.to_id()).into(),
+            &[],
+        );
+        let bytes = crate::encode(&burst)?;
+        assert_eq!(
+            decode(&bytes)?,
+            Some(Effect::Particles {
+                kind: "flame",
+                count: 7
+            })
+        );
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn effects_name_the_entity_and_its_equipment() -> Result<(), WireError> {

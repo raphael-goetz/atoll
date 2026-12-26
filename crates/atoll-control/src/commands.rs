@@ -434,6 +434,10 @@ impl Change for PublishTemplate {
         self.manifest.game.is_some()
     }
 
+    fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(self.manifest.secrets.clone())
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -517,6 +521,15 @@ pub struct CreateGroup {
 
 impl Change for CreateGroup {
     type Output = Group;
+
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        let state = Snapshot::load(tx, self.network_id)?;
+        Ok(state
+            .desired
+            .manifest(self.template_id, self.revision)?
+            .secrets
+            .clone())
+    }
 
     fn preview(
         &self,
@@ -839,6 +852,40 @@ pub struct Report {
     pub restart: bool,
 }
 
+impl Report {
+    // A crash can happen before the first PID report. Only explicit failures
+    // of preparation or spawn can exclude opening the world.
+    fn failed_before_start(&self, before: Phase) -> bool {
+        before == Phase::Preparing
+            && self.phase == Phase::Failed
+            && self.outcome.is_none()
+            && (self.reason.starts_with("missing_secret_")
+                || matches!(
+                    self.reason.as_str(),
+                    "secret_unavailable"
+                        | "secret_access_denied"
+                        | "secret_rotated"
+                        | "protocol_mismatch"
+                        | "incompatible_runtime"
+                        | "artifact_corrupt"
+                        | "artifact_unavailable"
+                        | "staging_failed"
+                        | "invalid_configuration"
+                        | "unsupported_map_snapshot"
+                        | "distro_mismatch"
+                        | "content_forbidden"
+                        | "content_rejected"
+                        | "content_unavailable"
+                        | "content_staging_failed"
+                        | "secret_handoff_failed"
+                        | "log_setup_failed"
+                        | "port_busy"
+                        | "link_setup_failed"
+                        | "spawn_failed"
+                ))
+    }
+}
+
 impl Change for Report {
     type Output = Transition;
 
@@ -940,10 +987,29 @@ impl Change for Report {
                     .into(),
             );
         }
+        // The wire accepts only short codes. Render the explanation from
+        // trusted template data, never from a node-provided message.
+        let reason = if let Some(index) = self.reason.strip_prefix("missing_secret_") {
+            let manifest = s.desired.manifest(a.template_id, a.revision)?;
+            let secret = index
+                .parse::<usize>()
+                .ok()
+                .filter(|_| self.phase == Phase::Failed)
+                .and_then(|i| manifest.secrets.get(i))
+                .ok_or_else(|| invalid("reason", "Unknown template secret"))?;
+            let template = s
+                .desired
+                .templates
+                .get(&a.template_id)
+                .ok_or_else(forbidden)?;
+            crate::missing_secret(secret, &template.name)
+        } else {
+            self.reason.clone()
+        };
         let mut effects = impact(
             self.instance_id,
             json!({
-                "generation": self.generation, "before": phase, "after": self.phase, "reason": self.reason,
+                "generation": self.generation, "before": phase, "after": self.phase, "reason": reason,
                 "replacement": replacement,
             }),
         );
@@ -958,7 +1024,7 @@ impl Change for Report {
         let output = if phase == self.phase
             && let Some(previous) = s.observed.get(&self.instance_id)
             && previous.generation == self.generation
-            && previous.reason == self.reason
+            && previous.reason == reason
             && previous.outcome == self.outcome
         {
             previous.clone()
@@ -972,7 +1038,7 @@ impl Change for Report {
                 generation: self.generation,
                 node_id: self.node_id,
                 phase: self.phase,
-                reason: self.reason.clone(),
+                reason,
                 outcome: self.outcome.clone(),
                 at: now,
             };
@@ -1023,7 +1089,13 @@ impl Change for Report {
                 json!({"candidate":trial.candidate,"generation":trial.generation});
             s.dirty = true;
         }
-        if let Some(rollback) = crate::rollout::check_report(&mut s, &reported, self.phase)? {
+        if let Some(rollback) = crate::rollout::check_report(
+            &mut s,
+            &reported,
+            self.phase,
+            self.failed_before_start(phase),
+            self.restart,
+        )? {
             effects.changes["rollout_rolled_back"] = rollback;
         }
         let mut prepared = s.prepare(output, effects);

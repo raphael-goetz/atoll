@@ -454,7 +454,7 @@ Times are UTC. Ordinary records expire at the exact cutoff.
 | `audit` | 365 days | Staff audit, ended sanctions and Kraken activity |
 | `export_hours` | 24 hours | Authenticated downloads |
 | `annotations` | 30 days | Derived model output |
-| `history` | 90 days | Closed sessions, prior identities, completed edits, job and retry history |
+| `history` | 90 days | Closed sessions, prior identities, completed edits, job and retry history, Insights buckets |
 | `backups` | 30 days | Backup expiry schedule |
 
 Open **Data retention** in Studio at installation scope or read
@@ -466,6 +466,24 @@ due work on startup and every minute. A durable deadline prevents duplicate
 sweeps. Enforcement commits owner changes, exception cleanup, audit and
 outbox together. File collection follows the commit. The tests advance the
 same clock through `Registry::run_maintenance`.
+
+[Insights](moderation-integrations.md#dashboards) keeps at most 90 UTC
+calendar days, including today. A shorter history setting fences old
+buckets immediately. The scheduled sweep removes expired buckets, player
+count changes, distinct-count registers, closed case revisions and event
+receipts. The expiry index groups these rows by UTC day. Each transaction
+removes at most 1,024 Insights data rows and their index entries. The
+writer is free between batches. After an interruption the next maintenance
+run resumes at the oldest remaining day. Increasing the setting cannot
+recover discarded days. Receipts for live sessions stay through the session.
+Open case references remain in a separate ordered index until resolution.
+Deleting a resolved case also removes its revision from the projection.
+
+The Insights owner registers all projection tables. Numeric rows contain
+no player IDs, names, message text or case references. A subject erasure
+ends their live session through the player owner. There is no per-player
+entry to export or remove from an aggregate. Case access, erasure and
+holds remain with the case owner.
 
 An erasure preserves unexpired security audit rows under finite exceptions
 with a review within 30 days or earlier at expiry. A review date is a staff

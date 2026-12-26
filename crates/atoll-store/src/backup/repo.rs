@@ -458,7 +458,7 @@ fn blob_name(relative: &str) -> Option<String> {
 
 /// The world directory of a `<world>/.atoll/CURRENT` entry.
 fn world_of(entry: &Entry) -> Option<&str> {
-    (entry.kind == Kind::File)
+    (entry.kind == Kind::File && !source::retained(&entry.path))
         .then(|| entry.path.strip_suffix("/.atoll/CURRENT"))
         .flatten()
 }
@@ -1299,6 +1299,20 @@ impl Store {
             limit: options.max_bytes,
             observe,
         };
+        // A local rollout must not install a different world schema between
+        // the assignment snapshot and the checkpoint read. The node holds a
+        // shared lease during world preparation and, for restores, until
+        // control has recorded the outcome of the restored writer.
+        // Wait before pinning blobs or opening any store transaction.
+        #[cfg(unix)]
+        let _node = match directory::open_dir(&self.data_dir().join("node"), false) {
+            Ok(node) => {
+                node.lock()?;
+                Some(node)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
         let result = self
             .blobs()
             .pinned(|| self.write_generation(&mut writer, &recipient, &id, created_at))
@@ -1329,6 +1343,7 @@ impl Store {
         let data = self.data_dir();
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
+        (writer.observe)(STORE_ENTRY);
         let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
         // Before publishing any files, cover this ID with exactly the world
         // handoffs outstanding in the snapshot. A concurrent acknowledgment

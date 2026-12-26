@@ -25,6 +25,9 @@ struct Position {
     domain: Option<String>,
     offset: usize,
     revision: Option<String>,
+    // Pin clock-derived ages and bucket boundaries, never data or authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_of: Option<Timestamp>,
 }
 
 pub(super) struct Pager {
@@ -88,9 +91,16 @@ impl Pager {
             }
             position
         } else {
-            Position::default()
+            Position {
+                as_of: (source == "insights.activity").then(Timestamp::now),
+                ..Default::default()
+            }
         };
         Ok(Self { key, position })
+    }
+
+    pub(super) fn as_of(&self) -> Option<Timestamp> {
+        self.position.as_of
     }
 
     fn sign(&self, position: Position, now: Timestamp) -> Result<String, ApiError> {
@@ -129,6 +139,7 @@ impl Pager {
                 domain: self.position.domain.clone(),
                 offset: end,
                 revision: Some(revision.into()),
+                as_of: self.position.as_of,
             }
         } else if let Some(domain) = next_domain {
             Position {

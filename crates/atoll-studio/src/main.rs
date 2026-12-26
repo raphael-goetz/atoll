@@ -7,6 +7,7 @@ mod console;
 mod content;
 mod control;
 mod games;
+mod insights;
 mod instances;
 mod integrations;
 mod kraken;
@@ -31,6 +32,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use insights::Insights;
 use integrations::IntegrationSettings;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
@@ -82,6 +84,8 @@ enum Route {
     #[redirect("/index.html?:network", |network: Option<String>| Route::Overview { network })]
     #[route("/overview?:network")]
     Overview { network: Option<String> },
+    #[route("/insights?:network")]
+    Insights { network: Option<String> },
     #[route("/maps?:network")]
     Maps { network: Option<String> },
     #[route("/maps/:map/:branch/:revision?:network&:camera")]
@@ -156,6 +160,7 @@ impl Route {
     fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
         match self {
             Self::Overview { network }
+            | Self::Insights { network }
             | Self::Maps { network }
             | Self::MapViewer { network, .. }
             | Self::Operations { network }
@@ -203,6 +208,7 @@ impl Route {
     fn with_network(&self, id: Option<NetworkId>) -> Self {
         match self {
             Self::Overview { .. } => Self::overview(id),
+            Self::Insights { .. } => Self::insights(id),
             Self::Queues { .. } => Self::queues(id),
             Self::Games { .. } => Self::games(id, None),
             Self::Players { .. } => Self::players(id),
@@ -374,6 +380,7 @@ mod tests {
         let id = NetworkId::generate();
         for route in [
             Route::overview(Some(id)),
+            Route::insights(Some(id)),
             Route::operations(Some(id), "player.lookup".into()),
             Route::operations(None, String::new()),
         ] {

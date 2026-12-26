@@ -480,7 +480,7 @@ fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
             {"time":0,"channel":"rotation","data_points":[{"x":0,"y":0,"z":0}]},
             {"time":1,"channel":"rotation","data_points":[{"x":0,"y":0,"z":30}]}
     ]}}}]);
-    let build = |walk: &str| {
+    let build = |walk: &str, scene_clip: &str| {
         let (mut set, blobs) = fixture(&source);
         set.entries.push(
             serde_json::from_value(json!({
@@ -493,9 +493,20 @@ fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
             }))
             .unwrap(),
         );
+        set.entries.push(
+            serde_json::from_value(json!({
+                "id":id(4), "schema_version":1, "key":"demo:arrival",
+                "definition":{"kind":"scene","data":{
+                    "duration_ticks":40, "cancellation":"skippable",
+                    "tracks":[{"kind":"actor","actor":{"kind":"mob","id":id(3)},
+                        "cues":[{"tick":0,"value":scene_clip}]}]
+                }}
+            }))
+            .unwrap(),
+        );
         compile(&set, &blobs, CompileOptions::new(Target::Java26_4_1))
     };
-    let pack = build("stride").unwrap();
+    let pack = build("stride", "stride").unwrap();
     pack.verify().unwrap();
     let release = release_mobs(&pack.registry).unwrap();
     // Furniture has a baked graph too, but no server poses it.
@@ -507,8 +518,14 @@ fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
     let (key, mob) = &release.mobs[&id(3)];
     assert_eq!((key.as_str(), mob.model), ("demo:golem", id(1)));
     assert_eq!(mob.hitboxes[0].damage, 2.);
+    assert_eq!(release.scenes[&id(4)].0.as_str(), "demo:arrival");
+    let error = build("stride", "gallop").unwrap_err();
+    assert_eq!(
+        error.diagnostics[0].path,
+        "/entries/3/definition/data/tracks/0/cues/0/value"
+    );
 
-    let error = build("gallop").unwrap_err();
+    let error = build("gallop", "stride").unwrap_err();
     assert_eq!(
         error.diagnostics[0].path,
         "/entries/2/definition/data/animations/walk"

@@ -1708,3 +1708,66 @@ fn an_unreadable_record_file_is_never_replaced() -> Result {
     assert!(text.contains(RECORDS) && text.contains("/v9"), "{text}");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn skipping_the_camera_leaves_the_viewer_in_the_same_seat() -> Result {
+    let dir = tempfile::tempdir()?;
+    let fixture = Fixture::start(dir.path()).await?;
+    let engine = &fixture.engine;
+    give(engine, &fixture.owner, 1)?;
+    fixture.place().await??;
+    let piece = engine.placed_furniture().remove(0);
+    let shared = runtime(engine)?;
+    let (viewer, _peer) = crate::scenes::tests::viewer(&engine.server)?;
+    viewer.get_entity().set_pos(Vector3::new(6.5, 11., 10.5));
+    let rider = Arc::clone(&viewer);
+    tokio::task::spawn_blocking(move || shared.sit(&rider, &piece, ABOVE)).await??;
+    let seat = viewer.position();
+    assert!(viewer.get_entity().has_vehicle());
+    let scene = ContentId::generate();
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 1200, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[0,3,0],"yaw":90,"pitch":10}}
+        ]}]
+    }))?;
+    engine.install_scenes(crate::SceneContent {
+        scenes: [(scene, ("port:seat".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    let chunk = Vector2::new(0, 0);
+    viewer
+        .chunk_sender
+        .lock()
+        .map_err(|_| "chunk sender")?
+        .mark_sent_out_of_band(chunk);
+    engine.play_scene(viewer.gameprofile.id, scene)?;
+    let camera = Arc::clone(&viewer);
+    until(engine, "seated camera", &[], move |_| {
+        camera.camera_target_id.load().is_some()
+    })
+    .await?;
+    viewer.apply_client_input(&engine.server, 0x20);
+    assert_eq!(engine.active_scenes(), 0);
+    assert!(viewer.camera_target_id.load().is_none());
+    assert!(viewer.get_entity().has_vehicle());
+    assert_eq!(viewer.position(), seat);
+    viewer.apply_client_input(&engine.server, 0);
+    // An unskippable title has no claim on the dismount key.
+    let text = serde_json::from_value(json!({
+        "duration_ticks":1200, "cancellation":"runtime_only",
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+    }))?;
+    engine.install_scenes(crate::SceneContent {
+        scenes: [(scene, ("port:seat".parse()?, text))].into(),
+        ..Default::default()
+    })?;
+    engine.play_scene(viewer.gameprofile.id, scene)?;
+    viewer.apply_client_input(&engine.server, 0x20);
+    assert!(!viewer.get_entity().has_vehicle());
+    assert_eq!(engine.active_scenes(), 1);
+    assert!(engine.stop_scene(viewer.gameprofile.id));
+    viewer.client.clear_player();
+    fixture.engine.shutdown().await?;
+    Ok(())
+}
