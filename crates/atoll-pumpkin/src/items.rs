@@ -558,6 +558,19 @@ fn fallback(stack: &ItemStack, id: ItemIdentity) -> ItemStack {
     )
 }
 
+// A saved look belongs to the previous connection. Until the new socket
+// confirms its pack, show only a vanilla icon and keep the original identity.
+fn awaiting_pack(stack: &ItemStack, id: ItemIdentity) -> ItemStack {
+    let mut held = fallback(stack, id);
+    held.set_data_component(CustomNameImpl {
+        name: TextComponent::text("Waiting for resource pack"),
+    });
+    held.set_data_component(LoreImpl {
+        lines: vec![TextComponent::text("This item needs the server's pack")],
+    });
+    held
+}
+
 /// The defined fallback for a retired or unknown definition. Material, count,
 /// identity and recorded wear stay; presentation becomes a labeled barrier and
 /// every behavior component is dropped. The identity is never removed.
@@ -852,6 +865,10 @@ impl ItemRuntime {
             };
             let canonical = match active.canonical(identity, &stack) {
                 Some(canonical) if visible || !active.needs_pack(identity.id) => canonical,
+                Some(_) if !sync => {
+                    waiting = true;
+                    awaiting_pack(&stack, identity)
+                }
                 Some(_) => {
                     // The proxy still has the old pack. Preserve the old look.
                     // The interaction hook independently checks the new gate.
@@ -1567,6 +1584,30 @@ mod pack_tests {
         let selectors = BTreeMap::from([(modeled, "demo:coin".parse().unwrap())]);
         let registry = Arc::new(ItemRegistry::compile(&set, &selectors).unwrap());
         let active = Installed::prepare(Some(ReleaseId::generate()), registry, "en").unwrap();
+        let saved = active.stack(modeled, 1).unwrap();
+        let id = ItemIdentity {
+            id: modeled,
+            schema_version: 1,
+        };
+        let held = awaiting_pack(&saved, id);
+        assert_eq!(
+            classify(&held),
+            Classified::Custom {
+                identity: id,
+                inert: true
+            }
+        );
+        assert!(!active.matches(id, &held));
+        let wire = atoll_wire::items::describe(&held).unwrap();
+        assert!(
+            wire.component("minecraft:item_model")
+                .is_some_and(|model| model.contains(RETIRED_MODEL))
+        );
+        assert!(
+            wire.component("minecraft:custom_name")
+                .is_some_and(|name| name.contains("Waiting for resource pack"))
+        );
+        assert!(same_stack(&saved, &active.canonical(id, &held).unwrap()));
         let data = tempfile::tempdir()?;
         let engine = Engine::start(EngineConfig {
             port: 0,
