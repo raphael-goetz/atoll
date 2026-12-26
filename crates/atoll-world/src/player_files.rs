@@ -165,16 +165,44 @@ fn furniture(path: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) 
     Ok(changed)
 }
 
-fn minecraft(name: &str) -> bool {
-    name.strip_prefix("minecraft:").is_some_and(|s| {
-        !s.is_empty()
-            && s.len() <= 128
-            && s.bytes().all(|b| {
-                b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'_' | b'/' | b'-' | b'.')
-            })
-    })
+// Imported files may contain arbitrary extension keys, even in the default
+// namespace. Only project the vanilla paths and counter names we recognize.
+fn component(s: &str) -> bool {
+    s.len() <= 128
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && s.parse::<PlayerId>().is_err()
+}
+
+fn advancement(name: &str) -> bool {
+    name.len() <= 128
+        && name.split_once('/').is_some_and(|(group, path)| {
+            matches!(
+                group,
+                "minecraft:story"
+                    | "minecraft:adventure"
+                    | "minecraft:end"
+                    | "minecraft:nether"
+                    | "minecraft:husbandry"
+                    | "minecraft:recipes"
+            ) && path.split('/').all(component)
+        })
+}
+
+fn statistic(category: &str) -> bool {
+    matches!(
+        category,
+        "minecraft:mined"
+            | "minecraft:crafted"
+            | "minecraft:used"
+            | "minecraft:broken"
+            | "minecraft:picked_up"
+            | "minecraft:dropped"
+            | "minecraft:killed"
+            | "minecraft:killed_by"
+            | "minecraft:custom"
+    )
 }
 
 fn project(path: &Path, kind: &str) -> Result<Value> {
@@ -191,11 +219,13 @@ fn project(path: &Path, kind: &str) -> Result<Value> {
             let input = json_file(path)?;
             let mut stats = json!({});
             for (category, group) in input["stats"].as_object().ok_or_else(damaged)? {
-                if minecraft(category)
+                if statistic(category)
                     && let Some(entries) = group.as_object()
                 {
                     for (key, value) in entries {
-                        if minecraft(key) && value.is_i64() {
+                        if key.strip_prefix("minecraft:").is_some_and(component)
+                            && value.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                        {
                             stats[category][key] = value.clone();
                         }
                     }
@@ -207,9 +237,9 @@ fn project(path: &Path, kind: &str) -> Result<Value> {
             let input = json_file(path)?;
             let mut progress = json!({});
             for (id, value) in input.as_object().ok_or_else(damaged)? {
-                if minecraft(id) && value.is_object() {
+                if advancement(id) && value.is_object() {
                     progress[id] = json!({
-                        "done":value["done"].as_bool().unwrap_or(true),
+                        "done":value["done"].as_bool(),
                         "criteria":value["criteria"].as_object().map_or(0, |v| v.len())
                     });
                 }

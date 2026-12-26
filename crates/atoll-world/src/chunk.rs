@@ -72,10 +72,28 @@ pub fn validate_nbt(nbt: &[u8]) -> Result<()> {
 // nested tags can contain arbitrary text and references to other players.
 pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {
     let data = nbt::root(bytes)?;
+    // The engine also writes counters into the player compound. Rebuild
+    // numeric category and registry IDs instead of exporting arbitrary keys.
+    let mut statistics = Vec::new();
+    if let Some(stats) = data.child("Statistics")? {
+        for (&key, field) in &stats.fields {
+            if let Ok(key) = str::from_utf8(key)
+                && let Some((category, statistic)) = key.split_once(':')
+                && let Ok(category @ 0..=8) = category.parse::<u8>()
+                && let Ok(statistic) = statistic.parse::<u16>()
+                && let Tag::Int(value) = &field.value
+            {
+                statistics.push(serde_json::json!({
+                    "category":category, "statistic":statistic, "value":value,
+                }));
+            }
+        }
+    }
     Ok(serde_json::json!({
         "level": data.int("XpLevel")?,
         "experience": data.int("XpTotal")?,
         "score": data.int("Score")?,
+        "statistics": statistics,
         "game_mode": data.int("playerGameType")?,
         "inventory_stacks": data.list("Inventory", 10)?.len(),
         "ender_chest_stacks": data.list("EnderItems", 10)?.len(),

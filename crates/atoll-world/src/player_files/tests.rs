@@ -74,21 +74,34 @@ fn archive_projects_numeric_progress_and_omits_temporary_files_and_other_players
     }
     let save = root.join(format!("data/{ONE}.dat"));
     let mut encoder = GzEncoder::new(File::create(&save)?, Compression::fast());
-    // Named compound with a score and unrelated free text.
-    encoder.write_all(b"\x0a\0\0\x03\0\x05Score\0\0\0\x09\x08\0\x04Book\0\x06secret\0")?;
+    // Named compound with a score, the engine's numeric statistic keys,
+    // malformed extensions and unrelated free text.
+    encoder.write_all(b"\x0a\0\0\x03\0\x05Score\0\0\0\x09\x08\0\x04Book\0\x06secret")?;
+    encoder.write_all(b"\x0a\0\x0aStatistics\x03\0\x048:23\0\0\0\x20")?;
+    encoder.write_all(b"\x03\0\x07private\0\0\0\x03\x03\0\x039:1\0\0\0\x04\0\0")?;
     encoder.finish()?;
     fs::write(save.with_extension("dat.new"), b"secret")?;
     fs::write(root.join(format!("data/{TWO}.dat")), b"other")?;
     replace_json(
         &root.join(format!("stats/{ONE}.json")),
         &json!({
-            "stats":{"minecraft:custom":{"minecraft:jump":32,"player":TWO}}
+            "stats":{
+                "minecraft:custom":{
+                    "minecraft:jump":32,"player":TWO,
+                    (format!("minecraft:{TWO}")):99,
+                    "minecraft:192.0.2.1":11,
+                    "minecraft:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":99
+                },
+                "minecraft:private":{"minecraft:jump":20}
+            }
         }),
     )?;
     replace_json(
         &root.join(format!("advancements/{ONE}.json")),
         &json!({
             "minecraft:story/mine_stone":{"done":true, "criteria":{"private":TWO}},
+            (format!("minecraft:adventure/{TWO}")):{"done":true},
+            "minecraft:private/other":{"done":true},
             "comment":TWO
         }),
     )?;
@@ -99,8 +112,12 @@ fn archive_projects_numeric_progress_and_omits_temporary_files_and_other_players
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["save"]["score"], 9);
     assert_eq!(
-        rows[1]["statistics"]["minecraft:custom"]["minecraft:jump"],
-        32
+        rows[0]["save"]["statistics"],
+        json!([{"category":8,"statistic":23,"value":32}])
+    );
+    assert_eq!(
+        rows[1]["statistics"],
+        json!({"minecraft:custom":{"minecraft:jump":32}})
     );
     assert_eq!(
         rows[2]["advancements"]["minecraft:story/mine_stone"]["criteria"],
