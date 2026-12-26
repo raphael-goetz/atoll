@@ -774,6 +774,62 @@ mod tests {
     }
 
     #[test]
+    fn a_full_audience_spends_the_shared_viewer_budget_until_the_next_tick() {
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let line = particles::Dust {
+            end: Some(vector([16.0, 64.0, 0.0])),
+            ..cloud()
+        };
+        assert!(particles::Host::show(&mut game, None, line).is_ok());
+        game.begin_callback();
+        assert!(matches!(
+            screen::Host::action_bar(&mut game, Some(1), "one".into()),
+            Err(LimitExceeded)
+        ));
+        assert!(matches!(
+            sounds::Host::stop(&mut game, None, None, None),
+            Err(LimitExceeded)
+        ));
+        assert_eq!(game.data.effects.len(), 1);
+        // The guest cannot spend the host's cleanup or a sibling's allowance.
+        game.data.release(None);
+        assert_eq!(game.data.effects.last(), Some(&Effect::Clear(None)));
+        assert!(screen::Host::action_bar(&mut interactive(), Some(1), "two".into()).is_ok());
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(screen::Host::action_bar(&mut game, Some(1), "three".into()).is_ok());
+    }
+
+    #[test]
+    fn world_queries_and_rules_have_independent_tick_limits() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        let step = |game: &mut MatchState| {
+            world_view::Host::free_way(game, vector([0.5, 64.0, 0.5]), vector([1.0, 0.0, 0.0]), 1.0)
+        };
+        for _ in 0..2 {
+            game.begin_callback();
+            for _ in 0..8 {
+                assert!(rules::Host::sky(&mut game, 0, rules::Weather::Rain).is_ok());
+                assert!(step(&mut game).is_ok());
+            }
+            assert!(matches!(step(&mut game), Err(LimitExceeded)));
+            assert!(matches!(
+                rules::Host::sky(&mut game, 1, rules::Weather::Clear),
+                Err(LimitExceeded)
+            ));
+        }
+        game.begin_callback();
+        assert!(matches!(step(&mut game), Err(LimitExceeded)));
+        assert!(matches!(
+            rules::Host::sky(&mut game, 1, rules::Weather::Clear),
+            Err(LimitExceeded)
+        ));
+        assert!(items::Host::lock(&mut game, 1, 0, true).is_ok());
+    }
+
+    #[test]
     fn watching_suspends_scoring_and_release_is_idempotent() {
         let mut g = interactive();
         assert!(watching::Host::watch(&mut g, 1, true).is_ok());
