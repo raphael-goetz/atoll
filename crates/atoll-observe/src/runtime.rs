@@ -48,7 +48,7 @@ pub struct TickProfile {
     /// Longest whole tick in nanoseconds.
     pub max_ns: u64,
     /// Per-phase and per-system durations, highest average first.
-    #[schemars(length(max = 16))]
+    #[schemars(length(max = 9))]
     pub systems: Vec<ProfileSystem>,
 }
 
@@ -56,12 +56,14 @@ impl TickProfile {
     /// Check the bounds and names before accepting a remote observation.
     pub fn valid(&self) -> bool {
         self.ticks <= MAX_PROFILE_TICKS
+            && !(self.active && self.ticks == MAX_PROFILE_TICKS)
             && self.missed <= self.ticks
             && self.mean_ns <= self.max_ns
             && self.systems.len() <= PROFILE_SYSTEMS.len()
             && self.systems.iter().enumerate().all(|(index, system)| {
                 PROFILE_SYSTEMS.contains(&system.name.as_str())
                     && system.mean_ns <= system.max_ns
+                    && (index == 0 || self.systems[index - 1].mean_ns >= system.mean_ns)
                     && !self.systems[..index]
                         .iter()
                         .any(|other| other.name == system.name)
@@ -114,4 +116,43 @@ pub struct RuntimeMetrics {
     pub rss_bytes: u64,
     /// Accumulated process CPU time across threads in milliseconds. Zero if unavailable.
     pub cpu_time_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_profile_fits_one_kib_and_rejects_unbounded_observations() -> serde_json::Result<()> {
+        let mut profile = TickProfile {
+            active: false,
+            ticks: MAX_PROFILE_TICKS,
+            missed: MAX_PROFILE_TICKS,
+            mean_ns: u64::MAX,
+            max_ns: u64::MAX,
+            systems: PROFILE_SYSTEMS
+                .map(|name| ProfileSystem {
+                    name: name.into(),
+                    mean_ns: u64::MAX,
+                    max_ns: u64::MAX,
+                })
+                .into(),
+        };
+        assert!(profile.valid());
+        assert!(serde_json::to_vec(&profile)?.len() < 1024);
+        profile.active = true;
+        assert!(!profile.valid());
+        profile.active = false;
+        profile.ticks += 1;
+        assert!(!profile.valid());
+        profile.ticks = MAX_PROFILE_TICKS;
+        profile.systems.push(profile.systems[0].clone());
+        assert!(!profile.valid());
+        profile.systems.pop();
+        profile.systems[0].name = PROFILE_SYSTEMS[1].into();
+        assert!(!profile.valid());
+        profile.systems[0].name = "arbitrary".repeat(1024);
+        assert!(!profile.valid());
+        Ok(())
+    }
 }
