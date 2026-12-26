@@ -859,7 +859,11 @@ impl<S: Storage> Kraken<S> {
                 ReviewDecision::Comment(_) => "kraken.review.comment",
                 ReviewDecision::RequestChanges(_) => "kraken.review.request_changes",
             };
+            let approves = decision == ReviewDecision::Approve;
             let saved = reviewed(tx, network, &item, digest, reviewer, None, decision)?;
+            if approves {
+                self.accept(&candidate(tx, network, digest)?)?;
+            }
             tx.put(DRAFTS, &(network, id), &saved, None)?;
             crate::history::record(
                 tx,

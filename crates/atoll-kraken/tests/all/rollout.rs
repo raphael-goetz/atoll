@@ -284,6 +284,24 @@ async fn damaged_baseline_halts_delivery_without_committing_unverified_bytes() -
     Ok(())
 }
 
+#[tokio::test]
+async fn a_submission_that_nobody_checked_reserves_no_rollout() -> TestResult {
+    let bench = Bench::new()?;
+    let old = submit(&bench.cms, bench.actor, "old")?;
+    let host = bench.cms.clone().with_release_check(|_| Ok(None));
+    let hub = Hub::new(host.clone(), "dev", 8)?;
+    let refused = hub
+        .schedule_guarded(plan(), old.digest, bench.actor)
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("before the upgrade"), "{refused}");
+    assert!(hub.rollout()?.is_none());
+    // So another release still goes out.
+    let next = submit(&host, bench.actor, "next")?;
+    host.publish(next.draft, next.digest, bench.actor)?;
+    Ok(())
+}
+
 /// One environment with a published baseline.
 struct Bench {
     _dir: tempfile::TempDir,
