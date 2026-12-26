@@ -1046,7 +1046,16 @@ impl Play<'_> {
                 let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.
-                match server.assignment.seat.confirm(epoch).await {
+                // The world keeps running for the player in the meantime.
+                let seat = &server.assignment.seat;
+                let left = seat.claim.expires_at.duration_since(Timestamp::now());
+                let confirm = timeout(left.unwrap_or_default(), seat.confirm(epoch));
+                let result = self
+                    .relay_until(confirm, Relay::AwaitingProof)
+                    .await?
+                    .unwrap_or(Err(SeatError::Expired));
+                let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
+                match result {
                     Err(SeatError::Ineligible) if Instant::now() < deadline => {
                         sleep(RECHECK).await;
                     }
