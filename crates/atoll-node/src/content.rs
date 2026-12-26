@@ -165,7 +165,7 @@ fn publish(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     temporary
         .persist(directory.join(name))
         .map_err(|error| error.error)?;
-    Ok(())
+    sync(directory)
 }
 
 pub(super) fn data_dir(directory: &Path) -> PathBuf {
@@ -441,8 +441,10 @@ fn install(
     };
     let placed = place();
     if placed.is_err() && moved {
-        // The pin may be written and still be lost with the power.
+        // The pin may be written and still be lost with the power. It has to
+        // be gone for good before the parts of the earlier release return.
         clear(&data.join(PIN_FILE))?;
+        sync(data)?;
     }
     if let Err(error) = take_back(data) {
         warn!(%error, "earlier content waits for the next start");
@@ -504,6 +506,8 @@ async fn store_items(
         let bytes = fetcher.get(pin).await?;
         publish(&path, name, &bytes)?;
     }
+    // The pin that names these files must not outlive them.
+    sync(data)?;
     Ok(())
 }
 
