@@ -1213,10 +1213,18 @@ async fn measure(
         fewest = fewest.min(online);
         online_sum += online;
         if looks.is_multiple_of(5) {
-            waiting.push(network.control.waiting().await? as f64);
+            match network.control.waiting().await {
+                Ok(bots) => waiting.push(bots as f64),
+                Err(error) => eprintln!("[bench] skipped one look at the queue: {error:#}"),
+            }
         }
         looks += 1;
-        for row in network.control.instances().await? {
+        // The next answer holds the same counters, so one failed read loses nothing.
+        let rows = network.control.instances().await.unwrap_or_else(|error| {
+            eprintln!("[bench] skipped one look at the servers: {error:#}");
+            Vec::new()
+        });
+        for row in rows {
             let name = row["id"].as_str().and_then(|id| about.servers.get(id));
             if let Some(heard) = name.and_then(|name| heard.get_mut(name)) {
                 heard.hear(&row["runtime"]["metrics"]);
