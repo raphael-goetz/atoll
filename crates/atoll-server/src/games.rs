@@ -23,10 +23,10 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd};
+use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd, SecretValue, ServiceSecrets};
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
-    RoundOutcome, RoundRecord,
+    RoundOutcome, RoundRecord, SecretSource,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
 use atoll_types::{InstanceId, PlayerId};
@@ -170,9 +170,20 @@ pub const STEP: Duration = Duration::from_millis(50);
 /// the world of a match. Returns false if the entry has no place here.
 pub(crate) type FigureSwitch = Box<dyn Fn(Uuid, &str, bool) -> bool + Send + Sync>;
 
+/// Credentials of this server generation. These stay separate from game
+/// settings, match reports, and the on-disk results outbox.
+struct ServerSecrets(ServiceSecrets);
+
+impl SecretSource for ServerSecrets {
+    fn expose(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(SecretValue::expose)
+    }
+}
+
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
+    secrets: Arc<ServerSecrets>,
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
@@ -196,9 +207,22 @@ pub struct StepReport {
 impl MatchGames {
     /// Create the game host for this server.
     pub fn new(policy: HostPolicy) -> Result<Arc<Self>, atoll_game_host::BuildError> {
+        Self::with_secrets(policy, ServiceSecrets::default())
+    }
+
+    /// Start a managed host with only this generation's template grants.
+    pub(crate) fn with_secrets(
+        policy: HostPolicy,
+        secrets: ServiceSecrets,
+    ) -> Result<Arc<Self>, atoll_game_host::BuildError> {
         let results = Arc::new(ResultFiles::default());
+        let secrets = Arc::new(ServerSecrets(secrets));
+        let host = GameHost::new(policy)?
+            .with_progress(results.clone())
+            .with_secrets(secrets.clone());
         let games = Arc::new(Self {
-            host: GameHost::new(policy)?.with_progress(results.clone()),
+            host,
+            secrets,
             results,
             matches: Mutex::default(),
             pending: Mutex::default(),
@@ -207,6 +231,12 @@ impl MatchGames {
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
         Ok(games)
+    }
+
+    /// Borrow a credential granted to this server generation. Debug output
+    /// hides its contents. Guest code also needs a grant in its own manifest.
+    pub fn secret(&self, name: &str) -> Option<&SecretValue> {
+        self.secrets.0.get(name)
     }
 
     /// Connect the placed NPCs and holograms of the release. The first call
