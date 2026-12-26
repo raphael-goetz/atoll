@@ -372,16 +372,13 @@ pub(super) fn observe(
         .rollout
         .as_mut()
         .ok_or_else(|| missing("Missing live rollout"))?;
-    if rejecting {
-        let reason = report.reload_failure.as_ref().map(|f| f.message.clone());
-        if rollout.reason != reason {
-            rollout.reason = reason;
-            s.dirty = true;
-        }
-        if !rollback {
-            return roll_back(s, id, GateFailure::Reload, Some(lifetime)).map(Some);
-        }
-    } else if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
+    if rejecting && !rollback {
+        // A temporary restore failure belongs to the individual runtime.
+        // Keep the original reason for reversing the whole deployment.
+        rollout.reason = report.reload_failure.as_ref().map(|f| f.message.clone());
+        return roll_back(s, id, GateFailure::Reload, Some(lifetime)).map(Some);
+    }
+    if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
         rollout.slots[index].state = SlotState::Done;
         s.dirty = true;
     }

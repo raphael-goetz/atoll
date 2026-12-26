@@ -242,7 +242,9 @@ async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_act
             .change("group.rollout.advance", f.group.clone())
             .await
     };
-    assert_eq!(advance().await["rollout"]["status"], "rolling_back");
+    let cancel = advance().await;
+    assert_eq!(cancel["rollout"]["status"], "rolling_back");
+    assert!(cancel["rollout"]["reason"].is_string());
     // Tick progress during a failed withdrawal is not evidence that the
     // monitor stopped offering the candidate. A clean sample starts over.
     let mut pending = heartbeat(&f, &reverting, initial);
@@ -259,10 +261,21 @@ async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_act
     late["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(12);
     node.change(control::NODE_HEARTBEAT, late.clone()).await;
     assert_pin(&host, &f, candidate).await;
+    let mut failed_restore = late.clone();
+    failed_restore["instances"][0]["runtime"]["reload_failure"] =
+        json!({"release":initial,"message":"Could not fetch the prior release."});
+    failed_restore["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(13);
+    node.change(control::NODE_HEARTBEAT, failed_restore).await;
+    assert_eq!(
+        advance().await["rollout"]["reason"],
+        cancel["rollout"]["reason"]
+    );
     let mut restored = heartbeat(&f, &reverting, initial);
-    restored["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(13);
+    restored["instances"][0]["runtime"]["metrics"]["tick_count"] = json!(14);
     node.change(control::NODE_HEARTBEAT, restored).await;
-    assert_eq!(advance().await["rollout"]["status"], "rolled_back");
+    let done = advance().await;
+    assert_eq!(done["rollout"]["status"], "rolled_back");
+    assert_eq!(done["rollout"]["reason"], cancel["rollout"]["reason"]);
     assert!(node.preview(control::NODE_HEARTBEAT, late).await.is_err());
     assert_pin(&host, &f, initial).await;
 }
