@@ -259,3 +259,30 @@ fn mercy_uses_only_the_area_and_solid_blocks_halve_the_step() {
         }
     }
 }
+
+#[test]
+fn a_door_pause_gives_time_to_slip_past_without_building_up_a_touch() {
+    let map = manor();
+    let mut h = hunter(2);
+    let at = point(-6., 5.);
+    h.at = Some(at);
+    h.intent = Intent::Visit {
+        at: map.doors[0],
+        pause: true,
+    };
+    h.step(&map, scene(220, &[]));
+    let person = Person {
+        pos: point(-6., 5.2),
+        ..runner()
+    };
+    for now in 221..280 {
+        assert!(h.resting(now));
+        assert_eq!(h.step(&map, scene(now, &[person])), None);
+        assert_eq!(h.at, Some(at));
+    }
+    assert!(!h.resting(280));
+    for now in 280..287 {
+        assert_eq!(h.step(&map, scene(now, &[person])), None);
+    }
+    assert_eq!(h.step(&map, scene(287, &[person])), Some(1));
+}

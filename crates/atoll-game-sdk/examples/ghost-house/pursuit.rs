@@ -216,7 +216,8 @@ pub(super) fn tick(
         if frame.solid {
             let interval = u64::from(tuning.scratch_ticks);
             for (i, listener) in people.iter().enumerate() {
-                if now % interval == i as u64
+                if !hunter.resting(now)
+                    && now % interval == i as u64
                     && distance2(at, listener.pos) <= f64::from(tuning.scratch_range).powi(2)
                 {
                     check(

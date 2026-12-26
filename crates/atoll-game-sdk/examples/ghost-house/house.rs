@@ -132,6 +132,10 @@ impl Hunter {
         self.trapped = 0;
     }
 
+    pub(super) fn resting(&self, now: u64) -> bool {
+        matches!(self.intent, Intent::Wait(end) if now < end)
+    }
+
     fn senses(&self, at: Vec3, p: &Person) -> bool {
         if p.hidden {
             return false;
@@ -238,12 +242,14 @@ impl Hunter {
         self.intent = match self.intent {
             Intent::Roam => self.roam(manor, frame.people),
             Intent::Wait(end) if now >= end => self.roam(manor, frame.people),
-            Intent::Visit { at: goal, pause } if distance2(at, goal) < 0.1 => {
-                if pause {
-                    Intent::Wait(now + ticks(self.tuning.pause_seconds))
-                } else {
-                    self.roam(manor, frame.people)
-                }
+            // Stop short of the door leaf. Even open leaves can have
+            // collision, and it should be possible to see the dust here.
+            Intent::Visit {
+                at: goal,
+                pause: true,
+            } if distance2(at, goal) <= 1.5 => Intent::Wait(now + ticks(self.tuning.pause_seconds)),
+            Intent::Visit { at: goal, .. } if distance2(at, goal) < 0.1 => {
+                self.roam(manor, frame.people)
             }
             Intent::Follow { last, when } if now >= when + ticks(self.tuning.lose_seconds) => {
                 let until = when + ticks(self.tuning.lose_seconds + self.tuning.search_seconds);
@@ -320,7 +326,7 @@ impl Hunter {
             self.camping = None;
         }
         self.trapped = self.trapped.max(now + frame.snare);
-        if now < self.trapped {
+        if now < self.trapped || self.resting(now) {
             self.contact = None;
             return None;
         }
