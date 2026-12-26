@@ -1109,6 +1109,27 @@ impl Drops {
     }
 }
 
+// Only names already validated as public resource keys enter the log.
+// In particular, never attach the text of a private player message.
+fn delivery_label(effect: &Effect) -> std::borrow::Cow<'static, str> {
+    use atoll_game_host::{Presentation, play::PropChange};
+    match effect {
+        Effect::Present(Presentation::Play { name, .. }) => format!("sound {name}").into(),
+        Effect::Present(Presentation::Prop { slot, change, .. }) => match change {
+            PropChange::Show(body) => format!("prop {slot} ({})", body.item).into(),
+            PropChange::Glide { .. } => format!("glide of prop {slot}").into(),
+            PropChange::Remove => format!("removal of prop {slot}").into(),
+        },
+        Effect::Present(_) => "display or environment change".into(),
+        Effect::Player(_) => "player change".into(),
+        Effect::SetBlock { .. } => "block change".into(),
+        Effect::Teleport { .. } => "teleport".into(),
+        Effect::Equip { .. } => "kit".into(),
+        Effect::Figure { .. } => "figure".into(),
+        _ => "effect".into(),
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
 fn apply(
@@ -1152,20 +1173,7 @@ fn apply(
                 dropped.note(id, "effect because the connection changed");
                 continue;
             }
-            let sound;
-            let name = match &effect {
-                Effect::Present(atoll_game_host::Presentation::Play { name, .. }) => {
-                    sound = format!("sound {name}");
-                    &sound[..]
-                }
-                Effect::Present(_) => "display or environment change",
-                Effect::Player(_) => "player change",
-                Effect::SetBlock { .. } => "block change",
-                Effect::Teleport { .. } => "teleport",
-                Effect::Equip { .. } => "kit",
-                Effect::Figure { .. } => "figure",
-                _ => "effect",
-            };
+            let name = delivery_label(&effect);
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
                 Effect::Player(action) => actions.player(action),
@@ -1199,7 +1207,7 @@ fn apply(
                 Effect::Score { .. } => true,
             };
             if !done {
-                dropped.note(id, name);
+                dropped.note(id, &name);
             }
             applied += usize::from(done);
         }
@@ -1261,6 +1269,39 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_props_name_the_slot_and_item_with_a_separate_limit_per_match() {
+        use atoll_game_host::{
+            Presentation,
+            play::{PropBody, PropChange, PropTransform},
+        };
+        let mut drops = Drops::default();
+        let item = atoll_types::ContentId::generate().to_string();
+        for slot in 0..32 {
+            let missing = Effect::Present(Presentation::Prop {
+                slot,
+                viewer: None,
+                change: PropChange::Show(PropBody {
+                    item: item.clone(),
+                    at: [0., 64., 0.],
+                    yaw: 0.,
+                    pitch: 0.,
+                    scale: 1.,
+                    full_bright: false,
+                    transform: PropTransform::Fixed,
+                }),
+            });
+            let label = delivery_label(&missing);
+            drops.note(MatchId(1), &label);
+            drops.note(MatchId(1), &label);
+        }
+        drops.note(MatchId(2), "another delivery");
+        let log = &drops.0[&MatchId(1)];
+        assert_eq!(log.len(), 8);
+        assert_eq!(log[7], format!("prop 7 ({item})"));
+        assert_eq!(drops.0[&MatchId(2)], ["another delivery"]);
+    }
 
     #[tokio::test]
     async fn scene_signals_stay_in_order_and_in_the_declared_match() -> anyhow::Result<()> {
