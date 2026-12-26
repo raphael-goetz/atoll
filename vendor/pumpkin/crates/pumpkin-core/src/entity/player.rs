@@ -661,8 +661,8 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and levels of the view and simulation tickets a player holds.
-pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+/// View and simulation tickets may have different centers for a remote view.
+pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Vector2<i32>, Option<i8>);
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -789,6 +789,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// P141: optional host view. Only chunk delivery follows this position.
+    pub(crate) view_center: AtomicCell<Option<Vector2<i32>>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1180,6 +1182,7 @@ impl Player {
             experience_points: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            view_center: AtomicCell::new(None),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
@@ -1815,12 +1818,13 @@ impl Player {
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((center, view_level, sim_level)) = held.take() {
+        self.view_center.store(None);
+        if let Some((center, view_level, body, sim_level)) = held.take() {
             if let Some(view) = view_level {
                 lock.remove_ticket(center, view);
             }
             if let Some(sim) = sim_level {
-                lock.remove_ticket(center, sim);
+                lock.remove_ticket(body, sim);
             }
         }
         lock.send_change();
@@ -1830,6 +1834,14 @@ impl Player {
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
         crate::world::chunker::update_position(self);
+    }
+
+    /// Stream terrain around a host-selected position without teleporting the
+    /// player. Pass None to resume streaming around the character.
+    pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
+        if self.view_center.swap(center) != center && !self.client.closed() {
+            crate::world::chunker::update_position(self);
+        }
     }
 
     pub fn change_world_chunks(
@@ -3965,7 +3977,7 @@ impl Player {
             }
         }
 
-        let player_chunk = self.get_entity().chunk_pos.load();
+        let player_chunk = self.view_center.load().unwrap_or_else(|| self.get_entity().chunk_pos.load());
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),

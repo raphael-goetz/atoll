@@ -46,7 +46,8 @@ pub fn update_position(player: &Arc<Player>) {
         return;
     }
     let entity = &player.get_entity();
-    let new_chunk_center = entity.chunk_pos.load();
+    let body = entity.chunk_pos.load();
+    let new_chunk_center = player.view_center.load().unwrap_or(body);
     let old_cylindrical = player.watched_section.load();
 
     // Vanilla `ChunkMap.move` -> re-pair on every move, not only on a view change.
@@ -124,17 +125,17 @@ pub fn update_position(player: &Arc<Player>) {
             lock.add_ticket(new_chunk_center, view);
         }
         if let Some(sim) = new_sim_level {
-            lock.add_ticket(new_chunk_center, sim);
+            lock.add_ticket(body, sim);
         }
 
-        if let Some((held_center, held_view, held_sim)) =
-            held_tickets.replace((new_chunk_center, new_view_level, new_sim_level))
+        if let Some((held_center, held_view, held_body, held_sim)) =
+            held_tickets.replace((new_chunk_center, new_view_level, body, new_sim_level))
         {
             if let Some(view) = held_view {
                 lock.remove_ticket(held_center, view);
             }
             if let Some(sim) = held_sim {
-                lock.remove_ticket(held_center, sim);
+                lock.remove_ticket(held_body, sim);
             }
         }
         lock.send_change();
