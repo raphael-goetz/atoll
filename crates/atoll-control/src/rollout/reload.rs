@@ -27,6 +27,7 @@ pub(super) fn replacement_reason(
     before: &Manifest,
     after: &Manifest,
     instances: &BTreeMap<InstanceId, Instance>,
+    same_blocks: impl FnOnce(ReleaseId, ReleaseId) -> Result<bool, ApiError>,
 ) -> Result<Option<String>, ApiError> {
     let (Some(source), Some(target)) = (before.content_release, after.content_release) else {
         return Ok(Some(
@@ -74,6 +75,13 @@ pub(super) fn replacement_reason(
     let (old, next) = (cms.release(source)?, cms.release(target)?);
     if let Some(reason) = incompatible(&cms, &old, &next)? {
         return Ok(Some(reason));
+    }
+    // Two builds of identical definitions can have different predecessors
+    // and therefore reserve different vanilla carrier states.
+    if next.content.values().any(|entry| entry.schema == BLOCK) && !same_blocks(source, target)? {
+        return Ok(Some(
+            "The Java pack's block state allocation changed. Clients need to join again.".into(),
+        ));
     }
     for instance in instances.values().filter(|i| !i.phase.terminal()) {
         if !instance.serving_runtime(env.now).is_some_and(|runtime| {

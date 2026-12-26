@@ -382,7 +382,7 @@ contracts! {
         domain::BeginCanary => "group.deploy.begin", "network.write", Write, "Stage one isolated read-only lobby revision alongside the serving generation";
         domain::FinishCanary<true> => "group.deploy.promote", "network.write", Write, "Admit a verified lobby revision and drain its empty predecessor";
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
-        domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
+        crate::follow::blocks::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
         domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
         domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Restore the previous revision of a running rollout or confirm a halted writer restore";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";

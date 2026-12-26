@@ -967,6 +967,27 @@ impl Change for BeginRollout {
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Group>, ApiError> {
+        // A caller without a pack host cannot prove that the active block
+        // mappings survived the build. Take the normal replacement path.
+        self.preview_with_block_check(tx, store, scope, now, |_, _| Ok(false))
+    }
+}
+
+impl BeginRollout {
+    /// Also compare the deployed Java builds when a live candidate contains
+    /// custom blocks. The host reads both builds in the planning transaction
+    /// and repeats the check under the writer before applying the plan.
+    pub fn preview_with_block_check(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        same_blocks: impl FnOnce(
+            atoll_types::ReleaseId,
+            atoll_types::ReleaseId,
+        ) -> Result<bool, ApiError>,
+    ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         self.settings.validate()?;
         let mut s = Snapshot::load(tx, self.network_id)?;
@@ -1022,7 +1043,15 @@ impl Change for BeginRollout {
         let env = Env { tx, store, now };
         let mut reason = None;
         if self.following.is_some() && repinned && !slots.is_empty() {
-            reason = reload::replacement_reason(&env, &group, self, before, after, &observed)?;
+            reason = reload::replacement_reason(
+                &env,
+                &group,
+                self,
+                before,
+                after,
+                &observed,
+                same_blocks,
+            )?;
             if reason.is_none() {
                 strategy = Strategy::Live;
             }

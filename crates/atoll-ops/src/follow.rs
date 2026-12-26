@@ -32,6 +32,8 @@ use crate::{
     control::{NODE_ASSIGNMENTS, boundary},
 };
 
+pub(crate) mod blocks;
+
 /// Fetch the pinned content release of one running lifetime.
 pub const NODE_CONTENT: &str = "node.content";
 
