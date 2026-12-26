@@ -1509,3 +1509,99 @@ fn solo_search_hints_follow_the_players_storey() {
             Action::ActionBar(Some(1), line) if line.contains(hint))));
     }
 }
+
+#[test]
+fn the_house_cannot_track_two_different_routes_while_the_shade_is_hidden() {
+    let mut left = house_hunt(Kind::Shade);
+    let mut right = house_hunt(Kind::Shade);
+    for g in [&mut left, &mut right] {
+        use_item(g, 0, Kind::Shade.item(), 0);
+        g.mock().motion.insert(1, (false, true, 0));
+    }
+    for now in 1002..=1101 {
+        let at = presence(&left).unwrap();
+        for (g, dx) in [(&mut left, -3.), (&mut right, 3.)] {
+            move_to(g, 0, Vec3 { x: at.x + dx, ..at });
+            g.tick(now);
+            g.mock().take();
+        }
+        if now < 1101 {
+            assert_eq!(presence(&left), presence(&right));
+        } else {
+            assert!(presence(&left).unwrap().x < at.x);
+            assert!(presence(&right).unwrap().x > at.x);
+        }
+    }
+}
+
+#[test]
+fn a_trapper_can_pin_the_house_then_leave_the_snare() {
+    let mut g = house_hunt(Kind::Trapper);
+    let at = presence(&g).unwrap();
+    move_to(&mut g, 0, at);
+    use_item(&mut g, 0, Kind::Trapper.item(), 0);
+    move_to(&mut g, 0, Vec3 { x: at.x + 5., ..at });
+    for now in 1002..1062 {
+        g.tick(now);
+        assert_eq!(presence(&g), Some(at));
+    }
+    g.tick(1062);
+    assert!(presence(&g).unwrap().x > at.x);
+}
+
+#[test]
+fn an_aimed_swing_or_arrow_can_only_banish_in_the_open_after_lights_on() {
+    for arrow in [false, true] {
+        let mut g = house_hunt(Kind::Runner);
+        let at = presence(&g).unwrap();
+        g.mock().motion.insert(1, (false, false, 1));
+        g.mock().arrow_crossed = true;
+        aim(&mut g, 0);
+        g.tick(1002);
+        assert!(presence(&g).is_some());
+        turn_key(&mut g, 0);
+        g.tick(1062);
+        assert_eq!(state(&g).phase, Phase::Escape);
+        g.mock().arrow_crossed = arrow;
+        g.mock().obstructed = true;
+        g.mock().motion.insert(1, (false, false, 2));
+        move_to(
+            &mut g,
+            0,
+            Vec3 {
+                z: at.z - 1.5,
+                ..at
+            },
+        );
+        g.tick(1063);
+        let near = presence(&g).unwrap();
+        g.mock().obstructed = false;
+        g.mock()
+            .motion
+            .insert(1, (false, false, if arrow { 2 } else { 3 }));
+        move_to(
+            &mut g,
+            0,
+            Vec3 {
+                z: near.z - 1.5,
+                ..near
+            },
+        );
+        g.tick(1064);
+        assert!(presence(&g).is_none());
+        move_to(
+            &mut g,
+            0,
+            Vec3 {
+                x: 48.,
+                y: 64.,
+                z: 10.,
+            },
+        );
+        g.tick(1363);
+        assert!(presence(&g).is_none());
+        g.tick(1364);
+        assert!(presence(&g).is_some());
+        assert_eq!(state(&g).phase, Phase::Escape);
+    }
+}
