@@ -1,0 +1,144 @@
+//! One connection owns each bar. Titles are borrowed and yield to scenes.
+
+use atoll_types::play::{Bar, BarColor, TitleCard};
+use pumpkin_core::entity::player::Player;
+use pumpkin_protocol::{
+    VarInt,
+    java::client::play::{BosseventAction, CBossEvent},
+};
+use pumpkin_util::text::TextComponent;
+use uuid::Uuid;
+
+use crate::{Huds, arena::lock, hud};
+
+const ACTION_TICKS: u64 = 60;
+
+#[derive(Default)]
+pub(super) struct Screen {
+    title: Option<(Uuid, u64)>,
+    action: Option<(Uuid, u64)>,
+    bars: [Option<(Uuid, Bar)>; 4],
+}
+
+fn color(value: BarColor) -> VarInt {
+    VarInt(match value {
+        BarColor::Pink => 0,
+        BarColor::Blue => 1,
+        BarColor::Red => 2,
+        BarColor::Green => 3,
+        BarColor::Yellow => 4,
+        BarColor::Purple => 5,
+        BarColor::White => 6,
+    })
+}
+
+impl Screen {
+    pub(super) fn title(
+        &mut self,
+        player: &Player,
+        huds: Option<&Huds>,
+        now: u64,
+        card: Option<&TitleCard>,
+    ) -> bool {
+        let Some(card) = card else {
+            self.clear_title(player, huds);
+            return true;
+        };
+        let mut current = lock(&player.title_owner);
+        if current.is_some() && *current != self.title.map(|(owner, _)| owner) {
+            // A live scene has the title. Do not write now or replay later.
+            return false;
+        }
+        let owner = self.title.map_or_else(Uuid::new_v4, |(owner, _)| owner);
+        let times = [card.fade_in, card.stay, card.fade_out];
+        let duration = times.into_iter().map(u64::from).sum::<u64>();
+        self.title = Some((owner, now.saturating_add(duration)));
+        *current = Some(owner);
+        hud::write_card(
+            player,
+            times.map(|t| t as i32),
+            &TextComponent::text(card.text.clone()),
+            &TextComponent::text(card.subtitle.clone()),
+        );
+        true
+    }
+
+    fn clear_title(&mut self, player: &Player, huds: Option<&Huds>) {
+        if let Some((owner, _)) = self.title.take() {
+            hud::restore_title(huds, player, owner, false);
+        }
+    }
+
+    pub(super) fn action(&mut self, player: &Player, huds: Option<&Huds>, now: u64, text: &str) {
+        if text.is_empty() {
+            self.clear_action(player, huds);
+        } else {
+            let owner = self.action.map_or_else(Uuid::new_v4, |(owner, _)| owner);
+            self.action = Some((owner, now.saturating_add(ACTION_TICKS)));
+            hud::game_action(huds, player, owner, Some(text));
+        }
+    }
+
+    fn clear_action(&mut self, player: &Player, huds: Option<&Huds>) {
+        if let Some((owner, _)) = self.action.take() {
+            hud::game_action(huds, player, owner, None);
+        }
+    }
+
+    pub(super) fn bar(&mut self, player: &Player, slot: u8, value: Option<&Bar>) -> bool {
+        let Some(current) = self.bars.get_mut(usize::from(slot)) else {
+            return false;
+        };
+        let Some(value) = value else {
+            if let Some((id, _)) = current.take() {
+                player.try_send_client_packet(&CBossEvent::new(&id, BosseventAction::Remove));
+            }
+            return true;
+        };
+        let id = current.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
+        let send = |action| player.try_send_client_packet(&CBossEvent::new(&id, action));
+        if let Some((_, old)) = current {
+            if old.text != value.text {
+                send(BosseventAction::UpdateTile(TextComponent::text(
+                    value.text.clone(),
+                )));
+            }
+            if old.progress != value.progress {
+                send(BosseventAction::UpdateHealth(value.progress));
+            }
+            if old.color != value.color {
+                send(BosseventAction::UpdateStyle {
+                    color: color(value.color),
+                    dividers: VarInt(0),
+                });
+            }
+        } else {
+            send(BosseventAction::Add {
+                title: TextComponent::text(value.text.clone()),
+                health: value.progress,
+                color: color(value.color),
+                division: VarInt(0),
+                flags: 0,
+            });
+        }
+        *current = Some((id, value.clone()));
+        true
+    }
+
+    pub(super) fn tick(&mut self, player: &Player, huds: Option<&Huds>, now: u64) {
+        if self.title.is_some_and(|(_, until)| now >= until) {
+            self.clear_title(player, huds);
+        }
+        if self.action.is_some_and(|(_, until)| now >= until) {
+            self.clear_action(player, huds);
+        }
+    }
+
+    pub(super) fn clear(&mut self, player: &Player, huds: Option<&Huds>) {
+        self.clear_title(player, huds);
+        self.clear_action(player, huds);
+        for slot in 0..4 {
+            self.bar(player, slot, None);
+        }
+    }
+}

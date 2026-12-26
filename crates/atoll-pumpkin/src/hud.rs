@@ -136,6 +136,8 @@ struct Viewer {
     scopes: BTreeMap<HudScopeId, (HudScope, Uuid)>,
     shown: BTreeMap<HudHandleId, Shown>,
     sent: Sent,
+    /// The game's short notice temporarily covers the ordinary HUD.
+    game_action: Option<Uuid>,
     next: u64,
 }
 
@@ -303,7 +305,7 @@ impl Viewer {
             (Some(_), None) => true,
             (None, None) => false,
         };
-        if due(&self.sent.action_bar) {
+        if self.game_action.is_none() && due(&self.sent.action_bar) {
             let line = action.clone().unwrap_or_else(empty);
             send(player, &CActionBar::new(&line));
             self.sent.action_bar = action.map(|line| (line, now));
@@ -420,6 +422,53 @@ impl Viewer {
     }
 }
 
+/// A temporary owner supplies the whole card under the connection's title guard.
+pub(crate) fn write_card(
+    player: &Player,
+    [fade_in, stay, fade_out]: [i32; 3],
+    title: &TextComponent,
+    subtitle: &TextComponent,
+) {
+    send(player, &CTitleAnimation::new(fade_in, stay, fade_out));
+    send(player, &CSubtitle::new(subtitle));
+    send(player, &CTitleText::new(title));
+}
+
+/// Keep HUD refreshes from overwriting the notice, then show the latest
+/// underlying line on expiry, including changes made while it was covered.
+pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, text: Option<&str>) {
+    let id = player.gameprofile.id;
+    let mut viewers = huds.map(Huds::viewers);
+    if let Some(text) = text {
+        if let Some(viewers) = &mut viewers {
+            viewers.entry(id).or_default().game_action = Some(owner);
+        }
+        send(
+            player,
+            &CActionBar::new(&TextComponent::text(text.to_owned())),
+        );
+        return;
+    }
+    let mut line = None;
+    if let Some(viewers) = &mut viewers {
+        let Some(viewer) = viewers.get_mut(&id) else {
+            return;
+        };
+        if viewer.game_action != Some(owner) {
+            return;
+        }
+        viewer.game_action = None;
+        line = viewer
+            .top(&[HudSurface::Notice, HudSurface::ActionBar])
+            .map(|s| s.component.clone());
+        viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
+        if viewer.scopes.is_empty() && viewer.shown.is_empty() {
+            viewers.remove(&id);
+        }
+    }
+    send(player, &CActionBar::new(&line.unwrap_or_else(empty)));
+}
+
 fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<&TextComponent>) {
     if title.is_none() && subtitle.is_none() {
         send(player, &CClearTitle::new(false));
@@ -436,12 +485,7 @@ fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<
 
 // Keep the same lock order as Viewer::flush. Read live HUD state instead
 // of replaying a snapshot which may have expired while the scene ran.
-pub(crate) fn restore_scene_title(
-    huds: Option<&Huds>,
-    player: &Player,
-    owner: Uuid,
-    keep_claim: bool,
-) {
+pub(crate) fn restore_title(huds: Option<&Huds>, player: &Player, owner: Uuid, keep_claim: bool) {
     let viewers = huds.map(Huds::viewers);
     let mut current = player
         .title_owner
@@ -769,10 +813,10 @@ impl Huds {
     }
 }
 
-struct Hooks(Weak<Inner>);
+pub(crate) struct Hooks(Weak<Inner>);
 
 impl Hooks {
-    fn huds(&self) -> Option<Huds> {
+    pub(crate) fn huds(&self) -> Option<Huds> {
         self.0.upgrade().map(|inner| Huds { inner })
     }
 }
@@ -841,6 +885,9 @@ impl RunningEngine {
         }
         let manager = &self.server.plugin_manager;
         let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));
+        if let Some(arena) = &self.arena {
+            arena.presentation.set_huds(Arc::clone(&hooks));
+        }
         manager.register_blocking::<PlayerLeaveEvent, _>(
             hooks.clone(),
             EventPriority::Lowest,
