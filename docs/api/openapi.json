@@ -6214,7 +6214,7 @@
             "type": "object"
           },
           "AuditRequest": {
-            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\ntyped infrastructure references remain. Free text, credentials, personal references\nand keys of free-form maps are replaced before the record is staged.",
             "properties": {
               "mode": {
                 "$ref": "#/components/schemas/audit.export.Output/$defs/Mode",
@@ -6769,7 +6769,7 @@
             "type": "object"
           },
           "AuditRequest": {
-            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\ntyped infrastructure references remain. Free text, credentials, personal references\nand keys of free-form maps are replaced before the record is staged.",
             "properties": {
               "mode": {
                 "$ref": "#/components/schemas/audit.query.Output/$defs/Mode",
@@ -15731,6 +15731,17 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "sealed_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time of sealing on the source server. Absent on legacy reports."
+              },
               "stats": {
                 "description": "Statistic changes by player.",
                 "items": {
@@ -15752,6 +15763,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "winner_player": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/PlayerId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Host-verified roster identity for an individual winner, if known."
               }
             },
             "required": [
@@ -15800,6 +15822,11 @@
           },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
             "type": "string"
           },
           "RoundEnd": {
@@ -72038,6 +72065,17 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "sealed_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time of sealing on the source server. Absent on legacy reports."
+              },
               "stats": {
                 "description": "Statistic changes by player.",
                 "items": {
@@ -72059,6 +72097,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "winner_player": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/PlayerId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Host-verified roster identity for an individual winner, if known."
               }
             },
             "required": [
@@ -72112,6 +72161,11 @@
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
           "RoundEnd": {
             "description": "How a round ended.",
             "oneOf": [
@@ -72126,6 +72180,11 @@
                 "type": "string"
               }
             ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
           }
         },
         "additionalProperties": false,
@@ -75648,6 +75707,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "game_results": {
+                "default": 90,
+                "description": "Player statistics, placements and winner attribution.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "history": {
                 "description": "Closed session and identity history.",
                 "format": "uint32",
@@ -75668,6 +75734,20 @@
               },
               "staff_notes": {
                 "description": "Staff-only notes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "support": {
+                "default": 180,
+                "description": "Support conversations after closure or inactivity.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "webhooks": {
+                "default": 30,
+                "description": "Completed, cancelled and failed webhook deliveries.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -75876,6 +75956,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "game_results": {
+                "default": 90,
+                "description": "Player statistics, placements and winner attribution.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "history": {
                 "description": "Closed session and identity history.",
                 "format": "uint32",
@@ -75899,10 +75986,27 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "support": {
+                "default": 180,
+                "description": "Support conversations after closure or inactivity.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "webhooks": {
+                "default": 30,
+                "description": "Completed, cancelled and failed webhook deliveries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
               "messages",
+              "support",
+              "game_results",
+              "webhooks",
               "private_messages",
               "evidence",
               "staff_notes",
@@ -84390,7 +84494,7 @@
                 "description": "Author."
               },
               "seq": {
-                "description": "Position in the conversation, without gaps.",
+                "description": "Original position in the conversation. Older messages can expire.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
