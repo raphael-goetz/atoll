@@ -156,8 +156,9 @@ passengers. Erasure removes only recognized player fields with the selected
 UUID. It keeps unrelated fields and entity IDs. Unsupported or damaged
 regions, orphaned sidecars and chunks beyond the decoder's 16 MiB limit
 need operator review. Surveys save their place between groups of up to four
-entity regions and between instance roots. A single page must still fit a
-worker lease. Check the job outcome before treating a scan as complete.
+entity regions and between instance roots. Active workers renew the lease
+during a slow page. Consent and staging deadlines still apply. If either
+expires, review a new plan before continuing.
 This is logical erasure. It removes live records and reachable file entries.
 Unallocated database pages, unused region sectors and other free space can
 retain earlier bytes until reuse. Use storage encryption and the storage

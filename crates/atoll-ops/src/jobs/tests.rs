@@ -178,6 +178,27 @@ fn expire(store: &Store, id: JobId, staging: bool) {
 }
 
 #[tokio::test]
+async fn privacy_lease_renewal_never_extends_staging_or_revives_a_lost_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let job = submit(&registry(), &context(&store)).await;
+    let first = claim(&store).unwrap().unwrap();
+    let slot = || store.read(|tx| Ok(queue(tx)?.remove(0))).unwrap();
+    let before = slot();
+    let later = before.available_at.checked_sub(LEASE / 2).unwrap();
+    assert!(first.renew(&store, later).unwrap());
+    assert!(slot().available_at > before.available_at);
+    assert_eq!(slot().expires_at, before.expires_at);
+    expire(&store, job.job_id, false);
+    assert!(!first.renew(&store, Timestamp::now()).unwrap());
+    let replacement = claim(&store).unwrap().unwrap();
+    assert!(!first.renew(&store, Timestamp::now()).unwrap());
+    assert!(replacement.renew(&store, Timestamp::now()).unwrap());
+    expire(&store, job.job_id, true);
+    assert!(!replacement.renew(&store, Timestamp::now()).unwrap());
+}
+
+#[tokio::test]
 async fn progress_survives_reopening_and_abandoned_lease_is_fenced() {
     let dir = tempfile::tempdir().unwrap();
     let (job, abandoned) = {

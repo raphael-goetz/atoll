@@ -222,10 +222,67 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
 pub(crate) struct Claim {
     record: Record,
     revision: u64,
-    deadline: Timestamp,
 }
 
 impl Claim {
+    // A single directory listing or region can stall even though surveys
+    // checkpoint in pages. Never extend staging, consent or a lost claim.
+    fn renew(&self, store: &Store, now: Timestamp) -> atoll_store::Result<bool> {
+        store.write(|tx| {
+            let id = self.record.job.job_id;
+            if tx
+                .get(JOBS, &id)?
+                .is_none_or(|row| row.version != self.revision)
+            {
+                return Ok(false);
+            }
+            let mut active = queue(tx)?;
+            let Some(slot) = active.iter_mut().find(|slot| slot.id == id) else {
+                return Ok(false);
+            };
+            let now = now.max(Timestamp::now());
+            if now >= slot.available_at || now >= slot.expires_at {
+                return Ok(false);
+            }
+            slot.available_at = now
+                .checked_add(LEASE)
+                .ok_or_else(internal)?
+                .min(slot.expires_at);
+            tx.put(ACTIVE, &(), &active, None)?;
+            Ok(true)
+        })
+    }
+
+    fn run(
+        &self,
+        store: &Store,
+        work: impl FnOnce() -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        if !matches!(
+            self.record.job.operation.as_str(),
+            crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
+        ) {
+            return work();
+        }
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        wait.recv_timeout(LEASE / 3)
+                    {
+                        if !matches!(self.renew(store, Timestamp::now()), Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|_| internal())?;
+            let result = work();
+            drop(done);
+            result
+        })
+    }
+
     // Checking the revision and the lease in the publication transaction also
     // serializes cancellation with publication. No process-local lock is needed.
     fn update(
@@ -238,11 +295,18 @@ impl Claim {
                 let Some(mut row) = tx.get(JOBS, &self.record.job.job_id)? else {
                     return Ok(());
                 };
-                if row.version != self.revision || Timestamp::now() >= self.deadline {
+                let Some(slot) = queue(tx)?
+                    .into_iter()
+                    .find(|s| s.id == self.record.job.job_id)
+                else {
+                    return Ok(());
+                };
+                let deadline = slot.available_at.min(slot.expires_at);
+                if row.version != self.revision || Timestamp::now() >= deadline {
                     return Ok(());
                 }
                 action(&mut row.value, tx)?;
-                if Timestamp::now() >= self.deadline {
+                if Timestamp::now() >= deadline {
                     return Err(ApiError::new(ErrorCode::Conflict, "Job lease expired").into());
                 }
                 Ok(())
@@ -299,11 +363,7 @@ fn claim(store: &Store) -> Result<Option<Claim>, ApiError> {
                 .get(JOBS, &record.job.job_id)?
                 .ok_or_else(internal)?
                 .version;
-            Ok(Some(Claim {
-                record,
-                revision,
-                deadline,
-            }))
+            Ok(Some(Claim { record, revision }))
         })
         .map_err(Into::into)
 }
@@ -485,7 +545,7 @@ impl Registry {
                 .workers
                 .get(record.job.operation.as_str())
                 .ok_or_else(internal)?;
-            worker(store, &claim, ctx)
+            claim.run(store, || worker(store, &claim, ctx))
         });
         if let Err(error) = result {
             if error.retryable {
