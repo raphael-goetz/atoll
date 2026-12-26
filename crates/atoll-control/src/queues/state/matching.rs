@@ -52,6 +52,8 @@ pub(super) struct Lease {
     /// Sequence of the game assignment command once submitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     game_sequence: Option<u64>,
+    #[serde(default)]
+    finished: bool,
 }
 
 impl Lease {
@@ -69,10 +71,46 @@ impl Lease {
 }
 
 impl Book {
+    pub(crate) fn returning(&self, player: atoll_types::PlayerId, group: GroupId) -> bool {
+        self.leases.values().any(|lease| {
+            lease.view.phase == MatchPhase::Running
+                && lease.view.group == group
+                && lease.roster.iter().any(|p| p.member.player == player)
+        })
+    }
+
+    pub(super) fn started(&self, ticket: ReservationId) -> bool {
+        self.leases.values().any(|lease| {
+            (lease.view.phase == MatchPhase::Running || lease.finished)
+                && lease.roster.iter().any(|p| p.ticket == ticket)
+        })
+    }
+
+    // A queued game plays one round. The result can arrive before the first
+    // heartbeat acknowledging Start, or after the slot was already retired.
+    pub(crate) fn finish_game(&mut self, row: &crate::StoredResult) -> bool {
+        let Some(lease) = self.leases.values_mut().find(|lease| {
+            lease.view.instance == row.instance_id
+                && lease.view.generation == row.generation
+                && lease.view.slot == Some(row.record.match_id)
+                && lease.game_sequence.is_some()
+                && matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
+        }) else {
+            return false;
+        };
+        lease.finished = true;
+        if lease.view.phase == MatchPhase::Running {
+            lease.view.phase = MatchPhase::Closing;
+        }
+        true
+    }
+
     pub(super) fn matched(&self, player: atoll_types::PlayerId) -> bool {
         self.leases.values().any(|lease| {
-            matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
-                && lease.roster.iter().any(|p| p.member.player == player)
+            matches!(
+                lease.view.phase,
+                MatchPhase::Transferring | MatchPhase::Starting | MatchPhase::Running
+            ) && lease.roster.iter().any(|p| p.member.player == player)
         })
     }
 
@@ -109,8 +147,7 @@ impl Book {
             else {
                 return false;
             };
-            // A confirmed arrival no longer has a ticket and may already
-            // have rotated its epoch at the handoff barrier.
+            // An arrival may already have rotated its epoch at the barrier.
             if *status == Status::Occupied {
                 continue;
             }
@@ -185,6 +222,7 @@ struct Round<'a> {
     policy: &'a CompiledPolicy,
     room: &'a RoomPolicy,
     rules: &'a Rules,
+    grace: u32,
 }
 
 impl Round<'_> {
@@ -212,6 +250,9 @@ impl Round<'_> {
             {
                 ticket.offer = None;
                 ticket.reason = Some(Deferred::Preparation);
+                if !ticket.ready && ticket.live_until <= self.now {
+                    ticket.expires = after(self.now, self.grace);
+                }
             }
         }
         if lease.view.phase == MatchPhase::Preparing {
@@ -248,6 +289,20 @@ impl Round<'_> {
         let ack = arena
             .and_then(|r| r.last_command)
             .filter(|ack| Some(ack.sequence) == lease.sequence);
+        if lease.view.phase == MatchPhase::Starting
+            && let Some(slot) = lease.view.slot
+            && ack.is_some_and(|ack| ack.match_id != Some(slot))
+        {
+            crate::results::starts::retire_queue(
+                tx,
+                (
+                    self.network,
+                    lease.view.instance,
+                    lease.view.generation,
+                    slot,
+                ),
+            )?;
+        }
         if lease.arena()
             && lease.view.slot.is_none()
             && let Some(ack) = ack
@@ -318,6 +373,7 @@ impl Round<'_> {
                 None => return Ok(true),
             }
         }
+        let previous = lease.view.phase;
         match lease.view.phase {
             MatchPhase::Preparing => {
                 if !self.accepting(instance)
@@ -340,6 +396,17 @@ impl Round<'_> {
                         if let Some(seq) =
                             self.submit(tx, instance, ArenaAction::Start { match_id })?
                         {
+                            if lease.game_sequence.is_some() {
+                                let snapshot = Snapshot::load(tx, self.network)?;
+                                crate::results::starts::queue(
+                                    tx,
+                                    &snapshot.desired,
+                                    &instance.assignment,
+                                    match_id,
+                                    self.now,
+                                    lease.roster.iter().map(|p| p.member.player),
+                                )?;
+                            }
                             lease.sequence = Some(seq);
                             lease.view.phase = MatchPhase::Starting;
                             lease.view.deadline = after(self.now, self.rules.prepare_seconds);
@@ -369,12 +436,23 @@ impl Round<'_> {
                     }
                 }
             }
-            MatchPhase::Running => {
-                if lease.charges(ledger, self.now).is_empty() {
-                    lease.view.phase = MatchPhase::Closing;
+            MatchPhase::Running | MatchPhase::Closing => {}
+        }
+        if previous != MatchPhase::Running && lease.view.phase == MatchPhase::Running {
+            for p in &lease.roster {
+                if book
+                    .entries
+                    .get(&p.member.player)
+                    .is_some_and(|t| t.id == p.ticket)
+                {
+                    book.entries.remove(&p.member.player);
                 }
             }
-            MatchPhase::Closing => {}
+        }
+        if lease.view.phase == MatchPhase::Running
+            && (lease.finished || lease.charges(ledger, self.now).is_empty())
+        {
+            lease.view.phase = MatchPhase::Closing;
         }
         if lease.view.phase == MatchPhase::Closing {
             if !lease.arena() {
@@ -384,6 +462,16 @@ impl Round<'_> {
                 return Ok(true);
             };
             if arena.is_some() && current.is_none() {
+                // The runtime has retired this exact slot. Late disconnects
+                // are harmless because release compares the entire claim.
+                for (claim, status) in lease.charges(ledger, self.now) {
+                    if status != Status::Uncertain {
+                        ledger
+                            .release(&claim, self.now)
+                            .map_err(|_| crate::conflict("Cannot release the closed match"))?;
+                        book.settled(&claim, false);
+                    }
+                }
                 return Ok(false);
             }
             if let Some(sequence) = self.submit(tx, instance, ArenaAction::Close { match_id })? {
@@ -422,7 +510,8 @@ impl Round<'_> {
         else {
             return Ok(());
         };
-        let reason = match self.select(tx, book, &room.locked) {
+        let mut deferred = std::collections::BTreeMap::new();
+        let reason = match self.select(tx, book, &room.locked, &mut deferred) {
             Err(reason) => Some(reason),
             Ok(roster) => match self.start(tx, book, ledger, roster)? {
                 Some(lease) => {
@@ -447,7 +536,7 @@ impl Round<'_> {
             .values_mut()
             .filter(|t| t.room == Some(self.room.group))
         {
-            t.reason = shown;
+            t.reason = deferred.get(&t.id).copied().or(shown);
         }
         // A missing teammate or rejected shape may require a new arrival.
         // Reopen without changing the age or sequence of existing members.
@@ -523,6 +612,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
                 policy: &routes,
                 room,
                 rules,
+                grace: policy.grace_seconds,
             };
             round.tick(tx, &mut book, &mut ledger)?;
         }

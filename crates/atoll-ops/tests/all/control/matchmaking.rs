@@ -6,6 +6,17 @@ use atoll_routing::matchmaking::Deferred;
 use atoll_social::{Change, commit, overview};
 use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
 
+#[path = "matchmaking/finish.rs"]
+mod finish;
+
+#[path = "matchmaking/reconnect.rs"]
+mod reconnect;
+
+#[path = "matchmaking/skips.rs"]
+mod skips;
+#[path = "matchmaking/startup.rs"]
+mod startup;
+
 struct Room {
     host: Host,
     f: Fixture,
@@ -187,6 +198,10 @@ impl Room {
 
     async fn collect(&self) -> Vec<atoll_routing::seats::Claim> {
         self.prepare().await;
+        if self.command().await["action"]["game"].is_object() {
+            self.report(Some(2), Some("ready")).await;
+            self.advance();
+        }
         assert_eq!(self.seats.inspect().unwrap().held, 2);
         let instances: Vec<Instance> = serde_json::from_value(
             self.host

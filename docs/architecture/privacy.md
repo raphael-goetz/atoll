@@ -34,7 +34,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Tickets, posts, assignments, delivery and waiting indexes, notes and quotas | `support.*` and active connection memory | Continue a support conversation and hand it over | `messages` per post, `staff_notes` per note, `support` from end or last activity. Connection state ends on disconnect | `support` |
 | Model assessments, staff decisions and attempts | `moderation.assist.annotations`, `moderation.assist.attempts` | Advisory case triage | `annotations` or removal of the case | `assist_annotations` before `cases` |
 | Tern prompt, replies, in-flight work, token and cost totals | Studio and turn memory, `assistant.ledger`, `assistant.settings`, sealed key file | User-requested assistance and network budgets | Turn budget 180 seconds, view state until dismissed or session ends. Network totals and settings persist without an account or transcript | Turn teardown, `operations` and `kraken` for resulting plans and drafts |
-| Round placements, scores, winner, summary, reward statistics and retry identities | `control.game_results`, `retired_rounds`, `round_erasures`, game host memory | Results, standings and duplicate prevention | `game_results` for records and erasure selectors, then a network cutoff and opaque retry digests | `game_results` |
+| Round placements, scores, winner, summary, statistics, roster and retry identities | `control.game_results`, `game_starts`, `retired_rounds`, `round_erasures`, game host memory | Results, standings and duplicate prevention | `game_results` for records and erasure selectors, then a network cutoff and opaque retry digests | `game_results` |
 | Round files awaiting ingestion or refused | Instance `data/results/` and `data/refused/` | Reliable transfer to control | Until delivered or `game_results` from seal, file age for legacy rows | `world`, `game_results` on ingestion |
 | Commands, including item deliveries and rewards | `control.console`, generation `console/*.cmd`, server stdin | Deliver a command at most once per sequence | Command text for 60 seconds or until removed. Last 32 sequence records per instance retain rate and ordering data | `console`, node delivery |
 | Delivery acknowledgements | `item-deliveries-v1.json` | Deduplicate grants | Last 32 request IDs and statuses, no recipient or item text | Server delivery ring, `operations` for the request |
@@ -332,7 +332,11 @@ Social outbox events contain no player references.
 ## Game results
 
 The `game_results` source owns `control.game_results`, the rounds games
-played on arenas. The [result store](../../crates/atoll-control/src/results.rs)
+played on arenas. The `control.game_starts` table holds network-scoped
+player digests to check delayed reports. Erasure removes the player's digest.
+Queued rosters expire on result acceptance. The same retention period as
+results applies to outstanding starts and operator-managed rosters.
+The [result store](../../crates/atoll-control/src/results.rs)
 has the callbacks. An export lists the player's rounds with game, time, place,
 score and statistics, without other players. Erasure removes the player's
 place and statistics from every round of the network, and the round's winner

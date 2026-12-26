@@ -1,0 +1,162 @@
+use super::*;
+use atoll_control::GameRecord;
+
+impl Room {
+    async fn send_start(&self) -> (Value, Value) {
+        let claims = self.collect().await;
+        for claim in &claims {
+            self.seats.redeem(claim).unwrap();
+            self.seats.confirm(claim, claim.member.epoch).unwrap();
+        }
+        self.advance();
+        assert_eq!(self.command().await["action"]["start"]["match_id"], 7);
+        let lease = &self.seats.inspect_queues().unwrap().matches[0];
+        assert_eq!(lease.phase, MatchPhase::Starting);
+        let assignment = self.f.node.poll(&self.host).await["assignments"][0].clone();
+        let digest = assignment["manifest"]["game"].as_str().unwrap();
+        let player = self.players[0].player;
+        let record = json!({
+            "key": GameRecord::key_of(lease.instance, lease.generation, "ring", digest, 7, 1),
+            "match_id":7,"game":"ring","version":"1","digest":digest,"round":1,
+            "outcome":"finished","winner":"red","summary":"",
+            "placements":[{"player":player,"rank":1,"score":2}],
+            "stats":[{"player":player,"stat":"wins","delta":1}]
+        });
+        (assignment, record)
+    }
+
+    async fn start_game(&self) -> (Value, Value) {
+        let result = self.send_start().await;
+        self.report(Some(3), Some("running")).await;
+        self.advance();
+        assert_eq!(
+            self.seats.inspect_queues().unwrap().matches[0].phase,
+            MatchPhase::Running
+        );
+        result
+    }
+}
+
+#[tokio::test]
+async fn the_final_score_closes_just_its_own_slot_while_both_players_are_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let (a, record) = room.start_game().await;
+    let report = || {
+        json!({
+            "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+            "generation":a["generation"], "records":[record]
+        })
+    };
+    let node = room.f.node.client(&room.host);
+    let plan = node.plan(control::NODE_RESULTS, &report()).await;
+    room.advance();
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Running
+    );
+    let receipt = node
+        .apply(control::NODE_RESULTS, report(), &plan)
+        .await
+        .unwrap();
+    assert_eq!(receipt["stored"], 1);
+    assert_eq!(room.seats.inspect().unwrap().occupied, 2);
+    room.advance();
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    room.report(Some(4), None).await;
+    room.advance();
+    assert!(room.seats.inspect_queues().unwrap().matches.is_empty());
+    assert_eq!(room.seats.inspect().unwrap().occupied, 0);
+    assert_eq!(
+        node.change(control::NODE_RESULTS, report()).await["duplicates"],
+        1
+    );
+    room.advance();
+    assert_eq!(room.command().await["sequence"], 4);
+}
+
+#[tokio::test]
+async fn refused_start_does_not_authorize_a_score() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let (a, record) = room.send_start().await;
+    room.refuse(3, Some("ready")).await;
+    room.advance();
+    let report = json!({
+        "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+        "generation":a["generation"], "records":[record]
+    });
+    let node = room.f.node.client(&room.host);
+    assert_eq!(
+        node.preview(control::NODE_RESULTS, report)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_score_is_checked_against_the_closed_roster() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let (a, record) = room.start_game().await;
+    let future = Timestamp::now()
+        .checked_add(Duration::from_secs(121))
+        .unwrap();
+    run_once(&room.host.store, room.f.network, future).unwrap();
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Closing
+    );
+    // The next fresh sample acknowledges the slot has gone.
+    room.advance();
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    room.report(Some(4), None).await;
+    room.advance();
+    assert!(room.seats.inspect_queues().unwrap().matches.is_empty());
+    let node = room.f.node.client(&room.host);
+    let report = |record: Value| {
+        json!({
+            "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+            "generation":a["generation"], "records":[record]
+        })
+    };
+    let mut wrong = record.clone();
+    wrong["stats"][0]["player"] = json!(room.host.login(room.f.network, "Another").player);
+    assert!(
+        node.preview(control::NODE_RESULTS, report(wrong))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        node.change(control::NODE_RESULTS, report(record)).await["stored"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn placements_and_statistics_must_belong_to_the_roster_that_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let (a, record) = room.start_game().await;
+    let stranger = room.host.login(room.f.network, "Elsewhere");
+    let node = room.f.node.client(&room.host);
+    for field in ["placements", "stats", "winner_player"] {
+        let mut wrong = record.clone();
+        if field == "winner_player" {
+            wrong[field] = json!(stranger.player);
+        } else {
+            wrong[field][0]["player"] = json!(stranger.player);
+        }
+        let report = json!({
+            "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+            "generation":a["generation"], "records":[wrong]
+        });
+        let error = node
+            .preview(control::NODE_RESULTS, report)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+}

@@ -159,6 +159,15 @@ impl Proxy {
         self.seats.settled(member.player).await?;
         self.hosted.settled(member.player).await?;
         let view = self.directory.snapshot();
+        // A shared arena has no process-wide game phase. Scope the lookup
+        // before ranking, keeping any stricter target from routing context.
+        // The authority still checks the exact generation and live grant.
+        if request.purpose == Purpose::Reconnect
+            && request.instance.is_none()
+            && let Some(target) = grant
+        {
+            request.instance = Some(target.replica.clone());
+        }
         // Standalone directories can give a trusted instance a short replica
         // name. Managed directories already use the canonical instance ID.
         if let Some(name) = &request.instance
@@ -534,6 +543,65 @@ mod tests {
                 .render_prometheus()
                 .contains("atoll_reservation_failures_replay_total 1\n")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_grant_targets_a_shared_arena_before_ranking() -> anyhow::Result<()> {
+        let authority = Authority::standalone();
+        let arena = Backend {
+            lobby: false,
+            release: Some("pinned".into()),
+            ..Backend::ready("arena", 3, (Ipv4Addr::LOCALHOST, 23960).into(), 1)
+        };
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(vec![arena.clone()])?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(authority.clone());
+        let profile = Profile::offline("Traveler");
+        let original = proxy.switches.register(&profile)?;
+        let member = original.member()?;
+        let claim = authority.reserve(
+            RequestId::generate(),
+            member,
+            &RouteRequest {
+                instance: Some(arena.replica.clone()),
+                ..Default::default()
+            },
+            &arena.candidate(),
+            false,
+        )?;
+        authority.redeem(&claim)?;
+        authority.confirm(&claim, member.epoch)?;
+        authority.edge_lost(&claim)?;
+        drop(original);
+
+        let returning = proxy.switches.register(&profile)?;
+        let grant = authority.grant(member.player)?.unwrap();
+        let attempt = || Attempt {
+            grant: Some(&grant),
+            action: Check::Reconnect,
+            ..login(&returning)
+        };
+        let route = proxy.route_request(profile.id, "play.example", Purpose::Reconnect);
+        assert!(
+            proxy
+                .assign(route.clone(), login(&returning))
+                .await
+                .is_err()
+        );
+        let mut restricted = route.clone();
+        restricted.instance = Some("other".into());
+        assert!(proxy.assign(restricted, attempt()).await.is_err());
+        let restored = proxy.assign(route, attempt()).await?;
+        assert!(restored.current());
+        assert_eq!(restored.backend, arena);
+        assert_eq!(restored.seat.claim.target, claim.target);
+        assert!(authority.grant(member.player)?.is_none());
         Ok(())
     }
 

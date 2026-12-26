@@ -39,9 +39,7 @@ use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_control::{
-    Assignment, GameBest, Instance, Phase, StoredResult,
-    admission::Authority,
-    queues::{MatchPhase, MatchView},
+    Assignment, GameBest, Instance, Phase, StoredResult, admission::Authority, queues::MatchView,
 };
 use atoll_game_host::{Capability, GameManifest, testing};
 use atoll_node::Agent;
@@ -1154,18 +1152,29 @@ async fn queued_ring() -> Result<()> {
             .any(|best| best.value == 1 && best.player == red[0].to_string()),
         "{won:?}"
     );
-    // The lease that owns this match ran it: nothing else created or started it.
-    let queue = host.queue().await?;
-    let leases: Vec<MatchView> = serde_json::from_value(queue["matches"].clone())?;
-    ensure!(
-        leases.len() == 1
-            && leases[0].phase == MatchPhase::Running
-            && leases[0].instance == assignment.id
-            && leases[0].slot == Some(record.match_id)
-            && leases[0].reason.is_none(),
-        "{queue}"
-    );
-    ensure!(queue["failures"] == json!({}), "{queue}");
+    // Both clients stay online and return to the mode's waiting room.
+    // A replacement may already be preparing by the next observation.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        host.tick().await?;
+        let queue = host.queue().await?;
+        let leases: Vec<MatchView> = serde_json::from_value(queue["matches"].clone())?;
+        ensure!(queue["failures"] == json!({}), "{queue}");
+        if !leases
+            .iter()
+            .any(|lease| lease.instance == assignment.id && lease.slot == Some(record.match_id))
+        {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "finished match still owns its slot: {queue}"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+    for bot in &mut bots {
+        host.handed_over(bot).await?;
+    }
     host.finish(bots, &assignment).await
 }
 

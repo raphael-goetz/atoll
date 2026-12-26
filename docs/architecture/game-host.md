@@ -260,10 +260,12 @@ instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
-stores nothing new. It refuses a key that names another instance than the
-reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins, or that is pinned with a
-`game_manifest` of another game name.
+stores nothing new. A changed record under a stored key is refused. Control
+checks the generation, slot, assigned component, game name and version.
+For queued matches it records the confirmed roster when sending Start.
+On direct arenas the operator's `game place` and `game start` commands
+authorize the roster. Control cannot independently verify attendance there.
+Pending results need that start history, including after an upgrade.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
@@ -291,8 +293,10 @@ has `manifest.game`, the lease sends `ArenaAction::Game` with that build
 after the creation acknowledgement and seats nobody until the arena
 acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
 the start begins the game's round. A guest that stopped before or during
-start leaves the slot ready and the server refuses the command. If the
-arena refuses the build, or does
+start leaves the slot ready and the server refuses the command. Storing the
+final result closes the leased match even while players are connected. The
+proxy uses its normal fallback policy, including the waiting room selected by
+the original host. If the arena refuses the build, or does
 not answer within the room's `prepare_seconds`, the lease records the reason
 on its match (`matches[].reason` in `queue.inspect`), closes the match and
 returns the tickets with `Preparation`, which the proxy shows as "Game

@@ -126,7 +126,7 @@ fn respawns(packet: &[u8]) -> bool {
         .is_ok_and(|command| command.action_id.0 == play::SClientCommand::PERFORM_RESPAWN)
 }
 
-fn recoverable(reason: &TextComponent) -> bool {
+fn recoverable(reason: &TextComponent, in_play: bool) -> bool {
     if !reason.0.extra.is_empty() {
         return false;
     }
@@ -141,7 +141,9 @@ fn recoverable(reason: &TextComponent) -> bool {
         ),
         // The pinned engine's shutdown path uses this exact literal in
         // vendor/pumpkin/crates/pumpkin-core/src/lib.rs.
-        TextContent::Text { text } => text == "Server stopped",
+        TextContent::Text { text } => {
+            text == "Server stopped" || (in_play && text == "The match was reset or closed.")
+        }
         _ => false,
     }
 }
@@ -149,7 +151,8 @@ fn recoverable(reason: &TextComponent) -> bool {
 /// Apply the same strict kick policy to a login refusal, whose component is JSON.
 pub fn recoverable_login(packet: &[u8]) -> Result<bool, WireError> {
     let reason = decode::<CLoginDisconnect>(packet)?.json_reason;
-    Ok(serde_json::from_str::<TextComponent>(&reason).is_ok_and(|reason| recoverable(&reason)))
+    Ok(serde_json::from_str::<TextComponent>(&reason)
+        .is_ok_and(|reason| recoverable(&reason, false)))
 }
 
 /// Inspect one backend packet without decoding ordinary gameplay or world data.
@@ -175,7 +178,7 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
             // Unknown rich-text forms must never turn a ban into fallback.
             let transient = fields
                 .get_component(&CURRENT_MC_VERSION)
-                .is_ok_and(|reason| fields.is_empty() && recoverable(&reason));
+                .is_ok_and(|reason| fields.is_empty() && recoverable(&reason, in_play));
             Ok(BackendPacket::Disconnect {
                 recoverable: transient,
             })
@@ -770,6 +773,21 @@ mod tests {
         session.expires_at = 0;
         state.observe(&encode(&session)?, true)?;
         assert!(state.chat_session().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn arena_closure_returns_only_players_already_in_play() -> Result<(), WireError> {
+        let reason = "The match was reset or closed.";
+        let play = encode(&CPlayDisconnect::new(&TextComponent::text(reason)))?;
+        assert_eq!(
+            backend(&play, true)?,
+            BackendPacket::Disconnect { recoverable: true }
+        );
+        assert_eq!(
+            backend(&encode(&CConfigDisconnect::new(reason))?, false)?,
+            BackendPacket::Disconnect { recoverable: false }
+        );
         Ok(())
     }
 
