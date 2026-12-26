@@ -143,7 +143,7 @@ async fn figures_speak_the_viewers_language_and_clicks_pass_the_menu_checks() ->
     let (cast, events) = Cast::of(&engine, template, npcs, holograms)?;
     let mut state = state(only(menus));
     state.cast = cast;
-    let commands = start(&engine, state, None, Some(events));
+    let commands = start(&engine, state, None, Some(events), None);
     let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
 
     let german = BotOptions {
@@ -275,7 +275,7 @@ async fn figures_that_cannot_be_shown_are_left_out_and_the_rest_appears() -> Res
     }
     let mut state = state(Content::default());
     state.cast = cast;
-    let _commands = start(&engine, state, None, Some(events));
+    let _commands = start(&engine, state, None, Some(events), None);
 
     let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
     bot.wait_for(
@@ -376,7 +376,7 @@ async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Res
     let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
     let mut state = state(Content::default());
     state.cast = cast;
-    let _commands = start(&engine, state, None, Some(events));
+    let _commands = start(&engine, state, None, Some(events), None);
 
     let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
     bot.move_to(x, y, z).await?;
@@ -404,7 +404,7 @@ async fn the_dead_cannot_reply_and_spectators_can_neither_click_nor_reply() -> R
     let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
     let mut state = state(Content::default());
     state.cast = cast;
-    let commands = start(&engine, state, None, Some(events));
+    let commands = start(&engine, state, None, Some(events), None);
     let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
 
     let options = BotOptions {
@@ -471,7 +471,7 @@ async fn only_a_figure_in_reach_and_the_own_open_dialogue_take_a_click() -> Resu
     let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
     let mut state = state(Content::default());
     state.cast = cast;
-    let commands = start(&engine, state, None, Some(events));
+    let commands = start(&engine, state, None, Some(events), None);
     let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
 
     let mut viewer = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;

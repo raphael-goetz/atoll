@@ -237,7 +237,11 @@ mod tests {
         engine.install_items(Arc::new(items), "en").await?;
         let (active, staged) = (Some(&pinned.active), Some(&*pinned.registry));
         let uses = install(&engine, active, staged, None)?;
-        crate::menus::install(&engine, active, staged, None, Network::default(), uses)?;
+        let site = crate::menus::Site {
+            furniture: uses,
+            ..Default::default()
+        };
+        crate::menus::install(&engine, active, staged, None, Network::default(), site)?;
         Ok(engine)
     }
 
