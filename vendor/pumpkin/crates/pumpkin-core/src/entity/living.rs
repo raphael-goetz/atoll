@@ -1059,7 +1059,10 @@ impl LivingEntity {
         changed.retain(|(slot, stack)| {
             if slot.slot_type() != pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
                 || player.world().server.upgrade().is_some_and(|server| {
-                    server.item_hook.get().is_some_and(|hook| hook.keep_worn(stack))
+                    server
+                        .item_hook
+                        .get()
+                        .is_some_and(|hook| hook.keep_worn(stack))
                 })
                 || crate::item::hooks::allow(
                     player,
