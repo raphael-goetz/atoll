@@ -238,7 +238,8 @@ The report names manifests that cannot be read under `unreadable`; one of them
 may be newer. `--generation <id>` picks another generation (see
 `backup.list`), and one with an unreadable manifest is refused by name.
 `--verify-only` decrypts and checks a generation without writing anything.
-Restore refuses a non-empty target, a missing or wrong recovery key, and any
+Restore refuses a non-empty target, a target in use by another restore,
+a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
 the target empty again. The one exception is `node/dev/cursor.json`: restore
 leaves this file out without checking it, while `--verify-only` still names a
@@ -257,7 +258,9 @@ went back behind that.
 A restored network starts without running servers. `atoll up` brings back
 the lobby. Once the local node has checked that the old processes are gone,
 it reports its current capacity and asks to restart servers that were
-running at the time of the backup. Each restart keeps the same host, port
+running at the time of the backup. Lost servers that were serving players
+restart one at a time so their startup memory fits. The lobby goes first.
+Each restart keeps the same host, port
 and data. The usual capacity checks, rollout rules and restart limits apply.
 
 Sign in again and check `instance.list`. Use the network ID from

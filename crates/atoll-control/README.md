@@ -190,8 +190,11 @@ been assigned. A requested rollback also halts there. The first step
 withdraws the upgraded writers. **Restoring loses all world changes since
 the checkpoints listed in the plan.** For a completed irreversible rollout,
 you can still request this rollback while it is the latest rollout and the
-same set of worlds remains on the same hosts. A later rollout remembers
-incompatible template revisions and refuses to start them. To return to
+same set of worlds remains on the same hosts. All writers must still be
+wanted. If you scaled down, bring the worlds back on their original hosts
+first. End any manual scale override or wait for it to expire. A later
+rollout remembers incompatible template revisions and refuses to start
+them, even with new resource limits or capability checks. To return to
 one of those revisions, restore the backup taken before the upgrade.
 
 Sign in as the owner. Save the two IDs in `group.json`, replacing both
