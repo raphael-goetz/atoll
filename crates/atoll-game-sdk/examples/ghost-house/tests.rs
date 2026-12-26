@@ -403,6 +403,23 @@ fn a_returning_player_cannot_teleport_to_a_key_via_the_arrival_tile() {
 }
 
 #[test]
+fn damage_on_the_deadline_cancels_the_lock_even_before_the_hit_event() {
+    let mut g = hunt(2);
+    find_keys(&mut g, &[1]);
+    aim(&mut g, 1);
+    g.tick(902);
+    turn_key(&mut g, 1);
+    let seat = &state(&g).seats[1];
+    let (id, mut hp) = (seat.id, seat.hp);
+    hp.current -= 1.0;
+    g.mock().health.insert(id, hp);
+    g.tick(962);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    assert!(state(&g).seats[1].opening.is_none());
+    assert!(state(&g).seats[1].has_key());
+}
+
+#[test]
 fn walking_turning_taking_damage_or_using_another_item_interrupts_the_lock() {
     for interrupt in 0..4 {
         let mut g = hunt(2);

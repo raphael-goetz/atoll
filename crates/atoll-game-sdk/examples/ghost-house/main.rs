@@ -101,10 +101,15 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         if ctx.tick() > s.resume_at {
             s.sample_position(ctx);
         }
-        if let Ok(hp) = ctx.health(s.id)
-            && hp.current > 0.0
-        {
-            s.hp = hp;
+        if let Ok(hp) = ctx.health(s.id) {
+            // A busy input queue can deliver the hit after the health
+            // sample. Damage on the last tick still breaks a turn.
+            if hp.current < s.hp.current {
+                s.opening = None;
+            }
+            if hp.current > 0.0 {
+                s.hp = hp;
+            }
         }
         let seconds = (ctx.tick() - r.started) / SECOND;
         if seconds > s.survived {
