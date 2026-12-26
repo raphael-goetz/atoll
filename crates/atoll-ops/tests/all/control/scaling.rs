@@ -663,6 +663,7 @@ async fn protect_round(distro: &str) {
         runtime["connections"] = json!(1);
         runtime["participants"] = json!(1);
         runtime["metrics"]["players"] = json!(1);
+        runtime["metrics"]["participants"] = json!(1);
         node.change(control::NODE_HEARTBEAT, occupied).await;
         op.change("group.scale", f.scale(0)).await;
         assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
