@@ -160,6 +160,59 @@ fn an_erased_player_leaves_every_buffer_and_is_not_captured_again() {
 }
 
 #[test]
+fn erasing_a_bystander_keeps_another_recipients_report_verifiable() {
+    use atoll_moderation::cases::{self, Filing, Reporter};
+    use atoll_store::{Storage, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let mut pipe = Pipeline::new(network, Configuration::default()).unwrap();
+    let peers = Peers::new();
+    let [reporter, bystander, _] = peers.0;
+    let subject = PlayerRef::generate();
+    let history = pipe.history();
+    let sent = peers.send(&mut pipe, subject, Route::Public, "reported", 0);
+    assert_eq!(sent.record.delivered, 2);
+    history
+        .forget(network, &BTreeSet::from([bystander]))
+        .unwrap();
+    let statement = CaseId::generate();
+    let snapshot = history
+        .freeze_public(network, reporter, statement, sent.record.id, at(1))
+        .unwrap();
+    assert_eq!(snapshot.evidence.dispatch.record.delivered, 1);
+    assert!(
+        !serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains(&bystander.to_string())
+    );
+    fails(
+        history.freeze_public(network, bystander, statement, sent.record.id, at(1)),
+        ErrorCode::NotFound,
+    );
+    store
+        .write(|tx| {
+            let filed = cases::report(
+                tx,
+                network,
+                Filing {
+                    statement,
+                    reporter: Reporter::Player(reporter),
+                    subject,
+                    reason: "Report".into(),
+                    evidence: vec![snapshot],
+                    at: at(1),
+                },
+            )?;
+            let case = cases::get(tx, network, filed.case_id)?;
+            assert!(case.intact(&case.evidence[0]));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn erasure_rows_outlive_the_longest_window_and_are_pruned() {
     use atoll_chat::privacy;
     use atoll_store::{Storage, Store};

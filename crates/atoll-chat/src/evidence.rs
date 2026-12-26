@@ -241,9 +241,15 @@ struct Buffers {
 }
 
 fn strip(evidence: &mut Evidence, players: &BTreeSet<PlayerRef>) {
-    for shown in &mut evidence.dispatch.displayed {
+    let dispatch = &mut evidence.dispatch;
+    dispatch.displayed.retain_mut(|shown| {
         shown.recipients.retain(|player| !players.contains(player));
-    }
+        !shown.recipients.is_empty()
+    });
+    // A report seals the surviving variants and checks this count against
+    // their recipients. A bystander's erasure must not invalidate that seal.
+    let recipients: usize = dispatch.displayed.iter().map(|d| d.recipients.len()).sum();
+    dispatch.record.delivered = u32::try_from(recipients).unwrap_or(u32::MAX);
 }
 
 /// Shared read handle. All user-facing accesses must pass through the registry
