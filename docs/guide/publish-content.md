@@ -37,8 +37,11 @@ and cooldown group.
 
 ## What players see during a live update
 
+Update the control plane, nodes and game servers together.
+
 On a compatible release players stay connected to the same server. They
-keep their position, inventory and cooldowns. The server changes all its
+keep their position and inventory. Keep the same explicit cooldown group
+to preserve a running cooldown across model changes. The server changes all its
 definitions together between ticks. Each player gets an offer in play if
 the pack changed. A balance change with the same pack needs no download.
 Players can finish loading at different times.
@@ -46,17 +49,21 @@ Players can finish loading at different times.
 - A held item keeps its identity. Its name and appearance update when the
   player has the pack it needs. An item whose definition disappeared stays
   in the inventory as an inactive fallback. Restoring a compatible
-  definition brings it back.
+  definition brings it back. Worn armor stays on its owner without giving
+  protection. Stored and dropped items update when a player moves or picks
+  them up.
 - Open menus and conversations close. Open them again for the new text
   and actions. NPCs stay in place. HUD layers redraw, with text fallbacks
   while icons are unavailable.
 - A placed stool stays where it is. Someone sitting on it keeps their seat
   until they stand. The next rider gets the new height. Living mobs keep
   their health and use the new drops when they die.
-- Old sounds stop. Emitters start on the new schedule as each player
-  becomes ready. Models and custom block appearances also wait for that
-  player's pack. You can repaint a rig by changing its texture bindings
-  while the same actor keeps moving.
+- Emitters start on the new schedule as each player becomes ready.
+  A long sound triggered by a block can keep playing after the switch.
+  You can repaint a rig by changing its texture bindings while the same
+  actor keeps moving.
+- Another player can see a new model on your equipment or on a dropped
+  item a moment before their own pack is ready.
 
 Kraken packs are required. If a player declines, the download fails or
 it times out during play, the proxy moves that player to the waiting room
@@ -262,6 +269,9 @@ If a live update fails verification or installation, the server keeps its
 working release. The rollout asks any servers that already switched to
 return to the previous release. Look for the reason in `group.get` and
 the affected server's entry in `kraken.consumer.list`.
+If a server misses the deadline for restoring the previous release,
+`group.get` shows `restore_failed`. The unconfirmed servers drain.
+Run `group.reconcile` after they exit to restore capacity.
 
 A new server that cannot fetch or verify its release does not start. Its
 status shows `failed` with a reason such as `content_unavailable`, and
