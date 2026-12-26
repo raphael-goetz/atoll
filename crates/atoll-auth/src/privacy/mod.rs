@@ -17,6 +17,7 @@ mod results;
 mod retention;
 mod sanctions;
 mod support;
+mod uploads;
 mod webhooks;
 
 use std::collections::BTreeSet;
@@ -90,6 +91,7 @@ impl Default for Registry {
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
             privacy::webhooks::TABLES,
+            atoll_ops::uploads::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
             atoll_store::edits::TABLES,
