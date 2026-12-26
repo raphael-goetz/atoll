@@ -397,10 +397,13 @@ impl Manifest {
                     return Err(ManifestError::ArtifactMismatch.at(path));
                 }
             }
+            // The files of the asset library went into the pack. No server
+            // loads them, so a damaged one must not stop a deployment.
             for pin in release
                 .artifacts
-                .values()
-                .copied()
+                .iter()
+                .filter(|(name, _)| atoll_kraken::library_file(name).is_none())
+                .map(|(_, pin)| *pin)
                 .chain(release.compatibility.allocation)
                 .chain(release.content.values().map(|item| item.digest))
             {
@@ -627,12 +630,14 @@ mod tests {
             .unwrap();
         let pack = store.blobs().put(b"pack").unwrap();
         let registry = store.blobs().put(b"registry").unwrap();
+        let texture = store.blobs().put(b"texture").unwrap();
         let candidate = cms
             .submit_with(draft.id, draft.edit_version, |_| {
                 Ok(BuildOutput {
                     artifacts: BTreeMap::from([
                         ("pack".into(), pack),
                         ("registry".into(), registry),
+                        ("file:hub:textures/menu.png".into(), texture),
                     ]),
                     compatibility: atoll_kraken::Compatibility {
                         target: "lobby".into(),
@@ -680,9 +685,13 @@ mod tests {
             sandbox.validate(&store, network).unwrap_err().field_paths(),
             ["manifest.pack"]
         );
-        // Simulate an incomplete artifact cache by removing only the registry.
+        // A server does not load the files that its pack was built from.
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());
+        roots.remove(&texture);
+        store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
+        manifest.validate(&store, network).unwrap();
+        // Simulate an incomplete artifact cache by removing only the registry.
         roots.remove(&registry);
         store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
         let error = manifest.validate(&store, network).unwrap_err();
