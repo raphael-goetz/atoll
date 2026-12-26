@@ -232,15 +232,6 @@ impl Manifest {
         .filter_map(|(path, pin)| Some((path, pin?)))
     }
 
-    /// Scheduling limits and capability checks do not change the files
-    /// the writer opens. Repinning those same inputs keeps the format fence.
-    pub(crate) fn same_world_inputs(&self, other: &Self) -> bool {
-        self.distro == other.distro
-            && self.world == other.world
-            && self.content_release == other.content_release
-            && self.pins().eq(other.pins())
-    }
-
     /// Direct GC roots. Include these for every revision alongside the network's
     /// `Kraken::retained_blobs()` and in-flight publications before collection.
     pub fn retained_blobs(&self) -> impl Iterator<Item = BlobId> {

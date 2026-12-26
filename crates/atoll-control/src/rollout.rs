@@ -1034,7 +1034,7 @@ impl Change for BeginRollout {
                 revision == self.revision
                     || s.desired
                         .manifest(group.template_id, revision)
-                        .is_ok_and(|m| m.same_world_inputs(after))
+                        .is_ok_and(|m| m.runtime_digest == after.runtime_digest)
             };
             incompatible_revisions.clone_from(&previous.incompatible_revisions);
             if incompatible_revisions.iter().copied().any(targets) {

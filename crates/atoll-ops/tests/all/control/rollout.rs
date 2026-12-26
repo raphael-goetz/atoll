@@ -459,7 +459,10 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     let mut current = initial;
     serve(&host, &f.node, &f.group, 100_000, None).await;
     for (migration, config) in [("restore_required", b"v2"), ("reversible", b"v3")] {
-        let to = publish(&host, &f.template, config).await;
+        let mut template = f.template.clone();
+        template["manifest"]["runtime_digest"] =
+            json!(host.store.blobs().put(b"new writer").unwrap());
+        let to = publish(&host, &template, config).await;
         let mut request = begin(&f.group, current, to, settings(1, 1));
         request["settings"]["migration"] = json!(migration);
         op.change(BEGIN, request).await;
@@ -483,7 +486,13 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     let checked = op.change("template.publish", requirements).await["revision"]
         .as_u64()
         .unwrap();
-    for target in [initial, alias, resized, checked] {
+    let port = publish(&host, &f.template, b"[server]\nport = 23640\n").await;
+    let mut repacked = f.template.clone();
+    repacked["manifest"]["pack"] = json!(host.store.blobs().put(b"pack").unwrap());
+    let pack = op.change("template.publish", repacked).await["revision"]
+        .as_u64()
+        .unwrap();
+    for target in [initial, alias, resized, checked, port, pack] {
         let mut back = begin(&f.group, current, target, settings(1, 1));
         back["settings"]["migration"] = json!("reversible");
         let error = op.preview(BEGIN, back).await.unwrap_err();
