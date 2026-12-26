@@ -202,8 +202,11 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
-        // Vanilla `handleMovePlayer` ignores moves while `wonGame`.
-        if self.is_out_of_level() {
+        // P140: movement from the client must not drive the body while
+        // the host controls the view. Server teleports remain authoritative.
+        if self.is_out_of_level()
+            || self.private_camera.load().is_some_and(|id| self.camera_target_id.load() == Some(id))
+        {
             return ClientMoveOutcome::Ignored;
         }
 

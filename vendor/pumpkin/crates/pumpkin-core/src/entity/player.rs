@@ -718,6 +718,9 @@ pub struct Player {
     pub previous_gamemode: AtomicCell<Option<GameMode>>,
     /// The entity ID of the entity that the player is currently spectating/camera targeting.
     pub camera_target_id: AtomicCell<Option<i32>>,
+    // P140: a host-paired camera exists on this connection only. Never
+    // move the character to it or look it up in the world's entity table.
+    private_camera: AtomicCell<Option<i32>>,
     /// What a save writes for place and mode while staff observe on this server (P073).
     kept_state: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's spawnpoint
@@ -1129,6 +1132,7 @@ impl Player {
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
+            private_camera: AtomicCell::new(None),
             kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
@@ -3876,7 +3880,9 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
-        if let Some(camera_id) = self.camera_target_id.load() {
+        if let Some(camera_id) = self.camera_target_id.load()
+            && self.private_camera.load() != Some(camera_id)
+        {
             if camera_id == self.entity_id() {
                 self.camera_target_id.store(None);
             } else {
@@ -4742,6 +4748,31 @@ impl Player {
 
     pub const fn entity_id(&self) -> i32 {
         self.living_entity.entity.entity_id
+    }
+
+    /// Attach to a display already paired by the host. A spectator already
+    /// following another target keeps it. The host owns the display lifetime.
+    pub fn attach_private_camera(&self, id: i32) -> bool {
+        if id == self.entity_id() || self.private_camera.compare_exchange(None, Some(id)).is_err() {
+            return false;
+        }
+        if self.camera_target_id.compare_exchange(None, Some(id)).is_err() {
+            self.private_camera.store(None);
+            return false;
+        }
+        self.try_send_client_packet(&CSetCamera::new(id.into()));
+        true
+    }
+
+    /// Return the camera only if the host still owns it. A later spectator
+    /// command or game mode change takes precedence.
+    pub fn release_private_camera(&self, id: i32) {
+        if self.private_camera.load() == Some(id) {
+            if self.camera_target_id.compare_exchange(Some(id), None).is_ok() {
+                self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+            }
+            let _ = self.private_camera.compare_exchange(Some(id), None);
+        }
     }
 
     /// Sets the player's camera target entity ID.
