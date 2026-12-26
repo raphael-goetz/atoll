@@ -16,5 +16,6 @@ mod menus;
 mod mobs;
 mod proxy;
 mod reservations;
+mod scenes;
 mod sounds;
 mod storage;
