@@ -1204,7 +1204,7 @@ impl FurnitureRuntime {
 
     fn turn(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
         let _changes = self.begin()?;
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let (world, _) = self.place_of_change()?;
         let old = self.piece(actor)?;
         Self::may_change(&world, player, &old)?;
         let kind = self
