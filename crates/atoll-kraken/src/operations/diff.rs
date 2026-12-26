@@ -659,24 +659,31 @@ impl Collector {
     }
 }
 
+// The boundary at which the servers' compiler takes each built-in family, see
+// `Compiler::server`.
 fn activation(schema: &mut Schema) -> Option<Value> {
     use builtin::{
-        FONT, HUD, ITEM, MESSAGE, MOB, MOTD, RIG, SCENE, SERVER_LIST, SIDEBAR, SOUND,
-        SOUND_EMITTER, TAB_LIST,
+        BLOCK, FONT, FURNITURE, GAME, HOLOGRAM, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, MOTD,
+        NETWORK_SETTINGS, NPC, REWARD, RIG, SCENE, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
+        TAB_LIST,
     };
     let declared = schema
         .json_schema
         .as_object_mut()?
         .remove("x-atoll-activation");
     match (schema.id.as_str(), schema.version) {
-        (MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST, builtin::VERSION) => {
-            Some(json!("live"))
-        }
         (
-            ITEM | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE,
+            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS | HOLOGRAM,
+            builtin::VERSION,
+        ) => Some(json!("live")),
+        (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
+        | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
+        (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
+        (
+            ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE,
             atoll_content::SCHEMA_VERSION,
         ) => Some(json!("pack_ready")),
-        (builtin::FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
+        (FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }
