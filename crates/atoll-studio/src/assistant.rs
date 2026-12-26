@@ -133,6 +133,27 @@ pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> Assistan
             .unwrap_or_default()
     };
     let operation = planned["operation"].as_str().unwrap_or_default().to_owned();
+    let changes = &impact["changes"];
+    let mut warnings: Vec<String> = strings(&impact["warnings"]);
+    let starts = |plan: &Value| {
+        plan["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action["action"] == "start"))
+    };
+    let server_change = matches!(operation.as_str(), "game.deploy" | "game.rollback")
+        || starts(changes)
+        || changes["plans"]
+            .as_array()
+            .is_some_and(|plans| plans.iter().any(starts))
+        || changes["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().any(|s| s.get("restart").is_some()))
+        || operation == "group.rollout.begin" && changes["rollout"]["status"] == "running";
+    if server_change {
+        warnings.push("Apply starts or replaces a server. Its code can read the secrets granted to it. Review those names before applying.".into());
+    } else if operation == "group.deploy.promote" {
+        warnings.push("Apply puts the candidate into service and drains the previous server. Future starts keep the candidate’s secret grants.".into());
+    }
     AssistantPlan {
         step: match step {
             Step::Open => "Open draft".into(),
@@ -141,7 +162,7 @@ pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> Assistan
         },
         operation,
         effects,
-        warnings: strings(&impact["warnings"]),
+        warnings,
         approvals: strings(&impact["approvals"]),
         expires: plan["expires_at"].as_str().unwrap_or_default().to_owned(),
     }
@@ -1008,6 +1029,40 @@ mod tests {
             ErrorCode::Unavailable,
             "down"
         )));
+    }
+
+    #[test]
+    fn tern_explains_server_starts_and_preserves_grant_names() {
+        for (operation, changes) in [
+            ("game.deploy", json!({"secrets":["database"]})),
+            ("game.rollback", json!({"secrets":["database"]})),
+            ("group.scale", json!({"actions":[{"action":"start"}]})),
+            (
+                "group.rollout.begin",
+                json!({"rollout":{"status":"running"}}),
+            ),
+            (
+                "group.rollout.advance",
+                json!({"steps":[{"restart":{"generation":2}}]}),
+            ),
+        ] {
+            let planned = json!({"operation":operation,"plan":{"impact":{"changes":changes}}});
+            let view = plan_view(&planned, Step::Change, &Value::Null);
+            assert!(
+                view.warnings
+                    .iter()
+                    .any(|w| w.contains("starts or replaces a server") && w.contains("secrets"))
+            );
+            if operation.starts_with("game.") {
+                assert!(view.effects.iter().any(|(_, v)| v == "database"));
+            }
+        }
+        let drain = json!({"operation":"group.scale", "plan":{"impact":{"changes":{"actions":[{"action":"drain"}]}}}});
+        assert!(
+            plan_view(&drain, Step::Change, &Value::Null)
+                .warnings
+                .is_empty()
+        );
     }
 
     #[test]
