@@ -278,6 +278,43 @@ fn an_infinite_loop_ends_only_its_match() -> Result {
 }
 
 #[test]
+fn a_guest_flood_cannot_consume_sibling_output_or_its_own_cleanup() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(
+        manifest("busy", "1")
+            .with_setting("mode", "flood")
+            .with_capability(Capability::Items),
+        &bytes,
+    )?;
+    host.activate(manifest("quiet", "1"), &bytes)?;
+    let mut busy = host.create_match(1, 0, "busy")?;
+    let mut quiet = host.create_match(2, 0, "quiet")?;
+    let player = Uuid::from_u128(1);
+    busy.player_joined(player, "Runner");
+    busy.start_round();
+    busy.take_effects();
+    quiet.start_round();
+    busy.tick();
+    let effects = busy.take_effects();
+    assert_eq!(effects.len(), 64, "{:?}", busy.status());
+    assert!(effects.iter().all(|effect| matches!(
+        effect, Effect::Player(atoll_game_host::PlayerAction::Lock { player: id, slot: 0, locked: true }) if *id == player
+    )));
+    quiet.tick();
+    quiet.tick();
+    quiet.signal("finish", "");
+    assert!(!quiet.round_active());
+    assert!(quiet.take_effects().iter().any(|effect| matches!(
+        effect, Effect::Broadcast { text } if text == "timer 1 fired"
+    )));
+    busy.end_round(RoundOutcome::Aborted);
+    assert_eq!(busy.status(), &MatchStatus::Running);
+    assert_eq!(busy.take_effects(), [Effect::Clear(None)]);
+    Ok(())
+}
+
+#[test]
 fn a_memory_bomb_hits_its_limit() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let limit = 16 << 20;
