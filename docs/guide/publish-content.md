@@ -239,7 +239,8 @@ between cues prevents the next one, even at the same tick.
 The Java client shows the fade as a black glyph from the pack, enlarged
 on the title layer. The three times cover the screen, hold it and uncover
 it. Their sum must be positive and the fade must end within the scene.
-The latest scene text returns after the fade. A later title from a HUD or
+A title can use up to 80 characters across 32 spans, including translation
+keys. The latest scene text returns after the fade. A later title from a HUD or
 command takes precedence. Use particles with default options such as
 `minecraft:flame`, with 1 to 1,024 particles per burst.
 

@@ -132,7 +132,26 @@ impl Catalog {
     fn new(mut content: SceneContent) -> Result<Self, SceneError> {
         let mut scenes = BTreeMap::new();
         let mut keys = BTreeMap::new();
-        for (id, (key, scene)) in std::mem::take(&mut content.scenes) {
+        for (id, (key, mut scene)) in std::mem::take(&mut content.scenes) {
+            // Older registries could contain arbitrary text. Preserve the cue
+            // times for validation but never send a partial NBT component.
+            for track in &mut scene.tracks {
+                if let Track::Text { cues } = track {
+                    for cue in cues {
+                        if !Scene::title_fits(&cue.value)
+                            || cue
+                                .value
+                                .iter()
+                                .filter_map(|s| s.font)
+                                .filter_map(|id| content.fonts.get(&id))
+                                .any(|font| font.len() > 256)
+                        {
+                            tracing::warn!(scene = %id, tick = cue.tick, "Skipped oversized scene title");
+                            cue.value.clear();
+                        }
+                    }
+                }
+            }
             if keys.insert(key, id).is_some() || !scene.analyze().1.is_empty() {
                 return Err(SceneError::Invalid("check the scene key and tracks"));
             }
@@ -493,6 +512,7 @@ impl Playback {
                 );
             }
             Action::Particle(burst) => presentation::burst(&self.player, self.origin, &burst)?,
+            Action::Text(text) if text.is_empty() => {}
             Action::Text(text) => self.title.show(&self.player, self.owner, content, &text)?,
             Action::Fade(fade) => self.title.fade(&self.player, self.owner, now, fade)?,
             Action::Event(name) => {

@@ -340,6 +340,41 @@ async fn a_command_during_or_between_fades_keeps_the_title() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_scene_text_is_skipped_before_any_title_packet() -> Result {
+    let mut f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"text","cues":[
+            {"tick":0,"value":[{"text":"x".repeat(65536)}]},
+            {"tick":1,"value":[{"text":"Still connected"}]}
+        ]}]
+    }))?;
+    f.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:short".parse()?, data))].into(),
+        ..Default::default()
+    })?));
+    let owner = f.start()?;
+    assert!(f.step(owner, 1));
+    assert_eq!(*f.player.title_owner.lock().unwrap(), None);
+    assert!(f.step(owner, 2));
+    use atoll_wire::hud::HudPacket;
+    assert!(matches!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::TitleTimes { .. }
+    ));
+    assert!(matches!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::Subtitle(_)
+    ));
+    assert_eq!(
+        next_hud(&mut f.peer).await?.0,
+        HudPacket::Title("Still connected".into())
+    );
+    assert!(connected(&f.player));
+    Ok(())
+}
+
 async fn next_hud(peer: &mut DuplexStream) -> Result<(atoll_wire::hud::HudPacket, Vec<u8>)> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {

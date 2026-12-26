@@ -466,6 +466,23 @@ pub struct ParticleCue {
 }
 
 impl Scene {
+    /// One short title, including translation keys and all styled runs.
+    /// Even supplementary characters use at most six bytes each in Java NBT.
+    pub fn title_fits(text: &[crate::TextSpan]) -> bool {
+        text.len() <= 32
+            && text
+                .iter()
+                .flat_map(|span| {
+                    span.text
+                        .iter()
+                        .chain(&span.translate)
+                        .flat_map(|value| value.chars())
+                })
+                .take(81)
+                .count()
+                <= 80
+    }
+
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         if self.duration_ticks == 0 {
             cx.invalid("/duration_ticks", "Scene duration must be positive");
@@ -520,6 +537,9 @@ impl Scene {
                     }
                 }),
                 Track::Text { cues } => self.inspect_cues(cx, cues, |cx, _, text| {
+                    if !Self::title_fits(text) {
+                        cx.invalid("", "Use at most 80 characters across 32 title spans");
+                    }
                     cx.rich_text("", text);
                 }),
                 Track::Fade { cues } => self.inspect_cues(cx, cues, |cx, tick, fade| {
@@ -756,6 +776,32 @@ mod tests {
                 "/tracks/7/kind",
             ],
         );
+    }
+
+    #[test]
+    fn scene_title_limits_cover_all_runs_and_translation_keys() {
+        let scene = |spans: Value| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 40, "cancellation": "skippable",
+                "tracks":[{"kind":"text","cues":[{"tick":0,"value":spans}]}]
+            }))
+            .unwrap()
+        };
+        let valid = scene(json!([{"text":"🌊".repeat(79)}, {"translate":"x"}]));
+        assert!(valid.analyze().1.is_empty());
+        for spans in [
+            json!([{"text":"x".repeat(65536)}]),
+            json!([{"text":"🌊".repeat(79)}, {"translate":"xx"}]),
+            json!(vec![json!({"text":""}); 33]),
+        ] {
+            let invalid = scene(spans);
+            assert_eq!(invalid.analyze().1[0].path, "/tracks/0/cues/0/value");
+            check_paths(
+                &set(Definition::Scene(invalid)),
+                DiagnosticCode::InvalidRange,
+                &["/tracks/0/cues/0/value"],
+            );
+        }
     }
 
     #[test]
