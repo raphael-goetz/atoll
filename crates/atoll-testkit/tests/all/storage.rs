@@ -357,6 +357,7 @@ async fn a_login_that_waits_for_the_last_save_hears_that_the_server_stops() -> R
     let released = root.path().join("released");
     fs::rename(&new, &released)?;
     let _reader = fs::File::options().read(true).write(true).open(released)?;
+    server.request_stop();
     server.wait().await?;
     let refused = refused??;
     let Err(BotError::Disconnected(reason)) = refused else {
