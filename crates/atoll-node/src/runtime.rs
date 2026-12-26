@@ -461,6 +461,9 @@ impl RuntimeLink {
         let (command, lines, arena, dev, reload) = {
             tokio::pin!(reply);
             tokio::select! {
+                // After a stall of this process the answer and the end of
+                // the wait can both be due. The answer counts.
+                biased;
                 result = &mut reply => result?,
                 _ = hurry.wait_for(|hurry| *hurry) => timeout(TIMEOUT, &mut reply).await??,
                 () = tokio::time::sleep(patience) => return Err(io::ErrorKind::TimedOut.into()),
@@ -1522,6 +1525,35 @@ pub(crate) mod tests {
         drop(link);
         let error = runtime.report(&report).await.unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::TimedOut);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_answer_that_arrived_during_a_stall_of_the_server_counts() -> io::Result<()> {
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
+        report.phase = RuntimePhase::Draining;
+        tokio::time::pause();
+        // An unordered choice between the two would fail one of these.
+        for _ in 0..32 {
+            let sent = runtime.report(&report);
+            tokio::pin!(sent);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut sent => panic!("no answer yet: {result:?}"),
+                    () = tokio::task::yield_now() => {}
+                }
+                let previous = Some(&report);
+                if link
+                    .poll(&launch, previous, true, Instant::now(), &mut Vec::new())?
+                    .is_some()
+                {
+                    break;
+                }
+            }
+            tokio::time::advance(TIMEOUT * 2).await;
+            sent.await?;
+        }
         Ok(())
     }
 
