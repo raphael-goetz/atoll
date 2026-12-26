@@ -4934,11 +4934,16 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
 }
 
 /// Wait until the game's only server is ready with a component.
-async fn game_server(staff: &Client, network: &NetworkId, component: &Value) -> Result<Value> {
+async fn game_server(
+    staff: &Client,
+    network: &NetworkId,
+    key: &str,
+    component: &Value,
+) -> Result<Value> {
     timeout(WAIT * 3, async {
         loop {
             let game = staff
-                .read::<Value>("game.get", &json!({"key": "hill"}))
+                .read::<Value>("game.get", &json!({"key": key}))
                 .await?
                 .output;
             let servers = game["servers"].as_array().context("no servers")?;
@@ -5011,7 +5016,7 @@ async fn reload_game(staff: &Client, network: NetworkId, game: &Value) -> Result
     })
     .await
     .context("waiting for the replacement game")??;
-    let active = game_server(staff, &network, &game["component"]).await?;
+    let active = game_server(staff, &network, "hill", &game["component"]).await?;
     ensure!(
         active["servers"]
             .as_array()
@@ -5263,7 +5268,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     let report = game_report(&staff).await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let built = change(&staff, "game.deploy", json!({"key": "hill"})).await?;
-    let game = game_server(&staff, &ready.network_id, &built["component"]).await?;
+    let game = game_server(&staff, &ready.network_id, "hill", &built["component"]).await?;
 
     // Two players queue for the game and finish a match.
     change(
