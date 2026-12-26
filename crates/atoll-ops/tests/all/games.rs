@@ -1194,6 +1194,12 @@ async fn a_game_requests_names_but_only_the_deployer_grants_them() {
     f.stop(node, &game["group_id"]).await;
     let second = f.change("game.deploy", hill.clone()).await;
     assert!(second.get("secrets").is_none());
+    let denied = f
+        .agent()
+        .call("game.rollback", Mode::DryRun, &hill)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
     let rollback = f.call("game.rollback", Mode::DryRun, &hill).await.unwrap();
     assert_eq!(rollback["changes"]["secrets"], first["secrets"]);
 }

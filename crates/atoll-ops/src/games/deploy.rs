@@ -448,11 +448,23 @@ impl Mutation for Rollback {
         crate::encode(input)
     }
 
-    fn related_grants(
-        _: &RollbackInput,
-        _: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        Ok(vec![READ.into()])
+    fn review_rules(
+        ctx: &Context,
+        input: &RollbackInput,
+        tx: &impl ReadTransaction,
+    ) -> Result<crate::ReviewRules, ApiError> {
+        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let group =
+            dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
+        let build = target(&known.builds, group.revision, input.revision)?;
+        let mut related_grants = vec![READ.into()];
+        if !build.secrets.is_empty() {
+            related_grants.push("secrets.manage".into());
+        }
+        Ok(crate::ReviewRules {
+            related_grants,
+            ..Default::default()
+        })
     }
 
     fn preview(
@@ -465,6 +477,9 @@ impl Mutation for Rollback {
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
+        if !build.secrets.is_empty() {
+            ctx.principal.authorize("secrets.manage", None)?;
+        }
         Ok(Preview {
             observed: json!({"known": hash(&known)?, "revision": group.revision}),
             impact: Impact {
