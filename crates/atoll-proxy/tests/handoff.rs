@@ -802,12 +802,14 @@ async fn an_arrival_that_no_server_takes_has_its_own_line() -> Result {
     let _guard = log.collect();
     timeout(DEADLINE, async {
         let mut network = Network::entering(8_000, None).await?;
-        let Network { client, old, .. } = &mut network;
+        let Network {
+            client, old, seats, ..
+        } = &mut network;
         client.send(actions::known_packs()?).await?;
         old.receive().await?;
         old.receive().await?;
         // The world appears, and then nobody writes down the seat.
-        network.seats.suspend()?;
+        seats.suspend()?;
         old.finish(client).await?;
         assert_eq!(client.receive().await?, switch::start_configuration()?);
         let text = log.text();
