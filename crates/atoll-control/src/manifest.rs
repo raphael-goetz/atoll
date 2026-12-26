@@ -16,6 +16,20 @@ use crate::invalid;
 /// Java 26.4.1, the engine pin in ADR-0003.
 pub const JAVA_PROTOCOL: u32 = 779;
 
+/// Maximum number of credentials in one process bootstrap.
+pub const MAX_SERVICE_SECRETS: usize = 16;
+
+/// Maximum UTF-8 bytes per credential, before JSON escaping.
+pub const MAX_SECRET_BYTES: usize = 8192;
+
+/// Service secret names are literal keys. No paths or substitutions.
+pub fn valid_secret_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+}
+
 /// Process budget in thousandths of a CPU and binary mebibytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +125,9 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub game_manifest: Option<BlobId>,
+    /// Up to 16 distinct secret names. The group supplies the service and environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Resource pack digest.
     #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub pack: Option<BlobId>,
@@ -300,6 +317,18 @@ impl Manifest {
                 "A game manifest requires a game component",
             ));
         }
+        let mut names = HashSet::new();
+        if self.secrets.len() > MAX_SERVICE_SECRETS
+            || self
+                .secrets
+                .iter()
+                .any(|name| !valid_secret_name(name) || !names.insert(name))
+        {
+            return Err(invalid(
+                "manifest.secrets",
+                "Use up to 16 distinct secret names, each 1 to 64 lowercase letters, digits, dots, dashes or underscores",
+            ));
+        }
         distro.check_capabilities(
             &self.required_capabilities,
             "manifest.required_capabilities",
@@ -483,6 +512,33 @@ mod tests {
         assert_eq!(template.check_profile().unwrap(), GroupKind::Dev);
         template.capacity.matches = 33;
         assert!(template.check_profile().is_err());
+    }
+
+    #[test]
+    fn templates_hold_only_bounded_unique_secret_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        assert!(json!(template).get("secrets").is_none());
+        template.secrets = vec!["scores.db".into(), "key-1".into()];
+        template.check_profile().unwrap();
+        assert_eq!(json!(template)["secrets"], json!(["scores.db", "key-1"]));
+        let mut literal = json!(template);
+        literal["secrets"] = json!([{"name":"key","value":"literal"}]);
+        assert!(serde_json::from_value::<Manifest>(literal).is_err());
+        for invalid in [
+            vec![String::new()],
+            vec!["a".repeat(65)],
+            vec!["name=value".into()],
+            vec!["key".into(), "key".into()],
+            (0..=MAX_SERVICE_SECRETS).map(|i| i.to_string()).collect(),
+        ] {
+            template.secrets = invalid;
+            assert_eq!(
+                template.check_profile().unwrap_err().field_paths(),
+                ["manifest.secrets"]
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! `sounds` plays no game: a release with sounds placed on two lobby templates
 //! and on a published map reaches one server of each through the same path.
 //! `dev` runs a private overlay, a tick profile and live game replacements.
+//! `secrets` starts a component that refuses to play without its credential.
 //! Pass a scenario name to run only that one; all run by default.
 //!
 //! Every wait is bounded by an event the game produces. The bounds are far
@@ -102,6 +103,10 @@ async fn main() -> Result<()> {
     if wanted("dev") {
         timeout(Duration::from_secs(300), dev::session()).await??;
         println!("dev: private diagnostics and game reload passed");
+    }
+    if wanted("secrets") {
+        timeout(Duration::from_secs(180), service_credential()).await??;
+        println!("secrets: the managed arena supplied its game with a named credential");
     }
     Ok(())
 }
@@ -738,8 +743,31 @@ async fn launch(
     manifest: &GameManifest,
     access: Access,
 ) -> Result<(Host, Assignment)> {
+    launch_with_grants(component, manifest, access, &[]).await
+}
+
+async fn launch_with_grants(
+    component: &[u8],
+    manifest: &GameManifest,
+    access: Access,
+    grants: &[&str],
+) -> Result<(Host, Assignment)> {
     let (mut host, runtime) = install(1).await?;
+    if !grants.is_empty() {
+        host.tick().await?;
+    }
     let (store, owner, network) = (&host.store, &host.owner, host.network);
+    for name in grants {
+        apply(
+            owner,
+            "secret.set",
+            json!({
+                "network_id":network, "environment":"dev", "service":"games", "name":name,
+                "value":OperationId::generate().to_string()
+            }),
+        )
+        .await?;
+    }
     // The build and its manifest are ordinary content-addressed pins.
     let game = store.blobs().put(component)?;
     let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
@@ -771,6 +799,7 @@ async fn launch(
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
             "distro":"arena", "game":game, "game_manifest":pinned,
+            "secrets":grants,
             "capacity":{"players":8,"matches":1},
             "resources":{"steady":budget(1), "startup":budget(1)}}
     }))
@@ -792,6 +821,25 @@ async fn launch(
     }
     host.ready(&assignment).await?;
     Ok((host, assignment))
+}
+
+async fn service_credential() -> Result<()> {
+    let component = fs::read(fixtures()?.first)?;
+    let manifest = GameManifest::new("fixture", "1")
+        .with_secret("signing")
+        .with_setting("required_secret", "signing");
+    // Both the trial instantiation at startup and the real match below
+    // reject an empty or denied credential.
+    let (mut host, assignment) =
+        launch_with_grants(&component, &manifest, Access::Direct, &["signing"]).await?;
+    let mut target = host.target(&assignment);
+    let id = host.arena("arena.match.create", target.clone()).await?;
+    target["match_id"] = json!(id);
+    let mut attach = target.clone();
+    attach["build"] = json!(host.game);
+    host.arena("arena.match.game", attach).await?;
+    host.arena("arena.match.close", target).await?;
+    host.finish(Vec::new(), &assignment).await
 }
 
 fn manifest(name: &str, capabilities: &[Capability], settings: &[(&str, &str)]) -> GameManifest {

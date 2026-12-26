@@ -468,6 +468,72 @@ async fn a_checkpoint_beside_the_game_saves_the_records_with_the_terrain() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_removal_requested_during_settling_waits_for_the_saved_piece() -> Result {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    give(&world.engine, &world.owner, 1)?;
+    world.place().await??;
+    let shared = runtime(&world.engine)?;
+    let actor = *lock(&shared.state)
+        .actors
+        .values()
+        .next()
+        .ok_or("no actor")?;
+    let player = Arc::clone(world.owner.player());
+    let background = world
+        .engine
+        .storage
+        .upgrade()
+        .and_then(|storage| storage.background())
+        .ok_or("no world writer")?;
+    let mut draft = background.draft()?;
+    let server = Arc::clone(&world.engine.server);
+    let records = world.engine.records();
+    let receipt = world.engine.commands().try_enqueue(move |_| {
+        let removal = records.save(&server, || {
+            // Start the competing change inside the real save barrier and
+            // wait for its first attempt to acquire the furniture lock.
+            let (send, attempted) = std::sync::mpsc::channel();
+            let removal = server.runtime.spawn_blocking(move || {
+                let blocked = matches!(
+                    shared.changes.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                );
+                let _ = send.send(blocked);
+                shared.remove(&player, actor)
+            });
+            let budget = Duration::from_secs(60);
+            if !attempted
+                .recv_timeout(budget)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("a removal could change a checkpoint in progress".into());
+            }
+            background
+                .settle(&mut draft, crate::checkpoint::SETTLE_LIMIT, budget)
+                .map_err(|error| error.to_string())?;
+            Ok(removal)
+        });
+        (removal, background, draft)
+    })?;
+    let (removal, background, draft) = receipt.wait().await?.1;
+    removal?.await??;
+    assert_eq!(world.benches(), 1);
+    assert!(world.engine.placed_furniture().is_empty());
+    let SaveOutcome::Saved { digest, .. } = background.seal(draft)? else {
+        return Err("nothing saved".into());
+    };
+    let left = tempfile::tempdir()?;
+    copy(
+        &live.path().join("world/.atoll/checkpoints").join(digest),
+        &left.path().join("world"),
+    )?;
+    assert_eq!(restart(left.path()).await?, outcome(1, 0, &[SPOT, EAST]));
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_interrupted_turn_is_completed() -> Result {
     for step in [Step::Begun, Step::World] {
         for saved in [false, true] {
@@ -1640,5 +1706,68 @@ fn an_unreadable_record_file_is_never_replaced() -> Result {
     let error = store::load(&path).err().ok_or("read a newer file")?;
     let text = error.to_string();
     assert!(text.contains(RECORDS) && text.contains("/v9"), "{text}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn skipping_the_camera_leaves_the_viewer_in_the_same_seat() -> Result {
+    let dir = tempfile::tempdir()?;
+    let fixture = Fixture::start(dir.path()).await?;
+    let engine = &fixture.engine;
+    give(engine, &fixture.owner, 1)?;
+    fixture.place().await??;
+    let piece = engine.placed_furniture().remove(0);
+    let shared = runtime(engine)?;
+    let (viewer, _peer) = crate::scenes::tests::viewer(&engine.server)?;
+    viewer.get_entity().set_pos(Vector3::new(6.5, 11., 10.5));
+    let rider = Arc::clone(&viewer);
+    tokio::task::spawn_blocking(move || shared.sit(&rider, &piece, ABOVE)).await??;
+    let seat = viewer.position();
+    assert!(viewer.get_entity().has_vehicle());
+    let scene = ContentId::generate();
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 1200, "cancellation": "skippable",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[0,3,0],"yaw":90,"pitch":10}}
+        ]}]
+    }))?;
+    engine.install_scenes(crate::SceneContent {
+        scenes: [(scene, ("port:seat".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    let chunk = Vector2::new(0, 0);
+    viewer
+        .chunk_sender
+        .lock()
+        .map_err(|_| "chunk sender")?
+        .mark_sent_out_of_band(chunk);
+    engine.play_scene(viewer.gameprofile.id, scene)?;
+    let camera = Arc::clone(&viewer);
+    until(engine, "seated camera", &[], move |_| {
+        camera.camera_target_id.load().is_some()
+    })
+    .await?;
+    viewer.apply_client_input(&engine.server, 0x20);
+    assert_eq!(engine.active_scenes(), 0);
+    assert!(viewer.camera_target_id.load().is_none());
+    assert!(viewer.get_entity().has_vehicle());
+    assert_eq!(viewer.position(), seat);
+    viewer.apply_client_input(&engine.server, 0);
+    // An unskippable title has no claim on the dismount key.
+    let text = serde_json::from_value(json!({
+        "duration_ticks":1200, "cancellation":"runtime_only",
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+    }))?;
+    engine.install_scenes(crate::SceneContent {
+        scenes: [(scene, ("port:seat".parse()?, text))].into(),
+        ..Default::default()
+    })?;
+    engine.play_scene(viewer.gameprofile.id, scene)?;
+    viewer.apply_client_input(&engine.server, 0x20);
+    assert!(!viewer.get_entity().has_vehicle());
+    assert_eq!(engine.active_scenes(), 1);
+    assert!(engine.stop_scene(viewer.gameprofile.id));
+    viewer.client.clear_player();
+    fixture.engine.shutdown().await?;
     Ok(())
 }

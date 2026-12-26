@@ -45,6 +45,21 @@ struct Fixture;
 impl RawGame for Fixture {
     fn match_created(info: MatchInfo) -> Result<(), String> {
         let selected = info.setting("mode").unwrap_or("lifecycle").to_owned();
+        if let Some(name) = info.setting("required_secret") {
+            let secret = atoll_game_sdk::secret(name)
+                .map_err(|error| format!("credential {}", refused(error)))?;
+            if secret.expose().is_empty() || format!("{secret:?}").contains(secret.expose()) {
+                return Err("missing or printable credential".into());
+            }
+            if selected == "reject-secret" {
+                // The host must keep a guest's rejected input out of its diagnostics.
+                return Err(secret.expose().into());
+            }
+            // Exercise the protections against accidental echoes.
+            host::log(secret.expose());
+            let _ = messages::broadcast(secret.expose());
+            host::log("credential received");
+        }
         host::log(&format!(
             "created {} {} build {VERSION} mode {selected}",
             info.game, info.version
@@ -130,6 +145,7 @@ impl RawGame for Fixture {
                     ("finish", _) => host::finish_round(RoundOutcome::Finished),
                     ("show", _) => figures::show(&signal.payload),
                     ("remove", _) => figures::remove(&signal.payload),
+                    ("secret", _) => atoll_game_sdk::secret(&signal.payload).map(drop),
                     ("stale", _) => messages::send(9_999, "nobody"),
                     _ => Ok(()),
                 };

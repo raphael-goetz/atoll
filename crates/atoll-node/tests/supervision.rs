@@ -47,7 +47,13 @@ async fn main() -> Result {
         }
         return Ok(());
     }
-    acceptance().await?;
+    // Keep recovery and transfer failures separate. Each uses its own
+    // enrolled node, store and process inventory.
+    acceptance(Scenario::LocalSecrets).await?;
+    println!("service secret startup, rotation, recovery and deletion passed");
+    acceptance(Scenario::LocalWorld).await?;
+    println!("local inventory, lobby priority and world recovery passed");
+    acceptance(Scenario::Dedicated).await?;
     println!("node supervision acceptance passed");
     Ok(())
 }
@@ -72,6 +78,15 @@ struct Host {
 impl Host {
     async fn instances(&self) -> Result<Vec<Instance>> {
         Ok(self.owner.read("instance.list", &self.group).await?.output)
+    }
+
+    async fn expect_secrets(&self) -> Result {
+        let initial = self.instances().await?;
+        let writer = initial.first().ok_or("missing initial assignment")?;
+        let data = self.dir(writer).with_file_name("data");
+        fs::create_dir_all(&data)?;
+        fs::write(data.join("expect-secrets"), [])?;
+        Ok(())
     }
 
     async fn until(
@@ -123,7 +138,8 @@ fn status(dir: &Path) -> Result<Value> {
 
 /// Repeat a fixture launch with an assigned map. The development run also
 /// checks the access of a real child launched without a delegated cgroup.
-async fn launch_with_a_map(running: &Path, development: bool) -> Result {
+/// `announce` selects whether the server warns its monitor of a slow save.
+async fn launch_with_a_map(running: &Path, development: bool, announce: bool) -> Result {
     let root = tempfile::tempdir()?;
     let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
     let node = root.path().canonicalize()?;
@@ -137,6 +153,7 @@ async fn launch_with_a_map(running: &Path, development: bool) -> Result {
         .ok_or("no available probe port")?;
     assert!(launch["template"].is_string() && launch.get("map").is_none());
     launch["map"] = json!(MapId::generate());
+    launch["requirements"]["writable"] = json!(true);
     launch["port"] = json!(port);
     if development {
         launch["requirements"]["development"] = json!(true);
@@ -155,6 +172,10 @@ async fn launch_with_a_map(running: &Path, development: bool) -> Result {
     if development {
         config["server"]["distro"] = "dev".into();
     }
+    config["server"]
+        .as_table_mut()
+        .ok_or("missing server configuration")?
+        .insert("fixture_schema".to_owned(), 1_i64.into());
     fs::write(dir.join("atoll.toml"), toml::to_string(&config)?)?;
     let attempt = dir.clone();
     let monitor = tokio::task::spawn_blocking(move || atoll_node::supervise(&attempt));
@@ -171,6 +192,16 @@ async fn launch_with_a_map(running: &Path, development: bool) -> Result {
         sleep(Duration::from_millis(35)).await;
     };
     assert_eq!(state["ready"], true, "{state}");
+    if !announce {
+        // The same stalled ticks without a checkpoint announcement are the
+        // old wire behavior. A real hang must still cost the process.
+        fs::write(dir.join("legacy-report"), [])?;
+        fs::write(dir.join("checkpoint"), [])?;
+        tokio::time::timeout(Duration::from_secs(30), monitor).await???;
+        assert_eq!(status(&dir)?["exit"], "health_timeout");
+        return Ok(());
+    }
+    slow_checkpoint(&dir).await?;
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
     assert_eq!(status(&dir)?["exit"], "graceful_stop");
@@ -184,7 +215,64 @@ async fn launch_with_a_map(running: &Path, development: bool) -> Result {
     Ok(())
 }
 
-async fn acceptance() -> Result {
+// A stalled tick during a periodic save must stop new admissions without
+// costing this generation its live process. Wait for the save and recovery.
+async fn slow_checkpoint(dir: &Path) -> Result {
+    let before = status(dir)?;
+    fs::write(dir.join("checkpoint"), [])?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stalled = loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if dir.join("saved").exists() {
+            assert_eq!(state["ready"], false);
+            assert_eq!(
+                state["runtime"]["capabilities"],
+                before["runtime"]["capabilities"]
+            );
+            // The first post-save probe must fail even though ticks resume.
+            fs::write(dir.join("defer-probe"), [])?;
+            fs::remove_file(dir.join("checkpoint"))?;
+            break state["runtime"]["metrics"]["tick_count"]
+                .as_u64()
+                .ok_or("missing tick count")?;
+        }
+        assert!(Instant::now() < deadline, "save never finished");
+        sleep(Duration::from_millis(35)).await;
+    };
+    loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if state["runtime"]["metrics"]["tick_count"]
+            .as_u64()
+            .is_some_and(|n| n > stalled)
+        {
+            assert_eq!(state["ready"], false);
+            fs::remove_file(dir.join("defer-probe"))?;
+            break;
+        }
+        assert!(Instant::now() < deadline, "no tick after the slow save");
+        sleep(Duration::from_millis(35)).await;
+    }
+    loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if state["ready"] == true {
+            assert_eq!(state["pid"], before["pid"]);
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "ticks did not resume");
+        sleep(Duration::from_millis(35)).await;
+    }
+}
+
+enum Scenario {
+    LocalSecrets,
+    LocalWorld,
+    Dedicated,
+}
+
+async fn acceptance(scenario: Scenario) -> Result {
     let store_dir = tempfile::tempdir()?;
     let store = Store::open(store_dir.path())?;
     let auth = Authenticator::new(store.clone());
@@ -196,7 +284,7 @@ async fn acceptance() -> Result {
     let downloads = Arc::new(AtomicUsize::new(0));
     let count = downloads.clone();
     // The first transfer meets a short control failure.
-    let fail = Arc::new(AtomicBool::new(true));
+    let fail = Arc::new(AtomicBool::new(matches!(scenario, Scenario::Dedicated)));
     let hold = Arc::new(Hold::default());
     let held = hold.clone();
     let requests = Arc::new(AtomicUsize::new(0));
@@ -214,6 +302,7 @@ async fn acceptance() -> Result {
                 let asked = asked.clone();
                 async move {
                     let artifact = request.uri().path() == "/v1/operations/node.artifact";
+                    let secret = request.uri().path() == "/v1/operations/node.secrets";
                     if artifact {
                         asked.fetch_add(1, Ordering::Relaxed);
                     }
@@ -222,11 +311,22 @@ async fn acceptance() -> Result {
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
                         );
                     }
-                    while artifact && held.active.load(Ordering::Relaxed) {
+                    while artifact
+                        && !held.secret.load(Ordering::Relaxed)
+                        && held.active.load(Ordering::Relaxed)
+                    {
                         held.waiting.store(true, Ordering::Relaxed);
                         sleep(Duration::from_millis(50)).await;
                     }
                     let response = next.run(request).await;
+                    // Delay an already-authorized response so withdrawing the
+                    // assignment tests the agent's fence after delivery.
+                    if secret && response.status().is_success() {
+                        while held.active.load(Ordering::Relaxed) {
+                            held.waiting.store(true, Ordering::Relaxed);
+                            sleep(Duration::from_millis(50)).await;
+                        }
+                    }
                     if artifact && response.status().is_success() {
                         count.fetch_add(1, Ordering::Relaxed);
                     }
@@ -335,6 +435,22 @@ async fn acceptance() -> Result {
     assert!(
         matches!(client(enrollment)?.plan("node.enroll", &reference).await, Err(e) if e.code == ErrorCode::Forbidden)
     );
+    if !matches!(scenario, Scenario::Dedicated) {
+        drop(agent);
+        drop(sockets);
+        let result = local_recovery(
+            root.path(),
+            &owner,
+            &store,
+            &origin,
+            token,
+            network,
+            scenario,
+        )
+        .await;
+        service.abort();
+        return result;
+    }
     let template = change(
         &owner,
         "template.create",
@@ -418,10 +534,11 @@ async fn acceptance() -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
-    launch_with_a_map(&dir, false).await?;
+    launch_with_a_map(&dir, false, false).await?;
+    launch_with_a_map(&dir, false, true).await?;
     #[cfg(target_os = "linux")]
     if fixture::landlock_supported()? {
-        launch_with_a_map(&dir, true).await?;
+        launch_with_a_map(&dir, true, true).await?;
     } else {
         println!("Landlock unavailable, skipping kernel isolation probe");
     }
@@ -597,7 +714,17 @@ async fn acceptance() -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
-    slow_transfer(&host, &store, &mut agent, &hold, (network, &reference)).await?;
+    for secret in [false, true] {
+        slow_transfer(
+            &host,
+            &store,
+            &mut agent,
+            &hold,
+            (network, &reference),
+            secret,
+        )
+        .await?;
+    }
     dev_faults(&host, &store, &mut agent, network, runtime, configuration).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
@@ -606,9 +733,9 @@ async fn acceptance() -> Result {
         items.iter().all(|i| i.phase == Phase::Stopped)
     })
     .await?;
+    fixture::world::irreversible(&host, &store, &mut agent, network).await?;
     agent.shutdown().await?;
     drop(agent);
-    local_recovery(&host, &store, &origin, token, network).await?;
     let mut agent = open(None)?;
     change(
         &host.owner,
@@ -894,9 +1021,10 @@ fn check_inventory_budget(health: &atoll_control::Heartbeat) -> Result {
     Ok(())
 }
 
-/// Keep artifact responses back while active.
+/// Keep an artifact or secret response back while active.
 #[derive(Default)]
 struct Hold {
+    secret: AtomicBool,
     active: AtomicBool,
     waiting: AtomicBool,
 }
@@ -909,12 +1037,29 @@ async fn slow_transfer(
     agent: &mut Agent,
     hold: &Hold,
     (network, node): (NetworkId, &Value),
+    secret: bool,
 ) -> Result {
     let owner = &running.owner;
+    hold.waiting.store(false, Ordering::Relaxed);
+    hold.secret.store(secret, Ordering::Relaxed);
+    let name = if secret { "slow-secret" } else { "slow" };
+    let mut names = Vec::new();
+    if secret {
+        change(
+            owner,
+            "secret.set",
+            json!({
+                "network_id":network, "environment":"dev", "service":name,
+                "name":"database", "value":OperationId::generate().to_string()
+            }),
+        )
+        .await?;
+        names.push("database");
+    }
     let template = change(
         owner,
         "template.create",
-        json!({"network_id":network,"name":"slow"}),
+        json!({"network_id":network,"name":name}),
     )
     .await?;
     let runtime = store
@@ -927,7 +1072,7 @@ async fn slow_transfer(
     change(owner, "template.publish", json!({
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":configuration, "protocol":779,
-            "distro":"lobby","capacity":{"players":10},
+            "distro":"lobby","capacity":{"players":10},"secrets":names,
             "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
     })).await?;
     hold.active.store(true, Ordering::Relaxed);
@@ -935,7 +1080,7 @@ async fn slow_transfer(
         owner,
         "group.create",
         json!({
-            "network_id":network,"name":"slow","environment":"dev","kind":"lobby",
+            "network_id":network,"name":name,"environment":"dev","kind":"lobby",
             "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -955,7 +1100,12 @@ async fn slow_transfer(
         sleep(Duration::from_millis(50)).await;
     }
     let held = Instant::now();
-    while held.elapsed() < atoll_control::RUNTIME_LEASE + Duration::from_secs(1) {
+    let duration = if secret {
+        Duration::from_secs(17)
+    } else {
+        atoll_control::RUNTIME_LEASE + Duration::from_secs(1)
+    };
+    while held.elapsed() < duration {
         agent.tick().await?;
         let samples = owner
             .read::<Vec<HealthSample>>("node.health", node)
@@ -964,9 +1114,62 @@ async fn slow_transfer(
         let last = samples.last().ok_or("health not found")?;
         let age = Timestamp::now().duration_since(last.at).unwrap_or_default();
         assert!(age < Duration::from_secs(15), "heartbeat is {age:?} old");
-        assert!(last.heartbeat.instances.iter().any(|i| i.ready && i.live));
+        if !last.heartbeat.instances.iter().any(|i| i.ready && i.live) {
+            for sample in &last.heartbeat.instances {
+                eprintln!(
+                    "heartbeat generation {}, live {}, ready {}, runtime {:?}",
+                    sample.generation,
+                    sample.live,
+                    sample.ready,
+                    sample.runtime.as_ref().map(|r| r.phase)
+                );
+            }
+            for instance in running.instances().await? {
+                if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
+                    continue;
+                }
+                let dir = running.dir(&instance);
+                let record = status(&dir)?;
+                let modified = dir.join("status.json").metadata()?.modified()?.elapsed();
+                eprintln!(
+                    "generation {} ({:?}), ready {}, child {}, exit {}, runtime {}, sample age {modified:?}",
+                    instance.assignment.generation,
+                    instance.phase,
+                    record["ready"],
+                    record["pid"].is_number(),
+                    record["exit"],
+                    record["runtime"]["phase"]
+                );
+            }
+            return Err(format!(
+                "no live, ready server after {:?} on hold, heartbeat age {age:?}",
+                held.elapsed()
+            )
+            .into());
+        }
         assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
         sleep(Duration::from_millis(500)).await;
+    }
+    if secret {
+        let pending = host.instances().await?.remove(0);
+        let staging = host.dir(&pending);
+        assert!(staging.try_exists()?);
+        host.scale(0).await?;
+        hold.active.store(false, Ordering::Relaxed);
+        let stopped = host
+            .until(agent, |items| items[0].phase == Phase::Stopped)
+            .await?;
+        assert!(
+            !stopped[0]
+                .transitions
+                .iter()
+                .any(|t| t.phase == Phase::Starting)
+        );
+        assert!(
+            !staging.try_exists()?,
+            "a late reply must not launch a withdrawn server"
+        );
+        return Ok(());
     }
     hold.active.store(false, Ordering::Relaxed);
     let ready = host
@@ -979,15 +1182,32 @@ async fn slow_transfer(
     Ok(())
 }
 
+fn no_plaintext(directory: &Path, values: &[&str]) -> Result {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            no_plaintext(&entry.path(), values)?;
+        } else if entry.file_type()?.is_file() {
+            let bytes = fs::read(entry.path())?;
+            let content = String::from_utf8_lossy(&bytes);
+            assert!(values.iter().all(|&value| !content.contains(value)));
+        }
+    }
+    Ok(())
+}
+
 // Simulate the parent pipe closing while the desired assignment is still Run.
 // The test executable doubles as the integrated runtime just as it does for
-// the standalone test above, this time without a cached executable.
+// the standalone test above, this time without a cached executable. Verify
+// the credential given to each process, including the automatic replacement.
 async fn local_recovery(
-    previous: &Host,
+    enrolled: &Path,
+    owner: &Client,
     store: &Store,
     origin: &str,
     token: &str,
     network: NetworkId,
+    scenario: Scenario,
 ) -> Result {
     let root = tempfile::tempdir()?;
     #[cfg(unix)]
@@ -995,14 +1215,10 @@ async fn local_recovery(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     }
-    fs::copy(
-        previous.root.join("node.toml"),
-        root.path().join("node.toml"),
-    )?;
+    fs::copy(enrolled.join("node.toml"), root.path().join("node.toml"))?;
     fs::File::create_new(root.path().join("forwarding.secret"))?;
     let open = || Agent::open_local(origin, root.path(), token.into());
     let mut agent = open()?;
-    let owner = &previous.owner;
     let template = change(
         owner,
         "template.create",
@@ -1012,6 +1228,16 @@ async fn local_recovery(
     )
     .await?;
     let runtime = store.blobs().put(atoll_node::LOCAL_RUNTIME)?;
+    let template_id = serde_json::from_value(template["id"].clone())?;
+    let first_value = fixture::synthetic(template_id, 1);
+    let second_value = fixture::synthetic(template_id, 2);
+    let input = |value: &str| json!({"environment":"dev", "service":"integrated", "name":"database", "value":value});
+    let secrets = if matches!(scenario, Scenario::LocalSecrets) {
+        change(owner, "secret.set", input(&first_value)).await?;
+        vec!["database"]
+    } else {
+        Vec::new()
+    };
     let configuration = store
         .blobs()
         .put(b"[server.forwarding]\ntrusted_proxies = ['localhost']")?;
@@ -1022,7 +1248,7 @@ async fn local_recovery(
         json!({
             "network_id":network,"template_id":template["id"],
             "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
-                "distro":"lobby","capacity":{"players":10},
+                "distro":"lobby","capacity":{"players":10},"secrets":secrets,
                 "resources":{"steady":budget,"startup":budget}}
         }),
     )
@@ -1032,6 +1258,7 @@ async fn local_recovery(
         "group.create",
         json!({
             "network_id":network,"name":"integrated","environment":"dev","kind":"lobby",
+            "placement":{"required_labels":["fixture"]},
             "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -1043,7 +1270,23 @@ async fn local_recovery(
         root: root.path().to_owned(),
     };
     let ready = |items: &[Instance]| items.len() == 1 && items[0].phase == Phase::Ready;
+    if matches!(scenario, Scenario::LocalSecrets) {
+        host.expect_secrets().await?;
+    }
     let first = host.until(&mut agent, ready).await?;
+    let filter = json!({"environment":"dev","service":"integrated"});
+    if matches!(scenario, Scenario::LocalSecrets) {
+        change(owner, "secret.set", input(&second_value)).await?;
+        let listed = owner.read::<Value>("secret.list", &filter).await?.output;
+        assert_eq!(listed[0]["version"], 2);
+        assert_eq!(
+            listed[0]["stale_generations"],
+            json!([{
+                "network_id": network, "instance_id": first[0].assignment.id,
+                "generation": 1, "version": 1
+            }])
+        );
+    }
     agent.shutdown().await?;
     drop(agent);
     assert_eq!(status(&host.dir(&first[0]))?["exit"], "graceful_stop");
@@ -1055,12 +1298,271 @@ async fn local_recovery(
         })
         .await?;
     assert_eq!(next[0].assignment.restarts, 1);
+    if matches!(scenario, Scenario::LocalWorld) {
+        change(
+            owner,
+            "template.publish",
+            json!({
+                "network_id":network,"template_id":template["id"],
+                "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
+                    "distro":"dev","capacity":{"players":10},
+                    "resources":{"steady":budget,"startup":budget}}
+            }),
+        )
+        .await?;
+        let group = change(
+            owner,
+            "group.create",
+            json!({
+                "network_id":network,"name":"other","environment":"dev","kind":"dev",
+                "placement":{"required_labels":["fixture"]},
+                "template_id":template["id"],"revision":2,"policy":{"fixed":{"replicas":1}}
+            }),
+        )
+        .await?;
+        let other = Host {
+            owner: owner.clone(),
+            owner_origin: String::new(),
+            group: json!({"network_id":network,"group_id":group["id"]}),
+            root: root.path().to_owned(),
+        };
+        other.until(&mut agent, ready).await?;
+        agent.shutdown().await?;
+        drop(agent);
+
+        // A restore leaves the previous host's sample in control. Make that
+        // sample ineligible without waiting for its lease to expire. Only the
+        // restored node knows that its current labels permit the restart.
+        let node = next[0].assignment.node_id;
+        let reference = json!({"network_id":network,"node_id":node});
+        let mut previous = owner
+            .read::<Vec<HealthSample>>("node.health", &reference)
+            .await?
+            .output
+            .pop()
+            .ok_or("missing inventory")?
+            .heartbeat;
+        previous.labels.clear();
+        previous.instances.clear();
+        let client = Client::new(origin)?
+            .with_scope(Scope::Network(network))
+            .bearer(token);
+        let plan = client.plan("node.heartbeat", &previous).await?;
+        client
+            .apply::<Timestamp>("node.heartbeat", &previous, plan.plan_id, None)
+            .await?;
+        let marker = root.path().join("dev/restored");
+        fs::remove_file(root.path().join("dev/cursor.json"))?;
+        fs::write(&marker, "backup")?;
+        let mut agent = open()?;
+        agent.tick().await?;
+        // Interrupt recovery after inventory publication, before any exit reports.
+        assert!(marker.exists());
+        drop(agent);
+        let mut agent = open()?;
+        let restored = host
+            .until(&mut agent, |items| {
+                ready(items) && items[0].assignment.generation == 3
+            })
+            .await?;
+        assert!(!marker.exists());
+        assert_eq!(restored[0].assignment.id, next[0].assignment.id);
+        assert_eq!(restored[0].assignment.restarts, 2);
+        assert!(restored[0].transitions.iter().any(|t| {
+            t.generation == 2 && t.phase == Phase::Failed && t.reason == atoll_node::MONITOR_LOST
+        }));
+        // Interrupt again after the marker is gone. The other server's durable
+        // lost-monitor receipt still needs a fresh inventory to qualify for retry.
+        drop(agent);
+        let waiting = &other.instances().await?[0];
+        assert_eq!(waiting.assignment.generation, 1);
+        assert_eq!(
+            status(&other.dir(waiting))?["exit"],
+            atoll_node::MONITOR_LOST
+        );
+        previous.generation = client
+            .read::<Value>("node.assignments", &reference)
+            .await?
+            .output["generation"]
+            .as_u64()
+            .ok_or("missing cursor")?;
+        let plan = client.plan("node.heartbeat", &previous).await?;
+        client
+            .apply::<Timestamp>("node.heartbeat", &previous, plan.plan_id, None)
+            .await?;
+        let mut agent = open()?;
+        other
+            .until(&mut agent, |items| {
+                ready(items) && items[0].assignment.generation == 2
+            })
+            .await?;
+        other.scale(0).await?;
+        other
+            .until(&mut agent, |items| items[0].phase == Phase::Stopped)
+            .await?;
+        host.scale(0).await?;
+        let stopped = host
+            .until(&mut agent, |items| items[0].phase == Phase::Stopped)
+            .await?;
+        assert_eq!(stopped[0].assignment.restarts, 2);
+
+        // Take another snapshot with a ready lobby and a preparation that
+        // has not yet started a monitor. Recovery must reverse their priority.
+        host.scale(1).await?;
+        let before = host
+            .until(&mut agent, |items| {
+                items.iter().any(|i| i.phase == Phase::Ready)
+            })
+            .await?;
+        let lobby = &before
+            .iter()
+            .find(|i| i.phase == Phase::Ready)
+            .ok_or("missing lobby")?
+            .assignment;
+        other.scale(1).await?;
+        let pending = other
+            .until(&mut agent, |items| {
+                items.iter().any(|i| i.phase == Phase::Preparing)
+            })
+            .await?;
+        let preparing = pending
+            .iter()
+            .find(|i| i.phase == Phase::Preparing)
+            .ok_or("missing preparation")?;
+        let launch = other.dir(preparing).join("launch.json");
+        agent.shutdown().await?;
+        drop(agent);
+        fs::write(&marker, "backup")?;
+        let mut agent = open()?;
+        host.until(&mut agent, |items| {
+            items.iter().any(|i| {
+                i.phase == Phase::Ready
+                    && i.assignment.id == lobby.id
+                    && i.assignment.generation > lobby.generation
+            })
+        })
+        .await?;
+        assert!(!launch.exists());
+        other
+            .until(&mut agent, |items| {
+                items.iter().any(|i| i.phase == Phase::Ready)
+            })
+            .await?;
+        assert!(launch.exists());
+        host.scale(0).await?;
+        other.scale(0).await?;
+        for group in [&host, &other] {
+            group
+                .until(&mut agent, |items| {
+                    items.iter().all(|i| i.phase == Phase::Stopped)
+                })
+                .await?;
+        }
+        fixture::world::local_restore(&host, store, &mut agent, network).await?;
+        agent.shutdown().await?;
+        return Ok(());
+    }
+
+    let listed = owner.read::<Value>("secret.list", &filter).await?.output;
+    assert_eq!(listed[0]["stale_generations"], json!([]));
     host.scale(0).await?;
     let stopped = host
         .until(&mut agent, |items| items[0].phase == Phase::Stopped)
         .await?;
     assert_eq!(stopped[0].assignment.restarts, 1);
+    for instance in [&first[0], &next[0]] {
+        let log = fs::read_to_string(host.dir(instance).join("stdout.log"))?;
+        assert!(log.contains("[redacted]"));
+    }
+    no_plaintext(&host.root, &[&first_value, &second_value])?;
+
+    // Lose the agent after dispatch but before the detached monitor claims
+    // the generation. The old monitor owns the lock and could still spawn.
+    let mut launch: Value =
+        serde_json::from_slice(&fs::read(host.dir(&next[0]).join("launch.json"))?)?;
+    host.scale(1).await?;
+    let preparing = host
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Preparing)
+        })
+        .await?;
+    let pending = preparing
+        .iter()
+        .find(|i| i.phase == Phase::Preparing)
+        .ok_or("missing handoff")?;
+    let a = &pending.assignment;
+    Client::new(origin)?
+        .with_scope(Scope::Network(network))
+        .bearer(token)
+        .read::<atoll_control::ServiceSecrets>(
+            "node.secrets",
+            &atoll_control::SecretRequest {
+                network_id: network,
+                node_id: a.node_id,
+                instance_id: a.id,
+                generation: a.generation,
+            },
+        )
+        .await?;
+    let dir = host.dir(pending);
+    fs::create_dir_all(&dir)?;
+    launch["instance"] = json!(a.id);
+    launch["generation"] = json!(a.generation);
+    launch["port"] = json!(a.port);
+    fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
+    let claiming = fs::File::create_new(dir.join("monitor.lock"))?;
+    claiming.try_lock()?;
+    drop(agent);
+    change(
+        owner,
+        "secret.delete",
+        json!({"environment":"dev", "service":"integrated", "name":"database"}),
+    )
+    .await?;
+    let mut agent = open()?;
+    agent.tick().await?;
+    assert!(!dir.join("status.json").try_exists()?);
+    assert!(host.instances().await?.iter().any(|i| {
+        i.assignment.id == a.id
+            && i.assignment.generation == a.generation
+            && i.phase == Phase::Preparing
+    }));
+
+    // The old monitor disappears without a claim. Even a late invocation
+    // cannot spawn once recovery has recorded the interrupted handoff.
+    drop(claiming);
+    agent.tick().await?;
+    assert_eq!(status(&dir)?["exit"], "secret_handoff_failed");
+    atoll_node::supervise(&dir)?;
+    assert_eq!(status(&dir)?["exit"], "secret_handoff_failed");
+
+    // The replacement must fetch its own grant and fail before spawn.
+    let failed = host
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Failed)
+        })
+        .await?;
+    let failed = failed
+        .iter()
+        .find(|i| i.phase == Phase::Failed)
+        .ok_or("missing failure")?;
+    assert_eq!(failed.assignment.generation, a.generation + 1);
+    let reason = &failed
+        .transitions
+        .last()
+        .ok_or("missing transition")?
+        .reason;
+    assert!(reason.contains("database") && reason.contains("integrated"));
+    assert!(
+        !host.dir(failed).try_exists()?,
+        "unclaimed staging must be reclaimed"
+    );
     agent.shutdown().await?;
+    no_plaintext(&host.root, &[&first_value, &second_value])?;
+    let mut snapshot = Vec::new();
+    store.export_snapshot(&mut snapshot)?;
+    let dump = String::from_utf8(snapshot)?;
+    assert!(!dump.contains(&first_value) && !dump.contains(&second_value));
     Ok(())
 }
 
@@ -1163,6 +1665,11 @@ async fn instance_access(
         "motd=hi\nrcon.password=hunter2\n",
     )?;
     fs::write(dir_outside(&host.root), "outside")?;
+    let private = ["rollout-checkpoint", ".tmp-rollout-v1-0123456789abcdef"];
+    for name in private {
+        fs::create_dir_all(data.join(name).join("players"))?;
+        fs::write(data.join(name).join("players/items"), "old save")?;
+    }
     let mut file = target.clone();
     file["path"] = json!("");
     let listing: FileListing = relayed(agent, reader.read("instance.files.list", &file))
@@ -1174,6 +1681,23 @@ async fn instance_access(
             .iter()
             .any(|e| e.name == "server.properties")
     );
+    for name in private {
+        assert!(listing.entries.iter().all(|e| e.name != name));
+        file["path"] = json!(format!("{name}/players"));
+        let listed = relayed(
+            agent,
+            reader.read::<FileListing>("instance.files.list", &file),
+        )
+        .await?;
+        assert!(matches!(listed, Err(e) if e.code == ErrorCode::Forbidden));
+        file["path"] = json!(format!("{name}/players/items"));
+        let read = relayed(
+            agent,
+            reader.read::<FileContent>("instance.files.read", &file),
+        )
+        .await?;
+        assert!(matches!(read, Err(e) if e.code == ErrorCode::Forbidden));
+    }
     file["path"] = json!("server.properties");
     let content: FileContent = relayed(agent, reader.read("instance.files.read", &file))
         .await??

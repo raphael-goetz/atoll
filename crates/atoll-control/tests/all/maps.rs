@@ -408,6 +408,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
                     network_id,
                     node_id,
                     after: 0,
+                    world_recovery: true,
                 }
                 .query(tx, node)?
                 .assignments)
@@ -641,6 +642,7 @@ fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
                     network_id: network,
                     node_id: s.node_id,
                     after: 0,
+                    world_recovery: true,
                 }
                 .query(tx, node)?)
             })

@@ -17,6 +17,7 @@ mod outbox;
 mod reload;
 mod runtime;
 mod transfer;
+mod world;
 
 pub use reload::read_game_reload;
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
@@ -231,8 +232,13 @@ pub struct Agent {
     reloads: reload::Stager,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
+    /// Local assignments still waiting for their first successful recovery.
+    recovering: HashSet<InstanceId>,
     /// Downloads of lifetimes that have not started yet.
     transfers: HashMap<(InstanceId, u64), transfer::Running>,
+    /// The store must record restoration before a backup can capture a
+    /// checkpoint from a writer accepting new player changes.
+    restores: HashMap<(InstanceId, u64), File>,
     /// One transfer at a time fills the artifact cache.
     filling: Arc<tokio::sync::Mutex<()>>,
     /// Answers to relayed reads, sent with the next exchange.
@@ -319,7 +325,9 @@ impl Agent {
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
+            recovering: HashSet::new(),
             transfers: HashMap::new(),
+            restores: HashMap::new(),
             filling: Arc::default(),
             responses: Vec::new(),
             client: base.clone().bearer(identity),
@@ -334,12 +342,15 @@ impl Agent {
     /// transition. This final cleanup also works if control has stopped.
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
-        self.transfers.clear();
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
+            self.withdraw_transfers(&[])?;
             self.processes.reap()?;
-            if !self.processes.retire_absent(&[])? && self.processes.reaped() {
+            if !self.processes.retire_absent(&[])?
+                && self.processes.reaped()
+                && self.transfers.is_empty()
+            {
                 return Ok(());
             }
             if started.elapsed() > grace.saturating_add(Duration::from_secs(5)) {
@@ -347,6 +358,34 @@ impl Agent {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    fn withdraw_transfers(&mut self, assignments: &[Work]) -> Result<HashSet<InstanceId>, Error> {
+        let mut discarded = Vec::new();
+        // A blocking filesystem call can outlive cancellation. Withhold
+        // both exit acknowledgement and reuse for just this instance.
+        let mut fenced = HashSet::new();
+        self.transfers.retain(|&(id, generation), running| {
+            if !running.cancelled()
+                && assignments.iter().any(|w| {
+                    w.assignment.id == id
+                        && w.assignment.generation == generation
+                        && w.assignment.intent == Intent::Run
+                })
+            {
+                return true;
+            }
+            if running.cancelled_and_done() {
+                discarded.push((id, generation));
+                return false;
+            }
+            fenced.insert(id);
+            true
+        });
+        for key in discarded {
+            self.processes.discard_staging(key)?;
+        }
+        Ok(fenced)
     }
 
     /// Keep polling. During an outage existing monitors keep their children
@@ -389,6 +428,7 @@ impl Agent {
             network_id: self.config.network_id,
             node_id: self.config.node_id,
             after,
+            world_recovery: true,
         };
         let response = self
             .client
@@ -423,51 +463,74 @@ impl Agent {
             latest
         };
         self.reloads.retain(&snapshot.assignments);
-        // A withdrawn lifetime needs no download. Its successor writes the
-        // same data directory, so wait until the task has ended.
-        let withdrawn: Vec<_> = self
-            .transfers
-            .keys()
-            .filter(|(id, generation)| {
-                !snapshot.assignments.iter().any(|w| {
-                    w.assignment.id == *id
-                        && w.assignment.generation == *generation
-                        && w.assignment.intent == Intent::Run
-                })
+        // A lost Ready response is settled by the next authenticated poll.
+        // Control removes the restore instruction in that same transaction.
+        self.restores.retain(|&(id, generation), _| {
+            snapshot.assignments.iter().any(|w| {
+                w.assignment.id == id
+                    && w.assignment.generation == generation
+                    && w.world_change.is_some()
             })
-            .copied()
-            .collect();
-        for key in withdrawn {
-            if let Some(running) = self.transfers.remove(&key) {
-                running.cancel().await;
-            }
-        }
+        });
+        let fenced = self.withdraw_transfers(&snapshot.assignments)?;
         self.processes.reap()?;
-        self.processes
+        let settled = self
+            .processes
             .reconcile(&snapshot.assignments, &self.config)?;
+        self.track_recovery(&snapshot.assignments)?;
+        // Publish this host's inventory before asking for any restart.
+        // Lost-monitor receipts can outlive the one-time restore marker.
+        if self.last_sample.is_none() || (self.processes.restored && self.heartbeat_due()) {
+            self.snapshot = Some(snapshot);
+            return self.heartbeat().await;
+        }
         let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
         // Release confirmed exits before admitting any new starts.
         for work in snapshot
             .assignments
             .iter()
-            .filter(|w| w.assignment.intent != Intent::Run)
+            .filter(|w| w.assignment.intent != Intent::Run && !fenced.contains(&w.assignment.id))
         {
             changed |= self.stop(work).await?;
         }
+        // An unstarted preparation from the backup must not get ahead of
+        // the lobby. Keep servicing live neighbours and every stop request.
+        let lobby_first = snapshot.assignments.iter().any(|work| {
+            work.manifest.distro == "lobby" && self.recovering.contains(&work.assignment.id)
+        });
+        if lobby_first {
+            snapshot
+                .assignments
+                .sort_by_key(|work| work.manifest.distro != "lobby");
+        }
+        let mut starting = snapshot.assignments.iter().any(|work| {
+            work.assignment.intent == Intent::Run
+                && (!lobby_first || work.manifest.distro == "lobby")
+                && matches!(
+                    work.phase,
+                    Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
+                )
+        });
         for work in snapshot
             .assignments
             .iter_mut()
-            .filter(|w| w.assignment.intent == Intent::Run)
+            .filter(|w| w.assignment.intent == Intent::Run && !fenced.contains(&w.assignment.id))
         {
-            changed |= self.run_instance(work).await?;
+            if lobby_first
+                && work.manifest.distro != "lobby"
+                && matches!(work.phase, Phase::Assigned | Phase::Preparing)
+                && self.processes.status(work)?.is_none()
+            {
+                continue;
+            }
+            changed |= self.run_instance(work, &mut starting).await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
+        if settled {
+            self.processes.finish_restore()?;
+        }
         self.snapshot = Some(snapshot);
-        if changed
-            || self
-                .last_sample
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
-        {
+        if changed || self.heartbeat_due() {
             self.heartbeat().await?;
         }
         // Operator reads must never stall supervision. A host without the
@@ -561,9 +624,12 @@ impl Agent {
                 }) else {
                     continue;
                 };
-                if let Err(error) =
-                    access::spool(dir, delivery.queued.sequence, &delivery.queued.command)
-                {
+                if let Err(error) = access::spool(
+                    dir,
+                    delivery.queued.sequence,
+                    &delivery.queued.command,
+                    delivery.queued.accepted_at,
+                ) {
                     warn!(instance = %delivery.instance_id, %error, "could not spool a console command");
                 }
             }
@@ -578,6 +644,46 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    fn track_recovery(&mut self, assignments: &[Work]) -> Result<(), Error> {
+        if self.local_forwarding.is_none()
+            || (!self.processes.restored
+                && self.last_sample.is_some()
+                && self.recovering.is_empty())
+        {
+            return Ok(());
+        }
+        let mut pending = HashSet::new();
+        for work in assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run)
+        {
+            let id = work.assignment.id;
+            let recovering = self.processes.restored || self.recovering.contains(&id);
+            if !recovering && self.last_sample.is_some() {
+                continue;
+            }
+            if (recovering
+                && matches!(
+                    work.phase,
+                    Phase::Assigned | Phase::Preparing | Phase::Starting
+                ))
+                || self
+                    .processes
+                    .status(work)?
+                    .is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST))
+            {
+                pending.insert(id);
+            }
+        }
+        self.recovering = pending;
+        Ok(())
+    }
+
+    fn heartbeat_due(&self) -> bool {
+        self.last_sample
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
     }
 
     /// Publish current host pressure and generation-specific process samples.
@@ -720,7 +826,7 @@ impl Agent {
             .await
     }
 
-    async fn run_instance(&mut self, work: &mut Work) -> Result<bool, Error> {
+    async fn run_instance(&mut self, work: &mut Work, starting: &mut bool) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
             let elapsed = Timestamp::now()
@@ -734,6 +840,28 @@ impl Agent {
                 .await;
         }
         if let Some(status) = self.processes.status(work)? {
+            // A monitor can outlive the agent. On adoption, fence Ready
+            // behind any backup which began during the interruption.
+            if status.exit.is_none()
+                && matches!(
+                    work.world_change,
+                    Some(
+                        atoll_control::WorldChange::Restore(_)
+                            | atoll_control::WorldChange::RestoreLatest
+                    )
+                )
+                && let Some(local) = self.local_forwarding.as_deref().and_then(Path::parent)
+                && let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.restores.entry((a.id, a.generation))
+            {
+                match transfer::world_lease(local) {
+                    Ok(lease) => {
+                        slot.insert(lease);
+                    }
+                    Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                    Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+                }
+            }
             self.orphaned(work, status.orphan);
             if let Some(reason) = status.exit {
                 // Parent EOF can stop a bundled server before control records
@@ -751,9 +879,20 @@ impl Agent {
                                 | "startup_timeout"
                                 | "health_timeout"
                                 | "spawn_failed"
+                                | "secret_handoff_failed"
                                 | "port_busy"
                                 | MONITOR_LOST
                         ));
+                if retry
+                    && self.recovering.contains(&a.id)
+                    && reason == MONITOR_LOST
+                    && matches!(work.phase, Phase::Ready | Phase::Allocated)
+                {
+                    if *starting {
+                        return Ok(false);
+                    }
+                    *starting = true;
+                }
                 let outcome = status.runtime.and_then(|r| r.outcome);
                 return self
                     .report(work, Phase::Failed, &reason, retry, outcome)
@@ -826,13 +965,20 @@ impl Agent {
         if self.processes.retiring() {
             return Ok(false);
         }
+        let key = (a.id, a.generation);
+        // The monitor may have started without publishing its claim yet.
+        // Never fetch a second set of values for it.
+        if self.processes.handing_off(work)? {
+            return Ok(false);
+        }
         // Transfers run beside this loop. Only a fresh one gets a moment, so
         // that a lifetime with everything in the cache starts in this tick.
-        let key = (a.id, a.generation);
         let policy = &self.config.supervision;
         let mut wait = Duration::ZERO;
         if !self.transfers.contains_key(&key) {
-            wait = Duration::from_millis(500);
+            if work.manifest.secrets.is_empty() {
+                wait = Duration::from_millis(500);
+            }
             let transfer = transfer::Transfer {
                 client: self.client.clone(),
                 limit: Duration::from_millis(policy.startup_ms),
@@ -853,8 +999,12 @@ impl Agent {
             return Ok(false);
         };
         self.transfers.remove(&key);
-        let executable = match result {
-            Ok(path) => path,
+        if result.is_err() {
+            self.processes.discard_staging(key)?;
+        }
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(transfer::Failure::Secret(error)) => return self.secret_failure(work, error).await,
             Err(transfer::Failure::Agent(error)) => return Err(error),
             Err(transfer::Failure::Report { reason, retry }) => {
                 let retry = retry && a.restarts < policy.restart_limit;
@@ -863,10 +1013,24 @@ impl Agent {
         };
         // A transfer can outlast the original instruction. Recheck the
         // generation, intent and pins before handing off to the monitor.
+        if !self.current(work).await? {
+            self.processes.discard_staging(key)?;
+            return Ok(false);
+        }
+        if let Some(lease) = prepared.lease {
+            self.restores.insert(key, lease);
+        }
+        self.processes
+            .start(work, prepared.executable, &self.config, prepared.secrets)?;
+        Ok(false)
+    }
+
+    async fn current(&self, work: &Work) -> Result<bool, Error> {
         let poll = Poll {
             network_id: self.config.network_id,
-            node_id: a.node_id,
+            node_id: work.assignment.node_id,
             after: 0,
+            world_recovery: true,
         };
         let current = self
             .client
@@ -874,11 +1038,43 @@ impl Agent {
             .await?
             .output;
         self.validate(&current)?;
-        if current.generation >= self.processes.last_cursor() && current.assignments.contains(work)
-        {
-            self.processes.start(work, executable, &self.config)?;
+        Ok(
+            current.generation >= self.processes.last_cursor()
+                && current.assignments.contains(work),
+        )
+    }
+
+    async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
+        // A stop, replacement or monitor claim during the request is not a
+        // pre-spawn failure. A claimed generation needs an exit receipt.
+        if !self.current(work).await? || self.processes.status(work)?.is_some() {
+            return Ok(false);
         }
-        Ok(false)
+        let (reason, retry) = match error.code {
+            ErrorCode::NotFound => {
+                // Only an index crosses the bounded report field. Control
+                // renders both names from the immutable template revision.
+                let index = error.details["secret"].as_str().and_then(|missing| {
+                    work.manifest
+                        .secrets
+                        .iter()
+                        .position(|name| name == missing)
+                });
+                let reason = index.map_or_else(
+                    || "secret_unavailable".into(),
+                    |i| format!("missing_secret_{i}"),
+                );
+                (reason, false)
+            }
+            ErrorCode::Conflict if error.details["reason"] == "secret_rotated" => {
+                ("secret_rotated".into(), true)
+            }
+            ErrorCode::Forbidden => ("secret_access_denied".into(), false),
+            ErrorCode::Unavailable | ErrorCode::Internal => ("secret_unavailable".into(), true),
+            _ => return Err(error.into()),
+        };
+        let retry = retry && work.assignment.restarts < self.config.supervision.restart_limit;
+        self.report(work, Phase::Failed, &reason, retry, None).await
     }
 
     async fn report(

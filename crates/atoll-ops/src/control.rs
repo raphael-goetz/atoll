@@ -25,6 +25,8 @@ pub const NODE_HEARTBEAT: &str = "node.heartbeat";
 pub const NODE_ENROLL: &str = "node.enroll";
 /// Fetch an assignment's verified direct artifact pin.
 pub const NODE_ARTIFACT: &str = "node.artifact";
+/// Fetch only the named credentials of a preparing generation.
+pub const NODE_SECRETS: &str = "node.secrets";
 
 /// Submit sealed game round records of an assignment, protected by the reporting grant.
 pub const NODE_RESULTS: &str = "node.results";
@@ -233,6 +235,17 @@ where
 {
     const REPORTED: &'static [&'static str] = I::REPORTED;
 
+    fn related_grants(input: &I, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        let mut grants = Vec::new();
+        if matches!(Self::NAME, "scene.play" | "scene.stop") {
+            grants.push("players.read".into());
+        }
+        if !input.secret_grants(tx)?.is_empty() {
+            grants.push("secrets.manage".into());
+        }
+        Ok(grants)
+    }
+
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
         let value = crate::encode(input)?;
         // The runtime shares this queue with typed grants. Reserve their
@@ -255,6 +268,12 @@ where
                     "Use furniture.remove to remove furniture",
                 ));
             }
+            if first == Some(crate::scene_live::PREFIX.trim_end()) {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Use scene.play or scene.stop to control a viewer's scene",
+                ));
+            }
         }
         Ok(value)
     }
@@ -271,7 +290,12 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let prepared = input.preview(
+        // Check before looking up any seat, including on dry runs. The
+        // registry also checks related grants under the writer on apply.
+        if matches!(Self::NAME, "scene.play" | "scene.stop") {
+            ctx.principal.authorize("players.read", None)?;
+        }
+        let mut prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,
             boundary(ctx)?,
@@ -281,7 +305,18 @@ where
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
-        if input.component() {
+        let grants = input.secret_grants(tx)?;
+        if !grants.is_empty() {
+            ctx.principal.authorize("secrets.manage", None)?;
+            // A rollout can bind a revision before it schedules any starts.
+            if preview.impact.changes.get("manifest").is_none() {
+                preview.impact.changes["secrets"] = serde_json::json!(grants);
+            }
+        }
+        prepared.check_writer_secrets(|network, grant| {
+            crate::secrets::require_names(tx, network, grant)
+        })?;
+        if input.component() || !grants.is_empty() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
         if I::PERSON {
@@ -300,7 +335,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if I::PERSON || input.component() {
+        if I::PERSON || input.component() || !input.secret_grants(tx)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx
@@ -336,6 +371,7 @@ macro_rules! contracts {
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
+            registry.register_read_hidden(crate::secrets::Bootstrap, None)?;
             registry.register_read(ArenaMap)?;
             crate::follow::register(registry)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
@@ -390,7 +426,7 @@ contracts! {
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
         domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
         domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
-        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Restore the previous revision of a running rollout or confirm a halted writer restore";
+        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
@@ -415,6 +451,8 @@ contracts! {
         crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Close> => "menu.close", crate::instances::CONSOLE_GRANT, Write, "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
+        crate::scene_live::Request<crate::scene_live::Play> => "scene.play", crate::instances::CONSOLE_GRANT, Write, "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection";
+        crate::scene_live::Request<crate::scene_live::Stop> => "scene.stop", crate::instances::CONSOLE_GRANT, Write, "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::HeartbeatRequest => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
         domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";

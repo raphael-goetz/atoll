@@ -300,6 +300,13 @@ impl Builds {
     }
 }
 
+/// The immutable credentials delivered to this server generation.
+/// The host checks a game's grants before consulting this source.
+pub trait SecretSource: Send + Sync {
+    /// Borrow a credential for a host call. Never log the result.
+    fn expose(&self, name: &str) -> Option<&str>;
+}
+
 /// One per server process: the Wasmtime engine, linker, policy and active builds.
 pub struct GameHost {
     engine: Engine,
@@ -308,6 +315,7 @@ pub struct GameHost {
     builds: Arc<Builds>,
     retired: Mutex<BTreeMap<String, Arc<GameBuild>>>,
     progress: Option<Arc<dyn ProgressSink>>,
+    secrets: Option<Arc<dyn SecretSource>>,
 }
 
 /// A compiled, trial-started component. Staging needs no lock on a running
@@ -380,7 +388,17 @@ impl GameHost {
             builds: Arc::default(),
             retired: Mutex::default(),
             progress: None,
+            secrets: None,
         })
+    }
+
+    /// Make the template's credentials available to games that request them.
+    /// Offline hosts and probes grant no names by default.
+    pub fn with_secrets(mut self, secrets: Arc<dyn SecretSource>) -> Self {
+        if self.policy.permitted.contains(&Capability::Secrets) {
+            self.secrets = Some(secrets);
+        }
+        self
     }
 
     /// Write sealed rounds of every match created from now on to `sink`.
@@ -462,12 +480,14 @@ impl GameHost {
         bytes: &[u8],
     ) -> Result<(Arc<GameBuild>, Option<Arc<GameBuild>>), BuildError> {
         let build = self.load(manifest, bytes)?;
-        GameMatch::trial(&build, &self.policy.budget).map_err(BuildError::Trial)?;
+        GameMatch::trial(&build, &self.policy.budget, self.secrets.clone())
+            .map_err(BuildError::Trial)?;
         Ok(self.publish(build))
     }
 
     /// Validate a development replacement with a join, a tick and a complete
-    /// round. Neither its effects nor its results reach a real match.
+    /// round. Neither its effects nor its results reach a real match. The
+    /// probe reads the same granted credentials as a match on this server.
     pub fn stage_reload(
         &self,
         mut manifest: GameManifest,
@@ -484,6 +504,7 @@ impl GameHost {
             Arc::default(),
             self.policy.budget,
             None,
+            self.secrets.clone(),
         )
         .map_err(|error| BuildError::Trial(error.to_string()))?;
         probe.player_joined(Uuid::from_u128(1), "Trial");
@@ -550,6 +571,7 @@ impl GameHost {
             Arc::clone(&self.builds),
             self.policy.budget,
             self.progress.clone(),
+            self.secrets.clone(),
         )
     }
 
@@ -576,9 +598,11 @@ fn component_error(error: &wasmtime::Error) -> BuildError {
     BuildError::Component(bounded(&format!("{error:#}")))
 }
 
+const DIAGNOSTIC_BYTES: usize = 240;
+
 /// Keep diagnostics short: they can reach reports and logs.
 pub(crate) fn bounded(text: &str) -> String {
-    let mut end = text.len().min(240);
+    let mut end = text.len().min(DIAGNOSTIC_BYTES);
     while !text.is_char_boundary(end) {
         end -= 1;
     }

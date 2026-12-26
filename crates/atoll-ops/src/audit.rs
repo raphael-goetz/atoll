@@ -82,6 +82,11 @@ fn published(root: &Value, schema: &Value, key: &str) -> bool {
 fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
     let mut all = Vec::new();
     alternatives(root, schema, &mut all, 0);
+    // Even an apparent public reference or a malformed numeric input can
+    // be a credential in a write-only field.
+    if all.iter().any(|s| s["writeOnly"] == true) {
+        return json!(REDACTED);
+    }
     match input {
         Value::Null | Value::Bool(_) | Value::Number(_) => input.clone(),
         _ if depth > MAX_DEPTH => json!(REDACTED),

@@ -323,6 +323,9 @@ pub struct Poll {
     /// Last applied snapshot. Omit on restart for a complete resync.
     #[serde(default)]
     pub after: u64,
+    /// The agent understands and enforces checkpoint instructions before launch.
+    #[serde(default)]
+    pub world_recovery: bool,
 }
 
 /// Everything required to adopt or launch this lifetime.
@@ -331,6 +334,9 @@ pub struct Work {
     /// Current instruction and generation fence.
     #[serde(flatten)]
     pub assignment: Assignment,
+    /// Mandatory world verification or restore, bound to this assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_change: Option<crate::WorldChange>,
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
@@ -385,7 +391,19 @@ impl Query for Poll {
                     if a.intent == crate::Intent::Run {
                         s.desired.check_dev_environment(group)?;
                     }
+                    let world_change = group
+                        .rollout
+                        .as_ref()
+                        .map(|r| r.world_change(a))
+                        .transpose()?
+                        .flatten();
+                    // Older agents ignore unrecognized Work fields. Never
+                    // give one a launch it cannot execute safely.
+                    if world_change.is_some() && !self.world_recovery {
+                        continue;
+                    }
                     assignments.push(Work {
+                        world_change,
                         arena_command: s.desired.arena_command(a),
                         dev_command: s.desired.dev_command(a),
                         phase: a.phase(&s.observed),

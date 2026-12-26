@@ -1,6 +1,8 @@
 //! Duty templates and staff identity checks at the operation boundary.
 #![cfg(test)]
 
+mod insights;
+
 use std::{sync::Arc, time::Duration};
 
 use atoll_ai::fake::{FakeProvider, Reply};

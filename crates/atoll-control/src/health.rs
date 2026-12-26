@@ -184,8 +184,14 @@ pub struct Heartbeat {
     pub network_id: NetworkId,
     /// Must match the caller's registered identity.
     pub node_id: NodeId,
+    /// Can verify, retain and restore a world checkpoint before launch.
+    #[serde(default)]
+    pub world_recovery: bool,
     /// Last assignment cursor processed by this node.
     pub generation: u64,
+    /// This agent can fetch assigned service secrets and pass them through stdin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub service_secrets: bool,
     /// Up to 32 short, non-sensitive placement labels.
     pub labels: Vec<String>,
     /// Machine architecture, without a host name.
@@ -686,9 +692,11 @@ mod tests {
         HealthSample {
             at: start,
             heartbeat: Heartbeat {
+                world_recovery: true,
                 network_id,
                 node_id,
                 generation: 1,
+                service_secrets: false,
                 labels: vec![],
                 architecture: "test".into(),
                 physical_cpus: None,

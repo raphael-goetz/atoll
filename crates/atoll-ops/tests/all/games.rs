@@ -134,6 +134,7 @@ impl Fixture {
                 "network.read",
                 "network.write",
                 "network.scale",
+                "secrets.manage",
                 "jobs.read",
                 "jobs.cancel",
                 "ops.production",
@@ -1303,6 +1304,94 @@ async fn a_development_server_keeps_its_results_apart() {
     input["key"] = json!("skirmish");
     let error = f.refused("game.scaffold", input).await;
     assert_eq!(error.details["problems"][0]["path"], "/key");
+}
+
+#[tokio::test]
+async fn a_game_requests_names_but_only_the_deployer_grants_them() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let mut host = f.agent();
+    host.ctx.principal = Principal::new("node", ["node.assignments", "node.report"]).authenticated(
+        PrincipalKind::Node,
+        node.1,
+        TestHost,
+    );
+    host.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let reference = json!({"network_id": f.network(), "node_id": node.0});
+    let snapshot = host.read("node.assignments", reference).await;
+    host.change(
+        "node.heartbeat",
+        json!({
+            "network_id": f.network(), "node_id": node.0, "generation": snapshot["generation"],
+            "service_secrets":true, "architecture":"test", "labels":[], "logical_cpus":4,
+            "total_memory_bytes":4096, "available_memory_bytes":2048, "cpu_millis":0,
+            "cached_digests":[], "instances":[]
+        }),
+    )
+    .await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    let bytes = b"component with an optional credential";
+    let mut push = json!({
+        "key":"hill", "upload":f.upload(bytes).await, "digest":BlobId::digest(bytes),
+        "secrets":["signing", "optional"]
+    });
+    let error = f.refused("game.build.push", push.clone()).await;
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    push["capabilities"] = json!(["secrets"]);
+    let mut invalid = push.clone();
+    invalid["secrets"] = json!(["signing", "signing"]);
+    let error = f.refused("game.build.push", invalid).await;
+    assert_eq!(error.details["path"], "/secrets");
+    let plan = f
+        .call("game.build.push", Mode::DryRun, &push)
+        .await
+        .unwrap();
+    assert_eq!(plan["changes"]["after"]["secrets"], push["secrets"]);
+    f.change("game.build.push", push).await;
+    f.test("hill").await;
+    let deploy = json!({"key":"hill", "secrets":["signing"]});
+    let error = f
+        .agent()
+        .call("game.deploy", Mode::DryRun, &deploy)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let error = f
+        .refused("game.deploy", json!({"key":"hill","secrets":["extra"]}))
+        .await;
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    let plan = f.call("game.deploy", Mode::DryRun, &deploy).await.unwrap();
+    assert_eq!(
+        plan["changes"]["requested_secrets"],
+        json!(["signing", "optional"])
+    );
+    assert_eq!(plan["changes"]["secrets"], json!(["signing"]));
+    let first = f.change("game.deploy", deploy).await;
+    assert_eq!(first["secrets"], json!(["signing"]));
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    let revision = &templates[0]["revisions"]["1"];
+    assert_eq!(revision["secrets"], json!(["signing"]));
+    let pin = revision["game_manifest"].as_str().unwrap().parse().unwrap();
+    let manifest: GuestManifest =
+        serde_json::from_slice(&f.store.blobs().get(pin).unwrap()).unwrap();
+    assert_eq!(manifest.secrets, ["signing", "optional"]);
+
+    // Neither a push nor an earlier grant gives a replacement server access.
+    let hill = json!({"key":"hill"});
+    let game = f.read("game.get", hill.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+    let second = f.change("game.deploy", hill.clone()).await;
+    assert!(second.get("secrets").is_none());
+    let denied = f
+        .agent()
+        .call("game.rollback", Mode::DryRun, &hill)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let rollback = f.call("game.rollback", Mode::DryRun, &hill).await.unwrap();
+    assert_eq!(rollback["changes"]["secrets"], first["secrets"]);
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-social` | lib | Friends, parties, blocks, presence, cross-server invites | GPL | no | no |
 | `atoll-pumpkin` | lib | The only adapter to Pumpkin internals: host lifecycle, events, world, entity, item and pack operations | GPL | yes | no |
 | `atoll-content` | lib | Content definitions (items, blocks, furniture, mobs, sounds, fonts and HUD, menus, scenes), stable logical IDs, validation, carrier allocation | GPL | no | yes |
-| `atoll-model` | lib | Blockbench `.bbmodel` and Java model JSON import, model IR, animation sampler, baking; shared by server and Studio | GPL | no | yes |
+| `atoll-model` | lib | Blockbench `.bbmodel` and Java model JSON import, model IR, animation sampler, scene timelines and baking, shared by server and Studio | GPL | no | yes |
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |

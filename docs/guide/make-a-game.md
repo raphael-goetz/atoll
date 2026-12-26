@@ -178,6 +178,81 @@ roster. Only the game and its manifest may differ. A process restart restores
 the deployed revision. Use `game.test` and `game.deploy` for a lasting change.
 Groups created with the earlier `arena` distro still use rollouts.
 
+## Give a game a service secret
+
+Only grant credentials to a game, server build and node you trust. A game
+that can read a credential can deliberately disclose it through gameplay.
+Use a separate credential for each service and deployment environment.
+
+An older project contains its own copy of the SDK and WIT. Use the current
+`atoll game new` to create a fresh project alongside it. Update the old
+project's `sdk/` from that copy, including `sdk/wit/game.wit`, before
+rebuilding. Check for local edits first.
+
+1. In `game.json`, add `"secrets"` to the existing `capabilities` array
+   and add a top-level `"secrets": ["signing"]`. In Rust, read it with
+   `ctx.secret("signing")` and borrow the value with `expose()`. Handle
+   `HostError::Denied` safely. Local checks, build validation and `game.test`
+   run without live credentials. The activation probe on a managed server
+   can read granted secrets even if the build fails activation. Disable
+   the feature when the credential is absent. Never put a fallback value
+   in the game or its settings.
+2. Review the names and capabilities in `game.json` before pushing.
+   A normal staff `atoll game push` applies the development build without
+   displaying its plan. Test the component again after pushing.
+3. Use `secret.set` with `secrets.manage`. For the example above, supply
+   `environment` as `dev`, `service` as `game-hill`, `name` as `signing`
+   and the credential in `value`. Use 8 bytes to 8 KiB with no leading or
+   trailing whitespace. Select the network explicitly. For multiline values,
+   use the CLI and encode the line breaks in the JSON string. Pipe
+   the complete JSON object from a credential manager into each command
+   below. Review the first plan before applying it with identical input.
+   Keep the value out of command arguments, shell history and project files.
+
+   ```sh
+   atoll ops call secret.set --scope '{"network":"<id>"}' --plan --input -
+   atoll ops call secret.set --scope '{"network":"<id>"}' --apply "$PLAN_ID" --input -
+   ```
+
+4. As a staff member with `secrets.manage` and deployment rights, grant
+   the requested names the server needs. Repeat the grant on each deployment.
+   Omitting `secrets` grants nothing, including when you use **Deploy to
+   development** in Studio. A rollback restores that build's grants.
+
+   ```sh
+   atoll ops call game.deploy --review --scope '{"network":"<id>"}' \
+     --input '{"key":"hill","secrets":["signing"]}'
+   ```
+
+For a hand-written template, set `manifest.secrets` to an array of up to
+16 distinct names. Use 1 to 64 lowercase letters, digits, dots, dashes or
+underscores per name. The service is the group name. The environment is
+the group's deployment environment, independent of the Kraken release.
+Publishing the template and binding a revision with grants to a group both
+require `secrets.manage`. The template plan shows the names. The game gets
+only names it also requested. The standalone proxy keeps its own files.
+
+### Rotate or delete a credential
+
+Run `secret.set` again with the same scope and name and a new value.
+Replacing an existing value in a production environment requires a staff
+session with `ops.production`. Review the plan and pass its digest with
+`--approve-plan "$DIGEST"` on the apply command above. Creating a new
+value does not require that confirmation.
+`secret.list` requires `secrets.read` and shows versions and
+`stale_generations`. Replace those servers and check the list again.
+It includes startups that received the old value but have yet to report
+back. Revoke the old credential at its issuer when the switch is complete.
+Atoll cannot erase a copy a running process already holds.
+
+`secret.delete` takes the same scope and name without `value`. Deletion
+requires staff confirmation with `ops.production` even in development.
+A writable world stays online if its node cannot start the replacement
+or a required secret is missing when the rollout would drain it. A new start
+that requires a missing secret fails before the server launches. Its timeline
+names the secret and template. A deleted entry stays on the list until the
+last generation that received it exits. Older backups can still contain it.
+
 ## Limits
 
 - There are three templates, and nobody can add one without a new Atoll build.

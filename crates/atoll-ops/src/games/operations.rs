@@ -753,6 +753,10 @@ struct PushInput {
     /// Host capabilities the component calls. Those of the template if absent.
     #[serde(default)]
     capabilities: Option<std::collections::BTreeSet<String>>,
+    /// Names requested by the game. Requires the secrets capability.
+    /// No credentials are available in a test or granted by a push.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<String>,
     /// The author's own suite. The one of the template if absent.
     #[serde(default)]
     scenario: Option<Scenario>,
@@ -776,6 +780,7 @@ struct Exam {
     #[serde(rename = "suite")]
     by: SuiteBy,
     capabilities: std::collections::BTreeSet<String>,
+    secrets: Vec<String>,
     scenario: Scenario,
 }
 
@@ -791,6 +796,29 @@ struct Push;
 impl Push {
     /// Read the upload, check it and start it once. Nothing is stored.
     fn check(ctx: &Context, input: &PushInput) -> Result<Checked, ApiError> {
+        if !input.secrets.is_empty()
+            && input
+                .capabilities
+                .as_ref()
+                .is_none_or(|caps| !caps.contains("secrets"))
+        {
+            return Err(refuse(&[Issue::new(
+                "/capabilities",
+                "Request the secrets capability to name credentials",
+            )]));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        if input.secrets.len() > atoll_control::MAX_SERVICE_SECRETS
+            || input
+                .secrets
+                .iter()
+                .any(|name| !atoll_control::valid_secret_name(name) || !names.insert(name))
+        {
+            return Err(refuse(&[Issue::new(
+                "/secrets",
+                "Use up to 16 distinct secret names of 1 to 64 lowercase letters, digits, dots, dashes or underscores",
+            )]));
+        }
         let store = &ctx.service::<WriteServices>()?.store;
         let network = kraken::network(ctx)?;
         let known = store.read(|tx| Ok(record(tx, network, &input.key)?))?;
@@ -828,6 +856,7 @@ impl Push {
                 .capabilities
                 .clone()
                 .unwrap_or_else(|| known.template.capabilities()),
+            secrets: input.secrets.clone(),
             settings: guest.settings,
             game: guest.game,
         };
@@ -837,11 +866,13 @@ impl Push {
             before: Exam {
                 by: now.suite,
                 capabilities: guest.capabilities,
+                secrets: guest.secrets,
                 scenario: now.scenario,
             },
             after: Exam {
                 by: SuiteBy::of(input.scenario.as_ref()),
                 capabilities: manifest.capabilities.clone(),
+                secrets: manifest.secrets,
                 scenario: input
                     .scenario
                     .clone()
@@ -943,6 +974,7 @@ impl Mutation for Push {
             capabilities: input
                 .capabilities
                 .unwrap_or_else(|| known.template.capabilities()),
+            secrets: input.secrets,
             scenario: input.scenario,
         };
         let release = publish_world(

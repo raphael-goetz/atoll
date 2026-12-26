@@ -20,13 +20,14 @@ KillMode=mixed
 TimeoutStopSec=90
 Restart=on-failure
 RestartSec=5
-StateDirectory=atoll atoll/control
+# Keep the writable backup repository outside the control data directory.
+StateDirectory=atoll atoll/control atoll/backups
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/atoll
 UMask=0077
 LimitNOFILE=65536
 
-# Hardening. The data directory is the only writable path.
+# Hardening
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

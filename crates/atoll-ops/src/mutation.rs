@@ -135,6 +135,10 @@ pub trait Mutation: Operation {
         Ok(ctx.clone())
     }
 
+    /// Start durable work after a successful commit. Never called on a retry
+    /// receipt. A worker must also recover the request after a crash.
+    fn committed(&self, _: &Context) {}
+
     /// Redacted resource reference. Never use free-form input as an audit target.
     fn audit_target(_: &Self::Output, impact: &Impact) -> String {
         if impact.resources.is_empty() {
@@ -231,21 +235,21 @@ impl WriteServices {
         }
     }
 
-    pub(crate) async fn audit_access(
-        &self,
+    pub(crate) fn access_row(
         ctx: &Context,
-        op: &Descriptor,
+        operation: &'static str,
+        risk: Risk,
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
-    ) -> Result<(), ApiError> {
+    ) -> AuditRow {
         let (plan_id, digest) = plan.unzip();
-        let mut row = AuditRow {
+        AuditRow {
             actor: ctx.principal.id.clone(),
             kind: ctx.principal.kind(),
             delegation: ctx.principal.credential().map(|id| id.to_string()),
-            operation: op.name.into(),
-            target: target.unwrap_or_else(|| op.name.into()),
+            operation: operation.into(),
+            target: target.unwrap_or_else(|| operation.into()),
             scope: ctx.principal.scope.clone(),
             request_id: ctx.request_id,
             timestamp: Timestamp::now(),
@@ -257,14 +261,25 @@ impl WriteServices {
                 Some(_) => Outcome::Failed,
             },
             metadata: AuditMetadata {
-                risk: Some(op.risk),
+                risk: Some(risk),
                 reason,
                 plan_id,
                 digest,
                 request: ctx.audit_request.clone(),
                 ..Default::default()
             },
-        };
+        }
+    }
+
+    pub(crate) async fn audit_access(
+        &self,
+        ctx: &Context,
+        op: &Descriptor,
+        target: Option<String>,
+        reason: Option<ErrorCode>,
+        plan: Option<(PlanId, String)>,
+    ) -> Result<(), ApiError> {
+        let mut row = Self::access_row(ctx, op.name, op.risk, target, reason, plan);
         let store = self.store.clone();
         let audit = self.audit.clone();
         let principal = ctx.principal.clone();
@@ -590,7 +605,7 @@ impl WriteServices {
             ctx.principal.scope.clone(),
             ctx.request_id,
         );
-        self.store
+        let (output, applied) = self.store
             .write(|tx| {
                 ctx.check_deadline()?;
                 ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
@@ -607,7 +622,7 @@ impl WriteServices {
                             )
                             .into());
                         }
-                        return Ok(receipt.value.output);
+                        return Ok((receipt.value.output, false));
                     }
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
@@ -734,9 +749,12 @@ impl WriteServices {
                 if pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
-                Ok(output)
-            })
-            .map_err(Into::into)
+                Ok((output, true))
+            })?;
+        if applied {
+            op.committed(ctx);
+        }
+        Ok(output)
     }
 }
 

@@ -300,7 +300,7 @@ impl Authority {
                 return Err(SeatError::Full);
             }
             let claims = match &mut context {
-                Context::Managed(tx, network, cache) => {
+                Context::Managed(tx, network, cache, _) => {
                     let network = *network;
                     let tx = &**tx;
                     let directory = cache.get(tx, network, now)?;
@@ -398,7 +398,7 @@ impl Authority {
                 }
             }
             context.remember(id, fingerprint, &limits, now)?;
-            if let Context::Managed(tx, network, _) = &mut context {
+            if let Context::Managed(tx, network, ..) = &mut context {
                 let instance = replica.replica.parse().map_err(|_| SeatError::Stale)?;
                 crate::scaling::reset_idle(tx, *network, instance).map_err(|_| SeatError::Unavailable)?;
             }
@@ -438,7 +438,7 @@ impl Context<'_> {
         {
             return Err(SeatError::Stale);
         }
-        let Self::Managed(tx, network, cache) = self else {
+        let Self::Managed(tx, network, cache, _) = self else {
             return Err(SeatError::Ineligible);
         };
         let dest = self.destination(claim, now)?;

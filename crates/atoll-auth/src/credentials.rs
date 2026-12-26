@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use atoll_ops::{
     Authority, Context, Preview, Principal, PrincipalKind,
-    auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken},
+    auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken, RotateToken},
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
@@ -120,13 +120,21 @@ fn verifier(secret: &str) -> [u8; 32] {
     blake3::derive_key("atoll credential verifier v1", secret.as_bytes())
 }
 
+fn random_bytes() -> Result<[u8; 32], ApiError> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random)
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Credential service unavailable"))?;
+    Ok(random)
+}
+
 // The bundled agent must run before there is an owner. Only an authenticator
 // explicitly initialized by the local launcher recognizes this machine key.
 // Normal delegated node credentials still use the staff-backed proof below.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(super) struct LocalNode {
     network: NetworkId,
     id: TokenId,
+    nonce: [u8; 32],
     verifier: [u8; 32],
 }
 
@@ -175,9 +183,14 @@ fn staff_grants(
         return Err(denied());
     }
     let mut grants = roles::grants(tx, &account.assignments, scope)?;
-    // Player management is available only in an exact staff network scope.
+    // Installation-wide assignments can delegate these grants, but each
+    // request has to name the network whose data it will read.
     if !matches!(scope, Some(Scope::Network(_))) {
-        grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
+        grants.retain(|grant| {
+            !grant.starts_with("players.")
+                && !grant.starts_with("privacy.")
+                && !grant.starts_with("insights.")
+        });
     }
     // Only an explicitly scoped node credential can exercise these.
     grants.retain(|grant| !node_grant(grant));
@@ -253,13 +266,10 @@ impl Credential {
     }
 
     fn issue(&mut self, tx: &mut WriteTx, expected: u64) -> Result<Issued, ApiError> {
-        let mut random = [0; 32];
-        getrandom::fill(&mut random)
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Credential service unavailable"))?;
         let token = format!(
             "{}{}",
             prefix(self.kind())?,
-            blake3::Hash::from_bytes(random).to_hex()
+            blake3::Hash::from_bytes(random_bytes()?).to_hex()
         );
         self.verifier = verifier(&token);
         tx.put(BY_HASH, &lookup(&token), &self.id, Some(0))?;
@@ -290,6 +300,9 @@ impl Credential {
             return Err(denied());
         }
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
+        if !matches!(scope, Some(Scope::Network(_))) {
+            grants.retain(|grant| !grant.starts_with("insights."));
+        }
         // Player management is available only in an exact staff network scope.
         grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
         // Staff may delegate these grants but only an explicitly scoped node
@@ -497,7 +510,8 @@ fn resolve(
 impl Authenticator {
     /// Bind one installation-owned agent to this authenticator and its clones.
     /// The host supplies a private, persistent, randomly generated key. Only
-    /// the returned non-secret token ID belongs in the node registration.
+    /// the stable token ID belongs in the node registration. Each launch of
+    /// the control process gives the bundled node a fresh bearer.
     pub fn bind_local_node(
         &self,
         network: NetworkId,
@@ -507,13 +521,27 @@ impl Authenticator {
         let digest = blake3::keyed_hash(key, &bytes);
         bytes[6..].copy_from_slice(&digest.as_bytes()[..10]);
         let id = TokenId::from_ulid(u128::from_be_bytes(bytes).into());
-        let token = format!("atl_node_{}", blake3::keyed_hash(key, &bytes).to_hex());
-        let binding = LocalNode {
+        let bearer = |nonce: &[u8; 32]| {
+            let mut hash = blake3::Hasher::new_keyed(key);
+            hash.update(b"atoll local node bearer v2");
+            hash.update(&bytes);
+            hash.update(nonce);
+            format!("atl_node_{}", hash.finalize().to_hex())
+        };
+        // Keep only the public nonce and verifier so repeated setup with
+        // the installation key works without retaining the bearer in proofs.
+        let nonce = random_bytes()?;
+        let binding = self.local_node.get_or_init(|| LocalNode {
             network,
             id,
-            verifier: verifier(&token),
-        };
-        if self.local_node.get_or_init(|| binding.clone()) != &binding {
+            nonce,
+            verifier: verifier(&bearer(&nonce)),
+        });
+        let token = bearer(&binding.nonce);
+        if binding.network != network
+            || binding.id != id
+            || !bool::from(binding.verifier.ct_eq(&verifier(&token)))
+        {
             return Err(crate::conflict("A different local node is already bound"));
         }
         Ok((id, token))
@@ -857,6 +885,22 @@ fn revoke(tx: &mut WriteTx, id: TokenId) -> Result<TokenId, ApiError> {
     Ok(id)
 }
 
+// Lookup hashes are independent of verification hashes, so operations by
+// credential ID must find the matching entries without the old bearer.
+fn remove_lookups(tx: &mut WriteTx, selected: impl Fn(&TokenId) -> bool) -> Result<(), ApiError> {
+    let mut hashes = Vec::new();
+    tx.visit(BY_HASH, |hash, row| {
+        if selected(&row.value) {
+            hashes.push((hash, row.version));
+        }
+        Ok(())
+    })?;
+    for (hash, version) in hashes {
+        tx.delete(BY_HASH, &hash, Some(version))?;
+    }
+    Ok(())
+}
+
 impl Change<CreateToken> for Service {
     fn preview(
         &self,
@@ -962,6 +1006,59 @@ impl Query<ListTokens> for Service {
     }
 }
 
+impl Change<RotateToken> for Service {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &RotateToken,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let issuer = global_staff(ctx)?;
+        let token = state
+            .get(CREDENTIALS, &input.token_id)?
+            .filter(|row| row.value.issuer == issuer)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown token"))?
+            .value;
+        let delegation = token
+            .delegation
+            .as_ref()
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown token"))?;
+        let now = Timestamp::now();
+        if token.revoked_at.is_some() || token.expires_at <= now {
+            return Err(crate::conflict("Only active tokens can be rotated"));
+        }
+        let (grants, policy) = token.grants(state, delegation.scope.as_ref(), now, false)?;
+        if !delegation.capabilities.is_subset(&grants) {
+            return Err(forbidden());
+        }
+        // A live node keeps polling between plan and apply. Pin the bearer
+        // generation, which changes on rotation but stays stable on use.
+        let mut plan = preview(
+            token.id,
+            json!({"generation":generation(&token.verifier), "agent_policy":policy}),
+            json!({
+                "kind":delegation.kind, "scope":delegation.scope,
+                "capabilities":delegation.capabilities, "expires_at":token.expires_at,
+            }),
+        );
+        plan.impact.warnings.push(
+            "The old token stops working immediately. Reconnect with the replacement.".into(),
+        );
+        Ok(plan)
+    }
+
+    fn apply(&self, _: &Context, input: RotateToken, tx: &mut WriteTx) -> Result<Issued, ApiError> {
+        let mut row = tx.get(CREDENTIALS, &input.token_id)?.ok_or_else(denied)?;
+        remove_lookups(tx, |id| *id == input.token_id)?;
+        row.value.last_used = None;
+        row.value.issue(tx, row.version)
+    }
+
+    fn target(output: &Issued) -> String {
+        output.id.to_string()
+    }
+}
+
 impl Change<RevokeToken> for Service {
     fn preview(
         &self,
@@ -1011,6 +1108,9 @@ mod tests {
         let mut key = [0; 32];
         getrandom::fill(&mut key).unwrap();
         let (id, token) = auth.bind_local_node(network, &key).unwrap();
+        let (same_id, same_token) = auth.clone().bind_local_node(network, &key).unwrap();
+        assert_eq!(same_id, id);
+        assert!(same_token == token);
         assert!(!auth.owner_exists().unwrap());
         let mut principal = auth
             .clone()
@@ -1039,11 +1139,22 @@ mod tests {
         let standalone = Authenticator::new(store);
         assert!(
             standalone
-                .authenticate(&token, PrincipalKind::Node, scope)
+                .authenticate(&token, PrincipalKind::Node, scope.clone())
                 .is_err()
         );
-        let (restored, _) = standalone.bind_local_node(network, &key).unwrap();
+        let (restored, replacement) = standalone.bind_local_node(network, &key).unwrap();
         assert_eq!(restored, id);
+        assert!(
+            standalone
+                .authenticate(&token, PrincipalKind::Node, scope.clone())
+                .is_err()
+        );
+        assert!(
+            standalone
+                .authenticate(&replacement, PrincipalKind::Node, scope)
+                .unwrap()
+                .allows(NODE_ASSIGNMENTS)
+        );
     }
 
     #[test]

@@ -113,10 +113,20 @@ pub struct SetQueueSettings {
 pub(crate) struct PendingSettings {
     version: u64,
     next: QueueSettings,
+    previous_lobby: Option<GroupId>,
+    at: Timestamp,
 }
 
 impl PendingSettings {
     pub(crate) fn commit(&self, tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        if self.previous_lobby != self.next.policy.lobby {
+            // A drained queue may still contain expired grace tickets.
+            // Count them against the lobby to which they belonged.
+            let original = load(tx, network)?;
+            let mut book = original.clone();
+            book.expire(self.at);
+            book.commit(tx, network, &original, self.previous_lobby, self.at, None)?;
+        }
         tx.put(SETTINGS, &network, &self.next, Some(self.version))?;
         Ok(())
     }
@@ -215,7 +225,78 @@ impl Change for SetQueueSettings {
         }
         let mut prepared = state.prepare(next.clone(), impact);
         prepared.observed = json!({"queue_revision":current.revision});
-        prepared.queues = Some(Box::new(PendingSettings { version, next }));
+        prepared.queues = Some(Box::new(PendingSettings {
+            version,
+            next,
+            previous_lobby: current.policy.lobby,
+            at: now,
+        }));
         Ok(prepared)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use atoll_routing::seats::Member;
+    use atoll_store::{Storage, insights::activity};
+    use atoll_types::{PlayerId, insights::Range, players::SessionEpoch};
+
+    use super::*;
+
+    #[test]
+    fn expired_tickets_stay_with_their_original_lobby() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let old = Some(GroupId::generate());
+        let new = Some(GroupId::generate());
+        let now = Timestamp::now();
+        let arrival = now.checked_sub(Duration::from_secs(120)).unwrap();
+        let member = Member {
+            player: PlayerId(Default::default()),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        let policy = |lobby| QueuePolicy {
+            lobby,
+            ..QueuePolicy::default()
+        };
+        let mut book = Book::default();
+        book.join(&policy(old), arrival, member, "play.example", &[])
+            .unwrap();
+        store
+            .write(|tx| {
+                save(tx, network, &book)?;
+                let version = tx.put(
+                    SETTINGS,
+                    &network,
+                    &QueueSettings {
+                        revision: 1,
+                        policy: policy(old),
+                    },
+                    None,
+                )?;
+                PendingSettings {
+                    version,
+                    next: QueueSettings {
+                        revision: 2,
+                        policy: policy(new),
+                    },
+                    previous_lobby: old,
+                    at: now,
+                }
+                .commit(tx, network)?;
+                Ok(())
+            })
+            .unwrap();
+        let abandoned = |group| {
+            store
+                .read(|tx| activity(tx, network, group, Range::Hours24, now))
+                .unwrap()
+                .abandoned
+        };
+        assert_eq!((abandoned(old), abandoned(new), abandoned(None)), (1, 0, 1));
     }
 }

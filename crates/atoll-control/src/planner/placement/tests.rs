@@ -115,6 +115,31 @@ fn writer_restart_reacquires_the_port_and_the_target_startup_peak() {
             .unwrap()
     };
     assert!(fits(&desired));
+    desired
+        .templates
+        .get_mut(&old.template_id)
+        .unwrap()
+        .revisions
+        .get_mut(&2)
+        .unwrap()
+        .secrets
+        .push("database".into());
+    assert!(!fits(&desired), "unbound host cannot receive a credential");
+    desired.nodes.get_mut(&old.node_id).unwrap().environment = Some("dev".into());
+    assert!(
+        !fits(&desired),
+        "support must be advertised even on a single host"
+    );
+    desired
+        .templates
+        .get_mut(&old.template_id)
+        .unwrap()
+        .revisions
+        .get_mut(&2)
+        .unwrap()
+        .secrets
+        .clear();
+    assert!(fits(&desired));
     desired.network.budget.memory_mib = 767;
     assert!(!fits(&desired), "network peak");
     desired.network.budget = budget;

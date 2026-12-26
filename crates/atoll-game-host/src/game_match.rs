@@ -13,12 +13,11 @@ use wasmtime::{Store, Trap};
 
 use crate::{
     Budget, BuildError, Builds, Effect, EndReason, GameBuild, Loadout, MatchError, ProgressSink,
-    Refusal, ReloadPolicy, RoundOutcome, RoundRecord,
+    Refusal, ReloadPolicy, RoundOutcome, RoundRecord, SecretSource,
     bindings::{
         Game,
         atoll::game::types::{GameEvent, MatchInfo, Player, Setting, Signal, TimerFired},
     },
-    bounded,
     state::{MatchData, MatchState, Member},
 };
 
@@ -78,8 +77,9 @@ fn new_store(
     budget: Budget,
     seed: u64,
     clock: &Arc<AtomicU64>,
+    secrets: Option<Arc<dyn SecretSource>>,
 ) -> Store<MatchState> {
-    let state = MatchState::new(budget, build.manifest.capabilities.clone(), seed, clock);
+    let state = MatchState::new(budget, &build.manifest, seed, clock, secrets);
     let mut store = Store::new(build.pre.engine(), state);
     store.limiter(|state| state);
     store
@@ -96,7 +96,7 @@ fn run<R>(
     let fuel = store.data().budget.fuel_per_callback;
     store.set_fuel(fuel).map_err(|error| EndReason::Trap {
         callback,
-        message: bounded(&format!("{error:#}")),
+        message: store.data().diagnostic(&format!("{error:#}")),
     })?;
     call(instance, store).map_err(|error| {
         if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
@@ -110,7 +110,9 @@ fn run<R>(
             // The cause first: a long backtrace would push it out of the bound.
             EndReason::Trap {
                 callback,
-                message: bounded(&format!("{}: {error:#}", error.root_cause())),
+                message: store
+                    .data()
+                    .diagnostic(&format!("{}: {error:#}", error.root_cause())),
             }
         }
     })
@@ -126,16 +128,16 @@ fn instantiate(
     let fuel = store.data().budget.fuel_per_callback;
     store
         .set_fuel(fuel)
-        .map_err(|error| MatchError::Instantiate(bounded(&format!("{error:#}"))))?;
+        .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
     let instance = build
         .pre
         .instantiate(&mut *store)
-        .map_err(|error| MatchError::Instantiate(bounded(&format!("{error:#}"))))?;
+        .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
     run(store, &instance, "match-created", |game, store| {
         game.atoll_game_callbacks().call_match_created(store, info)
     })
     .map_err(MatchError::Ended)?
-    .map_err(|reason| MatchError::Rejected(bounded(&reason)))?;
+    .map_err(|reason| MatchError::Rejected(store.data().diagnostic(&reason)))?;
     Ok(instance)
 }
 
@@ -147,9 +149,10 @@ impl GameMatch {
         builds: Arc<Builds>,
         budget: Budget,
         progress: Option<Arc<dyn ProgressSink>>,
+        secrets: Option<Arc<dyn SecretSource>>,
     ) -> Result<Self, MatchError> {
         let clock = Arc::new(AtomicU64::new(0));
-        let mut store = new_store(&build, budget, seed, &clock);
+        let mut store = new_store(&build, budget, seed, &clock, secrets);
         let instance = instantiate(&mut store, &build, &info(id, seed, &build))?;
         tracing::info!(match_id = id, game = %build.manifest.game, version = %build.manifest.version, "game match started");
         Ok(Self {
@@ -171,9 +174,13 @@ impl GameMatch {
     }
 
     /// Instantiate a build in a throwaway store and deliver `match-created`.
-    pub(crate) fn trial(build: &GameBuild, budget: &Budget) -> Result<(), String> {
+    pub(crate) fn trial(
+        build: &GameBuild,
+        budget: &Budget,
+        secrets: Option<Arc<dyn SecretSource>>,
+    ) -> Result<(), String> {
         let clock = Arc::new(AtomicU64::new(0));
-        let mut store = new_store(build, *budget, 0, &clock);
+        let mut store = new_store(build, *budget, 0, &clock, secrets);
         instantiate(&mut store, build, &info(0, 0, build))
             .map(drop)
             .map_err(|error| error.to_string())
@@ -545,7 +552,13 @@ impl GameMatch {
         if next.same(&self.build) {
             return Ok(());
         }
-        let mut store = new_store(next, self.budget, self.seed, &self.clock);
+        let mut store = new_store(
+            next,
+            self.budget,
+            self.seed,
+            &self.clock,
+            self.store.data().secrets.clone(),
+        );
         // Guest callbacks may mutate scores and timers before trapping.
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();

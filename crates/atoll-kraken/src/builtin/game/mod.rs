@@ -115,7 +115,7 @@ impl GameResource {
             Self::TabList => super::TAB_LIST,
             Self::Sound => super::SOUND,
             Self::Mob => super::MOB,
-            Self::Scene => "atoll.scene",
+            Self::Scene => super::SCENE,
         }
     }
 

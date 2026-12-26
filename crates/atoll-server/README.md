@@ -397,11 +397,20 @@ The embedded host exposes `RunningEngine::checkpoint()` and
 Persistent checkpoints coordinate player data, terrain, block entities,
 entity regions, points of interest and level metadata. A required write
 failure fails the checkpoint. Only a verified checkpoint advances the
-`.atoll/CURRENT` manifest in the world or overlay directory. A live checkpoint
-pauses simulation between ticks while it copies, syncs and verifies the files.
+`.atoll/CURRENT` manifest in the world or overlay directory. An explicit
+`checkpoint()` pauses simulation while it copies, syncs and verifies the files.
+
+Periodic checkpoints use `RunningEngine::background_checkpoint()`. The game
+continues during the initial copy and final verification. One tick flushes
+pending writes. A later tick flushes again, checks for changes and copies
+what remains. If the check and copy exceed their budget, the previous
+checkpoint stays current. See the [backup guide](../../docs/guide/upgrades.md#how-current-a-world-in-a-backup-is)
+for the schedule and limits.
+
 Each distinct checkpoint stores a full copy of the world or overlay. Allow
-space for these copies and the temporary staging directory. The server
-keeps previous checkpoints until an operator removes them.
+space for the current and previous distinct checkpoints and a temporary
+copy. After publishing a new digest, the server removes older copies.
+A backup reading one can delay its removal until a later publication.
 
 To recover, stop the writer and read `digest` from `.atoll/CURRENT`. Copy the
 contents of `.atoll/checkpoints/<digest>/`, including hidden files, into a

@@ -561,6 +561,7 @@ dependencies = [
  "tracing",
  "ulid",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -736,6 +737,7 @@ dependencies = [
 name = "atoll-node"
 version = "0.0.0"
 dependencies = [
+ "aho-corasick",
  "atoll-api",
  "atoll-auth",
  "atoll-client",
@@ -759,6 +761,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -990,6 +993,7 @@ dependencies = [
  "getrandom 0.4.4",
  "redb",
  "ring",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

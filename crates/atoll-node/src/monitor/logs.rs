@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use aho_corasick::{Anchored, automaton::Automaton, nfa::contiguous::NFA};
+use atoll_control::ServiceSecrets;
+
 struct Log {
     path: PathBuf,
     file: File,
@@ -60,9 +63,23 @@ impl Log {
 pub(super) struct Capture {
     pub(super) rotations: AtomicU64,
     pub(super) error: AtomicBool,
+    secrets: Option<NFA>,
 }
 
 impl Capture {
+    pub(super) fn new(values: &ServiceSecrets) -> io::Result<Self> {
+        let secrets = if values.is_empty() {
+            None
+        } else {
+            let patterns = values.values().map(|value| value.expose().as_bytes());
+            Some(NFA::new(patterns).map_err(|_| io::Error::other("cannot protect logs"))?)
+        };
+        Ok(Self {
+            secrets,
+            ..Self::default()
+        })
+    }
+
     pub(super) fn spawn(
         self: &Arc<Self>,
         directory: &Path,
@@ -73,25 +90,65 @@ impl Capture {
         let mut log = Some(Log::new(directory.join(name), limit)?);
         let state = self.clone();
         thread::Builder::new().spawn(move || {
-            let mut buf = [0; 8192];
-            loop {
-                let count = match pipe.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => {
-                        state.error.store(true, Relaxed);
-                        break;
-                    }
-                };
+            let result = state.drain(&mut pipe, |bytes| {
                 if let Some(writer) = &mut log
-                    && writer.append(&buf[..count], &state.rotations).is_err()
+                    && writer.append(bytes, &state.rotations).is_err()
                 {
                     state.error.store(true, Relaxed);
                     log = None;
                 }
+            });
+            if result.is_err() {
+                state.error.store(true, Relaxed);
             }
         })
+    }
+
+    // Mask accidental echoes before writing even the first fragment to
+    // disk. Carry the search state across reads, including overlapping
+    // matches, and release live log lines as soon as no prefix is pending.
+    fn drain(&self, pipe: &mut impl Read, mut write: impl FnMut(&[u8])) -> io::Result<()> {
+        let mut state = self
+            .secrets
+            .as_ref()
+            .map(|nfa| nfa.start_state(Anchored::No))
+            .transpose()
+            .map_err(|_| io::Error::other("cannot protect logs"))?;
+        let mut pending = Vec::new();
+        let mut buf = [0; 8192];
+        loop {
+            let count = match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let (Some(nfa), Some(current)) = (&self.secrets, &mut state) else {
+                write(&buf[..count]);
+                continue;
+            };
+            let mut safe = 0;
+            for &byte in &buf[..count] {
+                pending.push(byte);
+                *current = nfa.next_state(Anchored::No, *current, byte);
+                if nfa.is_start(*current) {
+                    safe = pending.len();
+                } else if nfa.is_match(*current) {
+                    let length = (0..nfa.match_len(*current))
+                        .map(|i| nfa.pattern_len(nfa.match_pattern(*current, i)))
+                        .max()
+                        .unwrap_or_default();
+                    let start = pending.len() - length;
+                    pending[start..].fill(b'*');
+                }
+            }
+            // Even a never-ending run of prefixes holds at most one value.
+            safe = safe.max(pending.len().saturating_sub(nfa.max_pattern_len()));
+            write(&pending[..safe]);
+            pending.drain(..safe);
+        }
+        write(&pending);
+        Ok(())
     }
 
     pub(super) fn finish(&self, readers: [JoinHandle<()>; 2]) {
@@ -113,6 +170,25 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn overlapping_values_split_across_reads_are_masked_before_rotation() -> io::Result<()> {
+        use atoll_control::SecretValue;
+
+        let values = ServiceSecrets::from([
+            ("short".into(), SecretValue::new("abc".into())),
+            ("long".into(), SecretValue::new("abcde".into())),
+            ("overlap".into(), SecretValue::new("def".into())),
+        ]);
+        let directory = tempfile::tempdir()?;
+        let capture = Arc::new(Capture::new(&values)?);
+        let input = Cursor::new(b"ok ab").chain(Cursor::new(b"cdef!"));
+        let reader = capture.spawn(directory.path(), "out", 5, input)?;
+        reader.join().map_err(|_| io::Error::other("reader"))?;
+        assert_eq!(fs::read(directory.path().join("out.1"))?, b"ok **");
+        assert_eq!(fs::read(directory.path().join("out"))?, b"****!");
+        Ok(())
+    }
 
     #[test]
     fn log_bytes_cross_read_and_rotation_boundaries() -> io::Result<()> {

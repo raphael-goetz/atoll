@@ -354,7 +354,7 @@ impl Change<AssignRole> for Service {
     ) -> Result<Preview, ApiError> {
         let actor = global_staff(ctx)?;
         validate_scope(input.scope.as_ref())?;
-        let role = roles::role(state, &input.role)?;
+        let role = roles::role_in_scope(state, &input.role, input.scope.as_ref())?;
         may_delegate(state, actor, &role, input.scope.as_ref())?;
         let target = account(state, input.account_id)?;
         if target.value.state != AccountState::Active {

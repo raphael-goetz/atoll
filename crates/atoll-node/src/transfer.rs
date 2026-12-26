@@ -8,13 +8,16 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use atoll_client::Client;
-use atoll_control::{FetchArtifact, Work};
-use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP};
+use atoll_control::{FetchArtifact, SecretRequest, ServiceSecrets, Work, WorldChange};
+use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP, NODE_SECRETS};
 use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, CallRequest, CallResponse, Cursor, ErrorCode, NetworkId, NodeId};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -120,6 +123,8 @@ pub(crate) enum Failure {
         /// succeed, so this one counts against the restart limit.
         retry: bool,
     },
+    /// Secret delivery failed. The agent checks the current lifetime before reporting it.
+    Secret(ApiError),
     /// Control refused the request. The agent refreshes its assignments.
     Agent(Error),
 }
@@ -148,21 +153,77 @@ impl Failure {
     }
 }
 
-/// A running transfer. Dropping it stops the task at its next await.
-pub(crate) struct Running(JoinHandle<Result<PathBuf, Failure>>);
+pub(super) struct Prepared {
+    pub executable: PathBuf,
+    pub secrets: ServiceSecrets,
+    pub lease: Option<fs::File>,
+}
+
+/// Fetch first, then prepare the world on a blocking worker. Keep the actual
+/// task's handle in both phases: cancelling a wrapper future would leave the
+/// blocking copy running after the node had acknowledged the withdrawal.
+pub(crate) struct Running {
+    task: JoinHandle<Result<Prepared, Failure>>,
+    cancel: Arc<AtomicBool>,
+    world: Option<(PathBuf, WorldChange)>,
+    local_node: Option<PathBuf>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.abort();
+        self.cancel.store(true, Ordering::Release);
+        self.task.abort();
     }
 }
 
 impl Running {
     /// The result if it arrives within this time. A finished transfer must
     /// not be asked again.
-    pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<PathBuf, Failure>> {
-        match tokio::time::timeout(wait, &mut self.0).await {
+    pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<Prepared, Failure>> {
+        // The all-in-one host backs up assignments before reading the worlds.
+        // Defer this change while it holds the node directory exclusively.
+        // Never block supervision or delay a withdrawal behind a large backup.
+        let lease = if self.world.is_some()
+            && let Some(local) = &self.local_node
+        {
+            if !self.task.is_finished() {
+                return None;
+            }
+            match world_lease(local) {
+                Ok(lease) => Some(lease),
+                Err(fs::TryLockError::WouldBlock) => return None,
+                Err(fs::TryLockError::Error(error)) => {
+                    return Some(Err(Failure::Agent(error.into())));
+                }
+            }
+        } else {
+            None
+        };
+        match tokio::time::timeout(wait, &mut self.task).await {
             Err(_) => None,
+            Ok(Ok(Ok(mut prepared))) if self.world.is_some() => {
+                let (data, change) = self.world.take()?;
+                let cancel = self.cancel.clone();
+                self.task = tokio::task::spawn_blocking(move || {
+                    crate::world::prepare_unless(&data, &change, &|| {
+                        cancel.load(Ordering::Acquire)
+                    })
+                    .map_err(|error| {
+                        warn!(
+                            reason = error.reason(),
+                            "cannot prepare the world for this rollout"
+                        );
+                        Failure::fixed(error.reason())
+                    })?;
+                    // Hand the lease to the agent without a gap between the
+                    // directory exchange and the acknowledged Ready report.
+                    let hold =
+                        matches!(change, WorldChange::Restore(_) | WorldChange::RestoreLatest);
+                    prepared.lease = lease.filter(|_| hold);
+                    Ok(prepared)
+                });
+                None
+            }
             Ok(Ok(result)) => Some(result),
             Ok(Err(_)) => Some(Err(Failure::Agent(Error::Local(io::Error::other(
                 "transfer stopped",
@@ -170,19 +231,45 @@ impl Running {
         }
     }
 
-    /// Stop and wait until the task no longer touches the data directory.
-    pub(crate) async fn cancel(mut self) {
-        self.0.abort();
-        let _ = (&mut self.0).await;
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
     }
+
+    /// Abort a pending download, or ask a blocking copy to wind down.
+    /// Keep its handle until the worker has actually dropped its locks.
+    pub(crate) fn cancelled_and_done(&self) -> bool {
+        if !self.cancel.swap(true, Ordering::AcqRel) {
+            self.task.abort();
+        }
+        self.task.is_finished()
+    }
+}
+
+pub(super) fn world_lease(local: &std::path::Path) -> Result<fs::File, fs::TryLockError> {
+    let node = fs::File::open(local).map_err(fs::TryLockError::Error)?;
+    node.try_lock_shared()?;
+    Ok(node)
 }
 
 impl Transfer {
     pub(crate) fn spawn(self, work: Work) -> Running {
-        Running(tokio::spawn(async move { self.run(&work).await }))
+        let world = work
+            .world_change
+            .clone()
+            .map(|change| (artifacts::data_dir(&self.directory), change));
+        Running {
+            cancel: Arc::default(),
+            local_node: self
+                .forwarding
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(PathBuf::from),
+            task: tokio::spawn(async move { self.run(&work).await }),
+            world,
+        }
     }
 
-    async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
+    async fn run(&self, work: &Work) -> Result<Prepared, Failure> {
         if work.manifest.check_profile().is_err() {
             return Err(Failure::fixed("invalid_manifest"));
         }
@@ -243,7 +330,27 @@ impl Transfer {
             })?;
         content::configure(&self.directory, provisioned.as_ref())
             .map_err(|_| Failure::fixed("invalid_configuration"))?;
-        Ok(executable)
+        // Fetch only after staging, outside the shared cache lock. A slow
+        // reply must not keep another assignment from renewing its lease.
+        let secrets = if work.manifest.secrets.is_empty() {
+            ServiceSecrets::new()
+        } else {
+            let request = SecretRequest {
+                network_id: self.network_id,
+                node_id: self.node_id,
+                instance_id: work.assignment.id,
+                generation: work.assignment.generation,
+            };
+            control
+                .ask(NODE_SECRETS, &request)
+                .await
+                .map_err(Failure::Secret)?
+        };
+        Ok(Prepared {
+            executable,
+            secrets,
+            lease: None,
+        })
     }
 
     async fn fetch(&self, work: &Work) -> Result<(), Error> {
@@ -355,13 +462,15 @@ async fn prepare_dev_roots(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn dev_staging_leaves_other_environments_untouched() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let instances = root.join("dev/instances");
@@ -388,6 +497,28 @@ mod tests {
         fs::hard_link(&private, directory.join("linked"))?;
         assert!(prepare_dev_roots(&directory).await.is_err());
         assert_eq!(fs::read(&private)?, b"private");
+        Ok(())
+    }
+
+    #[test]
+    fn local_world_changes_share_the_node_but_wait_for_a_backup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let backup = fs::File::open(root.path())?;
+        let one = world_lease(root.path())?;
+        let two = world_lease(root.path())?;
+        assert!(matches!(
+            backup.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop((one, two));
+        backup.try_lock()?;
+        assert!(matches!(
+            world_lease(root.path()),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(backup);
+        world_lease(root.path())?;
         Ok(())
     }
 }

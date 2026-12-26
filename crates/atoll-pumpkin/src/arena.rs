@@ -335,6 +335,13 @@ impl Arena {
             .find_map(|(&id, entry)| (entry.world.uuid == world).then_some(id))
     }
 
+    pub(crate) fn match_round(&self, world: Uuid) -> Option<(MatchId, u64)> {
+        lock(&self.matches)
+            .iter()
+            .find(|(_, entry)| entry.world.uuid == world && entry.state != MatchState::Resetting)
+            .map(|(id, entry)| (*id, entry.resets))
+    }
+
     /// Map name of the match that runs in this world.
     pub(crate) fn map_of(&self, world: Uuid) -> Option<String> {
         lock(&self.matches)

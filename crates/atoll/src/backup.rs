@@ -37,21 +37,28 @@ pub(super) fn command() -> Command {
 pub(super) fn restore_command() -> Command {
     Command::new("restore")
         .about("Restore a backup generation into an empty directory, with Atoll stopped")
-        .after_help("Start Atoll afterwards with --data-dir pointing at the target.")
+        .after_help(
+            "Use --list to find a generation offline and --verify-only to check it with the key. \
+             After recovery start Atoll with --data-dir pointing at the target.",
+        )
         .arg(
             arg!(--repository <PATH> "Backup repository directory")
                 .value_parser(value_parser!(PathBuf))
                 .required(true),
         )
         .arg(
+            arg!(--list "List generation IDs and unreadable manifests without a recovery key")
+                .conflicts_with_all(["target", "generation", "verify-only", "recovery-key"]),
+        )
+        .arg(
             arg!(--"recovery-key" <PATH> "Recovery key file from atoll backup keygen")
                 .value_parser(value_parser!(PathBuf))
-                .required(true),
+                .required_unless_present("list"),
         )
         .arg(
             arg!(--target <PATH> "Empty or new data directory to restore into")
                 .value_parser(value_parser!(PathBuf))
-                .required_unless_present("verify-only"),
+                .required_unless_present_any(["verify-only", "list"]),
         )
         .arg(arg!(--generation <ID> "Generation to restore (defaults to the newest)"))
         .arg(arg!(--"verify-only" "Decrypt and check the generation without writing anything"))
@@ -60,6 +67,7 @@ pub(super) fn restore_command() -> Command {
 fn failed(error: BackupError) -> ApiError {
     let code = match error {
         BackupError::TargetNotEmpty
+        | BackupError::TargetInRepository
         | BackupError::InvalidRecoveryKey
         | BackupError::WrongRecoveryKey
         | BackupError::NotARepository => ErrorCode::InvalidInput,
@@ -122,6 +130,13 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
             .ok_or_else(|| invalid("Missing a required path"))
     };
     let repository = Repository::open(path("repository")?).map_err(failed)?;
+    if args.get_flag("list") {
+        let inventory = repository.catalogue().map_err(failed)?;
+        return Ok(json!({
+            "generations": inventory.summaries().collect::<Vec<_>>(),
+            "unreadable": inventory.unreadable(),
+        }));
+    }
     let key_file = path("recovery-key")?;
     let text = match fs::read_to_string(key_file) {
         Ok(text) => zeroize::Zeroizing::new(text),
@@ -135,11 +150,11 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
     let key = RecoveryKey::parse(&text).map_err(failed)?;
     let generation = args.get_one::<String>("generation").map(String::as_str);
     if args.get_flag("verify-only") {
-        let id = match generation {
-            Some(id) => id.to_owned(),
-            None => repository.latest().map_err(failed)?.id,
-        };
-        let report = repository.verify(&id, Some(&key)).map_err(failed)?;
+        let report = match generation {
+            Some(id) => repository.verify(id, Some(&key)),
+            None => repository.verify_latest(Some(&key)),
+        }
+        .map_err(failed)?;
         if !report.problems.is_empty() {
             return Err(failed(BackupError::Damaged(report.problems)));
         }

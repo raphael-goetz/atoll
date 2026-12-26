@@ -239,10 +239,11 @@ async fn serve(
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let assignment = link.assignment();
+        let secrets = link.take_secrets();
         let (games, activated) = preparing(link, report, async move {
             tokio::task::spawn_blocking(move || {
-                let games =
-                    MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+                let games = MatchGames::with_secrets(HostPolicy::default(), secrets)
+                    .context("starting the game host")?;
                 let activated = games.load_dir(&staged, assignment)?;
                 Ok((games, activated))
             })
@@ -319,6 +320,15 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+        crate::scenes::install(
+            &engine,
+            content,
+            &actors.hud,
+            sounds.clone(),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -471,8 +481,12 @@ async fn supervise(
                     dev.viewers = engine.debug_connections(atoll_control::MAX_DEV_VIEWERS);
                     dev.profile = engine.profile();
                 }
+                let checkpoint = checkpoints.active_or_due();
+                link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
-                checkpoints.poll(engine).await;
+                if checkpoint && !link.draining() && report.phase.accepting() {
+                    checkpoints.poll(engine).await;
+                }
                 if report.dev.is_some() {
                     crate::dev::render(engine, report, map, games.map(Arc::as_ref));
                 }

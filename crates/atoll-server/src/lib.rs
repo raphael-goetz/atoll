@@ -16,6 +16,7 @@ mod network;
 mod observe;
 pub mod packs;
 mod runtime;
+mod scenes;
 mod sounds;
 
 use std::{

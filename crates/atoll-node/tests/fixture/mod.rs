@@ -1,5 +1,7 @@
 //! Test server run by the supervision harness in a separate process.
 
+pub(super) mod world;
+
 use std::{
     env, fs,
     io::{self, Write},
@@ -10,6 +12,7 @@ use std::{
 
 use atoll_control::{RuntimeOutcome, RuntimePhase, RuntimeReport};
 use atoll_node::RuntimeLink;
+use atoll_types::TemplateId;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 
@@ -23,7 +26,7 @@ struct Launch {
     steady: atoll_control::Resources,
 }
 
-fn settings() -> io::Result<u16> {
+fn settings() -> io::Result<(u16, Option<i64>)> {
     let launch: Launch = serde_json::from_slice(&fs::read("launch.json")?)?;
     let args: Vec<_> = env::args().skip(1).collect();
     if args
@@ -86,7 +89,53 @@ fn settings() -> io::Result<u16> {
             return Err(io::Error::other("worker limit exceeded"));
         }
     }
-    Ok(launch.port)
+    Ok((
+        launch.port,
+        server
+            .get("fixture_schema")
+            .and_then(toml::Value::as_integer),
+    ))
+}
+
+// Both sides derive the expected test value without passing it to the
+// child through a file, an environment variable or an extra argument.
+pub(super) fn synthetic(template: TemplateId, generation: u64) -> String {
+    format!("synthetic-{template}-{generation}")
+}
+
+fn credentials(link: &mut RuntimeLink, schema: Option<i64>) -> io::Result<()> {
+    let values = link.take_secrets();
+    if !Path::new("../data/expect-secrets").try_exists()? {
+        return if values.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("unexpected service credentials"))
+        };
+    }
+    let template = link
+        .template()
+        .ok_or_else(|| io::Error::other("missing template"))?;
+    // A restored writer must receive only the old revision's grant,
+    // even though it runs under a new assignment generation.
+    let (name, version) = match schema {
+        Some(1) => ("database_v1", 1),
+        Some(2) => ("database_v2", 2),
+        _ => ("database", link.assignment().1),
+    };
+    let expected = synthetic(template, version);
+    if values.len() != 1
+        || values
+            .get(name)
+            .is_none_or(|value| value.expose() != expected)
+        || !link.take_secrets().is_empty()
+        || env::vars_os().any(|(k, v)| {
+            k.to_string_lossy().contains(&expected) || v.to_string_lossy().contains(&expected)
+        })
+    {
+        return Err(io::Error::other("incorrect startup credential"));
+    }
+    writeln!(io::stdout().lock(), "startup grant {values:?}")?;
+    Ok(())
 }
 
 // Probe support in a fresh thread. Restricting the harness itself would also
@@ -138,10 +187,11 @@ fn probe_isolation() -> io::Result<()> {
 
 /// Bind the rendered endpoint, signal readiness, and respond to test controls.
 pub(super) async fn server() -> io::Result<()> {
-    let port = settings()?;
+    let (port, schema) = settings()?;
     let mut link = RuntimeLink::register(port)
         .await?
         .ok_or_else(|| io::Error::other("no monitor"))?;
+    credentials(&mut link, schema)?;
     if Path::new("../data/crash-always").try_exists()? {
         std::process::exit(42);
     }
@@ -153,6 +203,22 @@ pub(super) async fn server() -> io::Result<()> {
         participants: Some(0),
         capabilities: [atoll_node::CONSOLE_CAPABILITY.to_owned()].into(),
         ..Default::default()
+    };
+    let _writer = if link.requirements().writable {
+        report
+            .capabilities
+            .extend(["java".to_owned(), "velocity".to_owned()]);
+        match world::open(schema, link.assignment().1) {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                report.phase = RuntimePhase::Failed;
+                report.outcome = Some(RuntimeOutcome::StartupFailed);
+                link.report(&report).await?;
+                return Err(error);
+            }
+        }
+    } else {
+        None
     };
     report.metrics.tick_count = 2;
     if link.requirements().development {
@@ -167,7 +233,7 @@ pub(super) async fn server() -> io::Result<()> {
         report.metrics.tick_count += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let mut listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
     if Path::new("defer-ready").try_exists()? {
         writeln!(io::stdout().lock(), "ATOLL_READY")?;
         fs::write("listening", [])?;
@@ -177,9 +243,15 @@ pub(super) async fn server() -> io::Result<()> {
     }
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut flooded = false;
+    let mut checkpoint = None;
     loop {
         tokio::select! {
-            result = listener.accept() => drop(result?),
+            result = async {
+                match &listener {
+                    Some(socket) => socket.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => drop(result?),
             _ = tick.tick() => {
                 // A failed test drops its temporary directory without stopping us.
                 if !Path::new("launch.json").try_exists()? {
@@ -188,7 +260,23 @@ pub(super) async fn server() -> io::Result<()> {
                 if Path::new("crash").try_exists()? || Path::new("../data/crash-always").try_exists()? {
                     std::process::exit(42);
                 }
-                report.metrics.tick_count += 1;
+                if Path::new("checkpoint").try_exists()? {
+                    // Report to the real monitor throughout a slow save. No
+                    // tick can finish until the save barrier is released.
+                    link.set_checkpointing(!Path::new("legacy-report").try_exists()?);
+                    let start = checkpoint.get_or_insert_with(tokio::time::Instant::now);
+                    if start.elapsed() >= Duration::from_secs(8) {
+                        fs::write("saved", [])?;
+                    }
+                } else {
+                    link.set_checkpointing(false);
+                    if Path::new("defer-probe").try_exists()? {
+                        listener = None;
+                    } else if listener.is_none() {
+                        listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
+                    }
+                    report.metrics.tick_count += 1;
+                }
                 if let Err(error) = link.report(&report).await {
                     // Outlive a lost monitor like a hung server, holding the
                     // inherited lease until killed or the test directory goes.
@@ -217,7 +305,15 @@ pub(super) async fn server() -> io::Result<()> {
                     report.phase = RuntimePhase::Saving;
                     link.report(&report).await?;
                     report.phase = RuntimePhase::Stopped;
-                    report.outcome = Some(RuntimeOutcome::Discarded);
+                    report.outcome = Some(if link.requirements().writable {
+                        if Path::new("fail-save").try_exists()? {
+                            fs::write("../data/world/inventory", "incomplete")?;
+                            std::process::exit(42);
+                        }
+                        world::save()?
+                    } else {
+                        RuntimeOutcome::Discarded
+                    });
                     link.report(&report).await?;
                     return Ok(());
                 }

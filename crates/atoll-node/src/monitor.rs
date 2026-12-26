@@ -24,13 +24,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_control::{Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
+use atoll_control::{
+    Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, ServiceSecrets,
+};
 use atoll_types::{InstanceId, TemplateId};
 use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::runtime::{CONSOLE_CAPABILITY, MonitorLink};
+use crate::runtime::{self, CONSOLE_CAPABILITY, MonitorLink};
 use limits::Limits;
 use logs::Capture;
 
@@ -65,6 +67,9 @@ pub(crate) struct Launch {
     pub map: Option<MapId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
+    /// Only references are durable. A retry must fetch fresh values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_names: Vec<String>,
     pub startup: Resources,
     pub steady: Resources,
     pub grace_ms: u64,
@@ -142,6 +147,7 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        crate::access::console_files(directory, true);
         self.publish(directory)
     }
 
@@ -321,7 +327,7 @@ impl Launch {
             .env_clear()
             .env("ATOLL_INSTANCE_ID", self.instance.to_string())
             .env("ATOLL_GENERATION", self.generation.to_string())
-            .env("ATOLL_RUNTIME_LINK", "1")
+            .env("ATOLL_RUNTIME_LINK", crate::runtime::CHECKPOINT_LINK)
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
         if let Some(template) = self.template {
@@ -333,7 +339,12 @@ impl Launch {
         command
     }
 
-    fn spawn(&self, directory: &Path, lease: Option<&File>) -> io::Result<Child> {
+    fn spawn(
+        &self,
+        directory: &Path,
+        lease: Option<&File>,
+        input: io::PipeReader,
+    ) -> io::Result<Child> {
         let development = self.requirements.as_ref().is_some_and(|r| r.development);
         let mut command =
             if self.cgroup_root.is_some() || (cfg!(target_os = "linux") && development) {
@@ -348,7 +359,7 @@ impl Launch {
                 self.server(directory)
             };
         command
-            .stdin(Stdio::piped())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         spawn(&mut command, lease)
@@ -401,10 +412,9 @@ pub fn exec_server(directory: &Path) -> io::Result<()> {
     Err(io::Error::other("cgroup v2 requires Linux"))
 }
 
-/// Run one generation's detached monitor. Concurrent invocations and retries
-/// after an uncertain launch cannot start a second child for this directory.
-pub fn supervise(directory: &Path) -> io::Result<()> {
-    let launch = Launch::read(directory)?;
+// Serialize an interrupted handoff with the original monitor. Once any
+// status is published, even a delayed invocation can no longer claim it.
+fn unclaimed(directory: &Path) -> io::Result<Option<File>> {
     let lease = File::options()
         .read(true)
         .write(true)
@@ -412,13 +422,35 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
         .truncate(false)
         .open(directory.join("monitor.lock"))?;
     match lease.try_lock() {
-        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
         Ok(()) => {}
     }
     if directory.join("status.json").try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(lease))
+}
+
+/// Recover a credential handoff whose helper belongs to a previous agent.
+/// A monitor holding the lock can still publish its own claim. Otherwise
+/// fence any delayed helper with a terminal receipt before allowing a retry.
+pub(crate) fn recover_handoff(directory: &Path) -> io::Result<()> {
+    let Some(_lease) = unclaimed(directory)? else {
+        return Ok(());
+    };
+    let _server = server_lease(directory)?;
+    let launch = Launch::read(directory)?;
+    Status::new(&launch).finish(directory, "secret_handoff_failed")
+}
+
+/// Run one generation's detached monitor. Concurrent invocations and retries
+/// after an uncertain launch cannot start a second child for this directory.
+pub fn supervise(directory: &Path) -> io::Result<()> {
+    let launch = Launch::read(directory)?;
+    let Some(_lease) = unclaimed(directory)? else {
+        return Ok(());
+    };
     // Created before the claim, so every claim of this version has a lease.
     let server_lease = server_lease(directory)?;
     let mut state = Status::new(&launch);
@@ -433,29 +465,42 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("stop").exists() {
         return state.finish(directory, "cancelled");
     }
+    // A monitor started to finish a cancellation needs no values. For a
+    // real start, even an interrupted handoff must fail before server spawn.
+    let secrets = if launch.secret_names.is_empty() {
+        ServiceSecrets::new()
+    } else {
+        match runtime::read_start(io::stdin().lock()) {
+            Ok(values) if runtime::complete(&launch.secret_names, &values) => values,
+            _ => return state.finish(directory, "secret_handoff_failed"),
+        }
+    };
+    let Ok(capture) = Capture::new(&secrets) else {
+        return state.finish(directory, "log_setup_failed");
+    };
     let Ok(probe) = TcpListener::bind((Ipv4Addr::LOCALHOST, launch.port)) else {
         return state.finish(directory, "port_busy");
     };
     let Ok(mut link) = MonitorLink::bind(&launch) else {
         return state.finish(directory, "link_setup_failed");
     };
+    let Ok(input) = link.bootstrap(&launch, secrets) else {
+        return state.finish(directory, "link_setup_failed");
+    };
+    if directory.join("stop").exists() {
+        return state.finish(directory, "cancelled");
+    }
     drop(probe);
-    let Ok(mut child) = launch.spawn(directory, server_lease.as_ref()) else {
+    let Ok(mut child) = launch.spawn(directory, server_lease.as_ref(), input) else {
         return state.finish(directory, "spawn_failed");
     };
     // The child holds its inherited copy from the moment it exists.
     drop(server_lease);
     state.pid = Some(child.id());
     state.limits_enforced = limits.is_some();
-    let capture = Arc::new(Capture::default());
+    let capture = Arc::new(capture);
     let readers = start_logs(directory, &mut child, &capture, launch.log_bytes);
-    let result = if !child
-        .stdin
-        .take()
-        .is_some_and(|pipe| link.bootstrap(pipe, &launch).is_ok())
-    {
-        Ok("link_setup_failed")
-    } else if readers.is_ok() {
+    let result = if readers.is_ok() {
         Watch {
             launch: &launch,
             directory,
@@ -560,6 +605,7 @@ impl Watch<'_> {
         let started = Instant::now();
         let mut last_sample = None;
         let mut last_healthy = None;
+        let mut paused_for_save = false;
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
@@ -635,6 +681,13 @@ impl Watch<'_> {
                     .as_ref()
                     .is_some_and(|r| r.phase.accepting())
                     && link.fresh(now);
+                // The first tick after a long save starts a fresh probe window.
+                // Readiness still requires a successful connection.
+                if engine_ready && paused_for_save && last_healthy.is_some() {
+                    last_healthy = Some(now);
+                    next_probe = now;
+                }
+                paused_for_save = !engine_ready && link.saving(now);
                 if !engine_ready {
                     changed |= self.state.ready;
                     self.state.ready = false;
@@ -655,7 +708,11 @@ impl Watch<'_> {
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
                 if let Some(last) = last_healthy {
-                    if now.duration_since(last) >= Duration::from_secs(5) {
+                    // A save can delay ticks, not excuse a dead listener on
+                    // a runtime that is still ticking normally.
+                    if now.duration_since(last) >= Duration::from_secs(5)
+                        && (engine_ready || !link.saving(now))
+                    {
                         return Ok("health_timeout");
                     }
                 } else if started.elapsed().as_millis() >= u128::from(self.launch.startup_ms) {
@@ -665,6 +722,8 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
+                // Also expire lines when the runtime never accepts console commands.
+                crate::access::console_files(self.directory, false);
                 self.sample(child);
                 self.state.logs(self.capture);
                 // A transient status-write failure must not stop a working server.
@@ -725,6 +784,7 @@ pub(crate) mod tests {
             map: Some(MapId::generate()),
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
+            secret_names: Vec::new(),
             startup: Resources::default(),
             steady: Resources::default(),
             grace_ms: 100,
