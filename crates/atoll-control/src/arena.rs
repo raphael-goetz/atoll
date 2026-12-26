@@ -171,7 +171,7 @@ impl CreateMatch {
             return Err(conflict("The instance restarted. Reload the match list"));
         }
         let manifest = crate::maps::assigned_manifest(tx, &s.desired, a)?;
-        if manifest.check_profile()? != GroupKind::Arena {
+        if !matches!(manifest.check_profile()?, GroupKind::Arena | GroupKind::Dev) {
             return Err(conflict("Choose an arena template"));
         }
         let runtime = instance

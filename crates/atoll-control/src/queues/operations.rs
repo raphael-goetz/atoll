@@ -168,7 +168,11 @@ impl Change for SetQueueSettings {
                 .as_ref()
                 .map_or("players", |counter| counter.unit.as_str());
             if (lobby && group.kind != GroupKind::Lobby)
-                || (!lobby && !matches!(group.kind, GroupKind::Game | GroupKind::Arena))
+                || (!lobby
+                    && !matches!(
+                        group.kind,
+                        GroupKind::Game | GroupKind::Arena | GroupKind::Dev
+                    ))
                 || (unit != "players"
                     && (mode.is_none()
                         || !matches!(
@@ -177,7 +181,8 @@ impl Change for SetQueueSettings {
                         )))
                 || mode.is_some_and(|r| {
                     r.seats() > group.capacity.players
-                        || (group.kind == GroupKind::Arena && group.capacity.matches == 0)
+                        || (matches!(group.kind, GroupKind::Arena | GroupKind::Dev)
+                            && group.capacity.matches == 0)
                 })
                 || group.capacity.players == 0
             {

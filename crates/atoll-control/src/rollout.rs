@@ -700,7 +700,7 @@ fn gate(
 /// Whether a game replica still hosts a match. Unknown evidence counts as
 /// active so that no round is cut short.
 fn in_match(kind: GroupKind, instance: Option<&Instance>) -> bool {
-    if !matches!(kind, GroupKind::Game | GroupKind::Arena) {
+    if !matches!(kind, GroupKind::Game | GroupKind::Arena | GroupKind::Dev) {
         return false;
     }
     let Some(i) = instance.filter(|i| !i.phase.terminal()) else {
@@ -710,7 +710,7 @@ fn in_match(kind: GroupKind, instance: Option<&Instance>) -> bool {
         return true;
     };
     if runtime.game_phase.is_none() && runtime.arena.is_none() {
-        return true;
+        return kind != GroupKind::Dev;
     }
     runtime.arena.as_ref().is_some_and(|arena| {
         arena
@@ -766,7 +766,8 @@ pub(crate) fn roll_back(
             .slots
             .iter()
             .any(|slot| matches!(slot.state, SlotState::Restarting | SlotState::Done));
-    let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
+    let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena)
+        || (group.kind == GroupKind::Dev && group.capacity.matches > 0);
     let mut recovering = false;
     let mut withdrawn = Vec::new();
     for slot in &mut rollout.slots {
@@ -1332,10 +1333,12 @@ fn empty(
     effects: &mut Effects,
 ) -> Result<bool, ApiError> {
     if in_match(group.kind, instance)
-        || (matches!(group.kind, GroupKind::Game | GroupKind::Arena)
-            && crate::queues::load(env.tx, network)?
-                .dedicated(group.id)
-                .any(|id| id == (lifetime.instance, lifetime.generation)))
+        || (matches!(
+            group.kind,
+            GroupKind::Game | GroupKind::Arena | GroupKind::Dev
+        ) && crate::queues::load(env.tx, network)?
+            .dedicated(group.id)
+            .any(|id| id == (lifetime.instance, lifetime.generation)))
     {
         effects.events.push(json!({"match_in_progress": lifetime}));
         return Ok(false);

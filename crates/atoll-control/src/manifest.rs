@@ -199,7 +199,14 @@ impl GroupKind {
                 matches!(self, Self::Build | Self::Survival | Self::Dev)
             }
             "mob_ai" | "natural_spawning" => matches!(self, Self::Survival | Self::Dev),
-            "hot_reload" => self == Self::Dev,
+            "hot_reload"
+            | crate::DEV_CAPABILITY
+            | "items"
+            | "block_ticks"
+            | "fluids"
+            | "dynamic_light"
+            | "daylight_cycle"
+            | "weather_cycle" => self == Self::Dev,
             _ => false,
         }
     }
@@ -256,6 +263,28 @@ impl Manifest {
         };
         if !compatible {
             return Err(ManifestError::WorldPolicy.at("manifest.world"));
+        }
+        if distro == GroupKind::Dev {
+            if self.capacity.matches > u32::from(crate::MAX_ARENA_MATCHES)
+                || ((self.game.is_some() || self.map.is_some()) && self.capacity.matches == 0)
+            {
+                return Err(invalid(
+                    "manifest.capacity.matches",
+                    "Reserve 1 to 32 slots for development matches",
+                ));
+            }
+            if self.capacity.matches > 0 && self.world == WorldPolicy::Writable {
+                return Err(invalid(
+                    "manifest.world",
+                    "Development matches need a disposable world",
+                ));
+            }
+            if self.game.is_some() && self.game_manifest.is_none() {
+                return Err(invalid(
+                    "manifest.game_manifest",
+                    "Pin a manifest for the development game",
+                ));
+            }
         }
         if self.game.is_some() && !distro.supports("games") {
             return Err(ManifestError::MissingCapability.at("manifest.game"));
@@ -316,7 +345,7 @@ impl Manifest {
                 })?;
             let target = &release.compatibility.target;
             registry = release.artifacts.get("registry").copied();
-            if target != "default" && target != &self.distro {
+            if target != "default" && target != &self.distro && distro != GroupKind::Dev {
                 return Err(ManifestError::ReleaseTarget.at("manifest.content_release"));
             }
             distro.check_capabilities(
@@ -426,6 +455,29 @@ mod tests {
             "capacity": {"players": 16, "custom": {"teams": 4}}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn development_supports_persistent_worlds_or_isolated_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        template
+            .required_capabilities
+            .insert(crate::DEV_CAPABILITY.into());
+        assert!(template.check_profile().is_err());
+        template.distro = "dev".into();
+        template.world = WorldPolicy::Writable;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Dev);
+        template.game = Some(BlobId::digest(b"game"));
+        template.game_manifest = Some(BlobId::digest(b"manifest"));
+        assert!(template.check_profile().is_err());
+        template.capacity.matches = 1;
+        assert!(template.check_profile().is_err());
+        template.world = WorldPolicy::CopyOnWrite;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Dev);
+        template.capacity.matches = 33;
+        assert!(template.check_profile().is_err());
     }
 
     #[test]

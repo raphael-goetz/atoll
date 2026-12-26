@@ -80,7 +80,8 @@ pub(crate) fn prepare(
         for_pin(&objects, manifest.runtime_digest, pin).verify(pin)?;
     }
     if manifest.map.is_some()
-        && (manifest.distro != "arena" || !crate::arena_map::staged(directory))
+        && (!matches!(manifest.distro.as_str(), "arena" | "dev")
+            || !crate::arena_map::staged(directory))
     {
         // A direct pin alone does not provide a complete world tree.
         return Err(PrepareError::Map);
@@ -239,6 +240,15 @@ fn render(
     let writable = work.manifest.world == WorldPolicy::Writable;
     if !writable {
         storage.insert("directory".into(), "world".into());
+    }
+    if work.manifest.distro == "dev" && !writable {
+        server.insert("player_data".into(), false.into());
+        let matches = work.manifest.capacity.matches;
+        if matches > 0 {
+            section(server, "arena")?.insert("matches".into(), matches.into());
+            section(server, "storage")?.insert("missing_chunks".into(), "empty".into());
+            server.insert("world".into(), "void".into());
+        }
     }
     section(server, "capabilities")?.insert("chunk_saving".into(), writable.into());
     toml::to_string(&config).map_err(|_| PrepareError::Config)
