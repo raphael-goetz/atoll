@@ -89,7 +89,10 @@ to trusted components.
 A trap, exhausted fuel or a memory overrun ends only that match. The host
 drops the instance, clears the roster and timers and keeps the `EndReason`
 (`FuelExhausted`, `MemoryLimit`, `Trap` with a bounded diagnostic, or
-`Closed`). Other matches in the same process keep running. Fuel makes the
+`Closed`). Other matches in the same process keep running. A managed server
+closes the arena slot of a match whose guest stops during a round, and the
+proxy sends its players on. On a development server the slot stays, so that
+another build can replace the game. Fuel makes the
 budget deterministic, so a replay of the same inputs ends at the same point.
 
 ## Effects and the tick
@@ -138,7 +141,10 @@ changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
 refused record stays in order for `GameMatch::retry_settlement` or the next
 round end. Without a sink, records wait for `take_unsettled`. At 128 waiting
 records the host pauses new rounds until there is room. Open rounds can still
-finish. `RoundRecord::key` names the round within one process. A shared sink
+finish. A server that has 128 results waiting for its disk also refuses the
+game of a new match, and the queue names this group's game as unavailable. At
+shutdown the server tries to save the results every second until shortly
+before the monitor ends it. `RoundRecord::key` names the round within one process. A shared sink
 adds the process to the key. Guests never reach storage.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
