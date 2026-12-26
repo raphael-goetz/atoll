@@ -49,7 +49,7 @@ pub(super) fn use_item(
         if !s.ghost
             && s.kind.is_none()
             && ctx.tick() < round.choice_end
-            && let Some(kind) = abilities::Kind::pick(used)
+            && let Some(kind) = abilities::Kind::pick(used, gear)
         {
             s.kind = Some(kind);
             s.equipped = gear.equip(ctx, s, round.phase);
@@ -72,7 +72,7 @@ pub(super) fn use_item(
         return;
     }
     if round.phase == Phase::Hunt && !s.ghost {
-        if used.slot == KEY_SLOT && used.item == assets::KEY[s.colour] && s.has_key() {
+        if used.slot == KEY_SLOT && used.item == gear.item(assets::KEY[s.colour]) && s.has_key() {
             if let Ok(look) = ctx.look(s.id) {
                 s.start_opening(ctx.tick(), settings.open, look);
             }
@@ -83,12 +83,16 @@ pub(super) fn use_item(
         if s.picked_at == Some(ctx.tick()) {
             return;
         }
-        if s.near_key() && used.slot == 0 && s.kind.is_some_and(|kind| kind.item() == used.item) {
+        if s.near_key()
+            && used.slot == 0
+            && s.kind
+                .is_some_and(|kind| gear.item(kind.item()) == used.item)
+        {
             take(ctx, s, gear);
             return;
         }
     }
-    abilities::use_item(ctx, &mut round.seats, used);
+    abilities::use_item(ctx, &mut round.seats, used, gear);
 }
 
 pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {

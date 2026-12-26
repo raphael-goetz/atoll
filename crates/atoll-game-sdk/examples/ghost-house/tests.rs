@@ -937,3 +937,79 @@ fn a_full_house_stays_in_budget_through_the_lamp_wave_and_mass_escape() {
         15
     );
 }
+
+#[test]
+fn a_released_mask_key_and_dash_keep_their_ids_after_returning() {
+    let mut g = just_started(2, &[]);
+    let id = |n: usize| format!("cnt_{n:026}");
+    g.mock().items.insert(assets::HEAD.into(), id(99));
+    for (i, (_, key)) in assets::ITEMS.iter().enumerate() {
+        g.mock().items.insert((*key).into(), id(i + 1));
+    }
+    g.tick(1);
+    let ghost = state(&g).seats[0].id;
+    let actions = g.mock().take();
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Equip(p, _, stacks) if *p == ghost
+        && stacks.iter().any(|s| s.slot == 39 && s.item == id(99))
+        && stacks.iter().any(|s| s.slot == 0 && s.item == id(5))))
+    );
+    assert!(actions.contains(&Action::LockSlot(ghost, 39, true)));
+    assert!(actions.contains(&Action::Effect(
+        ghost,
+        atoll_game_sdk::Status::Invisibility,
+        72_000,
+        1
+    )));
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(state(&g).seats[1].kind.is_none());
+    use_item(&mut g, 1, &id(8), 0);
+    assert_eq!(state(&g).seats[1].kind, Some(Kind::Runner));
+    g.tick(900);
+    g.tick(901);
+    use_item(&mut g, 1, &id(8), 0);
+    let seat = state(&g).seats[1].clone();
+    g.player_left(seat.id);
+    g.player_joined(Player {
+        id: 90,
+        name: seat.name,
+    });
+    let actions = g.mock().take();
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::ItemCooldown(90, item, _) if item == &id(8)))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Equip(90, _, stacks)
+        if stacks.iter().any(|s| s.slot == u32::from(KEY_SLOT) && s.item == id(1))))
+    );
+    g.mock().look.insert(90, SOUTH);
+    aim(&mut g, 1);
+    g.tick(903);
+    use_item(&mut g, 1, &id(1), KEY_SLOT);
+    assert!(state(&g).seats[1].opening.is_some());
+}
+
+#[test]
+fn an_incomplete_release_keeps_the_ghost_visible_and_the_original_kits_playable() {
+    let mut g = just_started(2, &[]);
+    g.mock()
+        .items
+        .insert(assets::HEAD.into(), format!("cnt_{:026}", 1));
+    g.tick(1);
+    assert!(!g.game().gear.released());
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::LockSlot(_, 39, _)))
+    );
+    begin_hunt(&mut g);
+    aim(&mut g, 1);
+    turn_key(&mut g, 1);
+}

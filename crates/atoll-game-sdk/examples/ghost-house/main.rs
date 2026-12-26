@@ -70,7 +70,7 @@ fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
 }
 
 // A tick and subsequent joins share the host's 128 item calls. Reserve
-// 110 for a full return before selection (15 * 7 haunted + 5 ghost).
+// 111 for a full return before selection (15 * 7 haunted + 6 ghost).
 const SETUP_BATCH: usize = 2;
 
 fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) -> bool {
@@ -191,6 +191,7 @@ impl Game for House {
             return;
         }
         let r = Round::start(ctx, &self.settings, &self.manor, &mut self.history);
+        self.gear.prepared = false;
         self.haunting = Some(Haunting::new(
             ctx,
             &self.manor.candles,
@@ -241,7 +242,7 @@ impl Game for House {
         if r.phase == Phase::Hiding {
             combat::conceal(ctx, r, i);
         }
-        abilities::restore(ctx, &r.seats, id);
+        abilities::restore(ctx, &r.seats, id, &self.gear);
     }
 
     fn player_left(&mut self, ctx: &Ctx, id: PlayerId) {
@@ -262,6 +263,9 @@ impl Game for House {
             return;
         };
         let now = ctx.tick();
+        if !self.gear.prepared {
+            self.gear.prepare(ctx);
+        }
         if r.phase == Phase::End {
             if !r.committed {
                 combat::settle(ctx, r);

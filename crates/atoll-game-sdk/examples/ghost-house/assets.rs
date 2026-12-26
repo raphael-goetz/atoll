@@ -1,5 +1,5 @@
-//! Replace the vanilla props and noises here when the house gets a pack.
-//! The item order follows the colour, weapon and ability choices in the game.
+//! The release and vanilla props live together here. Kit IDs are permanent
+//! content identities, while sounds and HUDs use their namespaced keys.
 
 pub(super) const SCOREBOARD: [&str; 5] = ["keys", "locks", "escapes", "kills", "deaths"];
 
@@ -27,6 +27,27 @@ pub(super) const GHOST_ITEMS: [&str; 4] = [
     "minecraft:prismarine_crystals",
     "minecraft:blaze_powder",
     "minecraft:phantom_membrane",
+];
+
+pub(super) const HEAD: &str = "ghost_house:ghost";
+pub(super) const ITEMS: [(&str, &str); 17] = [
+    (KEY[0], "ghost_house:key_red"),
+    (KEY[1], "ghost_house:key_blue"),
+    (KEY[2], "ghost_house:key_yellow"),
+    (KEY[3], "ghost_house:key_green"),
+    (WEAPON[0], "ghost_house:poker"),
+    (WEAPON[1], "ghost_house:axe"),
+    (WEAPON[2], "ghost_house:sickle"),
+    (KIND_ITEMS[0], "ghost_house:runner"),
+    (KIND_ITEMS[1], "ghost_house:shade"),
+    (KIND_ITEMS[2], "ghost_house:medium"),
+    (KIND_ITEMS[3], "ghost_house:locksmith"),
+    (KIND_ITEMS[4], "ghost_house:medic"),
+    (KIND_ITEMS[5], "ghost_house:trapper"),
+    (GHOST_ITEMS[0], "ghost_house:shriek"),
+    (GHOST_ITEMS[1], "ghost_house:soul_sight"),
+    (GHOST_ITEMS[2], "ghost_house:frenzy"),
+    (GHOST_ITEMS[3], "ghost_house:phantom_step"),
 ];
 
 pub(super) const SHRIEK: &str = "minecraft:block.sculk_shrieker.shriek";

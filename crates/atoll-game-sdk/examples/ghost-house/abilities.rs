@@ -7,7 +7,7 @@ mod tests;
 
 use atoll_game_sdk::{Ctx, Dust, HostError, ItemUse, PlayerId, Rng, Sound, Status, Vec3};
 
-use super::{Seat, assets, check, manor::distance2};
+use super::{Seat, assets, check, gear::Gear, manor::distance2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -50,11 +50,11 @@ impl Kind {
         Self::ALL[rng.below(Self::ALL.len() as u64) as usize]
     }
 
-    pub(super) fn pick(used: &ItemUse) -> Option<Self> {
+    pub(super) fn pick(used: &ItemUse, gear: &Gear) -> Option<Self> {
         Self::ALL
             .get(usize::from(used.slot))
             .copied()
-            .filter(|kind| used.item == kind.item())
+            .filter(|kind| used.item == gear.item(kind.item()))
     }
 
     pub(super) fn item(self) -> &'static str {
@@ -199,7 +199,7 @@ fn reveal(ctx: &Ctx, seats: &[Seat], viewer: PlayerId, enabled: bool) {
 
 /// The host clears player effects on departure. Restore only unexpired
 /// ones, including both ends of a private glow when either player returns.
-pub(super) fn restore(ctx: &Ctx, seats: &[Seat], player: PlayerId) {
+pub(super) fn restore(ctx: &Ctx, seats: &[Seat], player: PlayerId, gear: &Gear) {
     let Some(seat) = seats.iter().find(|s| s.id == player && s.active()) else {
         return;
     };
@@ -214,7 +214,10 @@ pub(super) fn restore(ctx: &Ctx, seats: &[Seat], player: PlayerId) {
             } else {
                 continue;
             };
-            check(ctx, ctx.item_cooldown(player, item, remaining(ready, now)));
+            check(
+                ctx,
+                ctx.item_cooldown(player, gear.item(item), remaining(ready, now)),
+            );
         }
     }
     if power.frenzy_until > now {
@@ -245,7 +248,7 @@ pub(super) fn restore(ctx: &Ctx, seats: &[Seat], player: PlayerId) {
 
 /// The host owns the hand. Check the slot, item, role and deadline as well
 /// so a queued second click cannot use an old kit or spend an ability twice.
-pub(super) fn use_item(ctx: &Ctx, seats: &mut [Seat], used: &ItemUse) {
+pub(super) fn use_item(ctx: &Ctx, seats: &mut [Seat], used: &ItemUse, gear: &Gear) {
     let Some(i) = seats.iter().position(|s| s.id == used.player && s.active()) else {
         return;
     };
@@ -254,13 +257,13 @@ pub(super) fn use_item(ctx: &Ctx, seats: &mut [Seat], used: &ItemUse) {
         let Some(slot) = used.slot.checked_sub(1).map(usize::from) else {
             return;
         };
-        if assets::GHOST_ITEMS.get(slot).copied() != Some(used.item.as_str()) {
+        if assets::GHOST_ITEMS.get(slot).map(|name| gear.item(name)) != Some(used.item.as_str()) {
             return;
         }
         (slot, POWERS[slot])
     } else if let Some(kind) = seat.kind
         && used.slot == 0
-        && used.item == kind.item()
+        && used.item == gear.item(kind.item())
     {
         if kind == Kind::Locksmith && seat.opened {
             return;

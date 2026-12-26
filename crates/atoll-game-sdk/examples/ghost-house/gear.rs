@@ -3,13 +3,16 @@
 
 use super::{Phase, Seat, abilities::Kind, assets, check, screen};
 use atoll_game_sdk::{
-    Ctx,
+    Ctx, Status,
     kits::{Kit, KitEntry},
 };
 
 pub(super) const KEY_SLOT: u8 = 8;
 
 pub(super) struct Gear {
+    pub(super) prepared: bool,
+    mask: Option<String>,
+    props: Vec<(&'static str, String)>,
     ghost: Kit,
     escape: Kit,
     choose: Kit,
@@ -78,11 +81,52 @@ impl Gear {
             .map(|(i, k)| entry(k.name(), k.item(), i as u32, 1))
             .collect();
         Ok(Self {
+            prepared: false,
+            mask: None,
+            props: Vec::new(),
             ghost: released("ghost", ghost)?,
             escape: released("escape", escape)?,
             choose: kit("choose", choose),
             lost: kit("lost", vec![entry("knock", assets::KNOCK, 0, 1)]),
         })
+    }
+
+    // The world view arrives with the first player sample. Resolve once
+    // before distributing any gear, and never mix partial and vanilla sets.
+    pub(super) fn prepare(&mut self, ctx: &Ctx) {
+        self.prepared = true;
+        self.mask = None;
+        self.props.clear();
+        let Ok(Some(head)) = ctx.released_item(assets::HEAD) else {
+            return;
+        };
+        if self
+            .ghost
+            .entries
+            .iter()
+            .any(|entry| entry.slot == Some(39))
+        {
+            return;
+        }
+        for (material, key) in assets::ITEMS {
+            let Ok(Some(id)) = ctx.released_item(key) else {
+                self.props.clear();
+                return;
+            };
+            self.props.push((material, id));
+        }
+        self.mask = Some(head);
+    }
+
+    pub(super) fn released(&self) -> bool {
+        self.mask.is_some()
+    }
+
+    pub(super) fn item<'a>(&'a self, material: &'a str) -> &'a str {
+        self.props
+            .iter()
+            .find(|(name, _)| *name == material)
+            .map_or(material, |(_, id)| id.as_str())
     }
 
     fn put(ctx: &Ctx, seat: &Seat, kit: &Kit) -> bool {
@@ -98,6 +142,14 @@ impl Gear {
             return Self::put(ctx, s, &self.lost);
         }
         if s.ghost {
+            if let Some(head) = &self.mask {
+                let mut kit = self.ghost.clone();
+                for stack in &mut kit.entries {
+                    stack.item = self.item(&stack.item).to_owned();
+                }
+                kit.entries.push(entry("mask", head, 39, 1));
+                return Self::put(ctx, s, &kit);
+            }
             return Self::put(ctx, s, &self.ghost);
         }
         let mut loadout = if phase == Phase::Escape {
@@ -112,17 +164,26 @@ impl Gear {
             }
             kit
         } else if s.kind.is_none() {
-            self.choose.clone()
+            let mut kit = self.choose.clone();
+            for stack in &mut kit.entries {
+                stack.item = self.item(&stack.item).to_owned();
+            }
+            kit
         } else {
             kit("haunted", Vec::with_capacity(2))
         };
         if let Some(kind) = s.kind {
-            loadout.entries.push(entry("ability", kind.item(), 0, 1));
-        }
-        if phase != Phase::Escape && s.has_key() {
             loadout
                 .entries
-                .push(entry("key", assets::KEY[s.colour], u32::from(KEY_SLOT), 1));
+                .push(entry("ability", self.item(kind.item()), 0, 1));
+        }
+        if phase != Phase::Escape && s.has_key() {
+            loadout.entries.push(entry(
+                "key",
+                self.item(assets::KEY[s.colour]),
+                u32::from(KEY_SLOT),
+                1,
+            ));
         }
         Self::put(ctx, s, &loadout)
     }
@@ -130,7 +191,9 @@ impl Gear {
     // The setup callback spreads inventories, locks and instructions across
     // the first few ticks. A returning player gets everything at once.
     pub(super) fn enter(&self, ctx: &Ctx, s: &mut Seat, phase: Phase) {
-        let slots: &[u8] = if s.ghost {
+        let slots: &[u8] = if s.ghost && self.released() {
+            &[0, 1, 2, 3, 4, 39]
+        } else if s.ghost {
             &[0, 1, 2, 3, 4]
         } else if s.kind.is_some() {
             // A whole roster can return at once. Reserve room for restoring
@@ -143,6 +206,9 @@ impl Gear {
             check(ctx, ctx.lock_slot(s.id, slot, true));
         }
         s.equipped = self.equip(ctx, s, phase);
+        if s.equipped && s.ghost && self.released() {
+            check(ctx, ctx.effect(s.id, Status::Invisibility, 72_000, 1));
+        }
         screen::role(ctx, s, phase);
     }
 }
