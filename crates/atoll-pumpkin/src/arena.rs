@@ -11,7 +11,7 @@
 //! wait in the primary world, which is isolated as well.
 //!
 //! A match plays by the same rules on every profile that hosts one: its players
-//! arrive in Survival.
+//! arrive in Survival, and its world changes only through players and the game.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -472,6 +472,22 @@ fn spawn_area(world: &World, radius: u8) -> Vec<ChunkPos> {
     area
 }
 
+/// Stop everything that would change a match without its players or its game.
+/// The arena profile lacks these subsystems. Dev has them for its own overworld.
+fn apply_match_rules(world: &World) {
+    world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        let rules = &mut info.game_rules;
+        rules.spawn_mobs = false;
+        rules.spawner_blocks_work = false;
+        rules.raids = false;
+        rules.advance_weather = false;
+        rules.advance_time = false;
+        rules.random_tick_speed = 0;
+        info
+    });
+}
+
 /// Open a world for `template` and wait until its pinned area is loaded.
 async fn open(
     server: &Arc<Server>,
@@ -485,6 +501,8 @@ async fn open(
         .await
         .map_err(EngineError::from)?
         .map_err(ArenaError::World)?;
+    // Before the first chunk loads and long before a player can enter.
+    apply_match_rules(&world);
     let area = spawn_area(&world, radius);
     {
         let mut loading = lock(&world.level.chunk_loading);
@@ -1041,6 +1059,108 @@ mod tests {
         assert_eq!(waiting.gamemode(), GameMode::Creative);
         waiting.disconnect().await?;
         drop((waiting, overworld, fight));
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_match_worlds_change_only_through_the_game()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+
+        let root = tempfile::tempdir()?;
+        let server = Engine::start(dev(root.path().join("dev"))).await?;
+        let template = MatchTemplate {
+            map: "duel".to_owned(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        };
+        let id = server.create_match(template).await?.id;
+        let overworld = Arc::clone(&server.server.worlds.load()[0]);
+        let fight = server.arena()?.world(id)?;
+
+        // Learn the stable ID of this name, then place it.
+        let at = Vector3::new(0.5, 64.0, 0.5);
+        let known = server
+            .server
+            .spawn_simulated_player_with_persistence(
+                &overworld,
+                "Fighter",
+                at,
+                GameMode::Creative,
+                true,
+            )
+            .await?;
+        server.place_player(known.player().gameprofile.id, id)?;
+        known.disconnect().await?;
+        let fighter = server
+            .server
+            .spawn_simulated_player_with_persistence(
+                &fight,
+                "Fighter",
+                at,
+                GameMode::Creative,
+                true,
+            )
+            .await?;
+
+        let sample = || {
+            let worlds = [Arc::clone(&fight), Arc::clone(&overworld)];
+            server.commands().try_enqueue(move |_| {
+                worlds.map(|world| (world.get_time_of_day(), lock(&world.weather).rain_time))
+            })
+        };
+        let (_, [fight_before, overworld_before]) = sample()?.wait().await?;
+        let (_, [fight_after, overworld_after]) = sample()?.wait().await?;
+        assert_eq!(fight_after, fight_before, "time and weather stand still");
+        assert!(overworld_after.0 > overworld_before.0);
+        assert_ne!(overworld_after.1, overworld_before.1);
+
+        // A census precedes every natural spawn. The participant makes this
+        // world eligible, so only the rule holds it back.
+        let world = Arc::clone(&fight);
+        let (_, counts) = server
+            .commands()
+            .try_enqueue(move |_| {
+                let count = || {
+                    world.update_active_chunks();
+                    world.level.work.spawn_censuses.load(Relaxed)
+                };
+                let held = count();
+                world.set_game_rule(&GameRule::SpawnMobs, GameRuleValue::Bool(true));
+                let allowed = count();
+                world.set_game_rule(&GameRule::SpawnMobs, GameRuleValue::Bool(false));
+                [held, allowed]
+            })?
+            .wait()
+            .await?;
+        assert_eq!(counts, [0, 1]);
+        assert_eq!(server.match_info(id)?.entities, 0);
+
+        // The game's own mob still appears.
+        let mob = server
+            .spawn_match_entity(id, "zombie", [0.5, 64.0, 0.5])
+            .await?;
+        assert!(server.match_has_entity(id, mob)?);
+
+        fighter.disconnect().await?;
+        server.reset_match(id).await?;
+        let fresh = server.arena()?.world(id)?;
+        assert!(!Arc::ptr_eq(&fresh, &fight));
+        for world in [&fight, &fresh] {
+            let info = world.level_info.load();
+            let rules = &info.game_rules;
+            assert!(!rules.spawn_mobs && !rules.spawner_blocks_work && !rules.raids);
+            assert!(!rules.advance_time && !rules.advance_weather);
+            assert_eq!(rules.random_tick_speed, 0);
+        }
+        let info = overworld.level_info.load();
+        assert!(info.game_rules.spawn_mobs && info.game_rules.advance_time);
+        assert!(info.game_rules.advance_weather && info.game_rules.random_tick_speed > 0);
+        drop(info);
+        drop((known, fighter, fresh, fight, overworld));
         server.shutdown().await?;
         Ok(())
     }
