@@ -351,11 +351,14 @@ fn menu_authors_cannot_name_an_unknown_operation() -> Result<(), Box<dyn std::er
         atoll_store::Store::open(dir.path())?,
         atoll_types::NetworkId::generate(),
     )
-    .with_binding_permissions(["cms.write"]);
+    .with_binding_permissions(["cms.write"])
+    .with_operations(["group.scale".to_owned()]);
     let menu = schema(&BindingCatalog::default(), MENU);
     let mut payload = example(GUIDE, 1);
-    payload["pages"][1]["slots"][0]["action"] =
-        json!({"kind":"run_operation","operation":"unknown.change","parameters":{}});
+    let action = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+    payload["pages"][1]["slots"][0]["action"] = action("group.scale");
+    cms.check_entry(&menu, &payload)?;
+    payload["pages"][1]["slots"][0]["action"] = action("unknown.change");
     let error = cms.check_entry(&menu, &payload).unwrap_err();
     assert_eq!(error.details["path"], "/pages/1/slots/0/action/operation");
     Ok(())

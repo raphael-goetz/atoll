@@ -214,6 +214,7 @@ pub struct Kraken<S = Store> {
     in_use: BTreeSet<ReleaseId>,
     servers: Vec<operations::ServerDelivery>,
     release_check: Option<Arc<ReleaseCheck>>,
+    operations: Option<Arc<BTreeSet<String>>>,
 }
 
 /// A changeset that asks for review, with everything it would release.
@@ -245,6 +246,7 @@ impl<S: Storage> Kraken<S> {
             in_use: BTreeSet::new(),
             servers: Vec::new(),
             release_check: None,
+            operations: None,
         }
     }
 
@@ -266,6 +268,35 @@ impl<S: Storage> Kraken<S> {
     ) -> Self {
         self.release_check = Some(Arc::new(check));
         self
+    }
+
+    /// Name every operation that a click could run. Saving or submitting an
+    /// action with another name is refused. A handle without the names
+    /// accepts each well-formed one, and the click then does nothing.
+    pub fn with_operations(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.operations = Some(Arc::new(names.into_iter().collect()));
+        self
+    }
+
+    fn check_operations(&self, id: ContentId, schema: &str, payload: &Value) -> Result<()> {
+        use builtin::{FURNITURE, HOLOGRAM, MENU, NPC};
+        let Some(known) = &self.operations else {
+            return Ok(());
+        };
+        if !matches!(schema, MENU | NPC | HOLOGRAM | FURNITURE) {
+            return Ok(());
+        }
+        match builtin::named_operations(payload)
+            .into_iter()
+            .find(|(_, name)| !known.contains(*name))
+        {
+            None => Ok(()),
+            Some((path, _)) => Err(schema::field_error(
+                id,
+                &path,
+                "no operation that makes a change has this name",
+            )),
+        }
     }
 
     /// Protect releases that other domains depend on, such as those that
@@ -497,6 +528,7 @@ impl<S: Storage> Kraken<S> {
         let dependencies = schema.validate_as(id, &payload, &|permission| {
             self.binding_permissions.contains(permission)
         })?;
+        self.check_operations(id, &schema.id, &payload)?;
         if schema.id == builtin::GAME
             && let Some(previous) = parent
         {

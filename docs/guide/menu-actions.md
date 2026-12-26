@@ -46,9 +46,10 @@ and players cannot queue from a server yet.
 
 ## Approve an operation
 
-An operation in a menu does nothing until it is approved. The built-in roles
-`developer` and `admin` can approve, if they also hold the operation's own
-grant. A person has to confirm it.
+A menu can only name an operation that exists and changes something. It does
+nothing until it is approved. The built-in roles `developer` and `admin` can
+approve, if they also hold the operation's own grant. A person has to confirm
+it.
 
 **The approval holds for every player who can open the menu, click the NPC or
 hologram, or use a piece of furniture that names the operation.** You cannot

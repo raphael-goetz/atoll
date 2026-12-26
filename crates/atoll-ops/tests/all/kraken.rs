@@ -774,6 +774,10 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
         );
         author.change("kraken.draft.add", input).await;
     }
+    let unknown = json!({"kind": "run_operation", "operation": "group.scal", "parameters": {}});
+    let input = add("hub:typo", 8, builtin::MENU, menu(unknown));
+    let error = author.inspect("kraken.draft.add", input).await.unwrap_err();
+    assert_eq!(error.details["path"], "/pages/0/slots/0/action/operation");
     // Every action binds. This host has no groups, so the operation refuses
     // the route, and the check of the actions runs without it.
     let draft = serde_json::from_value(id.clone()).unwrap();

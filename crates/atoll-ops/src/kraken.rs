@@ -70,13 +70,16 @@ pub(super) fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let network = network(ctx)?;
     let store = ctx.service::<WriteServices>()?.store.clone();
-    let cms = Kraken::new(store.clone(), network)
+    let mut cms = Kraken::new(store.clone(), network)
         // Validation is a read, so it cannot assume the author's editing right.
         .with_binding_permissions(
             [EDIT]
                 .into_iter()
                 .filter(|grant| ctx.principal.allows(grant)),
         );
+    if let Ok(changes) = ctx.service::<crate::Changes>() {
+        cms = cms.with_operations(changes.0.keys().map(ToString::to_string));
+    }
     Ok(cms.with_release_check(move |proposed| {
         check_routes(&store, network, proposed)?;
         crate::packs::review(&store, network, proposed)

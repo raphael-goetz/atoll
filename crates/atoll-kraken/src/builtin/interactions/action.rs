@@ -494,3 +494,32 @@ impl Action {
         }
     }
 }
+
+/// Every operation that an action in this payload names, by its field.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn named_operations(payload: &serde_json::Value) -> Vec<(String, &str)> {
+    fn walk<'a>(value: &'a serde_json::Value, path: &str, found: &mut Vec<(String, &'a str)>) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                let field = |name: &str| fields.get(name).and_then(serde_json::Value::as_str);
+                if field("kind") == Some("run_operation") {
+                    found
+                        .extend(field("operation").map(|name| (format!("{path}/operation"), name)));
+                    return;
+                }
+                for (name, value) in fields {
+                    walk(value, &format!("{path}/{}", escape(name)), found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, value) in items.iter().enumerate() {
+                    walk(value, &format!("{path}/{i}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(payload, "", &mut found);
+    found
+}

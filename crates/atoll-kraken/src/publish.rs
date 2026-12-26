@@ -673,6 +673,13 @@ impl<S: Storage> Kraken<S> {
                 }
             }
         }
+        if kind == ReleaseKind::Changes && self.operations.is_some() {
+            for row in manifest.content.values() {
+                if !inherited.contains(&row.id) {
+                    self.check_operations(row.id, &row.schema, &self.payload(row.digest)?)?;
+                }
+            }
+        }
         self.verify_with(manifest, parent.as_ref(), &|row, capability| {
             kind != ReleaseKind::Changes || inherited.contains(&row.id) || allows(capability)
         })
