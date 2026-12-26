@@ -913,6 +913,86 @@ mod tests {
 
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn entity_region_read_failure_blocks_publication_until_retry() -> Result {
+        check_entity_retry(false).await
+    }
+
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn entity_region_read_failure_keeps_an_unloading_entity_live() -> Result {
+        check_entity_retry(true).await
+    }
+
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    async fn check_entity_retry(unload: bool) -> Result {
+        use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::chunk::{
+            ChunkEntityData,
+            format::{anvil::SingleChunkDataSerializer, pump::PumpFile},
+            io::{RegionFile, region_chunk_index, region_of},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        owner.checkpoint().await?;
+        let world = Arc::clone(&owner.server.worlds.load()[0]);
+        let folder = &world.level.level_folder;
+        let current = folder.root_folder.join(".atoll/CURRENT");
+        let before = fs::read(&current)?;
+        // A newly spawned entity can precede the first read of its region.
+        let entity = Entity::new(
+            Arc::clone(&world),
+            Vector3::new(2048.5, 96.0, 2048.5),
+            &EntityType::ITEM_DISPLAY,
+        );
+        let uuid = entity.entity_uuid;
+        let pos = entity.chunk_pos.load();
+        let region = region_of(pos);
+        let file = folder.entities_folder.join(PumpFile::file_name(region));
+        assert!(!file.exists());
+        fs::write(&file, b"truncated")?;
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        assert!(world.level.get_entity_chunk_sync(&pos).is_none());
+        assert!(world.spawn_entity(ItemDisplayEntity::new(entity)));
+        if unload {
+            world.level.mark_chunk_as_not_watched(pos);
+            world.remove_entities_in_chunks([pos]).await;
+            world.level.mark_chunks_as_newly_watched(&[pos]);
+            assert!(world.get_entity_by_uuid(uuid).is_some());
+        }
+
+        let result = owner.checkpoint().await;
+        assert!(
+            matches!(result, Err(EngineError::Checkpoint(_))),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&current)?, before);
+        assert_eq!(fs::read(&file)?, b"truncated");
+        assert!(world.level.get_entity_chunk_sync(&pos).is_none());
+
+        fs::remove_file(&file)?;
+        let SaveOutcome::Saved { digest, .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let saved = folder
+            .root_folder
+            .join(".atoll/checkpoints")
+            .join(digest)
+            .join(file.strip_prefix(&folder.root_folder)?);
+        let raw = PumpFile::open_read_only(&saved, region)?
+            .read_chunk(region_chunk_index(pos))?
+            .ok_or("missing entity chunk")?;
+        let chunk = ChunkEntityData::from_bytes(&PumpFile::decode_chunk(raw)?, pos)?;
+        let records = chunk.data.into_inner().map_err(|_| "poisoned records")?;
+        assert!(matches!(&records[..], [record] if record.get_uuid("UUID") == Some(uuid)));
+        owner.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metadata_failure_leaves_the_previous_checkpoint_reopenable() -> Result {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("world");

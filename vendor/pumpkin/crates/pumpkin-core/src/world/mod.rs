@@ -1375,12 +1375,17 @@ impl World {
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
     /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
     /// even when nothing is left in them; a chunk that never went live keeps its records.
+    ///
+    /// Returns the chunks whose stored records cannot be read. They have no cached chunk that
+    /// a later flush would write, so their entities are not saved.
+    #[must_use = "the entities of the returned chunks exist only in memory"]
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
         unloading: bool,
-    ) {
+    ) -> FxHashSet<Vector2<i32>> {
+        let mut unsaved = FxHashSet::default();
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
@@ -1422,11 +1427,21 @@ impl World {
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
             chunk.mark_dirty(true);
+            // The chunk is dirty and its records are locked, so nothing can evict it now.
+            if !self
+                .level
+                .get_entity_chunk_sync(&pos)
+                .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk))
+            {
+                unsaved.insert(pos);
+                continue;
+            }
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
             }
         }
+        unsaved
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -7359,8 +7374,26 @@ impl World {
             new_entities
         });
 
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
+        let unsaved = self
+            .save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
+        if !unsaved.is_empty() {
+            // Memory holds the only copy. The next sweep or checkpoint tries again.
+            let kept: Vec<_> = entities_to_remove
+                .extract_if(.., |entity| {
+                    unsaved.contains(&saved_chunk_pos(entity.as_ref()))
+                })
+                .collect();
+            self.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.extend(
+                    kept.iter()
+                        .filter(|entity| !entity.get_entity().is_removed())
+                        .cloned(),
+                );
+                new_entities
+            });
+        }
         drop(save_guard);
 
         for entity in entities_to_remove {
@@ -10462,8 +10495,8 @@ impl World {
             tokio::task::yield_now().await;
         };
 
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
+        let unsaved = if save_all_entities {
+            self.save_entities_by_chunk(&entities, live, false).await
         } else {
             let arena_entities: Vec<_> = entities
                 .iter()
@@ -10471,9 +10504,18 @@ impl World {
                 .cloned()
                 .collect();
             self.save_entities_by_chunk(&arena_entities, live, false)
-                .await;
+                .await
+        };
+        if unsaved.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut chunks: Vec<_> = unsaved.iter().map(|pos| (pos.x, pos.y)).collect();
+        chunks.sort_unstable();
+        chunks.truncate(8);
+        Err(format!(
+            "Entities were not saved in {} chunk(s) whose stored entities cannot be read: {chunks:?}",
+            unsaved.len()
+        ))
     }
 
     async fn snapshot_dragon_fight(
