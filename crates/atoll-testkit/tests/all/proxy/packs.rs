@@ -655,12 +655,25 @@ async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() 
         ).await?;
         let switch = server.repin_blocks(after);
         server.commands().try_enqueue(move |_| switch())?.wait().await?;
-        let cell = |event| -> Result<u16> {
-            let BotEvent::Chunk { packet, .. } = event else { return Err("missing chunk".into()) };
-            let local = |v: i32| v.rem_euclid(16) as usize;
-            Ok(ChunkColumn::decode(&packet[1..])?.get(local(at[0]), y, local(at[2]), -64).ok_or("missing block")?)
+        // A batch already framed for the previous gate can arrive after
+        // the block update. Wait for the actual transition on this socket.
+        let wait_cell = async |bot: &mut Bot, expected: u16| -> Result {
+            timeout(WAIT, async {
+                loop {
+                    let BotEvent::Chunk { packet, .. } = bot.wait_for(here, WAIT).await? else {
+                        return Err("missing chunk".into());
+                    };
+                    let local = |v: i32| v.rem_euclid(16) as usize;
+                    let state = ChunkColumn::decode(&packet[1..])?
+                        .get(local(at[0]), y, local(at[2]), -64)
+                        .ok_or("missing block")?;
+                    if state == expected {
+                        return Ok::<_, Box<dyn Error>>(());
+                    }
+                }
+            }).await?
         };
-        assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, 1);
+        wait_cell(&mut bot, 1).await?;
         // The click resends the cell after playing its optional effect. A
         // viewer still on the previous pack must see only the fallback.
         let click = |e: &BotEvent| matches!(e, BotEvent::Sound { name, .. } if name == "port:click");
@@ -674,7 +687,7 @@ async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() 
         let pack = push(&mut bot, true).await?;
         bot.respond_pack(pack.uuid, Status::Loaded).await?;
         gate(server, &bot, |g| g.base_usable(after)).await?;
-        assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, carrier);
+        wait_cell(&mut bot, carrier).await?;
         bot.use_item_on(at, 2).await?;
         bot.wait_for(click, WAIT).await?;
         assert_eq!(server.loaded_block_state(at), Some(carrier));
