@@ -101,7 +101,6 @@ impl Snapshot {
 pub struct WriteTx {
     pub(crate) tx: redb::WriteTransaction,
     pub(crate) appended: bool,
-    pub(crate) erasure: Option<crate::backup::Publication>,
     pub(crate) data: Arc<Path>,
 }
 
@@ -110,6 +109,22 @@ impl WriteTx {
     /// File mutations must wait until the transaction has committed.
     pub fn data_dir(&self) -> &Path {
         &self.data
+    }
+}
+
+impl Store {
+    /// Evaluate a prospective database mutation, then roll it back unconditionally.
+    /// No events are published. Use only with transaction-local handlers and
+    /// recheck the proposed effects in the real publication transaction.
+    pub fn preview_write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {
+        let mut writer = WriteTx {
+            tx: self.db.begin_write()?,
+            appended: false,
+            data: self.data.clone(),
+        };
+        let result = f(&mut writer);
+        writer.tx.abort()?;
+        result
     }
 }
 
@@ -130,7 +145,6 @@ impl Storage for Store {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
-            erasure: None,
             data: self.data.clone(),
         };
         let value = match f(&mut writer) {
@@ -140,17 +154,11 @@ impl Storage for Store {
                 return Err(error);
             }
         };
-        if let Some(publication) = &mut writer.erasure {
-            publication.prepare()?;
-        }
         writer.tx.commit()?;
         if writer.appended {
             // Notification order can differ from commit order. Only the durable
             // log establishes order, so a coalesced wake-up is sufficient.
             self.commits.send_replace(());
-        }
-        if let Some(publication) = writer.erasure {
-            publication.finish()?;
         }
         Ok(value)
     }

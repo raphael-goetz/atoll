@@ -2,10 +2,10 @@
 //! against names, current account links or credentials supplied by a caller.
 
 use atoll_ops::{
-    PrincipalKind, Risk,
+    Context, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
-    jobs::JobId,
-    privacy::{Policy, Reason},
+    jobs::{JobId, Step},
+    privacy::{Policy, Reason, Request},
 };
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
@@ -97,23 +97,86 @@ fn decision(
     })
 }
 
+struct Prepared {
+    key: ErasureKey,
+    decision: Erasure,
+    backup: atoll_ops::backups::PreparedErasure,
+}
+
+pub(super) fn prepare(
+    registry: &Registry,
+    ctx: &Context,
+    input: &Request,
+    job: JobId,
+    checkpoint: usize,
+) -> Result<Step, ApiError> {
+    let store = super::store(ctx)?;
+    let key = store.erasure_key()?;
+    let mut entry = store.preview_write(|tx| {
+        let who = super::target(tx, ctx, input, true)?;
+        let mut limits = Retention::load(tx, Timestamp::now())?;
+        limits.record_holds(&key);
+        registry
+            .erase(tx, who, &limits, job)
+            .map_err(|(_, error)| error)?;
+        Ok(decision(
+            registry,
+            &key,
+            tx,
+            who,
+            job,
+            &limits,
+            input.reason,
+        )?)
+    })?;
+    let Some(backup) =
+        atoll_ops::backups::prepare_erasure(store, &key, &job.to_string(), &mut entry)?
+    else {
+        return Ok(Step::Yield {
+            checkpoint: serde_json::json!(checkpoint),
+            retry_after: std::time::Duration::from_secs(1),
+        });
+    };
+    Ok(Step::prepared(
+        serde_json::Value::Null,
+        Prepared {
+            key,
+            decision: entry,
+            backup,
+        },
+        |prepared| prepared.backup.finish(),
+    ))
+}
+
 pub(super) fn record(
     registry: &Registry,
-    store: &Store,
+    ctx: &Context,
     tx: &mut WriteTx,
     who: Target,
     job: JobId,
-    limits: &mut Retention,
     reason: Option<Reason>,
 ) -> Result<(), ApiError> {
-    let key = store.erasure_key()?;
-    limits.record_holds(&key);
+    let prepared = ctx.service::<std::sync::Arc<Prepared>>()?;
+    prepared.backup.check(tx)?;
+    let entry = &prepared.decision;
+    let rules: Rules = serde_json::from_value(entry.replay.clone().ok_or_else(unavailable)?)
+        .map_err(|_| unavailable())?;
+    let mut limits = Retention::load(tx, entry.erased_at)?;
+    limits.record_holds(&prepared.key);
+    limits.reuse_ids(rules.holds)?;
     registry
-        .erase(tx, who, limits, job)
+        .erase(tx, who, &limits, job)
         .map_err(|(_, error)| error)?;
-    let mut entry = decision(registry, &key, tx, who, job, limits, reason)?;
-    atoll_ops::backups::record_erasure(store, tx, &job.to_string(), &mut entry)?;
-    files::schedule_backup_expiry(tx, job, &entry)
+    // Approval, authorization and binding have all been rechecked by now.
+    // Any intervening change to selectors, order, outcomes or holds aborts
+    // this transaction. A later preparation reconciles the uncommitted draft.
+    let actual = decision(registry, &prepared.key, tx, who, job, &limits, reason)?;
+    if actual.replay != entry.replay {
+        return Err(crate::conflict(
+            "Erasure decisions changed. Review the request again",
+        ));
+    }
+    files::schedule_backup_expiry(tx, job, entry)
 }
 
 impl Rules {

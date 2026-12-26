@@ -41,6 +41,40 @@ pub enum Step {
     },
     /// Publish this staged result in the final fenced transaction.
     Ready(Value),
+    /// A final result with a process-local resource held across commit.
+    Prepared {
+        /// Domain result passed to publication.
+        ready: Value,
+        /// Never persisted or sent to the caller.
+        resource: Prepared,
+    },
+}
+
+/// Private handles for a prepared step. Only the worker attaches the typed
+/// resource to the already authenticated context.
+pub struct Prepared {
+    attach: Box<dyn Fn(Context) -> Context + Send>,
+    finish: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
+}
+
+impl Step {
+    /// Hold a typed resource through the fenced commit. Publish receives it
+    /// as an Arc in the context. Finish runs only after a successful commit.
+    pub fn prepared<T: Send + Sync + 'static>(
+        ready: Value,
+        resource: T,
+        finish: impl FnOnce(&T) -> Result<(), ApiError> + Send + 'static,
+    ) -> Self {
+        let resource = Arc::new(resource);
+        let shared = resource.clone();
+        Self::Prepared {
+            ready,
+            resource: Prepared {
+                attach: Box::new(move |ctx| ctx.with_service(shared.clone())),
+                finish: Box::new(move || finish(&resource)),
+            },
+        }
+    }
 }
 
 /// Declare long-running work using [Registry::register_job]. Inputs must be
@@ -344,7 +378,11 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             .value;
         let input: O::Input =
             serde_json::from_value(stage.input.clone()).map_err(|_| internal())?;
-        let step = self.0.step(&ctx, &input, stage.checkpoint.take())?;
+        let mut step = self.0.step(&ctx, &input, stage.checkpoint.take())?;
+        if let Step::Prepared { resource, .. } = &step {
+            ctx = (resource.attach)(ctx);
+        }
+        let mut published = false;
         claim.update(store, |record, tx| {
             ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
             for grant in O::RELATED_GRANTS {
@@ -353,22 +391,22 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             if !record.owner.matches(&ctx.principal) {
                 return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
             }
-            match step {
+            match &mut step {
                 Step::Progress {
                     percent,
                     checkpoint,
                 } => {
-                    if percent <= record.job.progress || percent >= 100 {
+                    if *percent <= record.job.progress || *percent >= 100 {
                         return Err(ApiError::new(ErrorCode::InvalidInput, "Invalid progress"));
                     }
-                    record.job.progress = percent;
-                    reschedule(tx, record, &mut stage, checkpoint, Duration::ZERO)
+                    record.job.progress = *percent;
+                    reschedule(tx, record, &mut stage, checkpoint.take(), Duration::ZERO)
                 }
                 Step::Yield {
                     checkpoint,
                     retry_after,
-                } => reschedule(tx, record, &mut stage, checkpoint, retry_after),
-                Step::Ready(ready) => {
+                } => reschedule(tx, record, &mut stage, checkpoint.take(), *retry_after),
+                Step::Ready(ready) | Step::Prepared { ready, .. } => {
                     let preview = inspect(self, &ctx, &input, tx)?;
                     if stage.review != review::<O>(&encode(&input)?, &preview)? {
                         return Err(ApiError::new(
@@ -403,7 +441,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                         });
                     }
                     ctx.committing = Some((stage.plan_id, stage.digest.clone()));
-                    let result = self.0.publish(&ctx, &input, ready, tx)?;
+                    let result = self.0.publish(&ctx, &input, ready.take(), tx)?;
                     ctx.service::<WriteServices>()?.audit.record(
                         tx,
                         &AuditEvent {
@@ -424,10 +462,16 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                     )?;
                     record.job.result_ref = result.map(|hash| format!("blake3:{hash}"));
                     record.job.progress = 100;
-                    record.finish(tx, State::Committed)
+                    record.finish(tx, State::Committed)?;
+                    published = true;
+                    Ok(())
                 }
             }
-        })
+        })?;
+        if published && let Step::Prepared { resource, .. } = step {
+            (resource.finish)()?;
+        }
+        Ok(())
     }
 }
 

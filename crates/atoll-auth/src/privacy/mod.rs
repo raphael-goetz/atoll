@@ -289,7 +289,7 @@ impl privacy::Service for Engine {
         let sources = &self.0.sources;
         if index == sources.len() {
             return if erase {
-                Ok(Step::Ready(Value::Null))
+                replay::prepare(&self.0, ctx, input, job, index)
             } else {
                 files::assemble(store, job, input.locale, sources)
             };
@@ -342,20 +342,10 @@ impl privacy::Service for Engine {
     ) -> Result<(), ApiError> {
         let job = ctx.service::<JobRef>()?.job_id;
         let who = target(tx, ctx, input, erase)?;
-        let mut limits = Retention::load(tx, Timestamp::now())?;
         if erase {
-            // Discovery is resumable. All irreversible effects share this fenced
-            // transaction with the receipt, so no partial erasure can commit.
-            replay::record(
-                &self.0,
-                store(ctx)?,
-                tx,
-                who,
-                job,
-                &mut limits,
-                input.reason,
-            )?;
+            replay::record(&self.0, ctx, tx, who, job, input.reason)?;
         } else {
+            let limits = Retention::load(tx, Timestamp::now())?;
             files::publish(store(ctx)?, ctx, tx, who, job, ready, &limits)?;
         }
         retention::outcome(tx, ctx, input, erase, job)

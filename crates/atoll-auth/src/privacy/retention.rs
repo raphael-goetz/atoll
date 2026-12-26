@@ -44,6 +44,7 @@ pub(super) struct Decisions {
 
 struct Tracking {
     key: ErasureKey,
+    prepared_ids: BTreeMap<RecordKey, ExceptionId>,
     actions: RefCell<BTreeMap<String, ErasureAction>>,
     touched: RefCell<BTreeSet<RecordKey>>,
     replay: bool,
@@ -111,11 +112,23 @@ impl Retention {
     pub(super) fn record_holds(&mut self, key: &ErasureKey) {
         self.tracking = Some(Tracking {
             key: key.clone(),
+            prepared_ids: BTreeMap::new(),
             actions: RefCell::default(),
             touched: RefCell::default(),
             replay: false,
             account_only: false,
         });
+    }
+
+    // The dry run allocated IDs for new holds. Reuse those IDs only.
+    // Grounds, deadlines and eligibility are all computed again.
+    pub(super) fn reuse_ids(&mut self, decisions: Decisions) -> Result<(), ApiError> {
+        self.tracking.as_mut().ok_or_else(unavailable)?.prepared_ids = decisions
+            .holds
+            .into_iter()
+            .map(|(key, hold)| (key, hold.exception.id))
+            .collect();
+        Ok(())
     }
 
     pub(super) fn action(
@@ -177,6 +190,7 @@ impl Retention {
             replay: true,
             account_only,
             key: key.clone(),
+            prepared_ids: BTreeMap::new(),
             actions: RefCell::new(decisions.actions),
             touched: RefCell::default(),
         });
@@ -334,7 +348,12 @@ impl Retention {
             }
             return Err(crate::conflict("Retention decision already recorded"));
         }
-        let id = ExceptionId::generate();
+        let id = self
+            .tracking
+            .as_ref()
+            .and_then(|tracking| tracking.prepared_ids.get(&key))
+            .copied()
+            .unwrap_or_else(ExceptionId::generate);
         let exception = Exception {
             id,
             source: source.into(),

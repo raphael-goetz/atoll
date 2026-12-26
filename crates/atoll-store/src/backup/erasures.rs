@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use atoll_types::{ApiError, ErrorCode, Timestamp};
+use atoll_types::Timestamp;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -19,7 +19,7 @@ use super::{
     keys::{self, SecretKey, WrappedKey, decode_bytes, encode_hex},
     repo::directory,
 };
-use crate::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use crate::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 
 const KEY: &str = ".backup-erasures.key";
 const LIST: &str = "erasures.json";
@@ -395,60 +395,41 @@ impl Store {
     }
 }
 
-/// The repository lock stays held through the redb commit. No decision is
-/// written until job publication, audit and the final lease check all pass.
-pub(crate) struct Publication {
+/// Durable draft under an exclusive repository lock. Keep it through the
+/// store commit. On interruption the next writer checks the expiry receipt.
+pub struct Publication {
     _lock: File,
     repo: Repository,
-    list: List,
-    key: ErasureKey,
 }
 
-impl WriteTx {
-    /// Attach the sealed decision to this write transaction. A busy repository
-    /// is retryable. Never continue the erasure without a durable decision.
-    pub fn publish_erasure(
-        &mut self,
+impl Store {
+    /// Seal and sync a draft before entering the final store transaction.
+    pub fn prepare_erasure(
+        &self,
         repo: Repository,
         recipient: Recipient,
-        key: ErasureKey,
+        key: &ErasureKey,
         id: &str,
         decision: &mut Erasure,
-    ) -> Result<(), BackupError> {
+    ) -> Result<Publication, BackupError> {
         let lock = repo.lock()?;
-        if self.erasure.is_some() || repo.recipient()? != recipient {
+        if repo.recipient()? != recipient {
             return Err(BackupError::RecipientMismatch);
         }
         let generations = repo.generation_ids()?;
-        let mut list = repo.current(self, &key, &generations)?;
+        let mut list = self.read(|tx| Ok(repo.current(tx, key, &generations)))??;
         decision.repository = Some(list.repository.clone());
         decision.generations = Some(generations.clone());
-        list.append(&key, &recipient, &generations, id, decision)?;
+        list.append(key, &recipient, &generations, id, decision)?;
         list.pending = Some(key.digest("job", &id));
-        self.erasure = Some(Publication {
-            _lock: lock,
-            repo,
-            list,
-            key,
-        });
-        Ok(())
+        list.write(&repo.folder, PENDING, key)?;
+        Ok(Publication { _lock: lock, repo })
     }
 }
 
 impl Publication {
-    pub(crate) fn prepare(&mut self) -> crate::Result<()> {
-        std::mem::take(&mut self.list)
-            .write(&self.repo.folder, PENDING, &self.key)
-            .map_err(|_| {
-                ApiError::new(
-                    ErrorCode::Unavailable,
-                    "Cannot save the backup erasure list",
-                )
-            })?;
-        Ok(())
-    }
-
-    pub(crate) fn finish(self) -> crate::Result<()> {
+    /// Publish only after committing the matching expiry receipt.
+    pub fn finish(&self) -> crate::Result<()> {
         let root = &self.repo.folder;
         publish_pending(root)?;
         root.sync_all()?;

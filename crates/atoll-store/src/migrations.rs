@@ -132,7 +132,6 @@ impl Store {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
-            erasure: None,
             data: self.data_dir().into(),
         };
         let cursor = {

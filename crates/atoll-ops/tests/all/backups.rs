@@ -1077,7 +1077,7 @@ async fn backups_can_be_switched_off_while_the_repository_is_missing() {
 
 #[tokio::test]
 async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_deadline() {
-    use atoll_ops::backups::{erasure_settled, record_erasure, tick};
+    use atoll_ops::backups::{erasure_settled, prepare_erasure, tick};
     use atoll_store::backup::Erasure;
     const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
 
@@ -1120,12 +1120,25 @@ async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_dea
         generations: None,
         replay: Some(json!({"selector":"opaque"})),
     };
+    let key = host.store.erasure_key().unwrap();
+    let lease = repo.read_lock().unwrap();
+    assert!(
+        prepare_erasure(&host.store, &key, id, &mut entry)
+            .unwrap()
+            .is_none()
+    );
+    drop(lease);
+    let publication = prepare_erasure(&host.store, &key, id, &mut entry)
+        .unwrap()
+        .unwrap();
     host.store
         .write(|tx| {
-            record_erasure(&host.store, tx, id, &mut entry)?;
+            publication.check(tx)?;
             tx.put(EXPIRY, id, &entry, Some(0)).map(drop)
         })
         .unwrap();
+    publication.finish().unwrap();
+    drop(publication);
     let fresh = backup(now);
     let away = root.path().join("offline");
     std::fs::rename(&path, &away).unwrap();

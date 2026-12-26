@@ -54,28 +54,65 @@ const ERASURE_NOTICE: u64 = 7 * 24 * 60 * 60;
 const CLEANUP: u64 = 60 * 60;
 const CLEANUP_RETRY: u64 = 60;
 
-/// Publish an approved deletion to the configured repository even when
-/// scheduled backups are off. A failed publication must abort the deletion.
-pub fn record_erasure(
+/// A synced draft tied to the exact configuration observed during preparation.
+pub struct PreparedErasure {
+    target: Option<(Target, atoll_store::backup::Publication)>,
+}
+
+impl PreparedErasure {
+    /// Recheck the binding inside the publication transaction without touching disk.
+    pub fn check(&self, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        match &self.target {
+            Some((target, _)) => {
+                if binding::suspended(tx)? {
+                    return Err(unavailable(binding::SUSPENDED));
+                }
+                target.check_result(tx)
+            }
+            None if tx.get(CONFIG, &())?.is_none() => Ok(()),
+            None => Err(unavailable("Backup settings changed during erasure")),
+        }
+    }
+
+    /// The receipt has committed. A later writer can also complete this rename.
+    pub fn finish(&self) -> Result<(), ApiError> {
+        if let Some((_, publication)) = &self.target {
+            publication.finish()?;
+        }
+        Ok(())
+    }
+}
+
+/// Seal an approved deletion even when scheduled backups are off. A busy
+/// repository asks the worker to yield its slot without consuming an attempt.
+pub fn prepare_erasure(
     store: &Store,
-    tx: &mut WriteTx,
+    key: &atoll_store::backup::ErasureKey,
     id: &str,
     decision: &mut Erasure,
-) -> Result<(), ApiError> {
-    let Some(config) = tx.get(CONFIG, &())?.map(|row| row.value) else {
+) -> Result<Option<PreparedErasure>, ApiError> {
+    let binding = store.read(|tx| {
+        if tx.get(CONFIG, &())?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(binding::checked(tx)?))
+    })?;
+    let Some((config, target)) = binding else {
         decision.generations = Some(BTreeSet::new());
-        return Ok(());
+        return Ok(Some(PreparedErasure { target: None }));
     };
-    let (_, target) = binding::checked(tx)?;
-    let key = store.erasure_key()?;
-    target.open(&config)
-        .and_then(|repo| tx.publish_erasure(repo, config.recipient.parse()?, key, id, decision))
-        .map_err(|error| {
-            let mut failed = unavailable("Cannot record the erasure in the backup repository. Check backup.status before trying again");
-            failed.retryable = matches!(error, BackupError::Busy);
-            failed
-        })?;
-    Ok(())
+    let result = target
+        .open(&config)
+        .and_then(|repo| store.prepare_erasure(repo, config.recipient.parse()?, key, id, decision));
+    match result {
+        Ok(publication) => Ok(Some(PreparedErasure {
+            target: Some((target, publication)),
+        })),
+        Err(BackupError::Busy) => Ok(None),
+        Err(_) => Err(unavailable(
+            "Cannot save the erasure in the backup repository. Check backup.status before trying again",
+        )),
+    }
 }
 
 fn seconds(at: atoll_types::Timestamp) -> u64 {

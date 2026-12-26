@@ -649,23 +649,27 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
         expire_at: "2026-01-31T00:00:00Z".parse()?,
         replay: Some(json!({"selector":"opaque-fixture"})),
     };
-    let publish = |fail| {
-        store.write(|tx| {
-            let mut decision = decision.clone();
-            tx.publish_erasure(
+    let publish = |fail| -> atoll_store::Result<()> {
+        let mut decision = decision.clone();
+        let publication = store
+            .prepare_erasure(
                 repo.clone(),
                 key.recipient(),
-                store.erasure_key()?,
+                &store.erasure_key()?,
                 "fixture",
                 &mut decision,
             )
             .unwrap();
+        // Another writer may commit while a prepared draft holds the repository.
+        store.write(|tx| tx.put(Table::new("other", 1), &(), &(), None))?;
+        store.write(|tx| {
             tx.put(EXPIRY, "fixture", &decision, Some(0))?;
             if fail {
                 return Err(Error::Corrupt("audit failed"));
             }
             Ok(())
-        })
+        })?;
+        publication.finish()
     };
     assert!(publish(true).is_err());
     assert_eq!(fs::read(&list)?, empty);
@@ -763,17 +767,16 @@ fn the_latest_list_cannot_silently_clear_a_generation_kept_only_on_a_copy() -> T
         expire_at: "2026-01-31T00:00:00Z".parse()?,
         replay: Some(json!({"selector":"opaque"})),
     };
-    let revision = store.write(|tx| {
-        tx.publish_erasure(
-            repo.clone(),
-            key.recipient(),
-            store.erasure_key()?,
-            "fixture",
-            &mut entry,
-        )
-        .unwrap();
-        tx.put(EXPIRY, "fixture", &entry, Some(0))
-    })?;
+    let publication = store.prepare_erasure(
+        repo.clone(),
+        key.recipient(),
+        &store.erasure_key()?,
+        "fixture",
+        &mut entry,
+    )?;
+    let revision = store.write(|tx| tx.put(EXPIRY, "fixture", &entry, Some(0)))?;
+    publication.finish()?;
+    drop(publication);
     let update = || {
         fs::copy(
             repo.root().join("erasures.json"),
