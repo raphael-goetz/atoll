@@ -12,7 +12,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
 | `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
-| `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps require `ops.production` approval. |
+| `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps and every checkpoint restore require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
 | `network.read` and `maps.read` | `map.template.get`, `map.template.resolve` | Original map project with read access to each source world and its protected regions. |
 | `network.scale` | `group.scale`, `group.scaling.set`, `group.reconcile`, `instance.drain`, `instance.stop` | Installation, matching network or matching group |
@@ -165,7 +165,10 @@ confirmed socket losses separately from planned switches.
 
 For writable worlds, add `settings.migration` with `reversible` or
 `restore_required`. Verify that the previous revision can open the upgraded
-data before choosing `reversible`. Each writer goes offline during its restart.
+data before choosing `reversible`. Upgrade the node agents first and start
+every persistent world on the serving revision. Each writer goes offline
+during its restart. Keep a verified installation backup from before the
+upgrade as well.
 
 ```sh
 atoll ops call group.rollout.begin --input @rollout.json --dry-run
@@ -176,9 +179,49 @@ Review overlap budgets and placements before accepting. Follow
 `group.get` and `instance.list` using just the network and group IDs.
 `atoll up` and `atoll api serve` advance unprotected rollouts automatically.
 Use the same two IDs with `group.rollout.advance` for a manual step or
-`group.rollout.rollback` to return to the previous revision. Check the
-[rollout guide](../../docs/architecture/rollouts.md) before confirming a
-halted writer restore.
+`group.rollout.rollback` to return to the previous revision. See
+[rolling deployments](../../docs/architecture/rollouts.md) for the health
+gates and the two ways to roll back.
+
+## Recover a halted world rollout
+
+With `restore_required`, a failed upgrade halts once a replacement has
+been assigned. A requested rollback also halts there. The first step
+withdraws the upgraded writers. **Restoring loses all world changes since
+the checkpoints listed in the plan.** For a completed irreversible rollout,
+you can still request this rollback while it is the latest rollout and the
+same set of worlds remains on the same hosts.
+
+Sign in as the owner. Save the two IDs in `group.json`, replacing both
+placeholders.
+
+```json
+{"network_id":"<network ID>","group_id":"<group ID>"}
+```
+
+1. Run `atoll ops call group.get --input @group.json`. If the rollout is
+   still running or completed, run the rollback command below once to
+   request the stop. If it is already `halted`, read `rollout.recovery`.
+2. Run `atoll ops call instance.list --input @group.json`. Wait until
+   each upgraded writer is `stopped` or `failed`. Check the old revision,
+   host and checkpoint of each affected world in the rollback plan.
+3. To restore, review the plan and type `apply` at the prompt.
+
+   ```sh
+   atoll ops call group.rollout.rollback --input @group.json --review
+   ```
+
+4. Repeat the two reads. While `restoring`, each node checks the saved
+   bytes, replaces the whole world and starts the old template. The rollout
+   becomes `rolled_back` once those writers report ready. Scaling can then
+   resume. Use `group.reconcile` for any other replicas still missing.
+
+If the rollout halts again, look at the last transition in `instance.list`.
+Free space on the owning node for two more copies of the saved world,
+resolve a writer still holding the world lock, or recover the exact saved
+checkpoint from a trusted copy. Repeat step 3. Worlds that already came back
+are skipped. If the checkpoint or its host is lost, use the
+[pre-upgrade backup](../../docs/guide/upgrades.md#restore).
 
 ## Route new arrivals
 

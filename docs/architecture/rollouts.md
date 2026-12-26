@@ -12,7 +12,7 @@ changing anything.
 | --- | --- | --- |
 | `group.rollout.begin` | `network.write` | Check compatibility, cut the canary and batches, start the canary |
 | `group.rollout.advance` | `network.write` | Check health gates, retire or drain replaced replicas, start the next batch, finish, or roll back on a failed gate |
-| `group.rollout.rollback` | `network.write` | Restore the previous revision of a running rollout, or confirm the checkpoint restore of a halted writer upgrade |
+| `group.rollout.rollback` | `network.write` | Roll back a deployment. On a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template |
 
 `atoll up` and `atoll api serve` check running groups every five seconds.
 The store owner previews each group independently and submits changes as
@@ -24,7 +24,8 @@ Protected environments require `ops.production` approval for every operator
 step. Use a reviewed `group.rollout.advance` there. The worker leaves these
 steps pending. Authenticated health and exit reports still record failures
 and initiate rollback in their own transactions.
-Scaling for the group pauses while a rollout runs or is halted. The
+Scaling for the group pauses while a rollout runs, is halted or restores
+worlds. A restore requires `ops.production` approval in every environment. The
 single-lobby trial in the [control plane guide](../../crates/atoll-control/README.md#replace-one-idle-lobby)
 remains available for isolated, empty candidates.
 
@@ -87,7 +88,8 @@ surge, because an old replica drains only after its replacement passed.
 
 ## Writable worlds
 
-Build and survival groups are upgraded in place, one writer at a time:
+Build and survival groups are upgraded in place. Start every persistent
+world on the serving revision first. Each world keeps a single writer.
 
 1. The old writer drains, coordinates its final player and chunk writes and
    publishes a checkpoint.
@@ -97,7 +99,14 @@ Build and survival groups are upgraded in place, one writer at a time:
    digest are recorded in the slot. The controller checks port availability,
    the full startup peak and placement constraints again. A blocked restart
    waits for capacity on the original host.
-3. The new generation passes the same health gates.
+3. The owning node locks the stopped world, checks the writer generation
+   and manifest, and compares the files of both the world and the
+   checkpoint with the recorded digest. For `restore_required`, it keeps
+   one independent copy under `data/rollout-checkpoint` beside the live
+   world. A later irreversible upgrade replaces that copy. Ordinary
+   checkpoint rotation leaves it alone. Installation backups include the
+   local node's copy.
+4. The new generation passes the same health gates.
 
 Players of the world fall back to a lobby or limbo while the writer
 restarts. A writer that stops without a verified checkpoint rolls the
@@ -124,16 +133,30 @@ before retiring the remaining upgraded replicas. Active matches still
 finish first. Inspect `rollout.failure` for the first failed gate and
 affected lifetime.
 
-A writable world whose new generation already started under a
-`restore_required` migration halts instead. Wait for every upgraded writer
-to exit, restore the recorded checkpoint on its owner, then confirm with
-`group.rollout.rollback` to resume scaling. The confirmation records the
-operator's assertion. It does not copy data. After a
-completed rollout, return by beginning another rollout to the previous
-revision, which stays retained.
+For a `restore_required` migration, a rollback halts once a new writer
+has been assigned. Wait for all upgraded writers to exit. Review and apply
+`group.rollout.rollback` on the halted group. **All world changes since
+the recorded checkpoints are lost.** The controller reserves the previous
+template on each original host and port. The node verifies the saved
+checkpoint, stages the world and a new checkpoint copy, then exchanges the
+directories atomically. The writer generation counter never goes backwards.
+Only then does the node launch the old template. Scaling stays paused until
+all restored writers report ready. A failed restore halts again and can be
+retried without replacing worlds already back in service.
+
+After a completed reversible rollout, begin another rollout to the previous
+revision. After a completed irreversible rollout, use the
+[halt and restore procedure](../../crates/atoll-control/README.md#recover-a-halted-world-rollout)
+while the recorded rollout, worlds and owners still match. Otherwise,
+restore the backup taken before the upgrade.
 
 ## Limits
 
 - The disconnect gate measures counts from the managed seat authority.
   Standalone proxy sessions and local restart recovery are outside that count.
 - A writable world is unavailable to its players while its writer restarts.
+- Upgrade the control plane and node agents before rolling out writable
+  worlds. Agents that do not advertise checkpoint support cannot receive
+  these launches. Allow space for one retained copy and, during restore,
+  two more copies of the saved world. Restore requires a Linux or macOS
+  filesystem that supports atomic directory exchange.
