@@ -204,6 +204,9 @@ pub struct Replica {
     pub release: Option<String>,
     /// Observed gameplay phase.
     pub phase: Option<String>,
+    /// The whole process belongs to one round. Only a request that names the
+    /// server or its group gets in.
+    pub exclusive: bool,
     /// Connection limit.
     pub capacity: u32,
     /// Occupied connections. Unknown counts are ineligible.
@@ -238,6 +241,7 @@ impl Default for Replica {
             protocol: PROTOCOL_VERSION,
             release: None,
             phase: None,
+            exclusive: false,
             capacity: 0,
             connections: None,
             participant_limit: None,

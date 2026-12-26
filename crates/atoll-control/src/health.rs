@@ -759,6 +759,7 @@ mod tests {
             group_kind: Some(crate::GroupKind::Lobby),
             canary: false,
             retiring: false,
+            exclusive: false,
             spectator_limit: None,
             content_release: None,
             live_at: None,
@@ -876,9 +877,13 @@ mod tests {
         );
         assert_eq!((replica.capacity, replica.participant_limit), (10, Some(8)));
         assert_eq!(replica.protocol, crate::JAVA_PROTOCOL as i32);
+        // An arena hosts several matches, whatever its template says.
+        instance.exclusive = true;
+        assert!(!instance.routing_replica(now).exclusive);
         instance.group_kind = Some(crate::GroupKind::Build);
         assert_eq!(instance.routing_replica(now).phase, None);
         instance.group_kind = Some(crate::GroupKind::Game);
+        assert!(instance.routing_replica(now).exclusive);
         instance.runtime.as_mut().unwrap().game_phase = None;
         assert!(!instance.routing_replica(now).ready);
         instance.assignment.intent = Intent::Drain;

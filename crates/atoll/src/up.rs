@@ -728,6 +728,7 @@ mod tests {
             group_kind: Some(atoll_control::GroupKind::Lobby),
             canary: false,
             retiring: false,
+            exclusive: false,
             spectator_limit: None,
             content_release: None,
             phase,

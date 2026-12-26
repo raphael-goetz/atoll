@@ -233,15 +233,15 @@ fn reject(
     {
         Kind
     } else if !b.lobby
-        && b.phase.is_none()
+        && (b.phase.is_none() || b.exclusive)
         && rule.selection == Selection::Auto
         && r.group.is_none()
         && r.instance.is_none()
         && rule.group.is_none()
         && rule.instance.is_none()
     {
-        // Unclassified destinations (for example build servers) require
-        // an explicit target. Never spill ordinary lobby traffic into them.
+        // Unclassified destinations (for example build servers) and servers
+        // that belong to one round require an explicit target. Never spill ordinary lobby traffic into them.
         Phase
     } else if b.lease_until.is_some_and(|expiry| now >= expiry) {
         Expired
