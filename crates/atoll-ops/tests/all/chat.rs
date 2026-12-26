@@ -423,6 +423,87 @@ impl Authority for Link {
 }
 
 #[tokio::test]
+async fn private_read_is_withheld_if_the_listener_changes_during_audit() {
+    struct Listener(std::sync::Mutex<Pipeline>);
+    impl Authority for Listener {
+        fn policy_revision(&self) -> String {
+            "link-v1/test".into()
+        }
+
+        fn check(&self, _: &Principal, _: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+            if tx.is_some() {
+                // This executes after the message was selected, before release.
+                self.0.lock().unwrap().install(Configuration {
+                    revision: 2,
+                    ..Configuration::default()
+                })?;
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let config = store
+        .write(|tx| {
+            let mut channel = Configuration::default()
+                .channels
+                .into_iter()
+                .find(|c| c.name == "direct")
+                .unwrap();
+            channel.retention = Retention::Private(Some(Window::default()));
+            let change = Configure {
+                expected_revision: 0,
+                change: Change::Channel(channel),
+            };
+            atoll_chat::config::commit(tx, network, &change)?;
+            Ok(atoll_chat::config::load(tx, network)?)
+        })
+        .unwrap();
+    let mut pipeline = Pipeline::new(network, config).unwrap();
+    let sender = PlayerRef::generate();
+    let recipient = PlayerRef::generate();
+    let message = Message {
+        sender,
+        route: Route::Direct(recipient),
+        raw: "short-lived private text".into(),
+        origin: Origin::Unsigned,
+        client_timestamp: None,
+    };
+    let id = pipeline
+        .dispatch(
+            &message,
+            &CheckContext::new(sender, Check::Help),
+            Enforcement::Snapshot(&[]),
+            &Conversation,
+            Timestamp::now(),
+            |_| true,
+        )
+        .record
+        .id;
+    let history = pipeline.history();
+    let mut principal = Principal::new(recipient.to_string(), ["privacy.export"]).authenticated(
+        PrincipalKind::Local,
+        TokenId::generate(),
+        Listener(std::sync::Mutex::new(pipeline)),
+    );
+    principal.scope = format!("network:{network}");
+    let ctx = Context::new(principal)
+        .with_service(WriteServices::new(store.clone(), Audit { fail: false }))
+        .with_service(history);
+    let error = Registry::standard()
+        .unwrap()
+        .dispatch(&ctx, "chat.evidence.mine", request(json!({"id":id})))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let row = audit(&store, &ctx);
+    assert_eq!(row.outcome, Outcome::Denied);
+    assert!(!serde_json::to_string(&row).unwrap().contains(&message.raw));
+}
+
+#[tokio::test]
 async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_audit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

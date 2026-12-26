@@ -198,6 +198,56 @@ fn private_history(ctx: &Context, network: NetworkId) -> Result<&History, ApiErr
     Ok(history)
 }
 
+// A disable, erasure or expiry can race with the first snapshot. Check the
+// current listener and message again under the audit writer before release.
+fn current_private<'a>(
+    ctx: &'a Context,
+    tx: &WriteTx,
+) -> Result<(NetworkId, &'a History), ApiError> {
+    let network = network(ctx)?;
+    let history = ctx.service::<History>()?;
+    if !private_allowed(tx)? || config::load(tx, network)?.revision != history.revision(network)? {
+        return Err(denied());
+    }
+    history.forget(network, &privacy::erased(tx, network)?)?;
+    Ok((network, history))
+}
+
+fn investigation_check(selected: &Evidence) -> crate::ReadCheck {
+    let record = selected.dispatch.record.clone();
+    let displayed = selected.dispatch.displayed.clone();
+    std::sync::Arc::new(move |ctx, tx| {
+        let (network, history) = current_private(ctx, tx)?;
+        let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
+        let live = history.investigate(
+            network,
+            staff(ctx)?,
+            grant.case_id,
+            record.id,
+            grant,
+            Timestamp::now(),
+        )?;
+        if live.dispatch.record != record || live.dispatch.displayed != displayed {
+            return Err(denied());
+        }
+        Ok(())
+    })
+}
+
+fn participant_check(selected: &ParticipantView) -> crate::ReadCheck {
+    let id = selected.id;
+    let displays = selected.displays.clone();
+    std::sync::Arc::new(move |ctx, tx| {
+        let (network, history) = current_private(ctx, tx)?;
+        let participant = ctx.principal.id.parse().map_err(|_| denied())?;
+        let live = history.participant(network, participant, id, Timestamp::now())?;
+        if live.displays != displays {
+            return Err(denied());
+        }
+        Ok(())
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -213,7 +263,7 @@ struct CaseLookup {
 
 macro_rules! query {
     ($op:ident, $name:literal, $grant:literal, $summary:literal, $input:ty, $output:ty,
-     |$ctx:ident, $network:ident, $args:ident| $body:block) => {
+     |$ctx:ident, $network:ident, $args:ident| $body:block $(, $check:ident)?) => {
         struct $op;
         impl Operation for $op {
             type Input = $input;
@@ -227,6 +277,12 @@ macro_rules! query {
         }
 
         impl ReadOperation for $op {
+            $(
+                fn read_check(output: &Self::Output) -> Option<crate::ReadCheck> {
+                    Some($check(output))
+                }
+            )?
+
             async fn execute(&self, ctx: &Context, $args: $input) -> Result<$output, ApiError> {
                 // Refuse to release any result without the registry's audit path.
                 ctx.service::<WriteServices>()?;
@@ -334,7 +390,8 @@ query!(
             grant,
             Timestamp::now(),
         )
-    }
+    },
+    investigation_check
 );
 
 query!(
@@ -359,7 +416,8 @@ query!(
             input.id,
             Timestamp::now(),
         )
-    }
+    },
+    participant_check
 );
 
 /// Capability for reading the live public chat stream.
