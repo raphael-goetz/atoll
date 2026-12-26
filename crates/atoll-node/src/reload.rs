@@ -4,7 +4,6 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
     io::{Read, Write},
     path::Path,
     sync::Arc,
@@ -21,7 +20,7 @@ use tempfile::NamedTempFile;
 use tokio::{sync::Mutex, task::JoinHandle};
 use tracing::warn;
 
-use crate::{Error, transfer::Control};
+use crate::{Error, access::regular_file, transfer::Control};
 
 const COMPONENT: &str = "reload.wasm";
 const MANIFEST: &str = "reload.json";
@@ -125,7 +124,7 @@ impl Stager {
 }
 
 /// Read a replacement component and its JSON manifest in the managed server's
-/// generation directory. Only a complete pair matching the command is usable.
+/// absolute generation directory. Only a complete pair matching the command is usable.
 pub fn read_game_reload(
     directory: &Path,
     build: BlobId,
@@ -133,7 +132,7 @@ pub fn read_game_reload(
 ) -> Result<(Vec<u8>, Vec<u8>), Error> {
     let read = |name: &str, digest: BlobId, limit: usize| {
         let mut bytes = Vec::new();
-        File::open(directory.join(name))?
+        regular_file(&directory.join(name))?
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > limit || BlobId::digest(&bytes) != digest {
@@ -154,7 +153,8 @@ mod tests {
     #[test]
     fn an_interrupted_replacement_never_mixes_two_builds() -> Result<(), Error> {
         let root = tempfile::tempdir()?;
-        let read = || read_game_reload(root.path(), BlobId::digest(b"two"), BlobId::digest(b"v2"));
+        let directory = root.path().canonicalize()?;
+        let read = || read_game_reload(&directory, BlobId::digest(b"two"), BlobId::digest(b"v2"));
         std::fs::write(root.path().join(COMPONENT), b"two")?;
         assert!(read().is_err());
         std::fs::write(root.path().join(MANIFEST), b"v1")?;
@@ -163,6 +163,15 @@ mod tests {
         assert_eq!(read()?, (b"two".to_vec(), b"v2".to_vec()));
         std::fs::write(root.path().join(COMPONENT), b"one")?;
         assert!(read().is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir()?;
+            let path = outside.path().join("another.wasm");
+            std::fs::write(&path, b"two")?;
+            std::fs::remove_file(root.path().join(COMPONENT))?;
+            std::os::unix::fs::symlink(path, root.path().join(COMPONENT))?;
+            assert!(read().is_err());
+        }
         Ok(())
     }
 }

@@ -109,7 +109,7 @@ fn read_optional(path: &Path) -> io::Result<Vec<u8>> {
 // Pin each parent while opening the next component so a child swapping a
 // directory for a link cannot redirect the node into another environment.
 #[cfg(unix)]
-fn open_pinned(path: &Path) -> io::Result<File> {
+pub(crate) fn open_pinned(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open, openat};
     use std::path::Component;
 
@@ -143,7 +143,7 @@ fn open_pinned(path: &Path) -> io::Result<File> {
     Ok(fd.into())
 }
 
-fn regular_file(path: &Path) -> io::Result<File> {
+pub(crate) fn regular_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     let file = open_pinned(path)?;
     #[cfg(not(unix))]
