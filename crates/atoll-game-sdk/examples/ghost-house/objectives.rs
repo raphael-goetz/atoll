@@ -61,6 +61,12 @@ pub(super) fn use_item(
     if !s.sample_position(ctx) {
         return;
     }
+    if round.lights && !s.ghost && used.slot == 2 && used.item == assets::BOW {
+        // The host reports the start of a draw, but not its release.
+        // Count draws conservatively so returning cannot refill arrows.
+        s.bow_uses = s.bow_uses.saturating_add(1);
+        return;
+    }
     if round.lights && s.kind == Some(abilities::Kind::Locksmith) {
         return;
     }

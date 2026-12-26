@@ -154,6 +154,7 @@ pub(super) struct Seat {
     pub(super) next_knock: u64,
     pub(super) looking_down: Option<u64>,
     pub(super) kills: u32,
+    pub(super) bow_uses: u32,
     pub(super) survived: u64,
     pub(super) equipped: bool,
 }
@@ -342,6 +343,7 @@ impl Round {
                     next_knock: 0,
                     looking_down: None,
                     kills: 0,
+                    bow_uses: 0,
                     survived: 0,
                     equipped: false,
                 }

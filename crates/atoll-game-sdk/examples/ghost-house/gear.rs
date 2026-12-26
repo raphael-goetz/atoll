@@ -101,7 +101,16 @@ impl Gear {
             return Self::put(ctx, s, &self.ghost);
         }
         let mut loadout = if phase == Phase::Escape {
-            self.escape.clone()
+            let mut kit = self.escape.clone();
+            if s.bow_uses > 0 {
+                kit.entries.retain_mut(|entry| {
+                    if entry.item == assets::ARROW {
+                        entry.count = entry.count.saturating_sub(s.bow_uses);
+                    }
+                    entry.count > 0
+                });
+            }
+            kit
         } else if s.kind.is_none() {
             self.choose.clone()
         } else {

@@ -498,6 +498,37 @@ fn each_phase_keeps_or_closes_a_disconnected_seat_and_late_joiners_watch() {
 }
 
 #[test]
+fn returning_does_not_refill_the_quiver() {
+    let mut g = escape(2);
+    for (id, left, now) in [(90, 1, 963), (91, 0, 964)] {
+        use_item(&mut g, 1, assets::BOW, 2);
+        let seat = state(&g).seats[1].clone();
+        g.player_left(seat.id);
+        g.mock().positions.insert(id, seat.pos);
+        g.player_joined(Player {
+            id,
+            name: seat.name,
+        });
+        let actions = g.mock().take();
+        let slots = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Equip(player, _, slots) if *player == id => Some(slots),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            slots
+                .iter()
+                .find(|s| s.item == assets::ARROW)
+                .map_or(0, |s| s.count),
+            left
+        );
+        g.tick(now);
+    }
+}
+
+#[test]
 fn a_full_return_keeps_every_key_slot_locked_with_room_for_cooldowns() {
     let mut g = with_options(16, &[("ghosts", "3"), ("keys", "carried")]);
     begin_hunt(&mut g);
