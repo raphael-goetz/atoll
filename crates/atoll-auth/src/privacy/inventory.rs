@@ -84,7 +84,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-proxy/src/main.rs", 2, "proxy configuration"),
     ("atoll-proxy/src/metrics.rs", 2, "proxy metrics"),
     ("atoll-pumpkin/src/blocks/store.rs", 1, "block state"),
-    ("atoll-pumpkin/src/checkpoint.rs", 3, "world"),
+    ("atoll-pumpkin/src/checkpoint.rs", 4, "world"),
     ("atoll-pumpkin/src/furniture/store.rs", 1, "world"),
     ("atoll-pumpkin/src/instance.rs", 2, "writer lease"),
     ("atoll-pumpkin/src/mobs/store.rs", 1, "mob state"),
