@@ -13,6 +13,7 @@ mod serve;
 mod session;
 mod studio;
 mod up;
+mod world_erasure;
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};

@@ -6,7 +6,7 @@ use std::{
 };
 
 use atoll_auth::Authenticator;
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode};
 use clap::{ArgMatches, Command, arg, value_parser};
 use serde_json::{Value, json};
@@ -43,8 +43,18 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
 /// Bring an opened store up to date. Every command that opens one does this
 /// first, and it refuses a store that a newer version has migrated.
 pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
+    store.check_restore()?;
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    let store = store.with_backup_filter(crate::world_erasure::WorldFiles);
+    let applied = atoll_auth::privacy::Registry::default().replay(&store, |player, winner| {
+        crate::world_erasure::erase(store.data_dir(), player, winner)
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot erase restored world data"))
+    })?;
+    if applied != 0 {
+        tracing::info!(applied, "Replayed privacy erasures from backup");
+    }
+    crate::world_erasure::finish_queued(&store)?;
     atoll_ops::assistant::charge_lost_requests(&store)?;
     Ok(store)
 }
