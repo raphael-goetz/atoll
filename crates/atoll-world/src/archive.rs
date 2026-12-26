@@ -49,6 +49,9 @@ pub enum SkipReason {
     Workspace,
     /// A file an operating system or its archiver added.
     System,
+    /// A region file without any content. Minecraft writes such files, but a
+    /// full disk leaves them behind as well, and then the chunks are lost.
+    EmptyRegion,
     /// The identities of custom items in this file. The file itself and the
     /// plain items are part of the import.
     ItemIdentity,

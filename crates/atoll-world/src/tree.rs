@@ -529,6 +529,13 @@ impl MapStore {
                 )) {
                     return Err(invalid(path, "mixed native and Anvil region"));
                 }
+                if length == 0 && foreign {
+                    skipped.push(Skipped {
+                        path: path.clone(),
+                        reason: SkipReason::EmptyRegion,
+                    });
+                    continue;
+                }
                 if length == 0
                     && intake == region::Intake::Writable
                     && self.had_chunks(parent, path)?
@@ -896,7 +903,16 @@ mod tests {
         filled(&world, 1)?;
         // What a full disk leaves behind.
         fs::write(world.join("region/r.1.0.mca"), b"")?;
-        let first = maps.stage_directory(&world)?.id();
+        let import = maps.stage_directory(&world)?;
+        // An import cannot know whether something was in the file, so it says so.
+        assert_eq!(
+            import.skipped(),
+            [Skipped {
+                path: "region/r.1.0.mca".into(),
+                reason: SkipReason::EmptyRegion,
+            }]
+        );
+        let first = import.id();
         let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
         for revision in [first, saved] {
             maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
