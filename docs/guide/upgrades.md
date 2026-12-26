@@ -248,19 +248,24 @@ stay as the backup read them and can be newer. A node on another host is not
 part of the backup. It keeps what it saw last and refuses a control plane that
 went back behind that.
 
-A restored network starts without running servers. `atoll up` starts the lobby
-again. Other servers that ran at the time of the backup usually become
-`failed`, and nothing replaces them by itself. The same holds for a server
-that had used up its restarts. Look for them with `instance.list`, and run
-`group.reconcile` once for each group that has one:
+A restored network starts without running servers. `atoll up` brings back
+the lobby. Once the local node has checked that the old processes are gone,
+it reports its current capacity and asks to restart servers that were
+running at the time of the backup. Each restart keeps the same host, port
+and data. The usual capacity checks, rollout rules and restart limits apply.
+
+Sign in again and check `instance.list`. Use the network ID from
+`atoll status`. For a group with a `failed` server, check the reason first.
+If the server ran out of retries, correct the cause and review a new plan
+with its group ID. For a persistent world, confirm that the replacement
+will use the host and data you restored before typing `apply`.
 
 ```sh
+atoll auth login --server http://127.0.0.1:8080
 atoll ops call instance.list --input '{"network_id":"<network>"}'
-atoll ops call group.reconcile --plan \
+atoll ops call group.reconcile --review \
   --input '{"network_id":"<network>","group_id":"<group>"}'
 ```
-
-Apply each plan.
 
 If an earlier version starts the restored folder first, it leaves the file
 `node/dev/restored` in place. The first start of a newer version then removes
@@ -272,15 +277,27 @@ Earlier versions could end the start of a restored installation with
 resource reservation". See
 [Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
-Writes after the newest generation are lost, so the interval bounds the
-recovery point of the store: 15 minutes meets the provisional limit. A world
-goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
-that generation. The automated
-restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
-in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,
-restores it, starts it and compares accounts, audit history, blobs and world
-checkpoints, and prints the measured time against the provisional 30 minute
-recovery time.
+### Run a recovery drill
+
+The provisional targets are 15 minutes of lost writes and 30 minutes to
+recover. Check both on hardware like yours. The store goes back to the
+snapshot in the selected backup. A world goes back further, to its
+[last checkpoint](#how-current-a-world-in-a-backup-is) in that generation.
+Allow for both intervals, the time the backup takes and any failed runs.
+
+From a source checkout, run the automated drill with
+
+```sh
+cargo test -p atoll --test up restore_drill_recovers_a_playable_survival_world -- --nocapture
+```
+
+A bot changes a survival world before and after a scheduled backup. The
+test kills the network, removes its data, restores into an empty folder
+and rejoins. It checks accounts, audit history and blobs, then checks a
+block, the whole chest, the player's inventory and a placed piece of
+furniture. It prints the seconds from the last recovered change to the
+crash and from starting recovery to playing again. The drill uses short
+checkpoint intervals and checks consistency without a time threshold.
 
 ## Upgrade
 
@@ -334,20 +351,28 @@ Atoll's backups hold both; if you copy files by hand, copy both. See
 
 ### Steps
 
-1. Download and verify the new archive as in the [quickstart](quickstart.md).
-2. Run `atoll ops call backup.create --plan`, apply it, and wait until
-   `backup.status` shows the new generation. `backup.verify` must report no
-   problems.
+1. Download, verify and unpack the new archive in a separate folder as in
+   the [quickstart](quickstart.md). Keep the old archive and executables.
+2. With the old version running, [set up backups](#back-up) if needed.
+   Record the current `last_success.id` from `atoll ops call backup.status`.
+   Run `atoll ops call backup.create --review`, read the plan and type
+   `apply`. Wait for a new ID in `backup.status`. Save that ID and check it
+   with `atoll ops call backup.verify --input '{"generation":"<id>"}'`.
+   Continue only if `problems` is empty. Keep a separate copy of the
+   repository so retention cannot remove this generation during the upgrade.
 3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
    checkpoint.
-4. Replace the executable. Under systemd, copy the new `atoll`,
+4. For the quickstart, change to the new unpacked folder and run
+   `./atoll up` with the same data directory and options as before. Skip
+   account creation. Under systemd, copy the new `atoll`,
    `atoll-proxy` and `systemd/*.service` files as in the
    [installation guide](installation.md#install-as-a-systemd-service), keep
-   `/etc/atoll` and run `systemctl daemon-reload`.
-5. Start Atoll. `atoll --version` prints the version, source revision and
-   build target.
+   `/etc/atoll` and run `sudo systemctl daemon-reload` followed by
+   `sudo systemctl start atoll.service`.
+5. Check `atoll status` with the same data directory. `atoll --version`
+   prints the version, source revision and build target.
 
 ### After the upgrade: save a local model provider again
 
@@ -407,14 +432,21 @@ should not start there.
 | --- | --- |
 | Store format | The store records its on-disk format. A binary refuses to open a store written in a newer format and changes nothing. |
 | Table schemas | Each table records its schema version. A table upgrade runs in one transaction; a table newer than the binary is refused. |
-| Store migrations | Larger upgrades run in batches. Each batch commits with its progress, so an interrupted upgrade resumes where it stopped when Atoll starts again. A store that records a migration this binary does not know is refused. |
+| Store migrations | Each batch commits with its progress. Start the new version again to finish an interrupted migration. Until it finishes, the old version refuses to start. |
 
-Every store migration declares how to go back:
+Each migration declares how to go back. Stop the new version first.
 
 | Declaration | Going back to the previous version |
 | --- | --- |
-| `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
-| `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+| `rollback` | After the migration finishes, start the previous executable on the same data directory. The data stays in place. Upgrading again skips the completed migration. |
+| `requires_restore` | Use the previous executable to [restore](#restore) into an empty directory with `--generation <id>` from step 2. Start that version on the restored directory. Changes since the backup are lost. |
+
+The final batch of a `rollback` migration records the exact ordered list of
+migrations the previous reader must know. Only that reader can open the
+store with one extra completed migration. If you skipped several migrations,
+the declaration is missing, the old executable predates this check or the
+format or table checks fail, use the backup. You can also restore if the
+new version cannot finish the upgrade.
 
 This version contains one store migration:
 
@@ -422,11 +454,18 @@ This version contains one store migration:
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 
-Persistent worlds follow the same rule: a rollout that changes a world
-irreversibly needs the checkpoint recorded before the upgrade to go back.
+### Go back after a world upgrade
 
-To roll back, stop Atoll, restore the generation taken in step 2 into a new
-directory and start the previous executable with that directory.
+For a compatible change the old template can use the current world. For
+an irreversible change (`restore_required`), a failed rollout or a request
+to go back halts the rollout and stops the upgraded writers. Read
+`rollout.recovery` in `group.get`. Follow the
+[world recovery steps](../../crates/atoll-control/README.md#recover-a-halted-world-rollout)
+to review and apply `group.rollout.rollback` with production approval.
+It restores each affected world's verified pre-upgrade checkpoint and
+starts the old template. **Later changes to those worlds are lost.** If the
+checkpoint is unavailable or a later rollout has replaced the record,
+restore the network backup taken before the upgrade.
 
 ### Changes for scripts
 
