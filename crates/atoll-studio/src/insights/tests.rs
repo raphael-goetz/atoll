@@ -312,3 +312,48 @@ async fn insights_loads_all_open_cases_across_api_pages() {
     assert!(!html.contains("Private report"));
     server.abort();
 }
+
+#[tokio::test]
+async fn insights_case_reader_without_assist_gets_the_audited_timeline_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    crate::route_tests::change(&owner, "role.create", json!({
+        "name":"reviewer", "capabilities":["system.read", "network.read", "moderation.read", "insights.read"]
+    })).await;
+    let reader = member(&owner, &store, &base, network, "reviewer").await;
+    let id = store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                AccountId::generate(),
+                PlayerRef::generate(),
+                "Case statement".into(),
+                &["Private evidence".into()],
+                Timestamp::now(),
+            )?
+            .case_id)
+        })
+        .unwrap();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/support?network={network}&case={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(reader);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the case timeline without assist", |html| {
+        html.contains("Case statement")
+    })
+    .await;
+    assert!(
+        html.contains("Case timeline")
+            && html.contains("Preserved evidence requires separate access")
+    );
+    assert!(
+        !html.contains("Private evidence") && !html.contains("AI moderation assist unavailable")
+    );
+    server.abort();
+}
