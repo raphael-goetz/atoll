@@ -54,6 +54,12 @@ impl MapStore {
     }
 }
 
+/// Changed chunks on one page.
+const LISTED: usize = 16;
+/// Chunks that one page reads. The first save in Build stores every chunk of
+/// an import again, and nearly all of those have no change to list.
+const COMPARED: usize = 256;
+
 /// A page starts at a region ordinal and local chunk slot in a pinned pair.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -374,7 +380,7 @@ impl MapStore {
                 if keys[0] == keys[1] {
                     continue;
                 }
-                if decoded == 16 {
+                if result.chunks.len() == LISTED || decoded == COMPARED {
                     result.next = Some(DiffCursor { region, slot });
                     return Ok(result);
                 }
@@ -470,6 +476,66 @@ mod tests {
             (diff.modified.count, diff.added.count, diff.removed.count),
             (4096, 0, 0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_goes_past_chunks_that_were_only_stored_again() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path())?);
+        let (base, _) = crate::validation::arena(&maps);
+        let mut manifest = maps.manifest(base.id())?;
+        let name = "region/r.0.0.mca";
+        let mut region = maps.index(manifest.regions[name])?;
+        let mut chunk = region.slots[&0].clone();
+        assert_eq!(chunk.compression, 3, "the fixture is uncompressed");
+        let bytes = maps.store.blobs().get(chunk.blob)?;
+        // The same blocks in other bytes, and other blocks.
+        let mut again = bytes.clone();
+        again.splice(3..3, *b"\x03\0\x0bDataVersion\0\0\x14\x15");
+        let mut glass = bytes.clone();
+        let offset = glass.windows(5).position(|part| part == b"stone").unwrap();
+        glass[offset..offset + 5].copy_from_slice(b"glass");
+        let mut stage = |parent: BlobId, bytes: &[u8], changed: &[u16]| -> Result<_> {
+            chunk.blob = maps.store.blobs().put(bytes)?;
+            for slot in 0..300 {
+                region.slots.insert(slot, chunk.clone());
+            }
+            chunk.blob = maps.store.blobs().put(&glass)?;
+            for &slot in changed {
+                region.slots.insert(slot, chunk.clone());
+            }
+            manifest.parents = vec![parent];
+            manifest.regions.insert(name.into(), maps.put(&region)?);
+            maps.finish(manifest.clone())
+        };
+        let first = stage(base.id(), &bytes, &[])?;
+        let head = stage(first.id(), &again, &[100, 290])?;
+        let map = maps
+            .store
+            .write(|tx| Ok(maps.create(tx, "local", "Arena", None, &head)?.id))?;
+        let page = |cursor| {
+            maps.compare(
+                "local",
+                "reviewer",
+                Compare {
+                    target: ReviewTarget {
+                        map,
+                        branch: "main".into(),
+                        revision: head.id(),
+                    },
+                    base: None,
+                    cursor,
+                },
+            )
+        };
+        let listed = |page: &Comparison| page.chunks.iter().map(|c| c.chunk).collect::<Vec<_>>();
+        let start = page(None)?;
+        assert_eq!(listed(&start), [[4, 3]]);
+        assert!(start.next.is_some(), "the rest of the region is missing");
+        let end = page(start.next)?;
+        assert_eq!(listed(&end), [[2, 9]]);
+        assert!(end.next.is_none());
         Ok(())
     }
 

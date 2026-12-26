@@ -18,8 +18,9 @@ and its protected regions. The server verifies each pin against catalog
 ancestry and limits traversal to 256 ancestors. A missing or unrelated
 digest cannot select a blob in another map.
 
-A page reads at most 64 changed region pairs and decodes at most 16 changed
-slot pairs. Pass `next` as `cursor` with the same pins until it is null,
+A page reads at most 64 changed region pairs. It lists at most 16 changed
+chunks and compares at most 256 whose stored bytes differ: the first save in
+Build stores every chunk again, and most of them have no change to list. Pass `next` as `cursor` with the same pins until it is null,
 including on empty pages. Sum block counts across pages. Flags for metadata
 and pack or registry changes cover the whole revision pair. A page reports
 at most 32 positions per category per chunk, in section Y, Y, Z, X order.
