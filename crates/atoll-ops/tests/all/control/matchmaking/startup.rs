@@ -64,6 +64,19 @@ async fn an_arrival_cannot_enter_another_room_while_the_party_transfers() {
         room.seats.enqueue(room.players[0], "other.example", &[]),
         Err(SeatError::Ineligible)
     ));
+    // Without the ticket the seat in the match still holds the player.
+    let key = room
+        .seats
+        .enqueue(room.players[0], "play.example", &[])
+        .unwrap();
+    room.seats.leave_queue(key, false).unwrap();
+    assert_eq!(room.order().len(), 1);
+    for host in ["other.example", "play.example"] {
+        assert!(matches!(
+            room.seats.enqueue(room.players[0], host, &[]),
+            Err(SeatError::Ineligible)
+        ));
+    }
     room.arrive(&claims[1]);
     room.advance();
     assert_eq!(room.command().await["action"]["start"]["match_id"], 7);
