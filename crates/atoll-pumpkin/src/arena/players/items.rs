@@ -226,7 +226,11 @@ impl GamePlayers {
         };
         let inventory = &mut state.actor(&connection).inventory;
         let fresh = inventory.new_click(at.is_some(), slot, stack.item.id, sequence, now);
-        if let Some(pos) = at {
+        // A stock client retries a plain block with the other hand. Keep
+        // real item uses from either hand but report the block only once.
+        if hand == Hand::Right
+            && let Some(pos) = at
+        {
             state.inputs.push(MatchInput::BlockUsed {
                 player: id,
                 pos: [pos.0.x, pos.0.y, pos.0.z],

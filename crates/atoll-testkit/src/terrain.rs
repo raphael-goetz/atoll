@@ -146,7 +146,17 @@ impl Bot {
 
     /// Use the selected main-hand item against the center of the top face.
     pub async fn use_item_on(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
-        let mut packet = vec![USE_ITEM_ON, 0];
+        self.use_item_on_with_hand(position, sequence, false).await
+    }
+
+    /// Use a specific hand, including the offhand retry on a plain block.
+    pub async fn use_item_on_with_hand(
+        &self,
+        position: [i32; 3],
+        sequence: i32,
+        offhand: bool,
+    ) -> Result<(), BotError> {
+        let mut packet = vec![USE_ITEM_ON, u8::from(offhand)];
         packet.extend(target(position)?);
         packet.push(1);
         for value in [0.5_f32, 1.0, 0.5] {

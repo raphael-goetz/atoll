@@ -249,6 +249,46 @@ async fn expired_cooldown_returns_its_group_and_cleanup_preserves_a_later_owner(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trying_both_hands_on_a_plain_block_reports_one_block_use() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.id();
+    bot.player
+        .inventory
+        .set_stack(40, ItemStack::new(1, &Item::STICK));
+    for hand in [0, 1] {
+        bot.input(
+            &f.server,
+            server::USE_ITEM_ON,
+            SUseItemOn {
+                hand: VarInt(hand),
+                position: BlockPos::new(4, 64, 4),
+                face: VarInt(1),
+                cursor_pos: Vector3::new(0.5, 1., 0.5),
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: VarInt(2 + hand),
+            },
+        )?;
+    }
+    assert_eq!(
+        f.game.tick(&f.world, Some((1, 0))),
+        [
+            MatchInput::BlockUsed {
+                player,
+                pos: [4, 64, 4]
+            },
+            MatchInput::ItemUsed {
+                player,
+                item: "minecraft:stick".into(),
+                slot: 40
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Result {
     let f = Fixture::new().await?;
     let mut a = f.bot(4.)?;

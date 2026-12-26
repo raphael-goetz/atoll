@@ -769,7 +769,10 @@ impl Player {
                 let pos = at
                     .block(&manifest.settings)
                     .ok_or(atoll_wire::WireError::Invalid("invalid block target"))?;
-                self.bot.use_item_on(pos, sequence).await
+                self.bot.use_item_on(pos, sequence).await?;
+                self.bot
+                    .use_item_on_with_hand(pos, sequence + 1, true)
+                    .await
             }
             Act::Hit { .. } => {
                 let entity =
