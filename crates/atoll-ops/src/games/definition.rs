@@ -25,6 +25,9 @@ use super::{
     template::{Issue, Template, Values, kit_slot, kit_spec, refuse, seats},
 };
 
+mod trial_items;
+pub use trial_items::TrialItems;
+
 /// One entry of a generated game.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ManifestEntry {
@@ -373,6 +376,7 @@ pub(super) struct Row {
     schema_version: u32,
     revision: u64,
     digest: BlobId,
+    dependencies: Vec<ContentId>,
     payload: Value,
 }
 
@@ -396,6 +400,7 @@ fn row(store: &Store, saved: &RevisionMetadata) -> Result<Row, ApiError> {
         schema_version: saved.schema_version,
         revision: saved.revision,
         digest: saved.digest,
+        dependencies: saved.dependencies.iter().map(|edge| edge.id).collect(),
         payload: serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable game entry"))?,
     })
@@ -431,6 +436,7 @@ pub(super) fn collect(
                     schema_version: head.schema_version,
                     revision: head.revision,
                     digest: head.digest,
+                    dependencies: head.dependencies.iter().map(|edge| edge.id).collect(),
                     payload: head.payload.clone(),
                 },
                 &head.dependencies,
@@ -454,6 +460,7 @@ pub(super) struct Definition {
     pub(super) resources: BTreeMap<ContentId, BlobId>,
     /// Required released stacks, pinned to the item revisions tested with this build.
     pub(super) items: BTreeMap<ContentId, BlobId>,
+    pub(super) trial_items: Option<TrialItems>,
     /// Process requirement from the tested definition, independent of guest permissions.
     pub(super) dynamic_light: bool,
     pub(super) guest: GuestManifest,
@@ -622,7 +629,12 @@ fn derive(
         suite: SUITE_VERSION.into(),
         seed: record.seed,
     };
+    let trial_items = match TrialItems::collect(rows, &items) {
+        Ok(items) => items,
+        Err(issue) => return Ok(Err(issue)),
+    };
     Ok(Ok(Definition {
+        trial_items,
         resources: game
             .dependencies
             .iter()

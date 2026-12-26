@@ -676,6 +676,16 @@ async fn editing_a_kit_item_keeps_its_id_and_requires_that_release_at_deploy() {
         let spec = &trials.last().unwrap().manifest.settings["kit.red"];
         assert!(spec.contains(&format!("={id}@0")), "{spec}");
         assert!(spec.contains("minecraft:bread*4@8"));
+        let registry = trials
+            .last()
+            .unwrap()
+            .items
+            .as_ref()
+            .unwrap()
+            .registry()
+            .unwrap();
+        assert_eq!(registry.iter().count(), 1);
+        assert!(registry.get(id.parse().unwrap()).is_some());
     }
     let error = f
         .call("game.deploy", Mode::Plan, &json!({"key":"hill"}))

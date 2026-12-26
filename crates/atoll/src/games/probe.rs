@@ -18,7 +18,7 @@ use anyhow::{Context, bail};
 use atoll_control::GameRecord;
 use atoll_game_host::{BuildError, GameHost, GameManifest, HostPolicy, MatchStatus};
 use atoll_ops::games::{
-    Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Scenario, Step,
+    Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Scenario, Step, Trial,
 };
 use atoll_pumpkin::{
     CommandQueue, Distro, Engine, EngineConfig, MatchId, MatchTemplate, RunningEngine,
@@ -55,12 +55,7 @@ pub(super) enum Job {
     /// Start one match and stop it.
     Check { manifest: GuestManifest },
     /// Play the scenario.
-    Play {
-        manifest: GuestManifest,
-        scenario: Scenario,
-        dynamic_light: bool,
-        seed: u64,
-    },
+    Play(Box<Trial>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,12 +102,7 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
             },
             Err(finding) => *finding,
         },
-        Job::Play {
-            manifest,
-            scenario,
-            seed,
-            dynamic_light,
-        } => test(dir, &manifest, &component, &scenario, seed, dynamic_light).await?,
+        Job::Play(trial) => test(dir, &trial, &component).await?,
     })
 }
 
@@ -285,14 +275,8 @@ fn same(first: &Round, again: &Round, what: &str) -> Result<(), Fault> {
     ))
 }
 
-async fn test(
-    dir: &Path,
-    manifest: &GuestManifest,
-    component: &[u8],
-    scenario: &Scenario,
-    seed: u64,
-    dynamic_light: bool,
-) -> anyhow::Result<Finding> {
+async fn test(dir: &Path, trial: &Trial, component: &[u8]) -> anyhow::Result<Finding> {
+    let (manifest, scenario, seed) = (&trial.manifest, &trial.scenario, trial.seed);
     let host = match block_in_place(|| activate(manifest, component)) {
         Ok(host) => host,
         Err(finding) => return Ok(*finding),
@@ -303,16 +287,7 @@ async fn test(
     say(&Line::Progress(40))?;
 
     let ticks = simulated.result.as_ref().ok().map(|round| round.ticks);
-    let server = on_server(
-        dir,
-        manifest,
-        component,
-        scenario,
-        seed,
-        ticks,
-        dynamic_light,
-    )
-    .await?;
+    let server = on_server(dir, trial, component, ticks).await?;
     let mut timeline = simulated.timeline;
     timeline.extend(server.timeline);
     let (playability, limit) = match (simulated.result, server.played) {
@@ -363,24 +338,30 @@ fn arena(dir: &Path) -> EngineConfig {
 /// `ticks`; otherwise only see whether it starts.
 async fn on_server(
     dir: &Path,
-    manifest: &GuestManifest,
+    trial: &Trial,
     component: &[u8],
-    scenario: &Scenario,
-    seed: u64,
     ticks: Option<u64>,
-    dynamic_light: bool,
 ) -> anyhow::Result<Served> {
+    let (manifest, scenario, seed) = (&trial.manifest, &trial.scenario, trial.seed);
+    let items = trial
+        .items
+        .as_ref()
+        .map(|items| items.registry())
+        .transpose()?;
     let mut config = arena(dir);
-    config.capabilities.dynamic_light = dynamic_light;
+    config.capabilities.dynamic_light = trial.dynamic_light;
     let server = Engine::start(config).await.context("starting a server")?;
     let games = MatchGames::new(HostPolicy::default())?;
-    let served = match guest(manifest) {
-        Ok(guest) => {
-            block_in_place(|| games.host().activate(guest, component))?;
-            host_round(dir, &server, &games, manifest, scenario, seed, ticks).await
+    let served = async {
+        if let Some(items) = items {
+            server.install_items(Arc::new(items), "en").await?;
         }
-        Err(finding) => bail!("{}", finding.startup.detail),
-    };
+        let guest =
+            guest(manifest).map_err(|finding| anyhow::anyhow!("{}", finding.startup.detail))?;
+        block_in_place(|| games.host().activate(guest, component))?;
+        host_round(dir, &server, &games, manifest, scenario, seed, ticks).await
+    }
+    .await;
     let stopped = server.shutdown().await;
     let served = served?;
     stopped.context("stopping the server")?;

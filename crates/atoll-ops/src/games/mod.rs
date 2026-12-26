@@ -25,7 +25,7 @@ use atoll_world::{MapId, MapReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use definition::{BuildManifest, Candidate, ManifestEntry};
+pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
 pub use operations::starter;
 pub use scenario::{
@@ -67,6 +67,9 @@ pub struct Trial {
     /// Follow map lighting in the real arena just as a deployment would.
     #[serde(default)]
     pub dynamic_light: bool,
+    /// Only items explicitly required by the kits, with their typed dependencies.
+    #[serde(default)]
+    pub items: Option<TrialItems>,
     /// Bots and their steps.
     pub scenario: Scenario,
     /// Seed of the match.

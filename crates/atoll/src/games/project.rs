@@ -408,6 +408,7 @@ fn play(dir: &Path) -> Result<Value, ApiError> {
             settings: project.settings,
         },
         world: start.world,
+        items: None,
         dynamic_light: project
             .template
             .info()

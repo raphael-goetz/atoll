@@ -293,12 +293,7 @@ fn test(
     let dir = tempfile::tempdir()?;
     let component = store.blobs().get(trial.component)?;
     MapStore::new(store.clone()).export(trial.world, &dir.path().join(WORLD))?;
-    let job = Job::Play {
-        manifest: trial.manifest,
-        dynamic_light: trial.dynamic_light,
-        scenario: trial.scenario,
-        seed: trial.seed,
-    };
+    let job = Job::Play(Box::new(trial));
     prepare(dir.path(), &job, &component)?;
     watch(exe, dir.path(), TEST, MEMORY, progress)
 }
