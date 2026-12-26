@@ -162,11 +162,11 @@ mod tests {
         });
         let mut ids = Vec::new();
         assert_eq!(packets.len(), 24);
-        for pair in packets.chunks_exact(2) {
+        for [spawn, _] in packets.as_chunks::<2>().0 {
             let PlayPacket::OtherSpawned {
                 entity_id,
                 kind: "block_display",
-            } = decode_play(&pair[0])?
+            } = decode_play(spawn)?
             else {
                 return Err("expected a vanilla block display".into());
             };
