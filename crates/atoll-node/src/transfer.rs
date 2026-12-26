@@ -13,7 +13,7 @@ use std::{
 };
 
 use atoll_client::Client;
-use atoll_control::{FetchArtifact, Work};
+use atoll_control::{FetchArtifact, Work, WorldChange};
 use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP};
 use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, CallRequest, CallResponse, Cursor, ErrorCode, NetworkId, NodeId};
@@ -148,12 +148,17 @@ impl Failure {
     }
 }
 
-/// A running transfer. Dropping it stops the task at its next await.
-pub(crate) struct Running(JoinHandle<Result<PathBuf, Failure>>);
+/// Fetch first, then prepare the world on a blocking worker. Keep the actual
+/// task's handle in both phases: cancelling a wrapper future would leave the
+/// blocking copy running after the node had acknowledged the withdrawal.
+pub(crate) struct Running {
+    task: JoinHandle<Result<PathBuf, Failure>>,
+    world: Option<(PathBuf, WorldChange)>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
@@ -161,8 +166,22 @@ impl Running {
     /// The result if it arrives within this time. A finished transfer must
     /// not be asked again.
     pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<PathBuf, Failure>> {
-        match tokio::time::timeout(wait, &mut self.0).await {
+        match tokio::time::timeout(wait, &mut self.task).await {
             Err(_) => None,
+            Ok(Ok(Ok(executable))) if self.world.is_some() => {
+                let (data, change) = self.world.take()?;
+                self.task = tokio::task::spawn_blocking(move || {
+                    crate::world::prepare(&data, &change).map_err(|error| {
+                        warn!(
+                            reason = error.reason(),
+                            "cannot prepare the world for this rollout"
+                        );
+                        Failure::fixed(error.reason())
+                    })?;
+                    Ok(executable)
+                });
+                None
+            }
             Ok(Ok(result)) => Some(result),
             Ok(Err(_)) => Some(Err(Failure::Agent(Error::Local(io::Error::other(
                 "transfer stopped",
@@ -172,14 +191,21 @@ impl Running {
 
     /// Stop and wait until the task no longer touches the data directory.
     pub(crate) async fn cancel(mut self) {
-        self.0.abort();
-        let _ = (&mut self.0).await;
+        self.task.abort();
+        let _ = (&mut self.task).await;
     }
 }
 
 impl Transfer {
     pub(crate) fn spawn(self, work: Work) -> Running {
-        Running(tokio::spawn(async move { self.run(&work).await }))
+        let world = work
+            .world_change
+            .clone()
+            .map(|change| (artifacts::data_dir(&self.directory), change));
+        Running {
+            task: tokio::spawn(async move { self.run(&work).await }),
+            world,
+        }
     }
 
     async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {

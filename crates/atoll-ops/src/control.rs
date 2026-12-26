@@ -384,7 +384,7 @@ contracts! {
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
         domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
         domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
-        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Restore the previous revision of a running rollout or confirm a halted writer restore";
+        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";

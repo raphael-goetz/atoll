@@ -16,6 +16,7 @@ mod monitor;
 mod outbox;
 mod runtime;
 mod transfer;
+mod world;
 
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
@@ -293,7 +294,9 @@ impl Agent {
     /// transition. This final cleanup also works if control has stopped.
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
-        self.transfers.clear();
+        for (_, transfer) in self.transfers.drain() {
+            transfer.cancel().await;
+        }
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
@@ -348,6 +351,7 @@ impl Agent {
             network_id: self.config.network_id,
             node_id: self.config.node_id,
             after,
+            world_recovery: true,
         };
         let response = self
             .client
@@ -840,6 +844,7 @@ impl Agent {
             network_id: self.config.network_id,
             node_id: a.node_id,
             after: 0,
+            world_recovery: true,
         };
         let current = self
             .client

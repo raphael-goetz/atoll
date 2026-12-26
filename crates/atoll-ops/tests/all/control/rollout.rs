@@ -397,6 +397,15 @@ async fn an_active_match_finishes_on_the_previous_revision() {
 
 #[tokio::test]
 async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
+    upgrade_writer("reversible").await;
+}
+
+#[tokio::test]
+async fn a_completed_irreversible_upgrade_can_go_back_only_through_the_saved_checkpoint() {
+    upgrade_writer("restore_required").await;
+}
+
+async fn upgrade_writer(migration: &str) {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
     let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
@@ -427,7 +436,7 @@ async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
         op.preview(BEGIN, input.clone()).await.unwrap_err().code,
         ErrorCode::InvalidInput
     );
-    input["settings"]["migration"] = json!("reversible");
+    input["settings"]["migration"] = json!(migration);
     let plan = op.plan(BEGIN, &input).await;
     assert_eq!(plan.impact.changes["rollout"]["strategy"], "in_place");
     op.apply(BEGIN, input, &plan).await.unwrap();
@@ -473,9 +482,85 @@ async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
     assert_eq!(next["generation"], writer.generation + 1);
     assert_eq!(next["node_id"], json!(writer.node_id));
     assert_eq!(next["revision"], to);
+    let action = if migration == "reversible" {
+        "verify"
+    } else {
+        "preserve"
+    };
+    assert_eq!(next["world_change"][action], slot["checkpoint"]);
+    // An older node would silently ignore an unknown launch instruction.
+    let old = f
+        .node
+        .client(&host)
+        .preview(control::NODE_ASSIGNMENTS, f.node.reference())
+        .await;
+    assert_eq!(old.unwrap_err().code, ErrorCode::Conflict);
     assert_eq!(writers(&instances(&host, &group).await), 1);
     serve(&host, &f.node, &group, 100_000, None).await;
     let done = op.change(ADVANCE, group.clone()).await;
     assert_eq!(done["rollout"]["status"], "completed");
     assert_eq!(done["revision"], to);
+    if migration == "reversible" {
+        return;
+    }
+
+    // A caller cannot bypass a declared incompatible format by labelling
+    // the reverse rollout reversible, or by scaling the halted group.
+    let mut back = begin(&group, to, from, settings(1, 1));
+    back["settings"]["migration"] = json!("reversible");
+    assert_eq!(
+        op.preview(BEGIN, back).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let halted = op.change(ROLLBACK, group.clone()).await;
+    assert_eq!(halted["rollout"]["status"], "halted");
+    assert_eq!(
+        op.preview(ROLLBACK, group.clone()).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    for phase in ["draining", "saving", "stopped"] {
+        f.node.report(&host, next, phase).await;
+    }
+    let plan = op.plan(ROLLBACK, &group).await;
+    assert!(
+        plan.impact
+            .approvals
+            .iter()
+            .any(|grant| grant == "ops.production")
+    );
+    let error = host
+        .registry
+        .dispatch(&op.ctx.fresh(), ROLLBACK, apply_call(group.clone(), &plan))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(
+        f.node.poll(&host).await["assignments"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let started = op.apply(ROLLBACK, group.clone(), &plan).await.unwrap();
+    assert_eq!(started["rollout"]["status"], "restoring");
+    assert_eq!(
+        op.preview("group.reconcile", group.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let old = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(old["world_change"]["restore"], slot["checkpoint"]);
+    assert_eq!(old["revision"], from);
+    assert_eq!(old["generation"], writer.generation + 2);
+    assert_eq!(old["node_id"], json!(writer.node_id));
+    assert_eq!(old["port"], writer.port);
+    serve(&host, &f.node, &group, 100_000, None).await;
+    let finished = op.read("group.get", group.clone()).await;
+    assert_eq!(finished["rollout"]["status"], "rolled_back");
+    assert!(
+        f.node.poll(&host).await["assignments"][0]
+            .get("world_change")
+            .is_none()
+    );
 }

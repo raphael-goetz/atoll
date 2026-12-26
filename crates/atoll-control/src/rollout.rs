@@ -27,6 +27,9 @@ use crate::{
 };
 
 mod recovery;
+mod worlds;
+
+pub use worlds::WorldChange;
 
 /// How a writable world's data relates to the previous revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -123,6 +126,8 @@ pub enum SlotState {
     Restarting,
     /// Upgraded.
     Done,
+    /// The previous template started from the restored checkpoint.
+    Restored,
 }
 
 /// Final checkpoint of an old writer generation.
@@ -147,6 +152,9 @@ pub struct Slot {
     /// Verified final checkpoint of the old writer. In place only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Checkpoint>,
+    /// Only this lifetime may put the recorded checkpoint back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<Lifetime>,
     /// Current step.
     pub state: SlotState,
 }
@@ -164,8 +172,10 @@ pub enum RolloutStatus {
     /// The previous revision was restored.
     RolledBack,
     /// A failed writer upgrade needs its checkpoint restored. Scaling stays
-    /// paused until an operator confirms the restore with a rollback.
+    /// paused until the previous template starts from that checkpoint.
     Halted,
+    /// The nodes are restoring checkpoints and starting the previous template.
+    Restoring,
 }
 
 /// Reason for a rollback.
@@ -236,6 +246,9 @@ pub struct Rollout {
     /// Cause of a rollback or halt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<RolloutFailure>,
+    /// What to do when a world upgrade cannot roll back automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
 }
 
 impl Rollout {
@@ -249,7 +262,11 @@ impl Rollout {
 
     /// Whether scaling must wait for this rollout.
     pub(crate) fn pauses_scaling(&self) -> bool {
-        self.running() || self.status == RolloutStatus::Halted
+        self.running()
+            || matches!(
+                self.status,
+                RolloutStatus::Halted | RolloutStatus::Restoring
+            )
     }
 
     /// The old lifetime admits nobody while its match finishes.
@@ -277,7 +294,9 @@ impl Rollout {
 /// rolls back instead.
 pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
-        r.replacement(a) || (r.status == RolloutStatus::RollingBack && a.revision == r.to)
+        r.replacement(a)
+            || r.restoring(a)
+            || (r.status == RolloutStatus::RollingBack && a.revision == r.to)
     })
 }
 
@@ -365,6 +384,7 @@ fn schedule(serving: &[&Assignment], settings: RolloutSettings) -> (Vec<Slot>, V
             node_id: a.node_id,
             new: None,
             checkpoint: None,
+            restore: None,
             state: SlotState::Queued,
         })
         .collect();
@@ -460,6 +480,9 @@ impl Effects {
     }
 
     fn finish(mut self, rollout: Option<&Rollout>) -> Impact {
+        if let Some(recovery) = rollout.and_then(|r| r.recovery.as_ref()) {
+            self.impact.recovery.push(recovery.clone());
+        }
         self.impact.changes = json!({
             "rollout": rollout,
             "steps": self.events,
@@ -579,14 +602,24 @@ fn restart_writer(
     env: &Env<'_, impl ReadTransaction>,
     to: u64,
     slot: &mut Slot,
+    restore: bool,
     effects: &mut Effects,
 ) -> Result<(), ApiError> {
     let Env { tx, now, .. } = *env;
+    let previous = if restore {
+        slot.restore
+            .or(slot.new)
+            .ok_or_else(|| conflict("Missing upgraded writer"))?
+    } else {
+        slot.old
+    };
     let old = s
         .desired
         .assignments
-        .get(&slot.old.instance)
-        .filter(|a| slot.old.matches(a) && a.phase(&s.observed).terminal())
+        .get(&previous.instance)
+        .filter(|a| {
+            previous.matches(a) && a.node_id == slot.node_id && a.phase(&s.observed).terminal()
+        })
         .ok_or_else(|| conflict("The old writer generation must stop first"))?;
     let next = Assignment {
         generation: old
@@ -607,8 +640,22 @@ fn restart_writer(
         return Ok(());
     }
     for (phase, reason) in [
-        (Phase::Pending, "rollout_upgrade"),
-        (Phase::Assigned, "checkpoint_verified"),
+        (
+            Phase::Pending,
+            if restore {
+                "rollout_restore"
+            } else {
+                "rollout_upgrade"
+            },
+        ),
+        (
+            Phase::Assigned,
+            if restore {
+                "restore_checkpoint"
+            } else {
+                "checkpoint_verified"
+            },
+        ),
     ] {
         s.record(
             next.id,
@@ -622,10 +669,15 @@ fn restart_writer(
             },
         );
     }
-    slot.new = Some(Lifetime::of(&next));
+    if restore {
+        slot.restore = Some(Lifetime::of(&next));
+    } else {
+        slot.new = Some(Lifetime::of(&next));
+    }
     slot.state = SlotState::Restarting;
     effects.events.push(json!({
-        "restart": Lifetime::of(&next), "after": slot.old, "checkpoint": slot.checkpoint,
+        "restart": Lifetime::of(&next), "after": previous, "checkpoint": slot.checkpoint,
+        "restore": restore,
     }));
     effects.impact.resources.push(next.id.to_string());
     effects.starts.push(next.clone());
@@ -755,18 +807,16 @@ pub(crate) fn roll_back(
     let mut rollout = group
         .rollout
         .take()
-        .filter(Rollout::running)
+        .filter(|r| r.running() || (gate == GateFailure::Requested && r.completed_irreversible()))
         .ok_or_else(|| conflict("No running rollout"))?;
     group.revision = rollout.from;
     // A writer that already opened its world on the new revision cannot go
     // back without its checkpoint when the migration is not reversible.
-    let restore = rollout.strategy == Strategy::InPlace
-        && rollout.settings.migration == Some(Migration::RestoreRequired)
-        && rollout
-            .slots
-            .iter()
-            .any(|slot| matches!(slot.state, SlotState::Restarting | SlotState::Done));
+    let restore = rollout.needs_restore();
     let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
+    if rollout.status == RolloutStatus::Completed {
+        worlds::check_owners(s, group_id, &mut rollout)?;
+    }
     let mut recovering = false;
     let mut withdrawn = Vec::new();
     for slot in &mut rollout.slots {
@@ -813,6 +863,7 @@ pub(crate) fn roll_back(
         }
     }
     rollout.status = if restore {
+        rollout.recovery = Some(worlds::HALTED.into());
         RolloutStatus::Halted
     } else if recovering {
         RolloutStatus::RollingBack
@@ -823,6 +874,7 @@ pub(crate) fn roll_back(
     let summary = json!({
         "status": rollout.status, "failure": rollout.failure, "withdrawn": withdrawn,
         "revision": rollout.from,
+        "recovery": rollout.recovery,
         "restore": restore.then(|| rollout.slots.iter().filter_map(|s| s.checkpoint.clone()).collect::<Vec<_>>()),
     });
     group_mut(s, group_id)?.rollout = Some(rollout);
@@ -868,6 +920,9 @@ pub(crate) fn check_report(
     a: &Assignment,
     phase: Phase,
 ) -> Result<Option<Value>, ApiError> {
+    if let Some(status) = worlds::check_restore(s, a, phase)? {
+        return Ok(Some(status));
+    }
     let replacement = s
         .desired
         .groups
@@ -951,11 +1006,25 @@ impl Change for BeginRollout {
         let before = s.desired.manifest(group.template_id, group.revision)?;
         let after = s.desired.manifest(group.template_id, self.revision)?;
         let strategy = compatible(&group, before, after, self.settings)?;
+        if group
+            .rollout
+            .as_ref()
+            .is_some_and(|r| r.completed_irreversible() && r.from == self.revision)
+        {
+            return Err(conflict(
+                "The old template cannot open this world. Plan group.rollout.rollback to stop the writers and restore their checkpoints",
+            ));
+        }
         let repinned = before.content_release != after.content_release;
         // Both the rollback and the upgrade inputs must stay verifiable.
         before.validate_runtime(store, self.network_id)?;
         after.validate_runtime(store, self.network_id)?;
         let observed = instances(tx, &s, self.group_id, now)?;
+        if strategy == Strategy::InPlace && observed.values().any(|i| i.phase.terminal()) {
+            return Err(conflict(
+                "Start every persistent world on the serving revision before upgrading it",
+            ));
+        }
         let serving: Vec<&Assignment> = observed
             .values()
             .filter(|i| !i.phase.terminal())
@@ -982,6 +1051,7 @@ impl Change for BeginRollout {
             batch: 0,
             status: RolloutStatus::Running,
             failure: None,
+            recovery: None,
         };
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
@@ -1015,9 +1085,9 @@ impl Change for BeginRollout {
             ));
         }
         impact.migration = Some(migration_note(strategy, self.settings.migration));
-        impact.recovery.push(
-            "Plan group.rollout.rollback to restore the previous revision at any time".into(),
-        );
+        impact
+            .recovery
+            .push("Plan group.rollout.rollback to return to the previous revision".into());
         Ok(s.prepare(output, impact))
     }
 }
@@ -1028,7 +1098,7 @@ fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
             "Each replacement starts beside its replica. Lobby players switch servers and active matches finish on the previous revision".into()
         }
         (Strategy::InPlace, Some(Migration::RestoreRequired)) => {
-            "Each writer checkpoints and restarts on its host. Rollback after an upgrade requires restoring the recorded checkpoint".into()
+            "Each host saves a separate copy of the last checkpoint. After an upgrade, rollback stops the writers. A second group.rollout.rollback restores the copies and discards all later world changes".into()
         }
         (Strategy::InPlace, _) => {
             "Each writer checkpoints and restarts on its host. Rollback restarts it on the previous revision".into()
@@ -1056,8 +1126,13 @@ fn start_batch(
             continue;
         }
         if exited(s, slot.old) {
-            // Scaled away or replaced earlier. Nothing remains to upgrade.
-            slot.state = SlotState::Done;
+            // A stopped writer still owns data. Check its final outcome in
+            // step(), even if it exited before this batch was selected.
+            slot.state = if rollout.strategy == Strategy::InPlace {
+                SlotState::Replacing
+            } else {
+                SlotState::Done
+            };
             continue;
         }
         match rollout.strategy {
@@ -1217,16 +1292,18 @@ impl Change for AdvanceRollout {
             let output = s.desired.group(self.group_id)?.clone();
             let mut impact = effects.finish(output.rollout.as_ref());
             impact.warnings.push(format!(
-                "Health gate failed: {}. The previous revision is restored",
+                "Rollout stopped at the {} health gate",
                 serde_json::to_value(gate)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .unwrap_or_default()
             ));
-            impact.recovery.push(
-                "Plan group.reconcile after the withdrawn lifetimes exit to restore capacity"
-                    .into(),
-            );
+            if impact.recovery.is_empty() {
+                impact.recovery.push(
+                    "Plan group.reconcile after the withdrawn lifetimes exit to restore capacity"
+                        .into(),
+                );
+            }
             return Ok(s.prepare(output, impact));
         }
         let done = |r: &Rollout| {
@@ -1248,10 +1325,11 @@ impl Change for AdvanceRollout {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = rollout.to;
             effects.events.push(json!({"completed": rollout.to}));
-            effects.impact.recovery.push(format!(
-                "Begin another rollout to revision {} to return",
-                rollout.from
-            ));
+            effects.impact.recovery.push(if rollout.completed_irreversible() {
+                "Plan group.rollout.rollback to stop the writers before restoring their checkpoints".into()
+            } else {
+                format!("Begin another rollout to revision {} to return", rollout.from)
+            });
         }
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
@@ -1293,7 +1371,7 @@ fn step(
             return Ok(Some((GateFailure::Checkpoint, Some(slot.old))));
         };
         slot.checkpoint = Some(Checkpoint { generation, digest });
-        restart_writer(s, env, to, slot, effects)?;
+        restart_writer(s, env, to, slot, false, effects)?;
         return Ok(None);
     }
     if matches!(slot.state, SlotState::Replacing | SlotState::Restarting) {
@@ -1357,14 +1435,14 @@ fn empty(
     Ok(true)
 }
 
-/// Restore the previous revision of a running rollout, or confirm the
-/// checkpoint restore of a halted writer upgrade.
+/// Roll back a deployment. On a halted world rollout, restore the recorded
+/// checkpoints and start the previous template. Later world changes are lost.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RollbackRollout {
     /// Owning network.
     pub network_id: NetworkId,
-    /// Group with a running or halted rollout.
+    /// Group with a running, halted or completed irreversible rollout.
     pub group_id: GroupId,
 }
 
@@ -1374,39 +1452,23 @@ impl Change for RollbackRollout {
     fn preview(
         &self,
         tx: &impl ReadTransaction,
-        _: &Store,
+        store: &Store,
         scope: Boundary,
-        _: Timestamp,
+        now: Timestamp,
     ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
         let group = s.desired.group(self.group_id)?.clone();
         let mut effects = Effects::new(&s, &group)?;
-        match group.rollout.as_ref().map(|r| r.status) {
-            Some(RolloutStatus::Running) => {
+        match group.rollout.clone() {
+            Some(r) if r.status == RolloutStatus::Running || r.completed_irreversible() => {
                 let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
                 effects.events.push(json!({"rollback": summary}));
             }
-            Some(RolloutStatus::Halted) => {
-                if group
-                    .rollout
-                    .iter()
-                    .flat_map(|r| &r.slots)
-                    .filter_map(|slot| slot.new)
-                    .any(|new| !exited(&s, new))
-                {
-                    return Err(conflict(
-                        "Wait for all upgraded writers to exit before confirming restore",
-                    ));
-                }
-                let g = group_mut(&mut s, self.group_id)?;
-                if let Some(r) = g.rollout.as_mut() {
-                    r.status = RolloutStatus::RolledBack;
-                }
-                effects.events.push(json!({"restore_confirmed": g.rollout}));
-                s.dirty = true;
+            Some(r) if r.status == RolloutStatus::Halted => {
+                worlds::restore(&mut s, &Env { tx, store, now }, &group, r, &mut effects)?;
             }
-            Some(RolloutStatus::Completed) => {
+            Some(r) if r.status == RolloutStatus::Completed => {
                 return Err(conflict(
                     "Begin another rollout to the previous revision instead. If that pins another content release, the group stops following its Kraken environment",
                 ));
@@ -1415,9 +1477,12 @@ impl Change for RollbackRollout {
         }
         let output = s.desired.group(self.group_id)?.clone();
         let mut impact = effects.finish(output.rollout.as_ref());
-        impact.recovery.push(
-            "Plan group.reconcile after the withdrawn lifetimes exit to restore capacity".into(),
-        );
+        if impact.recovery.is_empty() {
+            impact.recovery.push(
+                "Plan group.reconcile after the withdrawn lifetimes exit to restore capacity"
+                    .into(),
+            );
+        }
         Ok(s.prepare(output, impact))
     }
 }
