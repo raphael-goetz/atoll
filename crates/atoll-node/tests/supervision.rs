@@ -142,6 +142,20 @@ fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
 }
 
+/// Everything the fixture server said about its end, for a failed assertion.
+fn server_errors(dir: &Path) -> String {
+    match fs::read(dir.join("stderr.log")) {
+        Ok(log) => format!("stderr.log:\n{}", String::from_utf8_lossy(&log)),
+        Err(error) => format!("stderr.log cannot be read: {error}"),
+    }
+}
+
+fn assert_exit(dir: &Path, expected: &str) -> Result {
+    let state = status(dir)?;
+    assert_eq!(state["exit"], expected, "{state}\n{}", server_errors(dir));
+    Ok(())
+}
+
 /// Repeat a fixture launch with an assigned map. The development run also
 /// checks the access of a real child launched without a delegated cgroup.
 /// `announce` selects whether the server warns its monitor of a slow save.
@@ -197,20 +211,19 @@ async fn launch_with_a_map(running: &Path, development: bool, announce: bool) ->
         }
         sleep(Duration::from_millis(35)).await;
     };
-    assert_eq!(state["ready"], true, "{state}");
+    assert_eq!(state["ready"], true, "{state}\n{}", server_errors(&dir));
     if !announce {
         // The same stalled ticks without a checkpoint announcement are the
         // old wire behavior. A real hang must still cost the process.
         fs::write(dir.join("legacy-report"), [])?;
         fs::write(dir.join("checkpoint"), [])?;
         tokio::time::timeout(Duration::from_secs(30), monitor).await???;
-        assert_eq!(status(&dir)?["exit"], "health_timeout");
-        return Ok(());
+        return assert_exit(&dir, "health_timeout");
     }
     slow_checkpoint(&dir).await?;
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
-    assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    assert_exit(&dir, "graceful_stop")?;
     if development {
         assert_eq!(fs::read(dir.join("../data/probe"))?, b"local");
         assert_eq!(
