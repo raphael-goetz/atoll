@@ -102,14 +102,7 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
                 limit: None,
-                timeline: host.active(&manifest.game).into_iter().flat_map(|build| {
-                    build.ungranted_imports().to_vec()
-                }).map(|cap| Moment {
-                    part: Part::Objective,
-                    tick: 0,
-                    kind: MomentKind::Message,
-                    text: format!("The component imports {cap} without a grant. Calls to {cap} will be denied."),
-                }).collect(),
+                timeline: import_warnings(&host, manifest),
             },
             Err(finding) => *finding,
         },
@@ -119,6 +112,26 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
             seed,
         } => test(dir, &manifest, &component, &scenario, seed).await?,
     })
+}
+
+/// Surface every missing grant at validation time, even when the
+/// scenario never reaches the code that uses the interface.
+fn import_warnings(host: &GameHost, manifest: &GuestManifest) -> Vec<Moment> {
+    let Some(build) = host.active(&manifest.game) else {
+        return Vec::new();
+    };
+    build
+        .ungranted_imports()
+        .iter()
+        .map(|cap| Moment {
+            part: Part::Objective,
+            tick: 0,
+            kind: MomentKind::Message,
+            text: format!(
+                "The component imports {cap} without a grant. Calls to {cap} will be denied."
+            ),
+        })
+        .collect()
 }
 
 fn guest(manifest: &GuestManifest) -> Result<GameManifest, Box<Finding>> {
@@ -172,6 +185,7 @@ fn simulate(
         )
     };
     let mut objective = Timeline::new(Part::Objective, 100);
+    objective.moments = import_warnings(host, manifest);
     let mut failure = Timeline::new(Part::Failure, 60);
     let mut result = play(&scenario.steps, &mut objective).and_then(|round| {
         proved(&round, scenario, true)?;

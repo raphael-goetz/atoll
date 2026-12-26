@@ -5096,6 +5096,12 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
     let timeline = report["timeline"]
         .as_array()
         .context("missing game report timeline")?;
+    ensure!(
+        timeline.iter().any(|entry| entry["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("imports particles without a grant"))),
+        "missing import warning: {report}"
+    );
     for part in ["objective", "server"] {
         let seen = |text: &str| {
             timeline.iter().any(|entry| {
