@@ -40,6 +40,198 @@ fn system(text: &'static str) -> impl Fn(&BotEvent) -> bool {
     move |event| matches!(event, BotEvent::SystemMessage(body) if body.contains(text))
 }
 
+async fn join_chase(
+    server: &atoll_pumpkin::RunningEngine,
+    games: &MatchGames,
+    id: atoll_pumpkin::MatchId,
+    name: &str,
+) -> Result<Bot> {
+    let uuid = offline_uuid(name);
+    server.place_player(uuid, id)?;
+    let bot = Bot::connect(
+        server.local_addr(),
+        BotOptions {
+            observe_effects: true,
+            // The bot reports a death only when automatic respawn is on.
+            auto_respawn: true,
+            ..BotOptions::named(name)
+        },
+    )
+    .await?;
+    // The guest assigns roles by join order, independent of the order in
+    // which the engine enumerates players in a single sample.
+    tokio::time::timeout(WAIT, async {
+        while games.with(id, |game| game.players().contains(&uuid)) != Some(true) {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Ok::<_, atoll_pumpkin::CommandError>(())
+    })
+    .await??;
+    Ok(bot)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> Result {
+    use atoll_game_host::PlayerAction;
+    use atoll_wire::{
+        effects::Effect,
+        items::{Click, ItemPacket},
+    };
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let mut chase = GameManifest::new("chase", "1");
+    chase.capabilities.extend(Capability::ALL);
+    games.host().activate(chase, &fs::read(guests.play)?)?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "chase".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    games.attach(id, 1, "chase")?;
+    let driver = games.spawn(server.commands());
+    let mut runner = join_chase(&server, &games, id, "Runner").await?;
+    let mut pursuer = join_chase(&server, &games, id, "Pursuer").await?;
+    let (a, b) = (runner.uuid(), pursuer.uuid());
+    let body = runner.entity_id();
+    let spawned = |e: &BotEvent| matches!(e, BotEvent::EntitySpawned { uuid, .. } if *uuid == a);
+    pursuer.wait_for(spawned, WAIT).await?;
+    games.start_round(id);
+    let BotEvent::BossbarAdded(bar) = runner
+        .wait_for(|e| matches!(e, BotEvent::BossbarAdded(_)), WAIT)
+        .await?
+    else {
+        return Err("missing sprint bar".into());
+    };
+    let mut late = join_chase(&server, &games, id, "Late").await?;
+    late.wait_for(|e| matches!(e, BotEvent::GameMode(3)), WAIT)
+        .await?;
+    // Both inventory operations would remove the stick from the hand.
+    // Only the accepted use of that hand can trigger the guest's sprint.
+    runner.quick_move(36).await?;
+    runner.click(36, 1, Click::Throw).await?;
+    runner.use_item(0, 1).await?;
+    runner.wait_for(system("item used"), WAIT).await?;
+    runner.wait_for(|e| matches!(e, BotEvent::Item(ItemPacket::Cooldown { group, ticks: 120 }) if group.ends_with("stick")), WAIT).await?;
+    runner.wait_for(|e| matches!(e, BotEvent::Effect(Effect::Condition { entity_id, name, active: Some((2, _)) }) if *entity_id == body && name.ends_with("speed")), WAIT).await?;
+    let outlined = |e: &BotEvent| matches!(e, BotEvent::Effect(Effect::Flags { entity_id, glowing: true }) if *entity_id == body);
+    pursuer.wait_for(outlined, WAIT).await?;
+    // A marker on the third socket bounds the negative assertion.
+    let c = late.uuid();
+    server
+        .commands()
+        .try_enqueue(move |ctx| {
+            assert!(ctx.message_match_player(id, c, "outline sent"));
+        })?
+        .wait()
+        .await?;
+    late.wait_for(
+        |e| {
+            assert!(!outlined(e), "the watcher saw the pursuer's outline");
+            assert!(!system("item used")(e));
+            system("outline sent")(e)
+        },
+        WAIT,
+    )
+    .await?;
+
+    games.signal(id, "hide", "Runner");
+    let removed = |e: &BotEvent| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&body));
+    pursuer.wait_for(removed, WAIT).await?;
+    games.signal(id, "reveal", "Runner");
+    pursuer.wait_for(spawned, WAIT).await?;
+
+    // Arrange a one-hit duel. The hit itself comes from a real socket.
+    let stone = atoll_pumpkin::game_block_state("minecraft:stone").ok_or("no stone")?;
+    for x in 0..=2 {
+        server.set_match_block(id, [x, -61, 0], stone).await?;
+    }
+    let (_, ready) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            ctx.teleport_in_match(id, a, [0.5, -60.0, 0.5])
+                && ctx.teleport_in_match(id, b, [2.5, -60.0, 0.5])
+                && ctx.game_actions(id).is_some_and(|game| {
+                    game.player(PlayerAction::Health {
+                        player: a,
+                        current: 0.1,
+                        maximum: 20.0,
+                    })
+                })
+        })?
+        .wait()
+        .await?;
+    assert!(ready);
+    let placed =
+        |e: &BotEvent| matches!(e, BotEvent::PositionSync { position, .. } if position[1] == -60.0);
+    runner.wait_for(placed, WAIT).await?;
+    pursuer.wait_for(placed, WAIT).await?;
+    pursuer.attack(body).await?;
+    let mut hits = Vec::new();
+    runner
+        .wait_for(
+            |e| {
+                assert!(
+                    !matches!(e, BotEvent::Died),
+                    "the guest requested interception"
+                );
+                if system("hit")(e) || system("down")(e) {
+                    hits.push(if system("down")(e) { "down" } else { "hit" });
+                }
+                matches!(e, BotEvent::GameMode(3))
+            },
+            WAIT,
+        )
+        .await?;
+    assert_eq!(hits, ["hit", "down"]);
+    pursuer.wait_for(removed, WAIT).await?;
+    games.signal(id, "revive", "Runner");
+    runner
+        .wait_for(|e| matches!(e, BotEvent::GameMode(0)), WAIT)
+        .await?;
+    runner.wait_for(placed, WAIT).await?;
+    pursuer.wait_for(spawned, WAIT).await?;
+
+    // Ending the round releases the late watcher and the runner's kit lock.
+    games.end_round(id, RoundOutcome::Finished);
+    late.wait_for(|e| matches!(e, BotEvent::GameMode(0)), WAIT)
+        .await?;
+    runner
+        .wait_for(
+            |e| matches!(e, BotEvent::BossbarRemoved(id) if *id == bar),
+            WAIT,
+        )
+        .await?;
+    runner.quick_move(36).await?;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let (_, inventory) = server
+                .commands()
+                .try_enqueue(move |ctx| ctx.match_inventory(id, a))?
+                .wait()
+                .await?;
+            if inventory.is_some_and(|slots| {
+                slots
+                    .iter()
+                    .any(|(slot, name, _)| *slot != 0 && name == "minecraft:stick")
+            }) {
+                return Ok::<_, atoll_pumpkin::CommandError>(());
+            }
+        }
+    })
+    .await??;
+    assert_eq!(games.with(id, |g| g.log()), Some(Vec::new()));
+    driver.abort();
+    games.detach(id);
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bot_in_an_arena_match_sees_its_guest_and_survives_a_spinning_sibling() -> Result {
     let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
