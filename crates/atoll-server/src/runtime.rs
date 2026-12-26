@@ -677,12 +677,17 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
-    console.list_furniture(engine, link.assignment()).await;
+    // Keep reporting while the list waits for a busy disk.
+    let assignment = link.assignment();
+    preparing(link, report, async {
+        console.list_furniture(engine, assignment).await;
+        Ok(())
+    })
+    .await?;
     let lines = link.take_commands();
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands
         // received during preparation stay queued until the next sample.
-        let assignment = link.assignment();
         let report: &RuntimeReport = report;
         preparing(link, report, async {
             console.run(engine, lines, report, assignment, actors).await;
