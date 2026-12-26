@@ -28,8 +28,12 @@ use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
     RoundOutcome, RoundRecord,
 };
-use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
-use atoll_types::{InstanceId, PlayerId};
+use atoll_kraken::{builtin::Game, client::View};
+use atoll_pumpkin::{
+    CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, SceneEvent, TickContext,
+};
+use atoll_types::{InstanceId, PlayerId, ReleaseId};
+use tokio::sync::mpsc;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -347,16 +351,30 @@ impl MatchGames {
     /// match must run the build with this component digest. The payload is the
     /// player's handle in that match, in decimal.
     pub fn signal_from(&self, player: PlayerId, component: &str, name: &str) -> anyhow::Result<()> {
+        self.signal_player(player, None, name, |digest| digest == component)
+    }
+
+    // Keep the roster, active build and handle stable until the guest callback.
+    // A queued scene signal must never follow a player into a different match.
+    fn signal_player(
+        &self,
+        player: PlayerId,
+        slot: Option<MatchId>,
+        name: &str,
+        allowed: impl FnOnce(&str) -> bool,
+    ) -> anyhow::Result<()> {
         let mut matches = self.lock();
         let (id, game) = matches
             .iter_mut()
-            .find(|(_, game)| {
-                game.status() == &MatchStatus::Running && game.players().contains(&player.0)
+            .find(|(id, game)| {
+                slot.is_none_or(|slot| slot == **id)
+                    && game.status() == &MatchStatus::Running
+                    && game.players().contains(&player.0)
             })
             .context("the player is in no match with a running game")?;
         anyhow::ensure!(
-            game.build().digest() == component,
-            "the player's match runs another game or build"
+            allowed(&game.build().digest()),
+            "this game build does not accept the event"
         );
         let handle = self.handles().get(&(*id, player)).copied();
         let handle = handle.context("the player has no handle in this match")?;
@@ -478,6 +496,78 @@ impl MatchGames {
     }
 }
 
+// Scene events name the signal only. Where several game definitions share
+// the same component, only declarations common to all of them are unambiguous.
+type SceneDeclarations = BTreeMap<String, BTreeSet<String>>;
+
+fn declarations<'a>(games: impl Iterator<Item = &'a Game>) -> SceneDeclarations {
+    let mut declared = SceneDeclarations::new();
+    for game in games {
+        declared
+            .entry(game.component.to_string())
+            .and_modify(|names| names.retain(|name| game.has_event(name)))
+            .or_insert_with(|| game.events.iter().cloned().collect());
+    }
+    declared.retain(|_, names| !names.is_empty());
+    declared
+}
+
+/// Forward permitted viewer cues to the games of this release. The engine
+/// checks the viewer's emit permission and captures the slot at the cue.
+pub(crate) fn scene_events(
+    games: Option<&Arc<MatchGames>>,
+    pinned: Option<&(View, ReleaseId)>,
+) -> Option<mpsc::Sender<SceneEvent>> {
+    let games = games?;
+    let (view, release) = pinned?;
+    let declared = declarations(
+        view.iter::<Game>()
+            .filter_map(|(id, game)| (view.release_for(id) == Some(*release)).then_some(game)),
+    );
+    if declared.is_empty() {
+        return None;
+    }
+    let (sender, events) = mpsc::channel(128);
+    tokio::spawn(deliver_scene_events(
+        Arc::downgrade(games),
+        declared,
+        events,
+    ));
+    Some(sender)
+}
+
+// Await each blocking worker so signals from simultaneous cues keep their
+// order without running guest code on the engine or executor thread.
+async fn deliver_scene_events(
+    games: Weak<MatchGames>,
+    declared: SceneDeclarations,
+    mut events: mpsc::Receiver<SceneEvent>,
+) {
+    let declared = Arc::new(declared);
+    while let Some(event) = events.recv().await {
+        let Some(games) = games.upgrade() else {
+            return;
+        };
+        let declared = Arc::clone(&declared);
+        let result = tokio::task::spawn_blocking(move || {
+            games.signal_player(event.player, Some(event.slot), &event.name, |digest| {
+                declared
+                    .get(digest)
+                    .is_some_and(|names| names.contains(&event.name))
+            })
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => tracing::debug!(%reason, "scene signal rejected"),
+            Err(error) => {
+                warn!(%error, "scene signal worker stopped");
+                return;
+            }
+        }
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
 fn apply(
@@ -558,6 +648,94 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn scene_signals_stay_in_order_and_in_the_declared_match() -> anyhow::Result<()> {
+        use atoll_game_host::testing;
+        use atoll_types::ContentId;
+        use serde_json::json;
+
+        // Share the SDK guest build with the menu and integration tests.
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let (build, _) = games
+            .host()
+            .activate(GameManifest::new("fixture", "1"), &fs::read(guests.first)?)?;
+        let (here, there) = (MatchId(1), MatchId(2));
+        games.attach(here, 1, "fixture")?;
+        games.attach(there, 2, "fixture")?;
+        let viewer = PlayerId(Uuid::from_u128(1));
+        let departing = PlayerId(Uuid::from_u128(2));
+        let member = |id: PlayerId| MatchPlayer {
+            uuid: id.0,
+            name: "Viewer".into(),
+            position: [0.; 3],
+        };
+        games.run(&HashMap::from([(
+            here,
+            vec![member(viewer), member(departing)],
+        )]));
+
+        let game: Game = serde_json::from_value(json!({
+            "component": build.digest(),
+            "map": {"id": ContentId::generate(), "revision": 1,
+                "spawns": {"start": {"purpose": "start", "team": null}}, "regions": []},
+            "players": {"min": 1, "max": 2},
+            "initial_phase": "run", "phases": {"run": []},
+            "events": ["arrive", "leave", "ambiguous"], "settings_schema": {}
+        }))?;
+        let mut shared = game.clone();
+        shared.events.retain(|name| name != "ambiguous");
+        let mut other_build = game.clone();
+        other_build.component = "ab".repeat(32).parse()?;
+        other_build.events = vec!["other".into()];
+        let declared = declarations([&game, &shared, &other_build].into_iter());
+        let (send, receive) = mpsc::channel(8);
+        for (slot, player, name) in [
+            (here, viewer, "arrive"),
+            (there, viewer, "arrive"),
+            (here, departing, "arrive"),
+            (here, viewer, "ambiguous"),
+            (here, viewer, "other"),
+            (here, viewer, "unknown"),
+            (here, viewer, "leave"),
+        ] {
+            send.try_send(SceneEvent {
+                player,
+                slot,
+                name: name.into(),
+            })
+            .map_err(|_| anyhow::anyhow!("scene event queue full"))?;
+        }
+        drop(send);
+        // A transfer after enqueue must neither deliver to the old match
+        // nor redirect a queued signal to the player's new match.
+        games.run(&HashMap::from([
+            (here, vec![member(viewer)]),
+            (there, vec![member(departing)]),
+        ]));
+        deliver_scene_events(Arc::downgrade(&games), declared, receive).await;
+        let signals = |game: &GameMatch| {
+            game.log()
+                .into_iter()
+                .filter(|line| line.starts_with("signal "))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            games.with(here, signals).unwrap(),
+            ["signal arrive", "signal leave"]
+        );
+        assert!(games.with(there, signals).unwrap().is_empty());
+        Ok(())
+    }
 
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
