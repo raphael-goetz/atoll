@@ -43,6 +43,9 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
 pub(super) fn turn(ctx: &Ctx, round: &Round) {
     let (text, subtitle) = match round.phase {
         Phase::Hiding => ("Hide", "The house is listening"),
+        Phase::Hunt if round.seats.iter().any(Seat::has_key) => {
+            ("The hunt begins", "Find your lock. Use the key in slot 9.")
+        }
         Phase::Hunt => (
             "The hunt begins",
             "Find your key. Turn it in the matching lock.",

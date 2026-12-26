@@ -223,7 +223,7 @@ fn script(seed: u64, carried: bool) -> Option<(Vec<Step>, Vec<Step>)> {
 }
 
 pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Scenario {
-    let carried = settings.get("keys").is_some_and(|s| s == "carried");
+    let carried = settings.get("keys").is_none_or(|s| s != "hidden");
     // A disconnected manor must fail scenario validation, never pass by
     // skipping one of the round's objectives.
     let (steps, failure) = script(seed, carried).unwrap_or_default();

@@ -87,7 +87,7 @@ fn with_options(count: u32, options: &[(&str, &str)]) -> Game {
 }
 
 pub(super) fn round(count: u32) -> Game {
-    with_options(count, &[])
+    with_options(count, &[("keys", "hidden")])
 }
 
 fn use_item(g: &mut Game, i: usize, item: &str, slot: u8) {
@@ -684,8 +684,10 @@ fn returning_during_a_turn_keeps_the_key_but_cancels_the_turn() {
 }
 
 #[test]
-fn two_players_can_choose_a_locksmith_and_escape_with_a_carried_key() {
-    let mut g = with_options(2, &[("keys", "carried"), ("ghosts", "3")]);
+fn two_players_can_choose_a_locksmith_and_escape_with_the_default_key() {
+    let mut g = with_options(2, &[("ghosts", "3")]);
+    assert!(state(&g).seats[1].has_key());
+    assert!(!state(&g).seats[0].has_key());
     let k = Kind::Locksmith;
     use_item(&mut g, 1, k.item(), k as u8);
     aim(&mut g, 1);

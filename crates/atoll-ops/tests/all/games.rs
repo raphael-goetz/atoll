@@ -419,7 +419,7 @@ async fn every_template_makes_a_definition_without_problems() {
     assert_eq!(settings["timing"], "45 10 120 10 15 3 30 20");
     assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
     assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
-    assert_eq!(settings["keys"], "hidden");
+    assert_eq!(settings["keys"], "carried");
     assert_eq!(settings["weapon"], "sword");
     assert_eq!(settings["face"], "true");
     assert!(settings["kit.ghost"].contains("minecraft:iron_sword*1@0"));
@@ -469,13 +469,13 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
         .change(
             "game.scaffold",
             input(json!({
-                "players":2,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":1,"hunt_minutes":3}
+                "players":2,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
             })),
         )
         .await;
     let manifest = &written["manifest"];
     let settings = &manifest["guest"]["settings"];
-    assert_eq!(settings["keys"], "carried");
+    assert_eq!(settings["keys"], "hidden");
     assert_eq!(settings["weapon"], "scythe");
     assert_eq!(settings["face"], "false");
     assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20");
@@ -492,7 +492,7 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
             .contains("minecraft:arrow")
     );
     assert!(
-        !manifest["scenario"]["steps"]
+        manifest["scenario"]["steps"]
             .as_array()
             .unwrap()
             .iter()

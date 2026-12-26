@@ -115,7 +115,7 @@ impl Settings {
             ghosts: ctx.setting_or("ghosts", 0_usize).min(3),
             colours: ctx.setting_or("colours", 4_usize).clamp(2, 4),
             quota: ctx.setting_or("quota", 80_usize).clamp(50, 100),
-            carried: ctx.setting("keys") == Some("carried"),
+            carried: ctx.setting("keys") != Some("hidden"),
             face: ctx.setting_or("face", true),
             base: ctx.setting_or("base_health", 20_u32).clamp(2, 100),
             health: ctx.setting_or("health", 8_u32).clamp(2, 20),

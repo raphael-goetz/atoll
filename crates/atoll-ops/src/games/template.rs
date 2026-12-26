@@ -302,7 +302,7 @@ impl Template {
         let (title, summary) = match self {
             Self::GhostHouse => (
                 "Ghost House",
-                "Find your key and open the locks before the ghosts catch you. When the lights come on, run for the exits or fight back.",
+                "Open your colour's lock before the ghosts catch you. When the lights come on, run for the exits or fight back.",
             ),
             Self::Capture => (
                 "Capture",

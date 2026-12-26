@@ -201,7 +201,7 @@ pub(super) fn numbers() -> Vec<Number> {
             "Haunted who must open a lock (%)",
             (50, 100, 80),
         ),
-        number("keys", Count, "Keys (0 hidden, 1 carried)", (0, 1, 0)),
+        number("keys", Count, "Keys (0 hidden, 1 carried)", (0, 1, 1)),
         number("arrows", Count, "Arrows at escape", (0, 5, 2)),
         number(
             "weapon",
