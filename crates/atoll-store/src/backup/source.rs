@@ -117,21 +117,27 @@ impl TreeHash {
     }
 }
 
-/// Name a directory as a server would name it as a checkpoint. For tests that
-/// build world fixtures without a server.
-#[doc(hidden)]
+/// Compute the server's digest of an immutable checkpoint. Read each file
+/// incrementally and refuse anything that cannot be restored as a normal
+/// file or directory. The caller must keep the tree stable during the read.
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
-    let mut items = Vec::new();
-    walk_all(directory, "", &mut items)?;
+    if !fs::symlink_metadata(directory)?.is_dir() {
+        return Err(BackupError::DamagedSource(
+            "expected a checkpoint directory".into(),
+        ));
+    }
     let mut tree = TreeHash::default();
-    for item in items {
+    walk_all(directory, "", &mut |item| {
         let content = if item.directory {
             None
         } else {
-            Some(blake3::hash(&fs::read(&item.path)?))
+            let mut hash = blake3::Hasher::new();
+            hash.update_reader(File::open(&item.path)?)?;
+            Some(hash.finalize())
         };
         tree.add(&item.relative, content);
-    }
+        Ok(())
+    })?;
     Ok(tree.finish())
 }
 
@@ -300,36 +306,42 @@ pub(crate) fn world(world: &World) -> Result<Option<Held>, BackupError> {
         content: None,
     });
     // A checkpoint is immutable once published, so walk all of it.
-    walk_all(&checkpoint, &checkpoint_prefix, &mut items)?;
+    walk_all(&checkpoint, "", &mut |mut item| {
+        item.relative = join(&checkpoint_prefix, &item.relative);
+        items.push(item);
+        Ok(())
+    })?;
     Ok(Some(Held { items, hold }))
 }
 
-fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {
+fn walk_all(
+    dir: &Path,
+    prefix: &str,
+    visit: &mut impl FnMut(Item) -> Result<(), BackupError>,
+) -> Result<(), BackupError> {
     let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| BackupError::DamagedSource("non-UTF-8 checkpoint entry".into()))?;
         let relative = join(prefix, &name);
         let metadata = fs::symlink_metadata(entry.path())?;
+        if relative == ".atoll" || !(metadata.is_dir() || metadata.is_file()) {
+            return Err(BackupError::DamagedSource(
+                "unexpected checkpoint entry".into(),
+            ));
+        }
+        visit(Item {
+            relative: relative.clone(),
+            path: entry.path(),
+            directory: metadata.is_dir(),
+            mode: mode(&metadata),
+            content: None,
+        })?;
         if metadata.is_dir() {
-            items.push(Item {
-                relative: relative.clone(),
-                path: entry.path(),
-                directory: true,
-                mode: mode(&metadata),
-                content: None,
-            });
-            walk_all(&entry.path(), &relative, items)?;
-        } else if metadata.is_file() {
-            items.push(Item {
-                relative,
-                path: entry.path(),
-                directory: false,
-                mode: mode(&metadata),
-                content: None,
-            });
+            walk_all(&entry.path(), &relative, visit)?;
         }
     }
     Ok(())

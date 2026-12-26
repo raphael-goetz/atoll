@@ -568,6 +568,48 @@ fn legacy_rollback_without_a_target_does_not_authorize_an_old_reader() -> TestRe
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn checkpoint_verification_cannot_skip_unrestorable_entries() -> TestResult {
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    let data = tempfile::tempdir()?;
+    let root = data.path().join("checkpoint");
+    fs::create_dir(&root)?;
+    fs::write(root.join("level.dat"), b"level")?;
+    let digest = checkpoint_digest(&root)?;
+    let linked = data.path().join("linked");
+    symlink(&root, &linked)?;
+    assert!(matches!(
+        checkpoint_digest(&linked),
+        Err(BackupError::DamagedSource(_))
+    ));
+    let extra = root.join("extra");
+    symlink("level.dat", &extra)?;
+    assert!(matches!(
+        checkpoint_digest(&root),
+        Err(BackupError::DamagedSource(_))
+    ));
+    fs::remove_file(extra)?;
+    let invalid = root.join(OsStr::from_bytes(b"bad-\xff"));
+    fs::write(&invalid, b"data")?;
+    assert!(matches!(
+        checkpoint_digest(&root),
+        Err(BackupError::DamagedSource(_))
+    ));
+    fs::remove_file(invalid)?;
+    assert_eq!(checkpoint_digest(&root)?, digest);
+    fs::create_dir(root.join(".atoll"))?;
+    assert!(matches!(
+        checkpoint_digest(&root),
+        Err(BackupError::DamagedSource(_))
+    ));
+    Ok(())
+}
+
 /// A server removes a superseded checkpoint only under an exclusive lock on
 /// its directory. Without the hold that lock is free while the backup reads.
 #[cfg(unix)]
