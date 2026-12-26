@@ -28,6 +28,15 @@ fn frame(game: &mut GameMatch) -> Vec<Effect> {
 
 #[test]
 fn a_full_house_opens_every_lock_and_records_every_survivor() {
+    crowded_round(false);
+}
+
+#[test]
+fn sixteen_cooperative_escapes_share_the_viewer_budget() {
+    crowded_round(true);
+}
+
+fn crowded_round(cooperative: bool) {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let start = starter(&store, Template::GhostHouse).unwrap();
@@ -44,6 +53,14 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
     ] {
         guest.settings.insert(name.into(), value.into());
     }
+    if cooperative {
+        guest.settings.insert("house".into(), "2".into());
+        // Every possible spawn is safe, visible and within drawing range.
+        guest.settings.insert(
+            "ghost".into(),
+            "0.5 64 13.5;2.5 64 13.5;-3.5 64 13.5".into(),
+        );
+    }
     let lamps = guest.settings["lamp"].split(';').count();
     let host = GameHost::new(HostPolicy::default())
         .unwrap()
@@ -59,13 +76,18 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
         game.set_condition(id, [0.0, 0.0, 1.0], 20.0, 20.0);
     }
     game.start_round();
-    // The opening role titles now arrive privately with each kit.
-    assert_eq!(frame(&mut game).len(), 62);
+    // The opening role titles arrive privately with each kit.
+    let opening = frame(&mut game);
+    if cooperative {
+        game.set_world(std::sync::Arc::new(Catalog(Default::default())));
+    } else {
+        assert_eq!(opening.len(), 62);
+    }
     let mut busiest = 0;
     for tick in 1..=400 {
         game.tick();
         let effects = frame(&mut game);
-        if tick == 400 {
+        if tick == 400 && !cooperative {
             assert_eq!(effects.len(), 62);
         }
         let pulses = effects.iter().filter(|e| matches!(e,
@@ -73,7 +95,9 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
         )).count();
         busiest = busiest.max(pulses);
     }
-    assert_eq!(busiest, 13);
+    if !cooperative {
+        assert_eq!(busiest, 13);
+    }
     let mut haunted = Vec::new();
     for &player in &roster {
         let kit = game.loadout(player).unwrap();
@@ -87,10 +111,26 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
             haunted.push(player);
         }
     }
-    assert_eq!(haunted.len(), 13);
+    assert_eq!(haunted.len(), if cooperative { 16 } else { 13 });
+    let mut witnesses = std::collections::BTreeSet::new();
     for _ in 0..20 {
         game.tick();
-        frame(&mut game);
+        let mut drawn = 0;
+        for effect in frame(&mut game) {
+            if let Effect::Present(Presentation::Dust {
+                viewer: Some(id),
+                color: 0xd4eff2,
+                ..
+            }) = effect
+            {
+                drawn += 1;
+                witnesses.insert(id);
+            }
+        }
+        assert!(drawn <= 4);
+    }
+    if cooperative {
+        assert_eq!(witnesses.len(), 16);
     }
     for &player in &haunted {
         assert_eq!(game.scores()[&("locks".into(), player)], 1);
