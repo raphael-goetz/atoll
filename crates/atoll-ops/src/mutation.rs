@@ -671,7 +671,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         // A preview can resolve protected inputs even when no review will
         // be stored. Check its secondary grants before calling the operation.
         for grant in O::review_rules(ctx, &input, snapshot)?.related_grants {
-            ctx.principal.authorize(&grant, None)?;
+            ctx.principal.authorize_related(&grant, None)?;
         }
         Ok(inspect(op, ctx, &input, snapshot)?)
     })?;
@@ -743,7 +743,7 @@ impl WriteServices {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
                         check_token(ctx, receipt.value.approval.as_deref(), plan_id, &request)?;
                         for grant in &receipt.value.related_grants {
-                            ctx.principal.authorize(grant, Some(tx))?;
+                            ctx.principal.authorize_related(grant, Some(tx))?;
                         }
                         if O::ONE_TIME_OUTPUT {
                             return Err(ApiError::new(
@@ -778,7 +778,7 @@ impl WriteServices {
                     excluded_reviewers,
                 } = O::review_rules(ctx, &input, tx)?;
                 for grant in &related_grants {
-                    ctx.principal.authorize(grant, Some(tx))?;
+                    ctx.principal.authorize_related(grant, Some(tx))?;
                 }
                 let approved_by = if ctx.approval.is_some() {
                     let reviewer = check_approval::<O>(
@@ -920,7 +920,7 @@ fn check_approval<'a, O: Mutation>(
     }
     reviewer.authorize(O::CAPABILITY, Some(tx))?;
     for grant in related_grants {
-        reviewer.authorize(grant, Some(tx))?;
+        reviewer.authorize_related(grant, Some(tx))?;
     }
     for requirement in &impact.approvals {
         match requirement.as_str() {

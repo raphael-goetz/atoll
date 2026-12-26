@@ -1078,7 +1078,12 @@ pub struct BeginRollout {
 impl Change for BeginRollout {
     type Output = Group;
 
-    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+    fn secret_grants(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<String>, ApiError> {
+        scope.network(self.network_id)?;
         crate::repository::revision_grants(tx, self.network_id, self.group_id, self.revision)
     }
 

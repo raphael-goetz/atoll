@@ -207,9 +207,15 @@ Clicks on actors of the host, such as NPCs, are never stopped by the item.
 ### Crafting grid
 
 A custom stack can lie in the crafting grid, but no click takes a result made
-from it. A forged stack cannot be moved into the grid at all. The tests are
-`a_custom_stack_in_the_crafting_grid_crafts_nothing` and
+from it. A forged stack without a real identity cannot be moved into the grid at
+all. The tests are `a_custom_stack_in_the_crafting_grid_crafts_nothing` and
 `a_forged_stack_never_enters_the_crafting_grid` in the same file.
+
+A stack with the identity of a real item looks like one from an older release.
+The first click on it makes it the current item and drops every component that
+the release does not define. If it holds more pieces than a stack may, it becomes
+the inert fallback instead. The test is
+`a_click_turns_a_stack_with_a_real_identity_into_the_current_item`.
 
 Known limit: a custom item in a crafting grid can show the result of the plain
 item it is built on; the result cannot be taken.

@@ -235,15 +235,22 @@ where
 {
     const REPORTED: &'static [&'static str] = I::REPORTED;
 
-    fn related_grants(input: &I, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        let mut grants = Vec::new();
+    fn review_rules(
+        ctx: &Context,
+        input: &I,
+        tx: &impl ReadTransaction,
+    ) -> Result<crate::ReviewRules, ApiError> {
+        let mut related_grants = Vec::new();
         if matches!(Self::NAME, "scene.play" | "scene.stop") {
-            grants.push("players.read".into());
+            related_grants.push("players.read".into());
         }
-        if !input.secret_grants(tx)?.is_empty() {
-            grants.push("secrets.manage".into());
+        if !input.secret_grants(tx, boundary(ctx)?)?.is_empty() {
+            related_grants.push("secrets.manage".into());
         }
-        Ok(grants)
+        Ok(crate::ReviewRules {
+            related_grants,
+            ..Default::default()
+        })
     }
 
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
@@ -306,7 +313,7 @@ where
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
-        let grants = input.secret_grants(tx)?;
+        let grants = input.secret_grants(tx, boundary(ctx)?)?;
         if !grants.is_empty() {
             ctx.principal.authorize("secrets.manage", None)?;
             // A rollout can bind a revision before it schedules any starts.
@@ -336,7 +343,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if I::PERSON || input.component() || !input.secret_grants(tx)?.is_empty() {
+        if I::PERSON || input.component() || !input.secret_grants(tx, boundary(ctx)?)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx

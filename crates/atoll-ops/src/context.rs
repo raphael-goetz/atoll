@@ -156,6 +156,24 @@ impl Principal {
         }
         Ok(())
     }
+
+    /// Check a grant that an operation needs besides its own capability. The
+    /// catalog shows only that capability, so the refusal names the other one.
+    pub(crate) fn authorize_related(
+        &self,
+        grant: &str,
+        tx: Option<&WriteTx>,
+    ) -> Result<(), ApiError> {
+        self.authorize(grant, tx).map_err(|error| {
+            if error.code == ErrorCode::Forbidden && error.guidance().is_none() {
+                error.with_guidance(format!(
+                    "This also needs {grant}. Ask for a role in this scope that has it."
+                ))
+            } else {
+                error
+            }
+        })
+    }
 }
 
 #[derive(Clone)]

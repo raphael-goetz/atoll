@@ -124,7 +124,13 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
 
     /// Names granted by publishing a revision or binding one to a service.
     /// Scaling and restarting an existing binding do not change its grants.
-    fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+    /// Check the boundary before reading any state: this runs before
+    /// [Self::preview], and its answer decides which grant a caller needs.
+    fn secret_grants(
+        &self,
+        _: &impl ReadTransaction,
+        _: Boundary,
+    ) -> Result<Vec<String>, ApiError> {
         Ok(Vec::new())
     }
 

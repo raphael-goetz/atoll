@@ -1162,55 +1162,38 @@ async fn a_custom_stack_in_the_crafting_grid_shows_no_result() -> Result<()> {
 }
 
 /// A forged stack can only exist through an operator command or a damaged
-/// save, because creative input is refused. It cannot be moved at all.
+/// save, because creative input is refused.
+fn forged_fang(components: &str) -> String {
+    format!("minecraft:bone[{components}]")
+}
+
+/// The identity that the server writes on a fang.
+fn fang_identity() -> Result<String> {
+    Ok(format!(
+        "minecraft:custom_data={{\"atoll:id\":\"{}\",\"atoll:schema_version\":1}}",
+        id(FANG)?
+    ))
+}
+
+/// A stack that names no real item cannot be moved at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forged_stack_never_enters_the_crafting_grid() -> Result<()> {
     run_scenario(async |engine: &RunningEngine| {
         let mut stage = Stage::new(engine).await?;
-        let real = id(FANG)?.to_string();
-        let identity =
-            format!("minecraft:custom_data={{\"atoll:id\":\"{real}\",\"atoll:schema_version\":1}}");
-        // Everything the server writes on a real fang.
-        let complete = format!(
-            "{identity},minecraft:item_model=\"port:fang\",minecraft:max_stack_size=64,\
-             minecraft:custom_name={{text:\"\",extra:[{{text:\"fang\",bold:false,italic:false}}]}}"
-        );
         let forgeries = [
-            // The real identity without its name and model.
-            identity,
             // The real model without an identity.
-            "minecraft:item_model=\"port:fang\"".to_owned(),
+            "minecraft:item_model=\"port:fang\"",
             // An identity nobody can read.
-            "minecraft:custom_data={\"atoll:id\":\"nobody\"}".to_owned(),
-            // The real item, made edible.
-            format!(
-                "{complete},minecraft:food={{nutrition:20,saturation:20.0f,can_always_eat:true}}"
-            ),
+            "minecraft:custom_data={\"atoll:id\":\"nobody\"}",
         ];
-        for components in &forgeries {
-            stage
-                .give_vanilla(&format!("minecraft:bone[{components}]"), 1)
-                .await?;
+        for components in forgeries {
+            stage.give_vanilla(&forged_fang(components), 1).await?;
         }
-        // The real item, but more than a stack holds. "give" would split it.
-        engine
-            .run_console_command(&format!(
-                "item replace entity Actor container.4 with minecraft:bone[{complete}] 65"
-            ))
-            .await?;
         let forged = stage.step().await?.slots;
-        assert_eq!(forged.len(), forgeries.len() + 1, "{forged:?}");
-        // The last two differ from the real item in nothing else.
-        let real = engine.describe_item(id(FANG)?, 1)?;
-        let mut edible = forged[&3].clone();
-        ensure!(edible.components.remove("minecraft:food").is_some());
-        assert_eq!(edible, real);
-        let mut many = forged[&4].clone();
-        assert_eq!(std::mem::replace(&mut many.count, 1), 65);
-        assert_eq!(many, real);
+        assert_eq!(forged.len(), forgeries.len(), "{forged:?}");
 
         let client = &mut stage.actor;
-        for index in 0..5i16 {
+        for index in 0..2i16 {
             // By cursor, by shift-click and by number key into the grid.
             let clicks = [
                 (36 + index, 0, Click::Pickup),
@@ -1228,6 +1211,70 @@ async fn a_forged_stack_never_enters_the_crafting_grid() -> Result<()> {
                 assert_eq!(engine.inventory(client.bot.uuid())?, forged);
             }
         }
+        assert!(engine.item_entities().is_empty());
+        stage.finish().await
+    })
+    .await
+}
+
+/// A stack with the identity of a real item looks like one from an older
+/// release, whatever else it carries. The first click on it makes it the
+/// current item, with nothing left of the other components. From then on it
+/// is a real item, which `a_custom_stack_in_the_crafting_grid_crafts_nothing`
+/// covers. More pieces than a stack holds become the inert fallback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_turns_a_stack_with_a_real_identity_into_the_current_item() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let identity = fang_identity()?;
+        // Everything the server writes on a real fang.
+        let complete = format!(
+            "{identity},minecraft:item_model=\"port:fang\",minecraft:max_stack_size=64,\
+             minecraft:custom_name={{text:\"\",extra:[{{text:\"fang\",bold:false,italic:false}}]}}"
+        );
+        // The real identity without its name and model.
+        stage.give_vanilla(&forged_fang(&identity), 1).await?;
+        // The real item, made edible.
+        let edible = format!(
+            "{complete},minecraft:food={{nutrition:20,saturation:20.0f,can_always_eat:true}}"
+        );
+        stage.give_vanilla(&forged_fang(&edible), 1).await?;
+        // The real item, but more than a stack holds. "give" would split it.
+        engine
+            .run_console_command(&format!(
+                "item replace entity Actor container.2 with {} 65",
+                forged_fang(&complete)
+            ))
+            .await?;
+        let forged = stage.step().await?.slots;
+        assert_eq!(forged.len(), 3, "{forged:?}");
+        // The last two differ from the real item in nothing else.
+        let real = engine.describe_item(id(FANG)?, 1)?;
+        assert_ne!(forged[&0], real);
+        let mut edible = forged[&1].clone();
+        ensure!(edible.components.remove("minecraft:food").is_some());
+        assert_eq!(edible, real);
+        let mut many = forged[&2].clone();
+        assert_eq!(std::mem::replace(&mut many.count, 1), 65);
+        assert_eq!(many, real);
+
+        // A middle click in survival refreshes the stack and moves nothing.
+        let client = &mut stage.actor;
+        for slot in 36..39 {
+            client.bot.click(slot, 0, Click::Clone).await?;
+            window(client).await?;
+        }
+        let slots = engine.inventory(client.bot.uuid())?;
+        assert_eq!(slots.len(), 3, "{slots:?}");
+        assert_eq!((&slots[&0], &slots[&1]), (&real, &real));
+        let inert = &slots[&2];
+        assert_eq!(inert.count, 65);
+        ensure!(
+            inert
+                .component("minecraft:custom_data")
+                .is_some_and(|data| data.contains("atoll:inert")),
+            "{inert:?}"
+        );
         assert!(engine.item_entities().is_empty());
         stage.finish().await
     })

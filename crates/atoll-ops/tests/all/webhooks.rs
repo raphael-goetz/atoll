@@ -380,6 +380,14 @@ async fn private_allowance_is_reserved_to_owner_sessions_and_cannot_be_added_by_
             .await,
         ErrorCode::Forbidden,
     );
+    // In another scope the same destination does not exist.
+    let mut outside = manager.fresh();
+    outside.principal.scope = format!("network:{}", NetworkId::generate());
+    rejected(
+        host.change(&outside, "webhook.update", update.clone())
+            .await,
+        ErrorCode::NotFound,
+    );
     host.change(&owner, "webhook.update", update.clone())
         .await
         .unwrap();
