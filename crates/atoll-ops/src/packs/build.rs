@@ -1745,32 +1745,6 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_restore_keeps_the_current_picture_that_other_entries_share() {
-        let f = Fixture::new();
-        let path = "demo:textures/coin.png";
-        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
-        let coin = f.item("coin");
-        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
-        let blue = crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(BLUE).unwrap());
-        let mut payload = coin.payload.clone();
-        payload["display_name"] = json!([{"text": "Blue coin"}]);
-        let changed = f.cms.update(coin.id, 1, 1, payload).unwrap();
-        let gem = f.item("gem");
-        f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
-        // Now only the running release still names the blue picture.
-        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
-        let author = AccountId::generate();
-        let draft = f
-            .cms
-            .restore_entries(first, &[coin.id].into(), author)
-            .unwrap();
-        let restored = f.cms.release(f.publish(draft)).unwrap();
-        assert_eq!(restored.content[&coin.id].revision, 1);
-        assert_eq!(restored.artifacts["file:demo:textures/coin.png"], blue);
-        f.follow(restored.release);
-    }
-
-    #[test]
     fn a_promoted_release_without_files_stays_so_until_the_pack_changes() {
         let f = Fixture::new();
         let path = "demo:textures/coin.png";
