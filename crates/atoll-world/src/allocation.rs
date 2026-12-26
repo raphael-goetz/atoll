@@ -461,7 +461,7 @@ impl MapStore {
         profile: &crate::ValidationProfile,
         runtime: &mut impl MapRuntime,
     ) -> Result<()> {
-        self.validate_release(revision, profile)?;
+        self.validate_published(revision, profile)?;
         let metadata = self.metadata(revision)?;
         let spawns = metadata.spawns.clone();
         runtime.restore(PrivateWorld {

@@ -272,7 +272,14 @@ impl MapStore {
     /// Run the publication checks against immutable inputs. A failure identifies
     /// a metadata field, dependency, region slot, chunk or exact unsafe block.
     pub fn validate_release(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
-        self.validate_gameplay(revision, None, profile)
+        self.validate_gameplay(revision, None, profile, true)
+    }
+
+    /// Check a published revision again before it is used. Requirements that
+    /// came later must not keep a map from starting that already runs, so a
+    /// placed model that a match cannot show is no failure here.
+    pub fn validate_published(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
+        self.validate_gameplay(revision, None, profile, false)
     }
 
     /// Validate unsaved editor metadata against the exact terrain and dependencies
@@ -283,7 +290,7 @@ impl MapStore {
         metadata: &MapMetadata,
         profile: &ValidationProfile,
     ) -> Result<()> {
-        self.validate_gameplay(revision, Some(metadata), profile)
+        self.validate_gameplay(revision, Some(metadata), profile, true)
     }
 
     fn validate_gameplay(
@@ -291,6 +298,7 @@ impl MapStore {
         revision: BlobId,
         draft: Option<&MapMetadata>,
         profile: &ValidationProfile,
+        releasing: bool,
     ) -> Result<()> {
         if profile.suite_version != MAP_SUITE_VERSION {
             return Err(invalid("suite_version", "unsupported map validation suite"));
@@ -319,6 +327,9 @@ impl MapStore {
         }
         let (manifest, map) = self.check_inventory(revision, &profile.target, draft)?;
         profile.check_metadata(&map)?;
+        if releasing {
+            self.check_pieces(&manifest, &map)?;
+        }
         let mut checks = BTreeMap::new();
         for (dim, x, z) in &profile.target.required {
             checks.insert((dim, *x, *z), Vec::new());

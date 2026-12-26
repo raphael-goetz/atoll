@@ -60,7 +60,7 @@ impl MapStore {
     ) -> Result<Vec<Vec<u8>>> {
         let profile = self.pinned_profile(instance, generation, revision)?;
         let objects = self.arena_tree(revision).and_then(|objects| {
-            self.validate_release(revision, &profile)?;
+            self.validate_published(revision, &profile)?;
             Ok(objects)
         });
         if objects.is_err() {

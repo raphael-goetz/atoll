@@ -607,8 +607,6 @@ impl MapStore {
                     source,
                 })?;
             metadata.resolve_placements(&bytes)?;
-            let models = atoll_pack::compiler::release_furniture(&bytes);
-            let mut ids = BTreeSet::new();
             for (name, p) in &metadata.placements {
                 if target.placements.get(&p.asset) != Some(&(p.revision, p.item)) {
                     return Err(invalid(
@@ -616,31 +614,50 @@ impl MapStore {
                         "unresolved placement",
                     ));
                 }
-                if !ids.insert(crate::placement_id(name)) {
-                    return Err(invalid(
-                        format!("placements/{name}"),
-                        "duplicate furniture identity",
-                    ));
-                }
-                let models = models.as_ref().map_err(|_| {
-                    invalid(
-                        format!("placements/{name}"),
-                        "the pinned registry cannot supply map furniture",
-                    )
-                })?;
-                if models
-                    .get(&p.asset)
-                    .and_then(|model| p.pose(model))
-                    .is_none()
-                {
-                    return Err(invalid(
-                        format!("placements/{name}"),
-                        "the match needs overworld furniture with its pinned item, model and placement transform",
-                    ));
-                }
             }
         }
         Ok((m, metadata))
+    }
+
+    /// Refuse to release a map with a placed model that a match cannot show.
+    /// Only a release asks this. A map that is published already starts
+    /// without such a model, and its server names it in the log.
+    pub(crate) fn check_pieces(&self, manifest: &Manifest, metadata: &MapMetadata) -> Result<()> {
+        if metadata.placements.is_empty() {
+            return Ok(());
+        }
+        let registry = manifest
+            .dependencies
+            .registry
+            .ok_or_else(|| invalid("dependencies.registry", "placements require a registry"))?;
+        let models = atoll_pack::compiler::release_furniture(&self.store.blobs().get(registry)?);
+        let mut ids = BTreeSet::new();
+        for (name, p) in &metadata.placements {
+            let refused = |reason| invalid(format!("placements/{name}"), reason);
+            if !ids.insert(crate::placement_id(name)) {
+                return Err(refused("another placed model has the same identity"));
+            }
+            let models = models
+                .as_ref()
+                .map_err(|_| refused("the pinned pack has no readable furniture"))?;
+            let model = models.get(&p.asset).ok_or_else(|| {
+                refused("it is no furniture of the pinned pack, and a match shows only furniture")
+            })?;
+            if p.position.dimension != "minecraft:overworld" {
+                return Err(refused("a match shows furniture only in the overworld"));
+            }
+            if model.shape.item.is_none() {
+                return Err(refused(
+                    "the pinned pack is too old for furniture in a match. Build the pack again and select it for this map",
+                ));
+            }
+            if p.pose(model).is_none() {
+                return Err(refused(
+                    "it is tilted, off its place or not the model and item of the pinned pack. Place it again in Build",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Validate release inputs against the actual target inventory. Unknown or
@@ -648,6 +665,7 @@ impl MapStore {
     pub fn validate_target(&self, id: BlobId, target: &Target) -> Result<()> {
         self.verify_objects(id)?;
         let (m, metadata) = self.check_inventory(id, target, None)?;
+        self.check_pieces(&m, &metadata)?;
         let spawns = metadata.spawns.values().map(|spawn| {
             let [x, _, z] = spawn.position.xyz;
             (

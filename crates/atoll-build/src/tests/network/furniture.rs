@@ -18,7 +18,7 @@ fn content(n: usize) -> Result<ContentId> {
 
 /// A flat map that pins a registry with a stool and the item that places it.
 /// It holds one model that is no piece, because it is tilted.
-fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
+pub(super) fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
     furnished_map(fixture, 0.5)
 }
 

@@ -157,9 +157,10 @@ that the map's dependencies pin, so a later release changes nothing in it.
   The same holds for a piece whose model in the pinned registry is no longer
   the one that was placed. `/build open` names those.
 - **Matches.** A release accepts only overworld furniture with the pinned
-  item, model and a transform that a match can restore. Pieces keep their
-  Build IDs. The server refuses to start with a missing or incompatible
-  piece. If other matches use all available actors, a piece waits for a slot.
+  item, model and a transform that a match can restore. A refusal names the
+  piece and the reason. Pieces keep their Build IDs. A map that was published
+  before this check still starts. Its server leaves out what it cannot show
+  and names each such piece in its log (`instance.logs`). If other matches use all available actors, a piece waits for a slot.
   The pieces are scenery. Nobody can use, turn or remove them.
 - **Studio.** The [map preview](map-tiles.md) can also draw standalone rigs
   and transforms in drafts that cannot be released for a match.

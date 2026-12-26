@@ -254,7 +254,13 @@ impl From<WorldError> for ApiError {
                 error
             }
             WorldError::Store(e) => e.into(),
-            WorldError::Invalid { reason, .. } => Self::new(ErrorCode::InvalidInput, reason),
+            WorldError::Invalid { path, reason } => match path.strip_prefix("placements/") {
+                Some(name) => Self::new(
+                    ErrorCode::InvalidInput,
+                    format!("Placed model \"{name}\": {reason}"),
+                ),
+                None => Self::new(ErrorCode::InvalidInput, reason),
+            },
             error @ WorldError::Undeliverable { .. } => {
                 // The text names no path, so it can start a sentence as it is.
                 let text = error.to_string();

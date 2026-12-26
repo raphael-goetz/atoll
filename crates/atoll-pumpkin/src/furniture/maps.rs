@@ -177,29 +177,31 @@ impl EventRwHandler<ServerTickEndEvent> for Matches {
 impl RunningEngine {
     /// Show the pieces of [`FurnitureContent::map`] in every match of an arena.
     /// They are part of the map: nobody can use, turn or remove them. Call it
-    /// once, before the first match.
-    pub fn show_map_furniture(&self, mut content: FurnitureContent) -> Result<(), EngineError> {
+    /// once, before the first match. A piece that cannot be shown is left out
+    /// and named in the log.
+    pub fn show_map_furniture(&self, mut content: FurnitureContent) {
         if self.server.pack_channel.get().is_none() {
             content.release = None;
-        }
-        if content.map.len() > crate::actors::MAX_ACTORS {
-            return Err(EngineError::InvalidConfig(
-                "too many map pieces for a match",
-            ));
         }
         let mut ids = BTreeSet::new();
         let mut pieces = Vec::with_capacity(content.map.len());
         for record in &content.map {
-            if !ids.insert(record.id) {
-                return Err(EngineError::InvalidConfig("duplicate map piece identity"));
+            let spec = content.actor(record).filter(|_| ids.insert(record.id));
+            match spec {
+                Some(spec) => pieces.push((record.id, spec)),
+                None => tracing::warn!(piece = %record.id, "a piece of the map cannot be shown"),
             }
-            let spec = content.actor(record).ok_or(EngineError::InvalidConfig(
-                "a map piece has no usable model",
-            ))?;
-            pieces.push((record.id, spec));
+        }
+        let most = crate::actors::MAX_ACTORS;
+        if pieces.len() > most {
+            tracing::warn!(
+                hidden = pieces.len() - most,
+                "the map has more pieces than a match can show"
+            );
+            pieces.truncate(most);
         }
         if pieces.is_empty() {
-            return Ok(());
+            return;
         }
         let matches = Arc::new(Matches {
             actors: self.actors(),
@@ -209,6 +211,5 @@ impl RunningEngine {
         self.server
             .plugin_manager
             .register_blocking::<ServerTickEndEvent, _>(matches, EventPriority::Lowest, None);
-        Ok(())
     }
 }

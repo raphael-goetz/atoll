@@ -250,6 +250,48 @@ async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> R
     Ok(())
 }
 
+#[test]
+fn a_published_map_still_starts_with_a_piece_that_a_release_refuses_now() -> Result {
+    let fixture = Fixture::new()?;
+    let store = &fixture.store;
+    let maps = MapStore::new(store.clone());
+    let (map, tilted) = furniture::map(&fixture)?;
+    let furnished = maps.get("local", map)?.branches["main"];
+    let dependencies = maps.manifest(furnished)?.dependencies;
+    let mut metadata = MapMetadata::default();
+    fixture::starts(&mut metadata);
+    let base = maps.stage_platform(&Platform {
+        spawn: [2, 64, 2],
+        metadata: metadata.clone(),
+        blocks: vec![Cuboid {
+            min: [0, 63, 0],
+            max: [15, 63, 15],
+            block: "minecraft:stone",
+        }],
+    })?;
+    let base = maps.stage_dependencies(base.id(), dependencies.clone())?;
+    let mut profile = ValidationProfile::vanilla(store.blobs().put(b"runtime")?);
+    profile.target.dependencies = dependencies;
+    profile
+        .target
+        .placements
+        .insert(tilted.asset, (tilted.revision, tilted.item));
+    metadata.placements.insert("sign".into(), tilted);
+    let revision = maps.stage_metadata(base.id(), &metadata)?.id();
+    let refusal = maps
+        .validate_release(revision, &profile)
+        .err()
+        .ok_or("released a tilted piece")?;
+    let text = atoll_types::ApiError::from(refusal).message;
+    assert!(
+        text.starts_with("Placed model \"sign\": it is tilted"),
+        "{text}"
+    );
+    // The delivery to a match checks a published revision like this.
+    maps.validate_published(revision, &profile)?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn entities_and_biomes_of_an_import_survive_a_save() -> Result {
     let stage = Stage::new().await?;
