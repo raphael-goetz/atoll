@@ -22,6 +22,13 @@ use super::*;
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) fn viewer(server: &Arc<Server>) -> Result<(Arc<Player>, DuplexStream)> {
+    viewer_in(server, &server.worlds.load()[0])
+}
+
+pub(crate) fn viewer_in(
+    server: &Arc<Server>,
+    world: &Arc<pumpkin_core::world::World>,
+) -> Result<(Arc<Player>, DuplexStream)> {
     let (transport, peer) = tokio::io::duplex(1 << 20);
     let (read, write) = tokio::io::split(transport);
     let pending = PendingConnection::from_transport(
@@ -41,7 +48,6 @@ pub(crate) fn viewer(server: &Arc<Server>) -> Result<(Arc<Player>, DuplexStream)
     let mut java = JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
     java.connection_state.store(ConnectionState::Play);
     java.start_outgoing_packet_task();
-    let world = &server.worlds.load()[0];
     let player = Arc::new(Player::new(
         Arc::new(ClientPlatform::Java(java)),
         profile,

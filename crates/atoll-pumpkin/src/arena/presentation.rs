@@ -263,3 +263,6 @@ impl GamePresentation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

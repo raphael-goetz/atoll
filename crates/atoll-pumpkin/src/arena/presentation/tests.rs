@@ -1,0 +1,456 @@
+//! Exercise the real Java writer. A later action bar marks the end of each
+//! observation window, so even the negative assertions need no timing guesses.
+
+use std::{collections::BTreeMap, error::Error, time::Duration};
+
+use atoll_content::{ContentSet, Recording, SoundRegistry};
+use atoll_types::{
+    ContentId, PlayerId,
+    play::{Bar, BarColor, Category, Restrictions, TitleCard, Weather},
+};
+use atoll_wire::{
+    PlayPacket,
+    effects::Effect,
+    hud::HudPacket,
+    sounds::{SoundPacket, SoundPlace},
+};
+use pumpkin_data::{
+    item::Item,
+    item_stack::ItemStack,
+    packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as packet},
+};
+use pumpkin_protocol::{
+    ServerPacket,
+    java::client::play::{CActionBar, CParticle},
+};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
+use serde_json::json;
+use tokio::io::DuplexStream;
+
+use super::*;
+use crate::{
+    Distro, Engine, HudContent, MatchTemplate, RunningEngine, SceneContent, SoundClock,
+    SoundContent, scenes::tests::viewer_in,
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    engine: RunningEngine,
+    world: Arc<World>,
+    game: Arc<GamePresentation>,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = dir.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "courtyard".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        let arena = engine.arena()?;
+        let world = arena.world(id)?;
+        let game = Arc::clone(&lock(&arena.matches)[&id].presentation);
+        Ok(Self {
+            _dir: dir,
+            engine,
+            world,
+            game,
+        })
+    }
+
+    fn send(&self, cue: Presentation) -> bool {
+        self.game.apply(&self.world, cue)
+    }
+
+    fn release(&self) -> Result<Sounds> {
+        let hash = "a".repeat(64);
+        let assets: ContentSet = serde_json::from_value(json!({
+            "assets": {"port:sounds/bell.ogg": hash},
+            "entries": [{
+                "id": ContentId::generate(), "key": "port:bell", "schema_version": 1,
+                "definition": {"kind":"sound","data":{"variants":[
+                    {"source":{"kind":"file","asset":{"path":"port:sounds/bell.ogg","hash":hash},"stream":false}}
+                ]}}
+            }]
+        }))?;
+        let recordings = BTreeMap::from([(
+            hash.parse()?,
+            Recording {
+                duration_ms: 500,
+                channels: 1,
+            },
+        )]);
+        Ok(self.engine.install_sounds(SoundContent {
+            registry: Arc::new(SoundRegistry::compile(&assets, &recordings)?),
+            release: None,
+            direct_pack: true,
+            template: None,
+            seed: 1,
+            clock: SoundClock::Manual,
+        })?)
+    }
+}
+
+#[derive(Default, Debug)]
+struct Output {
+    hud: Vec<HudPacket>,
+    audio: Vec<SoundPacket>,
+    dust: Vec<(Vector3<f64>, i32)>,
+    bolts: Vec<i32>,
+    removed: Vec<i32>,
+}
+
+async fn collect(player: &Player, peer: &mut DuplexStream) -> Result<Output> {
+    let marker = "end-of-observation";
+    player.try_send_client_packet(&CActionBar::new(&TextComponent::text(marker)));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut output = Output::default();
+        loop {
+            let frame = atoll_wire::read_frame(peer, None).await?;
+            if let Some(line) = atoll_wire::hud::decode(&frame)? {
+                if matches!(&line, HudPacket::ActionBar(text) if text == marker) {
+                    return Ok(output);
+                }
+                output.hud.push(line);
+            }
+            if let Some(sound) = atoll_wire::sounds::decode(&frame)? {
+                output.audio.push(sound);
+            }
+            let mut body = frame.as_slice();
+            match PacketId(atoll_wire::read_varint(&mut body)?) {
+                packet::LEVEL_PARTICLES => {
+                    let dust = CParticle::read(&mut body, &CURRENT_MC_VERSION)?;
+                    if dust.particle_id.0
+                        == i32::from(pumpkin_data::particle::Particle::Dust.to_id())
+                    {
+                        assert_eq!(dust.offset, Vector3::new(0.25, 0.25, 0.25));
+                        assert_eq!(dust.data, &[0, 0x11, 0x22, 0x33, 0x3f, 0x80, 0, 0]);
+                        output.dust.push((dust.position, dust.particle_count));
+                    }
+                }
+                packet::ADD_ENTITY => {
+                    if let Some(Effect::Spawned {
+                        entity_id,
+                        kind: "lightning_bolt",
+                    }) = atoll_wire::effects::decode(&frame)?
+                    {
+                        output.bolts.push(entity_id);
+                    }
+                }
+                packet::REMOVE_ENTITIES => {
+                    if let PlayPacket::EntitiesRemoved(ids) = atoll_wire::decode_play(&frame)? {
+                        output.removed.extend(ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+    .await?
+}
+
+fn title(viewer: Uuid) -> Presentation {
+    Presentation::Title {
+        viewer: Some(viewer),
+        card: Some(TitleCard {
+            text: "Round".into(),
+            subtitle: "Ready".into(),
+            fade_in: 1,
+            stay: 4,
+            fade_out: 2,
+        }),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    let viewer = Some(a.gameprofile.id);
+    // Services installed after the match was opened must still be found.
+    let sounds = f.release()?;
+    let huds = f.engine.install_huds(HudContent {
+        release: None,
+        direct_pack: true,
+        registry: Arc::default(),
+    })?;
+    let at = [1., 64., 2.];
+    let play = |viewer, name: &str, at| Presentation::Play {
+        viewer,
+        name: name.into(),
+        at,
+        volume: 0.75,
+        pitch: 1.25,
+        channel: Category::Ambient,
+    };
+    assert!(!f.send(play(Some(Uuid::new_v4()), "block.note_block.bell", None)));
+    assert!(!f.send(play(viewer, "port:missing", None)));
+    assert!(f.send(play(viewer, "block.note_block.bell", None)));
+    assert!(f.send(play(None, "port:bell", Some(at))));
+    assert!(f.send(Presentation::Dust {
+        viewer,
+        start: at,
+        end: Some([3., 66., 4.]),
+        count: 3,
+        spread: 0.25,
+        color: 0x112233,
+    }));
+    assert!(f.send(title(a.gameprofile.id)));
+    assert!(f.send(Presentation::ActionBar {
+        viewer,
+        text: "Take cover".into()
+    }));
+    let bar = |text: &str| Presentation::BossBar {
+        viewer,
+        slot: 2,
+        value: Some(Bar {
+            text: text.into(),
+            color: BarColor::Purple,
+            progress: 0.5,
+        }),
+    };
+    assert!(f.send(bar("Time")));
+    assert!(f.send(bar("Last minute")));
+    assert!(f.send(Presentation::Lightning { at }));
+
+    let one = collect(&a, &mut first).await?;
+    let two = collect(&b, &mut second).await?;
+    assert_eq!(
+        one.dust,
+        [
+            (Vector3::new(1., 64., 2.), 1),
+            (Vector3::new(2., 65., 3.), 1),
+            (Vector3::new(3., 66., 4.), 1),
+        ]
+    );
+    assert!(two.dust.is_empty() && two.hud.is_empty(), "{two:?}");
+    assert_eq!(one.bolts.len(), 1);
+    assert_eq!(two.bolts.len(), 1);
+    assert!(matches!(one.audio.as_slice(), [
+        SoundPacket::Play { name, channel, place: SoundPlace::Entity(entity), volume: 0.75, pitch: 1.25, .. },
+        SoundPacket::Play { name: release, place: SoundPlace::Position(pos), .. }
+    ] if name == "minecraft:block.note_block.bell" && channel == "ambient" && *entity == a.entity_id() && release == "port:bell" && *pos == at));
+    assert!(
+        matches!(two.audio.as_slice(), [SoundPacket::Play { name, .. }] if name == "port:bell")
+    );
+    let [
+        HudPacket::TitleTimes {
+            fade_in: 1,
+            stay: 4,
+            fade_out: 2,
+        },
+        HudPacket::Subtitle(sub),
+        HudPacket::Title(line),
+        HudPacket::ActionBar(action),
+        HudPacket::BossAdded {
+            uuid,
+            title: original,
+        },
+        HudPacket::BossTitle {
+            uuid: updated,
+            title: next,
+        },
+    ] = one.hud.as_slice()
+    else {
+        return Err(format!("unexpected HUD {:?}", one.hud).into());
+    };
+    assert_eq!(uuid, updated);
+    assert_eq!(
+        [sub, line, action, original, next].map(String::as_str),
+        ["Ready", "Round", "Take cover", "Time", "Last minute"]
+    );
+
+    // Releasing one viewer must not end the other viewer's playback.
+    f.game.clear(&f.world, viewer);
+    f.game.clear(&f.world, viewer);
+    let ended = collect(&a, &mut first).await?;
+    assert_eq!(
+        ended.hud,
+        [
+            HudPacket::ClearTitles,
+            HudPacket::ActionBar(String::new()),
+            HudPacket::BossRemoved(*uuid),
+        ]
+    );
+    assert_eq!(ended.audio.len(), 2);
+    assert!(
+        ended
+            .audio
+            .iter()
+            .all(|packet| matches!(packet, SoundPacket::Stop { .. }))
+    );
+    assert!(ended.removed.contains(&one.bolts[0]));
+    assert_eq!(sounds.active(PlayerId(a.gameprofile.id)), 0);
+    assert_eq!(sounds.active(PlayerId(b.gameprofile.id)), 1);
+    assert_eq!(huds.viewer_count(), 0);
+    f.game.tick(&f.world);
+    f.game.tick(&f.world);
+    f.game.clear(&f.world, None);
+    f.game.clear(&f.world, None);
+    let ended = collect(&b, &mut second).await?;
+    assert_eq!(
+        ended.audio,
+        [SoundPacket::Stop {
+            name: Some("port:bell".into()),
+            channel: Some("ambient".into())
+        }]
+    );
+    assert!(ended.removed.contains(&two.bolts[0]));
+    assert!(lock(&f.game.state).viewers.is_empty());
+    a.client.clear_player();
+    b.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scene_takeover_survives_game_expiry_and_cleanup() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let id = a.gameprofile.id;
+    assert!(f.send(title(id)));
+    let borrowed = *lock(&a.title_owner);
+    assert!(borrowed.is_some());
+    let scene = ContentId::generate();
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 1200, "cancellation": "runtime_only",
+        "tracks": [{"kind":"text","cues":[{"tick":0,"value":[{"text":"Scene title"}]}]}]
+    }))?;
+    f.engine.install_scenes(SceneContent {
+        scenes: [(scene, ("port:scene".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    f.engine.play_scene(id, scene)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while *lock(&a.title_owner) == borrowed {
+            f.engine.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Ok::<(), crate::CommandError>(())
+    })
+    .await??;
+    let scene_owner = *lock(&a.title_owner);
+    assert!(scene_owner.is_some());
+    assert!(!f.send(title(id)));
+    for _ in 0..7 {
+        f.game.tick(&f.world);
+    }
+    f.game.clear(&f.world, None);
+    assert_eq!(*lock(&a.title_owner), scene_owner);
+    let output = collect(&a, &mut peer).await?;
+    assert_eq!(
+        output.hud.last(),
+        Some(&HudPacket::Title("Scene title".into()))
+    );
+    assert!(f.engine.stop_scene(id));
+    assert_eq!(*lock(&a.title_owner), None);
+    assert_eq!(collect(&a, &mut peer).await?.hud, [HudPacket::ClearTitles]);
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restrictions_apply_only_to_the_match_and_end_with_the_round() -> Result {
+    let f = Fixture::new().await?;
+    let (player, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let base_time = f.world.get_time_of_day();
+    let base_sky = (f.world.is_raining(), f.world.is_thundering());
+    let base_rules = f.world.level_info.load().game_rules.clone();
+    let staging = Arc::clone(&f.engine.server.worlds.load()[0]);
+    let staging_rules = staging.level_info.load().game_rules.clone();
+    let limits = Restrictions {
+        no_hunger: true,
+        no_healing: true,
+        no_drops: true,
+        no_breaking: true,
+        no_placing: false,
+    };
+    assert!(f.send(Presentation::Restrict(limits)));
+    assert!(f.send(Presentation::Sky {
+        time: 18_000,
+        climate: Weather::Thunder
+    }));
+    assert_eq!(f.world.get_time_of_day(), 18_000);
+    assert!(f.world.is_raining() && f.world.is_thundering());
+    let policy = f.world.player_policy.get().ok_or("missing policy")?;
+    assert!(!policy.hunger() && !policy.allow_drops());
+    assert!(!policy.may_break() && policy.may_place());
+    let info = f.world.level_info.load();
+    assert!(info.game_rules.keep_inventory && !info.game_rules.block_drops);
+    assert!(!info.game_rules.natural_health_regeneration);
+    assert_eq!(staging.level_info.load().game_rules, staging_rules);
+    let pos = BlockPos::new(info.spawn_x + 1, 64, info.spawn_z + 1);
+    drop(info);
+
+    let world = Arc::clone(&f.world);
+    let miner = Arc::clone(&player);
+    let (_, (food, health, broken, dropped)) = f
+        .engine
+        .commands()
+        .try_enqueue(move |_| {
+            use pumpkin_data::Block;
+            use pumpkin_world::world::BlockFlags;
+            let hunger = &miner.hunger_manager;
+            miner.set_health(10.0);
+            hunger.set_saturation(5.0);
+            hunger.set_exhaustion(8.0);
+            hunger.tick_timer.store(9);
+            hunger.tick(&miner);
+            world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+            let broken = miner.break_block(&world, &pos)
+                || world.get_block_state_id(&pos) != Block::STONE.default_state.id;
+            let before = world.entities.load().len();
+            world.drop_stack(&pos, ItemStack::new(1, &Item::APPLE));
+            (
+                hunger.saturation.load(),
+                miner.living_entity.health.load(),
+                broken,
+                world.entities.load().len() != before,
+            )
+        })?
+        .wait()
+        .await?;
+    assert_eq!((food, health, broken, dropped), (5.0, 10.0, false, false));
+
+    // Replacing a restriction must refer to the original rules, not the
+    // previous guest setting. One player leaving does not change the sky.
+    assert!(f.send(Presentation::Restrict(Restrictions {
+        no_placing: true,
+        ..Default::default()
+    })));
+    assert!(policy.hunger() && policy.allow_drops());
+    assert!(policy.may_break() && !policy.may_place());
+    assert_eq!(f.world.level_info.load().game_rules, base_rules);
+    f.game.clear(&f.world, Some(player.gameprofile.id));
+    assert_eq!(f.world.get_time_of_day(), 18_000);
+    f.game.clear(&f.world, None);
+    assert_eq!(f.world.get_time_of_day(), base_time);
+    assert_eq!((f.world.is_raining(), f.world.is_thundering()), base_sky);
+    assert!(policy.may_place());
+    f.world.set_time_of_day(9_000);
+    f.game.clear(&f.world, None);
+    assert_eq!(
+        f.world.get_time_of_day(),
+        9_000,
+        "a second clear has no claim"
+    );
+    player.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
