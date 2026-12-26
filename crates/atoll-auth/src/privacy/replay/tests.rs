@@ -449,3 +449,67 @@ fn an_account_that_predates_the_player_is_erased_without_borrowing_another_profi
         DraftStatus::Discarded
     );
 }
+
+// Bypass destructors with an open redb write transaction. The first
+// decision is durable, the second has already run the player owner, and
+// neither the runner nor the store gets to perform an orderly shutdown.
+#[test]
+fn abrupt_exit_during_replay_preserves_only_complete_decisions() {
+    use std::process::{self, Command};
+
+    const CHILD: &str = "ATOLL_TEST_ERASURE_REPLAY_CHILD";
+    const EXIT: i32 = 62;
+    if std::env::var_os(CHILD).is_some() {
+        let store = Store::open(".").unwrap();
+        let mut registry = Registry::default();
+        let operations = registry
+            .sources
+            .iter_mut()
+            .find(|s| s.name == "operations")
+            .unwrap();
+        operations.erase = |tx, who, _, job| {
+            atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)?;
+            if who.subject.player.0.as_u128() == 2 {
+                process::exit(EXIT);
+            }
+            Ok(())
+        };
+        registry.replay(&store, |_, _| Ok(())).unwrap();
+        panic!("replay never reached the interruption point");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let source = Store::open(root.path().join("source")).unwrap();
+    let network = NetworkId::generate();
+    let (a, first) = login(&source, network, 1, "First");
+    let (b, second) = login(&source, network, 2, "Second");
+    let restored = snapshot(&source, &root);
+    let at = Timestamp::now();
+    stage(&source, &restored, a, at.checked_sub(days(1)).unwrap());
+    let pending = stage(&source, &restored, b, at);
+    drop(restored);
+
+    let path = root.path().join("restored");
+    let child = Command::new(std::env::current_exe().unwrap())
+        .current_dir(&path)
+        .args([
+            "--exact",
+            "privacy::replay::tests::abrupt_exit_during_replay_preserves_only_complete_decisions",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(EXIT), "{child:?}");
+
+    let store = Store::open(path).unwrap();
+    let auth = Authenticator::new(store.clone());
+    assert!(auth.player_context(&first).is_err());
+    assert!(auth.player_context(&second).is_ok());
+    let rows = store.read(|tx| tx.scan(REPLAY)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, pending.to_string());
+    let registry = Registry::default();
+    assert_eq!(registry.replay(&store, |_, _| Ok(())).unwrap(), 1);
+    assert!(auth.player_context(&second).is_err());
+    assert_eq!(registry.replay(&store, |_, _| unreachable!()).unwrap(), 0);
+}
