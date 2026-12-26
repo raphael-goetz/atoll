@@ -41,9 +41,14 @@ async fn only_named_viewers_see_an_outline_and_only_watchers_can_see_a_watcher()
         player: b.id(),
         enabled: true,
     });
-    tracked.update_player(&b.player, &f.world);
     assert!(tracked.is_seen_by(&b.id()));
     assert!(b.read().await?.glow.contains(&(entity, true)));
+    f.apply(PlayerAction::Watch {
+        player: b.id(),
+        enabled: false,
+    });
+    assert!(!tracked.is_seen_by(&b.id()));
+    assert!(b.read().await?.removed.contains(&entity));
     f.game.clear(&f.world, None);
     assert!(tracked.is_seen_by(&b.id()) && tracked.is_seen_by(&c.id()));
     assert!(!a.player.is_spectator() && !b.player.is_spectator());

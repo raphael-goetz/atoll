@@ -38,16 +38,19 @@ impl Watching {
     }
 
     fn finish(&self, player: &Arc<Player>, place: bool) -> bool {
-        if player.is_observing() || !player.is_spectator() {
+        if player.is_observing() {
             return true;
         }
-        if !switch(player, self.mode) {
+        // An operator may already have changed the mode. The game still
+        // owns its tab-list change, but no longer owns the player's place.
+        let spectator = player.is_spectator();
+        if spectator && !switch(player, self.mode) {
             return false;
         }
         if !player.tab_list_listed.load(Relaxed) && self.listed {
             player.set_tab_list_listed(true);
         }
-        if place {
+        if place && spectator {
             player.request_teleport(self.position, self.rotation.0, self.rotation.1);
         }
         true
@@ -73,7 +76,9 @@ impl View {
     }
 
     pub(super) fn visible_to(&self, viewer: &Player) -> bool {
-        !self.hidden && !self.hidden_from.contains(&Session::of(viewer))
+        !self.hidden
+            && (!self.watching() || viewer.is_spectator())
+            && !self.hidden_from.contains(&Session::of(viewer))
     }
 
     pub(super) fn glowing_to(&self, viewer: &Player) -> bool {
@@ -92,6 +97,9 @@ impl View {
         if !present {
             return;
         }
+        if self.watching() {
+            refresh_spectators(world, player);
+        }
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(player.entity_id()) {
             if self.hidden || self.watching.is_some() || !self.hidden_from.is_empty() {
                 tracked.update_players(&world.players.load(), world);
@@ -101,6 +109,19 @@ impl View {
                     tracked.refresh_player_flags(&viewer);
                 }
             }
+        }
+    }
+}
+
+// Changing mode affects both directions. Re-evaluate only other spectators,
+// whose visibility depends on the viewer's mode even when nobody moved.
+fn refresh_spectators(world: &World, viewer: &Arc<Player>) {
+    for other in world.players.load().iter() {
+        if other.entity_id() != viewer.entity_id()
+            && other.is_spectator()
+            && let Some(tracked) = world.entity_tracker.get_tracked_entity(other.entity_id())
+        {
+            tracked.update_player(viewer, world);
         }
     }
 }
@@ -197,6 +218,7 @@ impl GamePlayers {
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(player.entity_id()) {
             tracked.update_players(&world.players.load(), world);
         }
+        refresh_spectators(world, player);
         true
     }
 }
