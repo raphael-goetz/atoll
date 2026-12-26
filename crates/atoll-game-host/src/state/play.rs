@@ -178,12 +178,17 @@ impl MatchState {
     fn viewer(&mut self, viewer: Option<u32>, packets: usize) -> Checked<Option<Uuid>> {
         let viewer = viewer.map(|id| self.member(id)).transpose()?;
         let recipients = viewer.map_or(self.data.roster.len().max(1), |_| 1);
+        self.spend_viewers(recipients, packets)?;
+        Ok(viewer)
+    }
+
+    fn spend_viewers(&mut self, recipients: usize, packets: usize) -> Checked {
         let work = recipients.saturating_mul(packets);
         if work > 1024 - self.data.play.recipients {
             return Err(HostError::LimitExceeded);
         }
         self.data.play.recipients += work;
-        Ok(viewer)
+        Ok(())
     }
 
     fn resource(&self, name: &str, namespaced: bool) -> Checked {
@@ -448,7 +453,7 @@ impl visibility::Host for MatchState {
     fn hide(&mut self, player: u32, viewer: Option<u32>, hidden: bool) -> Checked {
         self.group(Capability::Visibility)?;
         let player = self.member(player)?;
-        let viewer = self.viewer(viewer, 1)?;
+        let viewer = self.viewer(viewer, 8)?;
         valid(viewer != Some(player))?;
         self.player_action(Action::Hide {
             player,
@@ -462,6 +467,7 @@ impl visibility::Host for MatchState {
         let player = self.member(player)?;
         let viewer = self.member(viewer)?;
         valid(viewer != player)?;
+        self.spend_viewers(1, 8)?;
         self.player_action(Action::Glow {
             player,
             viewer,
@@ -500,6 +506,7 @@ impl watching::Host for MatchState {
     fn watch(&mut self, player: u32, enabled: bool) -> Checked {
         self.group(Capability::Watching)?;
         let player = self.living_member(player)?;
+        self.viewer(None, 8)?;
         self.player_action(Action::Watch { player, enabled })?;
         self.data.play.down_deadlines.remove(&player);
         if enabled {
@@ -514,6 +521,7 @@ impl watching::Host for MatchState {
         self.group(Capability::Watching)?;
         let player = self.living_member(player)?;
         let at = point(at)?;
+        self.viewer(None, 8)?;
         self.player_action(Action::Revive { player, at })?;
         self.data.play.down_deadlines.remove(&player);
         self.data.play.watching.remove(&player);
@@ -895,6 +903,29 @@ mod tests {
         game.data.tick += 1;
         game.begin_callback();
         assert!(screen::Host::action_bar(&mut game, Some(1), "three".into()).is_ok());
+    }
+
+    #[test]
+    fn changing_a_body_pays_for_every_viewer_before_mutating_state() {
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let at = vector([0., 64., 0.]);
+        assert!(visibility::Host::hide(&mut game, 1, None, true).is_ok());
+        assert!(watching::Host::watch(&mut game, 1, true).is_ok());
+        game.begin_callback();
+        assert!(watching::Host::revive(&mut game, 1, at).is_ok());
+        assert!(visibility::Host::hide(&mut game, 1, None, false).is_ok());
+        assert!(matches!(
+            watching::Host::watch(&mut game, 2, true),
+            Err(LimitExceeded)
+        ));
+        assert!(game.data.play.watching.is_empty());
+        assert_eq!(game.data.effects.len(), 4);
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(visibility::Host::hide(&mut game, 1, Some(2), true).is_ok());
+        assert!(visibility::Host::glow(&mut game, 1, 2, true).is_ok());
+        assert_eq!(game.data.play.recipients, 16);
     }
 
     #[test]
