@@ -171,6 +171,10 @@ pub struct SubsystemWork {
     pub spawn_censuses: u64,
     /// Redstone comparator update passes.
     pub comparator_passes: u64,
+    /// Tick passes of the dynamic light engine, including idle passes.
+    pub light_passes: u64,
+    /// Incomplete stored chunks relit before publication.
+    pub stored_relights: u64,
 }
 
 impl RunningEngine {
@@ -184,6 +188,8 @@ impl RunningEngine {
             totals.mob_ai_steps += work.mob_ai_steps.load(Relaxed);
             totals.spawn_censuses += work.spawn_censuses.load(Relaxed);
             totals.comparator_passes += work.comparator_passes.load(Relaxed);
+            totals.light_passes += work.light_passes.load(Relaxed);
+            totals.stored_relights += work.stored_relights.load(Relaxed);
         }
         totals
     }
