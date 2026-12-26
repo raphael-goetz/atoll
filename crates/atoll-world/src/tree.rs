@@ -400,6 +400,23 @@ impl MapStore {
         self.stage_tree(root, None, None, None)
     }
 
+    /// Whether a revision has chunks in a region, in either container.
+    fn had_chunks(&self, revision: Option<BlobId>, path: &str) -> Result<bool> {
+        let Some(revision) = revision else {
+            return Ok(false);
+        };
+        let manifest = self.manifest(revision)?;
+        let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+        for extension in ["mca", "pump"] {
+            if let Some(&id) = manifest.regions.get(&format!("{stem}.{extension}"))
+                && !self.index(id)?.slots.is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // An overlay masks entire region files, never individual missing slots.
     // The engine eagerly copied level metadata, so those files are authoritative.
     pub(crate) fn stage_tree(
@@ -506,6 +523,15 @@ impl MapStore {
                     path.trim_end_matches(if index.native { ".pump" } else { ".mca" })
                 )) {
                     return Err(invalid(path, "mixed native and Anvil region"));
+                }
+                if length == 0
+                    && intake == region::Intake::Writable
+                    && self.had_chunks(parent, path)?
+                {
+                    return Err(invalid(
+                        path,
+                        "the region file is empty, but the last revision has chunks there",
+                    ));
                 }
                 let reduced = index.read(
                     root,
@@ -698,6 +724,30 @@ mod tests {
             let error = atoll_types::ApiError::from(error);
             assert!(error.message.contains("chunk 3, 5"), "{error}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_region_file_is_skipped_unless_chunks_would_vanish() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let world = temp.path().join("world");
+        filled(&world, 1)?;
+        // What a full disk leaves behind.
+        fs::write(world.join("region/r.1.0.mca"), b"")?;
+        let first = maps.stage_directory(&world)?.id();
+        let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
+        for revision in [first, saved] {
+            maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
+                .into_data()
+                .unwrap();
+        }
+        fs::write(world.join("region/r.0.0.mca"), b"")?;
+        let error = maps.stage_tree(&world, Some(saved), None, None);
+        let Err(WorldError::Invalid { path, .. }) = error else {
+            panic!("a save dropped the chunks of the last revision");
+        };
+        assert_eq!(path, "region/r.0.0.mca");
         Ok(())
     }
 

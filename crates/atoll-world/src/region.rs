@@ -305,7 +305,8 @@ impl RegionIndex {
         } else {
             (HEADER, SECTOR)
         };
-        if self.native && size == 0 {
+        // A full disk leaves such a file behind. It has no chunks to lose.
+        if size == 0 {
             return Ok(());
         }
         if size < header_size as u64 || !size.is_multiple_of(sector as u64) {
