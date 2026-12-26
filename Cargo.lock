@@ -1136,6 +1136,8 @@ dependencies = [
 name = "atoll-world"
 version = "0.0.0"
 dependencies = [
+ "atoll-model",
+ "atoll-pack",
  "atoll-store",
  "atoll-types",
  "blake3",

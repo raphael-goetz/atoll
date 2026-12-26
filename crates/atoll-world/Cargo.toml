@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atoll-model.workspace = true
+atoll-pack.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 blake3.workspace = true

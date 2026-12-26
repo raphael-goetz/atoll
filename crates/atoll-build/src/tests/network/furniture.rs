@@ -19,6 +19,10 @@ fn content(n: usize) -> Result<ContentId> {
 /// A flat map that pins a registry with a stool and the item that places it.
 /// It holds one model that is no piece, because it is tilted.
 fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
+    furnished_map(fixture, 0.5)
+}
+
+fn furnished_map(fixture: &Fixture, east: f32) -> Result<(MapId, Placement)> {
     let blobs = fixture.store.blobs();
     let model = blobs.put(MODEL)?;
     let set: ContentSet = serde_json::from_value(json!({
@@ -30,7 +34,7 @@ fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
             {"id": content(2)?, "key": "demo:stool", "schema_version": 1, "definition": {
                 "kind": "furniture", "data": {"item": content(1)?, "rotation": "cardinal",
                     "model": {"path": "demo:stool.json", "hash": model},
-                    "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}}}
+                    "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [east, 1, 0.5]}]}}}
         ]
     }))?;
     let pack = compile(&set, blobs, CompileOptions::new(Target::Java26_4_1))
@@ -69,6 +73,72 @@ fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
         .store
         .write(|tx| Ok(maps.create(tx, "local", "Harbor", None, &initial)?.id))?;
     Ok((map, tilted))
+}
+
+#[test]
+fn metadata_needs_edit_rights_at_both_ends_of_a_bench() -> Result {
+    use atoll_world::{MetadataEdit, WorldError};
+
+    let fixture = Fixture::new()?;
+    let (map, mut bench) = furnished_map(&fixture, 1.5)?;
+    let maps = MapStore::new(fixture.store.clone());
+    let (head, mut metadata) = maps.read_metadata("local", "admin", map, "main")?;
+    metadata.regions.insert(
+        "east".into(),
+        ProtectedRegion {
+            dimension: bench.position.dimension.clone(),
+            priority: 0,
+            rules: Default::default(),
+            shape: RegionShape::Cuboid {
+                bounds: MapBounds {
+                    min: [1, 70, 0],
+                    max: [1, 70, 0],
+                },
+            },
+        },
+    );
+    let revision = maps.update_metadata("local", map, "main", head, &metadata)?;
+    let policy: MapPolicy = serde_json::from_value(json!({
+        "map": map, "version": 0, "policy": {
+            "world": {"admin":["admin","edit"], "builder":["edit"]},
+            "regions": {"east":{"admin":["admin","edit"]}}
+        }
+    }))?;
+    fixture
+        .store
+        .write(|tx| Ok(policy.commit(tx, "local", "admin")?))?;
+    bench.position.xyz = [0.5, 69.5, 0.5];
+    bench.transform = [[1., 0., 0., 0.], [0., 1., 0., 0.5], [0., 0., 1., 0.]];
+    let mut edit = MetadataEdit {
+        map,
+        branch: "main".into(),
+        revision,
+        metadata,
+    };
+    edit.metadata
+        .placements
+        .insert("bench".into(), bench.clone());
+    assert!(matches!(
+        edit.prepare(&maps, "local", "builder"),
+        Err(WorldError::Forbidden)
+    ));
+    let approved = edit.prepare(&maps, "local", "admin")?;
+    // A quarter turn puts the second cell north of the anchor.
+    bench.transform = [[0., 0., 1., 0.], [0., 1., 0., 0.5], [-1., 0., 0., 0.]];
+    edit.metadata.placements.insert("bench".into(), bench);
+    edit.prepare(&maps, "local", "builder")?;
+    edit.revision = fixture.store.write(|tx| Ok(approved.commit(tx)?))?;
+    // Turning it away from the border or removing it clears a protected cell.
+    assert!(matches!(
+        edit.prepare(&maps, "local", "builder"),
+        Err(WorldError::Forbidden)
+    ));
+    edit.metadata.placements.remove("bench");
+    assert!(matches!(
+        edit.prepare(&maps, "local", "builder"),
+        Err(WorldError::Forbidden)
+    ));
+    Ok(())
 }
 
 fn placements(
