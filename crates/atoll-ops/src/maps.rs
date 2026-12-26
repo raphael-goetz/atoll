@@ -131,8 +131,13 @@ fn preview_edit(
         ..
     } = &edit
     {
+        warnings.push(if ctx.principal.allows("maps.release") {
+            "Only you can open the new map until you share it with map.access.set".into()
+        } else {
+            "Only you can open the new map, and you may not share it: map.access.set needs the grant maps.release, which admins and owners have. Ask an owner for it, or have one of them run this import instead of you".into()
+        });
         warnings.push(
-            "Only you can open the new map until you share it. An import brings the world alone. Access rules, protected regions, starts, objectives, markers and undo history of an earlier map are missing"
+            "An import brings the world alone. Access rules, protected regions, starts, objectives, markers and undo history of an earlier map are missing"
                 .into(),
         );
     }

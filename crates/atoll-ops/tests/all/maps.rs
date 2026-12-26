@@ -464,9 +464,22 @@ async fn a_restricted_import_is_visible_only_to_the_person_who_made_it() {
         "objectives",
         "markers",
         "undo history",
+        "you may not share it",
+        "maps.release",
     ] {
         assert!(warning.contains(missing), "{missing}: {warning}");
     }
+    let mut admin = f.ctx.fresh();
+    admin.principal.capabilities.insert("maps.release".into());
+    let call = Call {
+        input: input.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = f.registry.dispatch(&admin, "map.import", call).await;
+    let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
+    let warning = plan.impact.warnings.join(" ");
+    assert!(warning.contains("until you share it"), "{warning}");
     let call = Call {
         input,
         mode: Mode::Apply,
@@ -490,7 +503,7 @@ async fn a_restricted_import_is_visible_only_to_the_person_who_made_it() {
     let mine = list(f.ctx.fresh()).await;
     assert_eq!(mine[0]["name"], "Uploaded");
     assert!(list(other).await.is_empty());
-    // The person can work on the map and share it.
+    // The person can work on the map and, with the grant, share it.
     let map: MapId = serde_json::from_value(mine[0]["id"].clone()).unwrap();
     let maps = MapStore::new(f.store.clone());
     for action in [MapAction::Edit, MapAction::Release, MapAction::Admin] {

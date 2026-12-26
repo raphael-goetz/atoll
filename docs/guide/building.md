@@ -75,7 +75,10 @@ atoll ops import-world --from-build build/session/instance/world --name Recovere
 
 The command converts older worlds on a private copy. It imports a new map
 through the usual upload checks. Only the person who runs it can open the new
-map, until they share it in the map's access settings. The files hold the
+map, until they share it with `map.access.set`. That needs the grant
+`maps.release`, which the roles `admin` and `owner` have and `builder` does
+not. Nobody else can share the map for them. So have an admin run the import,
+or ask an owner for a role with that grant. The files hold the
 world alone. Access rules, protected regions, starts, objectives and markers
 have to be set again. Edits that never reached disk and the undo history are
 lost. A world with an unfinished bulk edit is refused. Review the result

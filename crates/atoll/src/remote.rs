@@ -501,7 +501,7 @@ impl Remote {
             input["restricted"] = true.into();
             let _ = writeln!(
                 io::stderr().lock(),
-                "Only you can open the recovered map until you share it. Access rules, protected regions, starts, objectives, markers and undo history of the old map are missing."
+                "Only you can open the recovered map until you share it with map.access.set, which needs the grant maps.release. Access rules, protected regions, starts, objectives, markers and undo history of the old map are missing."
             );
         }
         let job = self.change("map.import", &input).await?;
