@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -84,6 +84,59 @@ fn region(slot: usize, compression: u8, payload: &[u8]) -> Vec<u8> {
     bytes.extend(payload);
     bytes.resize(HEADER + sectors * SECTOR, 0);
     bytes
+}
+
+#[test]
+fn an_older_world_keeps_the_generator_named_in_its_level() -> Result {
+    const FILE: &str = "data/minecraft/world_gen_settings.dat";
+    // The layout of Minecraft 1.21.11, with the settings of a flat world.
+    let settings = [
+        &b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\x0a\0\x0adimensions"[..],
+        b"\x0a\0\x13minecraft:overworld\x08\0\x04type\0\x13minecraft:overworld",
+        b"\x0a\0\x09generator\x08\0\x04type\0\x0eminecraft:flat",
+        b"\x0a\0\x08settings\x08\0\x05biome\0\x12minecraft:the_void\0\0\0\0\0",
+    ]
+    .concat();
+    let level = |settings: &[u8]| {
+        let mut nbt = b"\x0a\0\0\x0a\0\x04Data\x03\0\x0bDataVersion".to_vec();
+        nbt.extend(4671_i32.to_be_bytes());
+        nbt.extend(b"\x0a\0\x10WorldGenSettings");
+        nbt.extend(settings);
+        nbt.extend([0, 0]);
+        gzip(&nbt)
+    };
+    let temp = tempfile::tempdir()?;
+    let maps = world(temp.path())?;
+    let source = temp.path().join("source");
+
+    fs::write(source.join("level.dat"), level(&settings)?)?;
+    let id = maps.stage_directory(&source)?.id();
+    let copy = temp.path().join("copy");
+    maps.export(id, &copy)?;
+    let mut nbt = Vec::new();
+    flate2::read::GzDecoder::new(fs::File::open(copy.join(FILE))?).read_to_end(&mut nbt)?;
+    atoll_world::chunk::validate_nbt(&nbt)?;
+    let payload = [&b"\x0a\0\x04data"[..], &settings].concat();
+    assert!(nbt.windows(payload.len()).any(|part| part == payload));
+
+    // A seed alone says nothing about the terrain.
+    fs::write(
+        source.join("level.dat"),
+        level(b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\0")?,
+    )?;
+    let id = maps.stage_directory(&source)?.id();
+    assert!(!maps.manifest(id)?.files.contains_key(FILE));
+
+    // A newer world has the file already, and the level is only a leftover.
+    fs::write(source.join("level.dat"), level(&settings)?)?;
+    fs::create_dir_all(source.join("data/minecraft"))?;
+    let own = gzip(b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x09\0")?;
+    fs::write(source.join(FILE), &own)?;
+    let id = maps.stage_directory(&source)?.id();
+    let copy = temp.path().join("newer");
+    maps.export(id, &copy)?;
+    assert_eq!(fs::read(copy.join(FILE))?, own);
+    Ok(())
 }
 
 #[test]

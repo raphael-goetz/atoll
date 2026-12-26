@@ -16,6 +16,10 @@ blocking workers, outside the simulation loop.
    timestamp, compression and external flag. Repacking the same sectors does
    not change chunk IDs. A new compression stream can change an ID even when
    its decoded NBT is identical.
+   Before Minecraft 26 the level named the generator of each dimension. The
+   importer copies those settings to `data/minecraft/world_gen_settings.dat`,
+   where the engine reads them, so a void or flat world keeps its surroundings
+   when somebody opens it in Build. Generated platforms store a void generator.
 3. The manifest pins parent addresses, game and data versions, dimension paths,
    region indexes, original level and auxiliary NBT files, authored metadata,
    pack, compiled registry and required capabilities. Empty pack and registry

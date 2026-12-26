@@ -354,6 +354,12 @@ fn identities(path: &str) -> Skipped {
     }
 }
 
+fn gzip(nbt: &[u8]) -> Result<Vec<u8>> {
+    let mut out = GzEncoder::new(Vec::new(), Compression::default());
+    out.write_all(nbt)?;
+    Ok(out.finish()?)
+}
+
 /// The file to keep. A foreign one must not name our custom items.
 fn own_items(
     foreign: bool,
@@ -373,9 +379,7 @@ fn own_items(
         return Ok(bytes);
     };
     skipped.push(identities(path));
-    let mut out = GzEncoder::new(Vec::new(), Compression::default());
-    out.write_all(&clean)?;
-    Ok(out.finish()?)
+    gzip(&clean)
 }
 
 impl MapStore {
@@ -435,6 +439,26 @@ impl MapStore {
             })?;
         let blobs = self.store.blobs();
         let mut files = BTreeMap::from([("level.dat".into(), blobs.put(&bytes)?)]);
+        // Paper keeps the same file with the overworld.
+        let settled = [
+            GENERATOR_SETTINGS.to_owned(),
+            format!("dimensions/minecraft/overworld/{GENERATOR_SETTINGS}"),
+        ]
+        .iter()
+        .any(|path| tree.files.contains_key(path));
+        if foreign && !settled {
+            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
+                WorldError::Nbt {
+                    path: "level.dat".into(),
+                    source,
+                }
+            })?;
+            if let Some(nbt) = settings {
+                let bytes = gzip(&nbt)?;
+                let bytes = own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?;
+                files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
+            }
+        }
         let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
         let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
         let mut sidecars: BTreeSet<_> = tree

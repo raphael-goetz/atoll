@@ -135,6 +135,29 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
     Ok((id, name.map(str::to_owned)))
 }
 
+/// Before Minecraft 26, `level.dat` held the generator of each dimension. The
+/// engine reads it from a file of its own and takes a normal world without one.
+/// Returns the document of that file, or `None` if the level names no generator.
+pub(crate) fn generator_settings(level: &[u8], version: i32) -> Result<Option<Vec<u8>>> {
+    let root = nbt::root(level)?;
+    let data = root.child("Data")?.unwrap_or(&root);
+    let Some(Tag::Compound(settings)) = data.get("WorldGenSettings") else {
+        return Ok(None);
+    };
+    let named =
+        matches!(settings.get("dimensions"), Some(Tag::Compound(all)) if !all.fields.is_empty());
+    if !named || !matches!(settings.get("seed"), Some(Tag::Integral(_))) {
+        return Ok(None);
+    }
+    let mut out = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
+    out.extend(version.to_be_bytes());
+    out.extend(b"\x0a\0\x04data");
+    // The span ends with the end tag of the compound.
+    out.extend(&level[settings.span.clone()]);
+    out.push(0);
+    Ok(Some(out))
+}
+
 /// Independent Anvil indexes at the same chunk coordinates.
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
