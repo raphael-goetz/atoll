@@ -181,10 +181,18 @@ pub(crate) async fn provision(
     work: &Work,
     directory: &Path,
 ) -> Result<Option<Provisioned>, ContentError> {
+    provision_into(control, network_id, work, data_dir(directory)).await
+}
+
+async fn provision_into(
+    control: &Control,
+    network_id: NetworkId,
+    work: &Work,
+    data: PathBuf,
+) -> Result<Option<Provisioned>, ContentError> {
     let Some(pin) = work.manifest.content_release else {
         return Ok(None);
     };
-    let data = data_dir(directory);
     fs::create_dir_all(&data)?;
     let a = &work.assignment;
     let mut fetcher = Fetcher {
@@ -280,6 +288,28 @@ pub(crate) async fn provision(
     }
     record(&data, &provisioned)?;
     Ok(Some(provisioned))
+}
+
+/// Stage a separate, complete cache. Do not touch the startup pin or any
+/// files the server could still be opening for an earlier request.
+pub(crate) async fn stage(
+    control: Control,
+    network: NetworkId,
+    work: Work,
+    data: PathBuf,
+) -> Result<crate::ReloadSource, ContentError> {
+    let local = provision_into(&control, network, &work, data)
+        .await?
+        .ok_or_else(|| ContentError::Rejected("missing target release".into()))?;
+    if local.consumer != work.assignment.id.to_string() {
+        return Err(ContentError::Rejected("wrong server consumer".into()));
+    }
+    Ok(crate::ReloadSource {
+        environment: local.environment,
+        projection: local.projection,
+        manifest: local.items.map(|build| build.manifest),
+        capabilities: local.capabilities,
+    })
 }
 
 async fn late_items(

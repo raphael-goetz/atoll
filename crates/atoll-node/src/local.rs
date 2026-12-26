@@ -161,7 +161,17 @@ impl Processes {
             {
                 return Err(Error::Assignment);
             }
-            if let Some(required) = launch.requirements {
+            if let Some(mut required) = launch.requirements {
+                // The monitor fences every live pin on the original authenticated
+                // stream. All other launch requirements remain immutable.
+                if required.release.is_some()
+                    && work.manifest.content_release.is_some()
+                    && s.runtime
+                        .as_ref()
+                        .is_some_and(|r| r.capabilities.contains(atoll_control::RELOAD_CAPABILITY))
+                {
+                    required.release = work.manifest.content_release;
+                }
                 if required != (&work.manifest).into() {
                     return Err(Error::Assignment);
                 }

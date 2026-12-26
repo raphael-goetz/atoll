@@ -11,6 +11,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Manifest, WorldPolicy, invalid};
 
+/// Advertised by servers that can switch a verified content release in play.
+pub const RELOAD_CAPABILITY: &str = "content.reload";
+
+/// A live release that failed before it could replace the running snapshot.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReloadFailure {
+    /// Attempted release. The runtime still reports the one it serves.
+    pub release: ReleaseId,
+    /// Public diagnostic without file paths, personal data or log output.
+    pub message: String,
+}
+
 /// Non-secret launch requirements for a single template revision.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -192,6 +205,9 @@ pub struct RuntimeReport {
     pub capabilities: BTreeSet<String>,
     /// Effective content publication, if one is active.
     pub release: Option<ReleaseId>,
+    /// Last unsuccessful attempt to switch the running release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload_failure: Option<ReloadFailure>,
     /// World revision pinned to this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
@@ -227,6 +243,13 @@ fn runtime_tag(name: &str) -> bool {
 impl RuntimeReport {
     /// Reject mismatched limits, premature readiness and invalid save receipts.
     pub fn validate(&self, expected: &RuntimeRequirements) -> Result<(), ApiError> {
+        if self.reload_failure.as_ref().is_some_and(|failure| {
+            failure.message.trim().is_empty()
+                || failure.message.len() > 256
+                || failure.message.chars().any(char::is_control)
+        }) {
+            return Err(invalid("reload_failure", "Give a short reason on one line"));
+        }
         if self
             .game_phase
             .as_ref()

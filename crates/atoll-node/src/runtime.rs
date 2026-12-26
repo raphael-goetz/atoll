@@ -6,6 +6,8 @@
 //! console lines, each as a `CONSOLE` byte, a big-endian `u16` length and the
 //! UTF-8 line, before that instruction byte. Accepting arena runtimes may
 //! receive one bounded ARENA frame containing a generation-fenced operation.
+//! A live-capable generation can also receive one bounded RELOAD frame with
+//! the expected and proposed release and their trusted staging parameters.
 
 use std::{
     collections::VecDeque,
@@ -30,7 +32,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::monitor::Launch;
+use crate::{Reload, monitor::Launch, reload};
 
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 8192;
@@ -38,6 +40,7 @@ const RUN: u8 = 1;
 const DRAIN: u8 = 2;
 const CONSOLE: u8 = 3;
 const ARENA: u8 = 4;
+const RELOAD: u8 = 5;
 pub(crate) const ARENA_FILE: &str = "arena.json";
 const MAX_ARENA_COMMAND: usize = 512;
 
@@ -110,6 +113,7 @@ pub struct RuntimeLink {
     draining: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
+    reload: Option<Reload>,
 }
 
 impl RuntimeLink {
@@ -150,6 +154,7 @@ impl RuntimeLink {
             draining: false,
             console: VecDeque::new(),
             arena: None,
+            reload: None,
         };
         link.exchange(encode(&registration)?).await?;
         Ok(Some(link))
@@ -201,6 +206,11 @@ impl RuntimeLink {
         self.arena.take()
     }
 
+    /// The latest live update, withdrawn on cancellation, acknowledgement or drain.
+    pub fn reload(&self) -> Option<&Reload> {
+        self.reload.as_ref()
+    }
+
     async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
@@ -209,10 +219,11 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines, arena) = timeout(TIMEOUT, async {
+        let (command, lines, arena, reload) = timeout(TIMEOUT, async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
             let mut arena = None;
+            let mut reload = None;
             loop {
                 match stream.read_u8().await? {
                     CONSOLE if lines.len() < CONSOLE_BATCH => {
@@ -243,7 +254,22 @@ impl RuntimeLink {
                         }
                         arena = Some(cmd);
                     }
-                    command => return Ok((command, lines, arena)),
+                    RELOAD if reload.is_none() => {
+                        let len = usize::from(stream.read_u16().await?);
+                        if len == 0 || len > reload::LIMIT {
+                            return Err(refused());
+                        }
+                        let mut bytes = vec![0; len];
+                        stream.read_exact(&mut bytes).await?;
+                        let next: Reload = serde_json::from_slice(&bytes).map_err(|_| refused())?;
+                        if (next.instance, next.generation) != self.assignment
+                            || next.expected == next.release
+                        {
+                            return Err(refused());
+                        }
+                        reload = Some(next);
+                    }
+                    command => return Ok((command, lines, arena, reload)),
                 }
             }
         })
@@ -260,6 +286,7 @@ impl RuntimeLink {
             self.console.push_back(line);
         }
         self.arena = arena.filter(|_| !self.draining);
+        self.reload = reload.filter(|_| !self.draining);
         self.stream = Some(stream);
         Ok(())
     }
@@ -287,6 +314,10 @@ impl Pending {
 pub(crate) struct MonitorLink {
     pending: Option<Pending>,
     pub(crate) arena_file: Option<std::path::PathBuf>,
+    pub(crate) reload_file: Option<std::path::PathBuf>,
+    /// Only a pin offered on this stream may replace the active launch pin.
+    offered: Option<atoll_types::ReleaseId>,
+    active: Option<atoll_types::ReleaseId>,
     peer: Option<TcpStream>,
     buffer: [u8; MAX_FRAME],
     used: usize,
@@ -304,6 +335,9 @@ impl MonitorLink {
         let now = Instant::now();
         Ok(Self {
             arena_file: None,
+            reload_file: None,
+            offered: None,
+            active: launch.requirements.as_ref().and_then(|r| r.release),
             pending: Some(Pending {
                 listener,
                 key,
@@ -402,11 +436,15 @@ impl MonitorLink {
         } else {
             let report: RuntimeReport = serde_json::from_slice(frame).map_err(|_| refused())?;
             let old = previous.ok_or_else(refused)?;
+            let mut requirements = launch.requirements.clone().ok_or_else(refused)?;
+            if report.phase.accepting() && self.offered.is_some() && self.offered == report.release
+            {
+                self.active = self.offered;
+            }
+            requirements.release = self.active;
             if !can_follow(old.phase, report.phase)
                 || report.metrics.tick_count < old.metrics.tick_count
-                || report
-                    .validate(launch.requirements.as_ref().ok_or_else(refused)?)
-                    .is_err()
+                || report.validate(&requirements).is_err()
             {
                 return Err(refused());
             }
@@ -416,6 +454,27 @@ impl MonitorLink {
             report
         };
         let mut reply = Vec::new();
+        self.offered = None;
+        if !draining
+            && report.phase.accepting()
+            && report
+                .capabilities
+                .contains(atoll_control::RELOAD_CAPABILITY)
+            && let Some(request) = self.reload_file.as_deref().and_then(Reload::read)
+            && (request.instance, request.generation) == (launch.instance, launch.generation)
+            && Some(request.expected) == self.active
+            && request.expected != request.release
+        {
+            let frame = encode(&request)?;
+            if frame.len() <= reload::LIMIT {
+                if request.source.is_ok() {
+                    self.offered = Some(request.release);
+                }
+                reply.push(RELOAD);
+                reply.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+                reply.extend(frame);
+            }
+        }
         if !draining
             && report.phase.accepting()
             && report.capabilities.contains(ARENA_CAPABILITY)
@@ -758,6 +817,7 @@ mod tests {
             draining: false,
             console: VecDeque::new(),
             arena: None,
+            reload: None,
         };
         let mut report = RuntimeReport {
             phase: RuntimePhase::Ready,
@@ -765,6 +825,72 @@ mod tests {
         };
         report.metrics.tick_count = 2;
         Ok((launch, link, runtime, report))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_an_offered_pin_can_replace_the_release_on_a_live_link() -> io::Result<()> {
+        use atoll_types::ReleaseId;
+        let (launch, mut link, mut runtime, mut report) = linked_pair()?;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(reload::FILE);
+        link.reload_file = Some(path.clone());
+        let next = Reload {
+            instance: launch.instance,
+            generation: launch.generation,
+            expected: ReleaseId::generate(),
+            release: ReleaseId::generate(),
+            source: Ok(crate::ReloadSource {
+                environment: "dev".into(),
+                projection: atoll_store::BlobId::digest(b"projection"),
+                manifest: None,
+                capabilities: Default::default(),
+            }),
+        };
+        link.active = Some(next.expected);
+        report.release = link.active;
+        let mut lines = Vec::new();
+        crate::local::publish(&path, &next)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        report
+            .capabilities
+            .insert(atoll_control::RELOAD_CAPABILITY.into());
+        for request in [
+            Reload {
+                generation: next.generation + 1,
+                ..next.clone()
+            },
+            Reload {
+                instance: InstanceId::generate(),
+                ..next.clone()
+            },
+            Reload {
+                expected: ReleaseId::generate(),
+                ..next.clone()
+            },
+            next.clone(),
+        ] {
+            crate::local::publish(&path, &request)?;
+            exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+            assert_eq!(runtime.reload(), (request == next).then_some(&next));
+        }
+        std::fs::remove_file(&path)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        assert!(link.offered.is_none());
+        crate::local::publish(&path, &next)?;
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        report.release = Some(next.release);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(link.active, report.release);
+        assert!(runtime.reload().is_none());
+        report.release = Some(next.expected);
+        assert!(
+            exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "current_thread")]

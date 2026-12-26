@@ -14,9 +14,11 @@ mod live;
 mod local;
 mod monitor;
 mod outbox;
+mod reload;
 mod runtime;
 mod transfer;
 
+pub use reload::{Reload, ReloadSource};
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{
@@ -188,7 +190,8 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
+    last_ready: HashMap<(InstanceId, u64), reload::Ready>,
+    reloads: HashMap<(InstanceId, u64), reload::Transfer>,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     /// Downloads of lifetimes that have not started yet.
@@ -275,6 +278,7 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
+            reloads: HashMap::new(),
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
@@ -294,6 +298,7 @@ impl Agent {
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
         self.transfers.clear();
+        self.reloads.clear();
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
@@ -400,6 +405,14 @@ impl Agent {
                 running.cancel().await;
             }
         }
+        self.reloads.retain(|&(id, generation), transfer| {
+            snapshot.assignments.iter().any(|work| {
+                work.assignment.id == id
+                    && work.assignment.generation == generation
+                    && work.assignment.intent == Intent::Run
+                    && work.manifest.content_release == Some(transfer.target)
+            })
+        });
         self.processes.reap()?;
         self.processes
             .reconcile(&snapshot.assignments, &self.config)?;
@@ -564,15 +577,7 @@ impl Agent {
             .filter_map(|s| {
                 Some((
                     (s.instance_id, s.generation),
-                    (
-                        s.runtime.as_ref()?.metrics.players,
-                        s.runtime
-                            .as_ref()?
-                            .arena
-                            .as_ref()
-                            .and_then(|r| r.last_command)
-                            .map(|ack| ack.sequence),
-                    ),
+                    reload::Ready::from(s.runtime.as_ref()?),
                 ))
             })
             .collect();
@@ -730,6 +735,9 @@ impl Agent {
             let ready = status.ready
                 && runtime.is_some_and(RuntimePhase::accepting)
                 && status.runtime.as_ref().and_then(|report| report.map) == work.manifest.map;
+            if ready && let Some(report) = &status.runtime {
+                self.reload(work, report).await;
+            }
             let ack = status
                 .runtime
                 .as_ref()
@@ -769,13 +777,12 @@ impl Agent {
                 // Two consecutive samples can both be serving yet have
                 // different occupancy. Don't wait for the periodic heartbeat.
                 _ => {
-                    let players = status
+                    let current = status
                         .runtime
                         .as_ref()
                         .filter(|_| ready)
-                        .map(|r| r.metrics.players);
-                    Ok(players.map(|n| (n, ack))
-                        != self.last_ready.get(&(a.id, a.generation)).copied())
+                        .map(reload::Ready::from);
+                    Ok(current.as_ref() != self.last_ready.get(&(a.id, a.generation)))
                 }
             };
         }
