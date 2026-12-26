@@ -11,7 +11,7 @@ use std::{
 
 use atoll_content::{AssetHash, ContentId, Key};
 use atoll_kraken::{
-    Kraken, ProposedRelease, RevisionMetadata,
+    Kraken, ProposedRelease, ReleaseKind, RevisionMetadata,
     builtin::in_pack,
     library_file,
     operations::{DiffTarget, PackSnapshot},
@@ -134,13 +134,15 @@ fn predecessor(
     Ok(fallback)
 }
 
-/// An earlier release with a build of the same inputs: the entries of the pack
-/// and the artifacts, which name the files that a release was reviewed with.
-/// The carriers of its blocks are no part of them. A release from before files
-/// were recorded can also have another pack than its content gives today, so a
-/// text edit on top of it takes that one. Releases of its own history come first.
-/// Another environment is asked only while this one has no build yet,
-/// since its builds can use other carriers.
+/// An earlier release whose build this one takes over. A restore takes the one
+/// of the release that it brings back, which players had with that content.
+/// Another release takes the one below it, as long as nothing between the two
+/// changed the inputs of the pack: its entries and the files on record. Equal
+/// inputs further back prove nothing. A release from before files were recorded
+/// can have another pack than its content gives today.
+///
+/// A promoted release asks the environment it comes from, but only while its
+/// own has no build yet, since builds can use other carriers.
 fn reusable(
     tx: &impl ReadTransaction,
     cms: &Kraken,
@@ -152,29 +154,41 @@ fn reusable(
     let built = PackHost::built(tx, scope, target)?;
     let same = |id: ReleaseId| match cms.release(id) {
         Ok(earlier) => Ok(earlier.compatibility == manifest.compatibility
+            && earlier.bound == manifest.bound
             && earlier.artifacts == manifest.artifacts
             && pack_rows(&earlier.content).eq(pack_rows(&manifest.content))),
         Err(e) if e.code == ErrorCode::NotFound => Ok(false),
         Err(e) => Err(e),
     };
-    let (mut next, mut own) = (manifest.parent, false);
-    while let Some(id) = next {
-        if built.contains(&id) {
-            own = true;
-            if same(id)? {
+    // From this release back to the first one with a build or another pack.
+    let nearest = |mut next: Option<ReleaseId>| -> Result<Option<ReleaseId>, ApiError> {
+        while let Some(id) = next {
+            if !same(id)? {
+                break;
+            }
+            if built.contains(&id) {
                 return Ok(Some(id));
             }
+            next = parent(cms, id)?;
         }
-        next = parent(cms, id)?;
+        Ok(None)
+    };
+    let kind = match cms.release_audit(release) {
+        Ok(audit) => audit.kind,
+        Err(e) if e.code == ErrorCode::NotFound => ReleaseKind::Changes,
+        Err(e) => return Err(e),
+    };
+    if let ReleaseKind::Rollback(source) = kind {
+        return nearest(Some(source));
     }
-    if !own {
-        for id in built {
-            if id != release && same(id)? {
-                return Ok(Some(id));
-            }
-        }
+    let own = nearest(manifest.parent)?;
+    let ReleaseKind::Promotion(source) = kind else {
+        return Ok(own);
+    };
+    if own.is_some() || predecessor(tx, cms, scope, manifest.parent, target, false)?.is_some() {
+        return Ok(own);
     }
-    Ok(None)
+    nearest(Some(source))
 }
 
 fn manifest(store: &Store, id: BlobId) -> Result<PackManifest, ApiError> {
@@ -1158,6 +1172,37 @@ mod tests {
             info
         }
 
+        /// A build like those of earlier versions: made from the files that the
+        /// library has now, with all of them in the registry.
+        fn earlier_build(&self, release: ReleaseId) {
+            let site = Site {
+                store: self.store.clone(),
+                cms: self.cms.clone(),
+                scope: self.scope(),
+            };
+            let inputs = site.inputs(DiffTarget::Release(release), pinned()).unwrap();
+            let compiled = loop {
+                match compile_inputs(&site, &inputs, pinned()) {
+                    Ok(compiled) => break compiled,
+                    Err(error) => assert_eq!(error.code, ErrorCode::RateLimited, "{error:?}"),
+                }
+                pause();
+            };
+            let mut pack = compiled.pack.unwrap();
+            let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
+            for (path, digest) in &inputs.library {
+                registry["content"]["assets"][path] = json!(digest);
+            }
+            registry.sort_all_objects();
+            pack.registry = serde_json::to_vec(&registry).unwrap();
+            pack.manifest.registry.blake3 = BlobId::digest(&pack.registry);
+            pack.manifest.registry.size = pack.registry.len() as u64;
+            let content = serde_json::to_vec(&registry["content"]).unwrap();
+            pack.manifest.source_revision = BlobId::digest(&content);
+            let host = PackHost::new(self.store.clone());
+            host.stage(&self.scope(), release, &pack).unwrap();
+        }
+
         fn carrier(&self, build: &HostedRelease, block: &ContentRevision) -> Value {
             let manifest = manifest(&self.store, build.manifest).unwrap();
             let table = serde_json::to_value(manifest.allocations.blocks.assignments).unwrap();
@@ -1574,6 +1619,7 @@ mod tests {
         let ticket = f.cms.create(key, ITEM, 1, payload).unwrap();
         let old = f.unbound("staging", &ticket);
         assert!(!old.bound);
+        f.earlier_build(old.release);
         let plain = f.release(&[DraftEdit::Pin(ticket.reference())]);
         let manifest = f.cms.release(plain).unwrap();
         assert!(manifest.bound && manifest.artifacts.is_empty());
@@ -1582,7 +1628,11 @@ mod tests {
             let build = f.follow(release);
             let registry = f.store.blobs().get(build.registry).unwrap();
             let registry = String::from_utf8(registry).unwrap();
-            assert!(!registry.contains("surprise"));
+            // The old build stays what it was, and no reviewed release takes it.
+            assert_eq!(registry.contains("surprise"), release == old.release);
+            if release == old.release {
+                continue;
+            }
             assert_eq!(registry.contains("demo:textures/coin.png"), release == both);
             let artifacts = f.cms.release(release).unwrap().artifacts;
             assert!(!artifacts.contains_key("file:demo:textures/surprise.png"));
@@ -1779,6 +1829,37 @@ mod tests {
         let row = f.item("ticket");
         let next = f.follow(f.release(&[DraftEdit::Pin(row.reference())]));
         assert_ne!(next.packs, a.packs);
+    }
+
+    #[test]
+    fn a_restore_takes_the_pack_of_its_source_and_not_of_a_later_text_edit() {
+        let f = Fixture::new();
+        let bind = |png: &str| {
+            let bytes = STANDARD.decode(png).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &bytes);
+        };
+        bind(RED);
+        let first = f.unbound("dev", &f.item("coin")).release;
+        f.earlier_build(first);
+        // An earlier version compiled a text edit again, with the new picture.
+        bind(BLUE);
+        f.cms
+            .register_schema(Schema::new("note", 1, json!({"type": "string"})))
+            .unwrap();
+        let key = "demo:note".parse().unwrap();
+        let note = f.cms.create(key, "note", 1, json!("Hello")).unwrap();
+        let second = f.unbound("dev", &note).release;
+        f.earlier_build(second);
+        let [red, blue] = [first, second].map(|release| f.follow(release));
+        assert_ne!(red.packs, blue.packs);
+
+        let restored = f.follow(f.restore(first));
+        assert_eq!(
+            (restored.packs, restored.registry),
+            (red.packs, red.registry)
+        );
+        let again = f.follow(f.restore(second));
+        assert_eq!((again.packs, again.registry), (blue.packs, blue.registry));
     }
 
     #[test]
