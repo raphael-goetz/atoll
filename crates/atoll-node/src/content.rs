@@ -64,7 +64,7 @@ pub(crate) enum ContentError {
     /// The release failed verification, compilation or staging.
     #[error("content release rejected: {0}")]
     Rejected(String),
-    #[error("content staging failed")]
+    #[error("content staging failed: {0}")]
     Io(#[from] io::Error),
 }
 
@@ -386,7 +386,16 @@ fn shift(name: &str, from: &Path, to: &Path) -> io::Result<()> {
 fn set_aside(data: &Path) -> io::Result<()> {
     take_back(data)?;
     let old = previous(data);
-    fs::create_dir_all(&old)?;
+    // Parts of two releases must never meet in there: the way back would put
+    // them together. So nothing moves until the directory is new.
+    clear(&old).map_err(|error| {
+        let message = format!(
+            "the running release stays, because the one before it cannot be removed from {LIVE_CACHE}/previous: {error}"
+        );
+        io::Error::new(error.kind(), message)
+    })?;
+    fs::create_dir_all(data.join(LIVE_CACHE))?;
+    fs::create_dir(&old)?;
     sync(&data.join(LIVE_CACHE))?;
     sync(data)?;
     PARTS.iter().try_for_each(|name| shift(name, data, &old))
@@ -784,6 +793,55 @@ mod tests {
         mode(0o700);
         take_back(data).unwrap();
         assert_release(data, old, "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_cleanup_stops_the_next_installation_before_anything_moves() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let [first, second, third] = [(); 3].map(|()| ReleaseId::generate());
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        fill_with(data, "first");
+        record(data, &local(first)).unwrap();
+        // The cache can move, but nobody can empty this directory in it.
+        let locked = Path::new(CACHE_DIR).join("locked");
+        fs::create_dir(data.join(&locked)).unwrap();
+        fs::write(data.join(&locked).join("file"), "").unwrap();
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&data.join(&locked), 0o500);
+        if fs::write(data.join(&locked).join("probe"), "").is_ok() {
+            return; // The superuser may write everywhere.
+        }
+        let staged = staging(data).unwrap();
+        fill_with(&staged, "second");
+        install(&staged, data, || record(data, &local(second))).unwrap();
+        assert!(previous(data).join(&locked).exists());
+
+        for _ in 0..2 {
+            let staged = staging(data).unwrap();
+            fill_with(&staged, "third");
+            let result = install(&staged, data, || record(data, &local(third)));
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("the running release stays"), "{message}");
+            assert!(previous(data).join(&locked).exists());
+            let pin = fs::read(data.join(PIN_FILE)).unwrap();
+            let pin: Provisioned = serde_json::from_slice(&pin).unwrap();
+            assert_eq!(pin.release, second);
+            for part in [CACHE_DIR, "items"] {
+                let mark = fs::read_to_string(data.join(part).join("mark")).unwrap();
+                assert_eq!(mark, "second", "{part}");
+            }
+        }
+
+        mode(&previous(data).join(&locked), 0o700);
+        let staged = staging(data).unwrap();
+        fill_with(&staged, "third");
+        install(&staged, data, || record(data, &local(third))).unwrap();
+        assert_release(data, third, "third");
     }
 
     #[test]
