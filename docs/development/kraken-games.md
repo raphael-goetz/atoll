@@ -13,6 +13,17 @@ One player starts at the entrance. Touching the finish region ends the run.
 The optional timer defaults to 120 seconds. The retry button can emit a
 declared event through a registered binding.
 
+A [scene](../guide/publish-content.md#publish-a-scene) can also signal
+`retry` for a viewer in this match. To pin the scene with the game,
+include `{"kind": "scene", "id": "<scene entry_id>"}` in the game's
+`dependencies`. The dependency pins the content. Start playback with
+`scene.play` or the in-game staff command.
+
+An older installed `atoll.game` schema can lack the `scene` dependency
+kind. `kraken.schema.install_builtins` lists it under `differing` and keeps
+that schema. Staff can still play scenes and signal declared events
+without a game dependency.
+
 ```json
 {
   "component": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

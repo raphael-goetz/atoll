@@ -16,6 +16,7 @@ submitted candidate.
 | `atoll.menu` | `Menu` | [Two-page game selector](kraken-interactions.md#menu) |
 | `atoll.npc` | `Npc` | [Harbor guide and typed replies](kraken-interactions.md#npc) |
 | `atoll.hologram` | `Hologram` | [Sign in two languages](kraken-interactions.md#hologram) |
+| `atoll.scene` | `atoll_content::Scene` | [Private camera move, actor clips and game events](../guide/publish-content.md#publish-a-scene) |
 
 ## Provision a network
 
