@@ -372,6 +372,58 @@ async fn network_scopes_and_unbound_installation_credentials_are_isolated() {
 }
 
 #[tokio::test]
+async fn only_protected_secret_replacements_need_production_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let admin = manager(&host);
+    admin
+        .change(
+            "environment.create",
+            json!({"network_id": f.network, "name":"live", "production":true}),
+        )
+        .await;
+    for env in ["live", "dev"] {
+        let new = credential(f.network, env, "scores", "synthetic-original");
+        let create = admin.plan("secret.set", &new).await;
+        assert!(create.impact.approvals.is_empty());
+        admin.apply("secret.set", new, &create).await.unwrap();
+        let change = credential(f.network, env, "scores", "synthetic-replacement");
+        let rotate = admin.plan("secret.set", &change).await;
+        let result = host
+            .registry
+            .dispatch(
+                &admin.ctx.fresh(),
+                "secret.set",
+                apply_call(change.clone(), &rotate),
+            )
+            .await;
+        if env == "live" {
+            assert_eq!(rotate.impact.approvals, ["ops.production"]);
+            assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
+            let limited = host.client(Principal::new("manager", ["secrets.manage"]).authenticated(
+                PrincipalKind::Staff,
+                TokenId::generate(),
+                TestAuthority,
+            ));
+            let plan = limited.plan("secret.set", &change).await;
+            assert_eq!(
+                limited
+                    .apply("secret.set", change.clone(), &plan)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+            admin.apply("secret.set", change, &rotate).await.unwrap();
+        } else {
+            assert!(rotate.impact.approvals.is_empty());
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn secret_values_are_bounded_in_bytes_and_preserve_interior_whitespace() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

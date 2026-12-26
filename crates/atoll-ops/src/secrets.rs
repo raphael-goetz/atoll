@@ -8,7 +8,8 @@ mod delivery;
 use std::collections::BTreeMap;
 
 use atoll_control::{
-    Boundary, ListNetworks, MAX_SECRET_BYTES, Query, SecretValue, valid_secret_name,
+    Boundary, ListEnvironments, ListNetworks, MAX_SECRET_BYTES, Query, SecretValue,
+    valid_secret_name,
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, Timestamp};
@@ -357,7 +358,7 @@ impl Operation for Set {
     type Output = Changed;
     const NAME: &'static str = "secret.set";
     const SUMMARY: &'static str = "Create or rotate a service secret";
-    const DESCRIPTION: &'static str = "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies.";
+    const DESCRIPTION: &'static str = "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies. Replacing a production value requires staff confirmation with ops.production.";
     const CAPABILITY: &'static str = "secrets.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -393,6 +394,16 @@ impl Mutation for Set {
         let rotation = current
             .as_ref()
             .is_some_and(|row| row.value.sealed.is_some());
+        let mut approvals = Vec::new();
+        if rotation
+            && let Some(network_id) = key.network()
+            && (ListEnvironments { network_id })
+                .query(state, boundary(ctx)?)?
+                .iter()
+                .any(|env| env.name == input.environment && env.production)
+        {
+            approvals.push("ops.production".into());
+        }
         let mut warnings = Vec::new();
         if key.network().is_none() {
             warnings.push("No network exists yet. Set the secret again after creating a network to use it on a server.".into());
@@ -404,6 +415,7 @@ impl Mutation for Set {
             impact: Impact {
                 changes: json!({ "network_id":key.network(), "version": version, "rotation": rotation }),
                 resources: vec![key.resource()],
+                approvals,
                 warnings,
                 ..Impact::default()
             },
