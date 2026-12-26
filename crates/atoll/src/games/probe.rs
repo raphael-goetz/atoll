@@ -81,7 +81,9 @@ pub(crate) async fn run(dir: &Path) -> anyhow::Result<()> {
         std::process::exit(3);
     });
     let finding = answer(dir).await.unwrap_or_else(|error| {
-        // The causes below can name files of this host.
+        // The causes can name files of this host, so they stay out of the
+        // report. The host drops this stream.
+        eprintln!("{error:#}");
         Finding::failed(format!("this host could not run the game: {error}"), None)
     });
     say(&Line::Done(Box::new(finding.bounded())))
