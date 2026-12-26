@@ -351,8 +351,10 @@ With such a note
   does not exit with success,
 - `build.abandon` gives the session up. It is a destructive operation and needs
   the confirmation of somebody with `ops.production`. It keeps the files. The
-  folder `instance/world` in it can be imported as a new map. If the folder is
-  not there, the plan says so.
+  plan names the retained `instance/world` directory or says that it is gone.
+  `atoll ops import-world --from-build` locks the stopped world, copies it
+  without its checkpoints and converts native regions on the copy. It refuses
+  unfinished edits. The normal ZIP import then creates a separate map.
 
 A claim without a note belongs to a host that was killed. The next one retires
 all of them when it starts, so the metadata of those projects can be changed

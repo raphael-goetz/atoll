@@ -670,6 +670,11 @@ async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
         .await
         .unwrap();
     let plan: Plan = serde_json::from_value(plan).unwrap();
+    let advice = plan.impact.recovery.join(" ");
+    assert!(
+        advice.contains("atoll ops import-world --from-build build/build-1/instance/world"),
+        "{advice}"
+    );
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     let reviewer = operator.principal.clone().authenticated(

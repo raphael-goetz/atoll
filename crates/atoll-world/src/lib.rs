@@ -35,7 +35,7 @@ pub use region::{ChunkObject, RegionIndex};
 pub use release::*;
 pub use review::*;
 pub use snapshot::*;
-pub use tree::nearly_full;
+pub use tree::{anvil_archive, nearly_full};
 pub use validation::*;
 pub use workspace::*;
 

@@ -87,7 +87,7 @@ pub use packs::PackGate;
 pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
-pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
+pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};
 pub use wand::{BuilderPose, WandClick, WandListener};

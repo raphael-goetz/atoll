@@ -279,6 +279,10 @@ async fn an_existing_native_revision_converts_on_a_private_build_copy() -> Resul
         ..Distro::Build.settings()
     })
     .await?;
+    assert!(matches!(
+        crate::recovery_archive(&instance.join("world")),
+        Err(Error::Engine(atoll_pumpkin::EngineError::AlreadyRunning))
+    ));
     let SaveOutcome::Saved { digest, .. } = engine.drain(Duration::ZERO).await? else {
         return Err("missing native save".into());
     };
@@ -296,6 +300,18 @@ async fn an_existing_native_revision_converts_on_a_private_build_copy() -> Resul
         maps.chunk(native, DIM, ChunkKind::Terrain, 0, 0)?,
         atoll_world::chunk::Chunk::Unsupported(atoll_world::chunk::ChunkError::Native)
     ));
+    // Older retained folders need the same local conversion as a failed
+    // last save. The ordinary upload path must still reject native inputs.
+    let world = instance.join("world");
+    let before = fs::read(world.join(name))?;
+    let archive = crate::recovery_archive(&world)?;
+    let recovered = maps.stage_zip(archive.reopen()?)?;
+    let chunk = maps
+        .chunk(recovered.id(), DIM, ChunkKind::Terrain, 0, 0)?
+        .into_data()?;
+    let blocks = chunk.sections[&3].blocks.as_ref().ok_or("lost floor")?;
+    assert_eq!(blocks.get(2, 15, 2).unwrap().name, "minecraft:stone");
+    assert_eq!(fs::read(world.join(name))?, before);
     let project = fixture.host(map, Physics::default());
     let edit = project.edit(writer()).await?;
     let area = Selection::new(FLOOR, FLOOR);

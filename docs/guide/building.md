@@ -61,6 +61,19 @@ the project again from its last saved revision and names the folder with the
 rest. `atoll up` names such projects and their folders when it stops, and ends
 with an error.
 
+To recover blocks that reached disk, keep the stopped session's files. With
+the server and your sign-in configured, run this from the data directory.
+Replace the example path with the one in the `build.abandon` plan.
+
+```sh
+atoll ops import-world --from-build build/session/instance/world --name Recovered
+```
+
+The command converts older worlds on a private copy. It imports a new map
+through the usual upload checks. Review the result before using it. Edits
+that never reached disk, the old map's markers and its undo history cannot
+be recovered this way. A world with an unfinished bulk edit is refused.
+
 You need not leave before the network stops. It saves every open project
 first. An edit or undo that still runs then is taken back.
 

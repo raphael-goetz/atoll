@@ -122,7 +122,7 @@ fn label(name: &str) -> String {
 
 // ZipArchive allocates its index from the footer. Bound that allocation before
 // asking it to open the upload. A single-disk ZIP32 is enough for our limits.
-fn check_footer(reader: &mut (impl Read + Seek)) -> Result<()> {
+pub(crate) fn check_footer(reader: &mut (impl Read + Seek)) -> Result<()> {
     let len = reader.seek(SeekFrom::End(0))?;
     if !(22..=MAX_BYTES).contains(&len) {
         return Err(invalid("upload", "invalid ZIP size"));

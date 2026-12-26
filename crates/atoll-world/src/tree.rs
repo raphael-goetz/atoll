@@ -300,6 +300,37 @@ fn world_data(path: &str) -> bool {
                 && path.contains("/data/")))
 }
 
+/// Pack a private Anvil tree for the normal world upload. Send only the
+/// files used by map intake, excluding player saves and server state.
+pub fn anvil_archive(root: &Path) -> Result<tempfile::NamedTempFile> {
+    let mut tree = Tree::default();
+    tree.walk(root, "", None)?;
+    if !tree.files.contains_key("level.dat") || tree.files.contains_key(".atoll-base") {
+        return Err(invalid("world", "expected a complete Anvil world"));
+    }
+    let mut archive = tempfile::Builder::new().suffix(".zip").tempfile()?;
+    let mut zip = zip::ZipWriter::new(archive.as_file_mut());
+    for (path, len) in tree.files {
+        if path.ends_with(".pump") || path.ends_with(".linear") {
+            return Err(invalid(path, "convert the world to Anvil first"));
+        }
+        let region =
+            (path.ends_with(".mca") || path.ends_with(".mcc")) && channel(split(&path).0).is_some();
+        if path != "level.dat" && !world_data(&path) && !region {
+            continue;
+        }
+        let mut file = File::open(root.join(&path))?.take(len + 1);
+        zip.start_file(path.as_str(), zip::write::SimpleFileOptions::DEFAULT)?;
+        if std::io::copy(&mut file, &mut zip)? != len {
+            return Err(invalid(path, "file changed while preparing the upload"));
+        }
+    }
+    let file = zip.finish()?;
+    file.sync_all()?;
+    archive::check_footer(file)?;
+    Ok(archive)
+}
+
 fn read_nbt(root: &Path, path: &str, remaining: &mut u64) -> Result<(Vec<u8>, Vec<u8>)> {
     let bytes = read_small(&root.join(path), path, MAX_NBT_BYTES)?;
     let codec = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -561,6 +592,37 @@ impl MapStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_upload_contains_only_world_data_and_regions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let expected = [
+            "data/minecraft/world_gen_settings.dat",
+            "dimensions/minecraft/overworld/entities/r.0.0.mca",
+            "level.dat",
+            "region/c.0.0.mcc",
+            "region/r.0.0.mca",
+        ];
+        for path in expected.into_iter().chain([
+            "players/data/player.dat",
+            "atoll-edit/record",
+            "server.properties",
+            "session.lock",
+        ]) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, b"record")?;
+        }
+        let archive = anvil_archive(root)?;
+        let zip = zip::ZipArchive::new(archive.reopen()?)?;
+        let mut names = zip.file_names().collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+        fs::write(root.join("region/r.1.0.pump"), b"unconverted")?;
+        assert!(anvil_archive(root).is_err());
+        Ok(())
+    }
 
     #[test]
     fn managed_saves_outlive_the_map_upload_size_limit() -> Result<()> {

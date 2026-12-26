@@ -147,6 +147,16 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Prepare the files of a stopped session for import as a separate map.
+/// A pending bulk edit may include only part of the requested changes.
+pub fn recovery_archive(world: &std::path::Path) -> Result<tempfile::NamedTempFile> {
+    let copy = atoll_pumpkin::copy_build_world(world)?;
+    if journal::is_unfinished(copy.path())? {
+        return Err(Error::Recovery);
+    }
+    Ok(atoll_world::anvil_archive(copy.path())?)
+}
+
 /// The only dimension that a build session opens.
 const OVERWORLD: &str = "minecraft:overworld";
 

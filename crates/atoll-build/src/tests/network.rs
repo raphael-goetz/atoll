@@ -847,6 +847,30 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
         .say(builder, "open Castle", "You are in Castle.")
         .await?;
     assert!(folder.join("instance/world").is_dir(), "the files are gone");
+    let world = folder.join("instance/world");
+    let archive = crate::recovery_archive(&world)?;
+    let restored = maps.stage_zip(archive.reopen()?)?;
+    let chunk = maps
+        .chunk(
+            restored.id(),
+            crate::OVERWORLD,
+            atoll_world::chunk::ChunkKind::Terrain,
+            0,
+            0,
+        )?
+        .into_data()?;
+    let floor = chunk.sections[&4].blocks.as_ref().unwrap();
+    assert_eq!(floor.get(0, 6, 0).unwrap().name, "minecraft:stone");
+    assert_eq!(floor.get(1, 6, 0).unwrap().name, "minecraft:stone");
+    assert_eq!(
+        std::fs::read_to_string(world.join(".atoll/generation"))?,
+        "999"
+    );
+    std::fs::create_dir(world.join(crate::journal::FOLDER))?;
+    assert!(matches!(
+        crate::recovery_archive(&world),
+        Err(Error::Recovery)
+    ));
     stage.say(builder, "leave", "Back to the lobby").await?;
     stage.close().await
 }

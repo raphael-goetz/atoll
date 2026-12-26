@@ -430,6 +430,50 @@ pub(crate) fn build_format() -> ChunkConfig {
     })
 }
 
+/// Copy a stopped Build world's files for local recovery. Exclude ownership
+/// and checkpoint history and convert older native regions only on the copy.
+pub fn copy_build_world(source: &Path) -> Result<TempDir, EngineError> {
+    #[cfg(unix)]
+    let _lease = instance::lock_world(source, true)?;
+    #[cfg(not(unix))]
+    let _lease = {
+        let file = File::open(source.join(".atoll/.atoll.lock"))?;
+        file.try_lock_shared()
+            .map_err(|_| EngineError::AlreadyRunning)?;
+        file
+    };
+    validate_tree(source, true)?;
+    if !source.join("level.dat").is_file() || source.join(".atoll-base").try_exists()? {
+        return Err(EngineError::InvalidConfig(
+            "recovery requires a complete Build world",
+        ));
+    }
+    let copy = TempDir::new()?;
+    if fs::canonicalize(copy.path())?.starts_with(fs::canonicalize(source)?) {
+        return Err(EngineError::InvalidConfig(
+            "temporary directory is inside the world",
+        ));
+    }
+    copy_tree(source, copy.path(), false)?;
+    if digest(source)? != digest(copy.path())? {
+        return Err(EngineError::Checkpoint(
+            "the world changed while copying".into(),
+        ));
+    }
+    let format = build_format();
+    match check_format_for(copy.path(), &format) {
+        Ok(()) => {}
+        Err(EngineError::ConversionRequired) => {
+            // Refuse a mixed or incomplete source instead of merging regions.
+            check_format(copy.path())?;
+            convert_world(copy.path(), &format, true).map_err(setup_error)?;
+            check_format_for(copy.path(), &format)?;
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(copy)
+}
+
 fn import(source: &Path, root: &Path, format: &ChunkConfig) -> Result<(), EngineError> {
     require_empty(root)?;
     if !source.join("level.dat").is_file() {
