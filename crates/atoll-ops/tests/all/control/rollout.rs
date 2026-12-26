@@ -431,6 +431,46 @@ async fn a_retiring_lobby_waits_for_confirmed_seats_before_starting_the_drain_cl
 }
 
 #[tokio::test]
+async fn a_server_missing_from_an_interrupted_inventory_is_not_lost() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 2).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let before = f.node.poll(&host).await;
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+    let node = f.node.client(&host);
+    let page = |batch: OperationId, index: usize| {
+        let mut snapshot = before.clone();
+        snapshot["assignments"] = json!([before["assignments"][index]]);
+        json!({"batch":batch, "offset":index, "more":index == 0,
+            "sample":f.node.ready_heartbeat(&snapshot)})
+    };
+    // The node dies after the first page. The other server is only unknown.
+    let interrupted = OperationId::generate();
+    node.change(control::NODE_HEARTBEAT, page(interrupted, 0))
+        .await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        before["assignments"]
+    );
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+    // After its restart it begins again and cannot finish the old attempt.
+    let batch = OperationId::generate();
+    node.change(control::NODE_HEARTBEAT, page(batch, 0)).await;
+    let error = node
+        .preview(control::NODE_HEARTBEAT, page(interrupted, 1))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    node.change(control::NODE_HEARTBEAT, page(batch, 1)).await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        before["assignments"]
+    );
+    assert_eq!(admitting(&host, &f.group).await.len(), 2);
+}
+
+#[tokio::test]
 async fn dev_rollout_retires_an_empty_running_round_at_the_idle_limit() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
