@@ -271,7 +271,9 @@ checks the generation, slot, assigned component, game name and version.
 For queued matches it records the confirmed roster when sending Start.
 On direct arenas the operator's `game place` and `game start` commands
 authorize the roster. Control cannot independently verify attendance there.
-Pending results need that start history, including after an upgrade.
+Pending results need that start history. A match that already ran under a
+version without it gets its record at the first step of the queue after the
+upgrade, but a result that arrives earlier is refused.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
@@ -301,8 +303,9 @@ acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
 the start begins the game's round. A guest that stopped before or during
 start leaves the slot ready and the server refuses the command. Storing the
 final result closes the leased match even while players are connected. The
-proxy uses its normal fallback policy, including the waiting room selected by
-the original host. If the arena refuses the build, or does
+proxy then sends them to a lobby, also when they joined by the address of the
+mode. Only when no lobby has room do they wait, first in the queue of that
+mode and, if it refuses them, in the line for a lobby. If the arena refuses the build, or does
 not answer within the room's `prepare_seconds`, the lease records the reason
 on its match (`matches[].reason` in `queue.inspect`), closes the match and
 returns the tickets with `Preparation`, which the proxy shows as "Game

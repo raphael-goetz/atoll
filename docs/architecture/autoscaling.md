@@ -58,6 +58,8 @@ An attached admission queue requires `players`. Matchmaking rooms also allow
 `matches` on arenas or `exclusive_rounds` on game groups. The bundled local
 runtime reports `waiting` for a dedicated game with one exclusive round and
 no game component. Other runtimes must report their own phase.
+A server with `exclusive_rounds` of one takes only its queue and requests that
+name the server or its group, never an ordinary login.
 The controller adds occupied, reserved, queued and burst units and divides by
 the published per-process limit, rounding up. For arenas the smallest live
 slot limit caps the published match count. At least one replica is required
