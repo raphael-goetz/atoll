@@ -434,6 +434,10 @@ impl Change for PublishTemplate {
         self.manifest.game.is_some()
     }
 
+    fn grants_secrets(&self) -> bool {
+        !self.manifest.secrets.is_empty()
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -940,10 +944,29 @@ impl Change for Report {
                     .into(),
             );
         }
+        // The wire accepts only short codes. Render the explanation from
+        // trusted template data, never from a node-provided message.
+        let reason = if let Some(index) = self.reason.strip_prefix("missing_secret_") {
+            let manifest = s.desired.manifest(a.template_id, a.revision)?;
+            let secret = index
+                .parse::<usize>()
+                .ok()
+                .filter(|_| self.phase == Phase::Failed)
+                .and_then(|i| manifest.secrets.get(i))
+                .ok_or_else(|| invalid("reason", "Unknown template secret"))?;
+            let template = s
+                .desired
+                .templates
+                .get(&a.template_id)
+                .ok_or_else(forbidden)?;
+            crate::missing_secret(secret, &template.name)
+        } else {
+            self.reason.clone()
+        };
         let mut effects = impact(
             self.instance_id,
             json!({
-                "generation": self.generation, "before": phase, "after": self.phase, "reason": self.reason,
+                "generation": self.generation, "before": phase, "after": self.phase, "reason": reason,
                 "replacement": replacement,
             }),
         );
@@ -958,7 +981,7 @@ impl Change for Report {
         let output = if phase == self.phase
             && let Some(previous) = s.observed.get(&self.instance_id)
             && previous.generation == self.generation
-            && previous.reason == self.reason
+            && previous.reason == reason
             && previous.outcome == self.outcome
         {
             previous.clone()
@@ -972,7 +995,7 @@ impl Change for Report {
                 generation: self.generation,
                 node_id: self.node_id,
                 phase: self.phase,
-                reason: self.reason.clone(),
+                reason,
                 outcome: self.outcome.clone(),
                 at: now,
             };

@@ -101,6 +101,11 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         false
     }
 
+    /// Whether a new immutable revision grants credentials to server code.
+    fn grants_secrets(&self) -> bool {
+        false
+    }
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(
@@ -301,6 +306,23 @@ impl Snapshot {
 
     pub(crate) fn prepare<T>(self, output: T, mut impact: Impact) -> Prepared<T> {
         self.maps.describe(&mut impact);
+        // Make the exact grants visible on start, scale and rollout plans,
+        // including revisions that differ from the group's current one.
+        let mut grants = BTreeMap::new();
+        for (id, transitions) in &self.pending {
+            if transitions
+                .iter()
+                .any(|entry| entry.phase == crate::Phase::Assigned)
+                && let Some(a) = self.desired.assignments.get(id)
+                && let Ok(manifest) = self.desired.manifest(a.template_id, a.revision)
+                && !manifest.secrets.is_empty()
+            {
+                grants.insert(*id, &manifest.secrets);
+            }
+        }
+        if !grants.is_empty() && impact.changes.is_object() {
+            impact.changes["service_secrets"] = json!(grants);
+        }
         Prepared {
             observed: json!({
                 "desired": self.desired_version,

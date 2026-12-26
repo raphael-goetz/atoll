@@ -87,6 +87,10 @@ impl Change for PublishMapTemplate {
         self.template.component()
     }
 
+    fn grants_secrets(&self) -> bool {
+        self.template.grants_secrets()
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
