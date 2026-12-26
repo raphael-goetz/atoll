@@ -14,6 +14,7 @@ use atoll_types::ReleaseId;
 
 use crate::{Desired, RELOAD_CAPABILITY};
 
+mod item;
 mod presentations;
 
 /// Decide once, against both complete, retained inputs. Unknown schema
@@ -142,9 +143,9 @@ fn incompatible(
             _ if presentations::live(&row.schema, row.schema_version) => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
-                    && payload(a)?["material"] != payload(b)?["material"]
+                    && let Some(reason) = item::replacement_reason(&payload(a)?, &payload(b)?)
                 {
-                    "The item's base material changed."
+                    reason
                 } else {
                     continue;
                 }
