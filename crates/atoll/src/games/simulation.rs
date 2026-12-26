@@ -107,6 +107,12 @@ struct Script<'a> {
 }
 
 impl Script<'_> {
+    /// Whether the bots only have to hear something next.
+    fn listens(&self) -> bool {
+        let next = self.steps.get(self.at);
+        next.is_some_and(|step| matches!(step.act, Act::Hear { .. }))
+    }
+
     /// Go on for one tick.
     fn advance(&mut self, bots: &mut [Bot]) {
         while let Some(step) = self.steps.get(self.at) {
@@ -335,6 +341,10 @@ pub(super) fn play(
         }
         let step = script.at;
         script.advance(&mut bots);
+        // A walk that ends the round takes the tick in which it is announced.
+        if !game.round_active() && script.listens() {
+            script.advance(&mut bots);
+        }
         if script.at != step {
             let text = format!("bots finished step {} of {}", script.at, steps.len());
             timeline.note(tick, MomentKind::Transition, text);
