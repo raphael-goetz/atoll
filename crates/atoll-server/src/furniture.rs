@@ -486,6 +486,58 @@ mod tests {
         Ok(())
     }
 
+    /// Page 1 of the longer list has a piece that is gone, and would still
+    /// answer for this process.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_shorter_list_leaves_no_page_behind() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let engine = engine_at(root.path()).await?;
+        let piece = |n: usize| {
+            let cell = [n as i32 % 16 * 2, 100, n as i32 / 16 * 2];
+            let id = Uuid::from_u128(n as u128);
+            Ok(FurnitureRecord {
+                id,
+                definition: format!("cnt_{:026}", 1).parse()?,
+                revision: 1,
+                model: "b".repeat(64).parse()?,
+                item: format!("cnt_{:026}", 2).parse()?,
+                owner: Uuid::nil(),
+                cell,
+                height: 100.,
+                turn: 0.,
+                cells: BTreeSet::from([cell]),
+                stage: FurnitureStage::Ready,
+            })
+        };
+        let content = FurnitureContent {
+            map: (0..=PAGE).map(piece).collect::<Result<_>>()?,
+            ..FurnitureContent::default()
+        };
+        engine.install_furniture(content, Arc::new(|_| {}))?;
+        let mut console = crate::console::Console::new(root.path().into());
+        let assignment = (InstanceId::generate(), 7);
+        let file = |page| root.path().join(page_file(page));
+        console.list_furniture(&engine, assignment).await;
+        let last: FurniturePage = serde_json::from_slice(&std::fs::read(file(1))?)?;
+        assert_eq!(
+            (last.total, last.pages, last.pieces.len()),
+            (PAGE + 1, 2, 1)
+        );
+
+        let gone = FurnitureTarget::Piece(last.pieces[0].id);
+        let removal = engine
+            .remove_furniture(gone)
+            .context("no furniture")?
+            .await?;
+        assert_eq!(removal.removed, 1);
+        console.list_furniture(&engine, assignment).await;
+        let first: FurniturePage = serde_json::from_slice(&std::fs::read(file(0))?)?;
+        assert_eq!((first.total, first.pages), (PAGE, 1));
+        assert!(!file(1).exists());
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     // CT-030, points 1, 3, 4 and 6 of the step: from a published release to a
     // piece that is placed, used, restored and removed by its owner alone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

@@ -11,7 +11,7 @@ use std::{
 use atoll_control::{CONSOLE_RETAINED, RuntimeReport};
 use atoll_node::CONSOLE_CAPABILITY;
 use atoll_ops::{
-    furniture_live::page_file,
+    furniture_live::{LAST_PAGE, page_file},
     item_delivery::{DeliveryCommand, DeliveryLog, DeliveryStatus, PREFIX, RECEIPTS},
 };
 use atoll_pumpkin::{RunningEngine, items::ItemError};
@@ -55,10 +55,19 @@ impl Console {
         let pages = crate::furniture::pages(engine, assignment);
         let directory = self.directory.clone();
         let written = tokio::task::spawn_blocking(move || {
-            pages
-                .iter()
-                .enumerate()
-                .try_for_each(|(index, page)| write(&directory, &page_file(index), page))
+            for (index, page) in pages.iter().enumerate() {
+                write(&directory, &page_file(index), page)?;
+            }
+            // A shorter list must not leave pages of the longer one behind.
+            for index in pages.len()..=LAST_PAGE {
+                match std::fs::remove_file(directory.join(page_file(index))) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::Ok(())
         })
         .await;
         match written {

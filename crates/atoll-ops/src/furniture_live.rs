@@ -20,6 +20,9 @@ pub const GRANT: &str = "furniture.manage";
 /// Pieces in one page of the list, so that a page fits one workspace read.
 pub const PAGE: usize = 200;
 
+/// Highest page number that anybody can ask for.
+pub const LAST_PAGE: usize = 99;
+
 /// Workspace file with one page of the list.
 #[must_use]
 pub fn page_file(page: usize) -> String {

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{Instances, Outcome, Task, failed};
 use crate::{
     Context, Operation, ReadOperation, Risk,
-    furniture_live::{FurniturePage, GRANT, page_file},
+    furniture_live::{FurniturePage, GRANT, LAST_PAGE, page_file},
 };
 
 pub(super) const NAME: &str = "furniture.list";
@@ -50,7 +50,7 @@ impl ReadOperation for Instances<List> {
                 "Only a server with a writable world and a content release has furniture, and it writes the list a few seconds after its start.",
             )
         };
-        if input.page > 99 {
+        if input.page > LAST_PAGE {
             return Err(unknown());
         }
         let target = LocateInstance {
