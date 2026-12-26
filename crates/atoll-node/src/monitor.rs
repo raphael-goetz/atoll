@@ -633,14 +633,16 @@ impl Health {
         }
     }
 
-    /// Begin a turn. A stall of the monitor starts the health window again
-    /// and does not count towards the time to start. Returns its length.
+    /// Begin a turn. A stall of the monitor counts neither towards the health
+    /// window nor towards the time to start. Returns its length. The window
+    /// does not start again, or a server that hangs would be kept for ever on
+    /// a host that stalls again and again.
     fn turn(&mut self, now: Instant) -> Option<Duration> {
         let stall = now.duration_since(self.turn);
         self.turn = now;
         (stall >= Self::STALL).then(|| {
             self.started += stall;
-            self.last = self.last.map(|_| now);
+            self.last = self.last.map(|last| last + stall);
             stall
         })
     }
@@ -667,7 +669,7 @@ impl Watch<'_> {
         let mut health = Health::new(Instant::now());
         let mut last_sample = None;
         let mut paused_for_save = false;
-        let mut stopping = None;
+        let mut stopping: Option<Instant> = None;
         let mut requested = false;
         let mut last_line = None;
         link.instructions = self.disk.instructions();
@@ -680,8 +682,9 @@ impl Watch<'_> {
             let now = Instant::now();
             if let Some(stall) = health.turn(now) {
                 tracing::warn!(instance = %self.launch.instance, millis = stall.as_millis() as u64,
-                    "the monitor stood still, restarting the health window of its server");
+                    "the monitor stood still, its server gets that time back");
                 link.excuse(stall);
+                stopping = stopping.map(|stop| stop + stall);
             }
             let mut changed = false;
             if !requested && self.disk.stop_requested()? {
@@ -874,7 +877,7 @@ pub(crate) mod tests {
     // description, including just-closed locked ones, until the child execs.
     static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         SPAWNS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1060,12 +1063,24 @@ pub(crate) mod tests {
         assert_eq!(health.turn(at(20_025)), Some(Duration::from_secs(20)));
         assert!(!health.lost(at(20_025)));
         assert_eq!(health.started, at(20_000));
+        assert_eq!(health.last, Some(at(20_025)));
         // The window is as strict as ever while the monitor watches.
         for millis in (20_050..25_025).step_by(25) {
             assert_eq!(health.turn(at(millis)), None);
             assert!(!health.lost(at(millis)));
         }
         assert!(health.lost(at(25_025)));
+        // Between stalls that come again and again, the time still adds up.
+        let mut health = Health::new(start);
+        health.last = Some(start);
+        for round in 0..5 {
+            assert!(!health.lost(at(round * 11_000)));
+            for step in (0..1_000).step_by(100) {
+                health.turn(at(round * 11_000 + step + 100));
+            }
+            health.turn(at((round + 1) * 11_000));
+        }
+        assert!(health.lost(at(55_000)));
     }
 
     #[cfg(unix)]
