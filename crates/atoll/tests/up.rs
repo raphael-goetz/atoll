@@ -29,6 +29,7 @@ use atoll_types::{
     ApiError, CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp,
     moderation::Explanation, players::PlayerRef,
 };
+use atoll_wire::serverbound::SNEAK;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
@@ -2889,18 +2890,87 @@ async fn piece(bot: &mut Bot) -> Result<i32> {
 async fn aim(bot: &mut Bot, block: [i32; 3]) -> Result<()> {
     let eye = bot.position();
     let to = |axis: usize| f64::from(block[axis]) + 0.5 - eye[axis];
-    let (x, y, z) = (to(0), to(1) - 1.62, to(2));
+    let eyes = if bot.sneaking() { 1.27 } else { 1.62 };
+    let (x, y, z) = (to(0), to(1) - eyes, to(2));
     let yaw = (-x).atan2(z).to_degrees();
     let pitch = -y.atan2(x.hypot(z)).to_degrees();
     bot.look(yaw as f32, pitch as f32).await?;
     Ok(())
 }
 
+/// Use a piece with a seat, which also opens its menu, and stand up again with
+/// the sneak key, which stays held. The piece must not turn from that.
+async fn sit_and_stand(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<()> {
+    use atoll_wire::menus::WindowPacket;
+
+    let own = bot.entity_id();
+    aim(bot, cell).await?;
+    bot.interact(shown).await?;
+    let sits = |event: &BotEvent| match event {
+        BotEvent::Passengers { vehicle, riders } if riders.contains(&own) => Some(*vehicle),
+        _ => None,
+    };
+    let seen = until(bot, |seen| {
+        let menu = |event: &BotEvent| matches!(event, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Board");
+        seen.iter().any(menu) && seen.iter().any(|event| sits(event).is_some())
+    })
+    .await
+    .context("sitting down")?;
+    let gone = |event: &BotEvent, id: i32| matches!(event, BotEvent::EntitiesRemoved(ids) if ids.contains(&id));
+    ensure!(!seen.iter().any(|event| gone(event, shown)), "it turned");
+    let seat = seen.iter().find_map(sits).context("no seat")?;
+    bot.input(SNEAK).await?;
+    let seen = until(bot, |seen| {
+        // The way back to where the bot stood comes as a new position.
+        seen.iter().any(|event| gone(event, seat))
+            && seen
+                .iter()
+                .any(|event| matches!(event, BotEvent::PositionSync { .. }))
+    })
+    .await
+    .context("standing up")?;
+    ensure!(!seen.iter().any(|event| gone(event, shown)), "it turned");
+    Ok(())
+}
+
+/// Turn a piece by one step, while sneaking with an empty hand. A client sees
+/// its boxes go and new ones come. Returns the new one.
+async fn turn(bot: &mut Bot, cell: [i32; 3], shown: i32) -> Result<i32> {
+    use atoll_testkit::InteractionChange::Spawned;
+
+    ensure!(bot.sneaking(), "the bot does not sneak");
+    aim(bot, cell).await?;
+    let mut seen = Vec::new();
+    let turned = timeout(WAIT, async {
+        // The server takes a use shortly after another one for the same press.
+        // Once the piece turned, this box is gone and a use of it does nothing.
+        let mut presses = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = presses.tick() => bot.interact(shown).await?,
+                event = bot.events().recv() => seen.push(event?),
+            }
+            let gone = seen
+                .iter()
+                .any(|e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&shown)));
+            let new = seen.iter().find_map(|event| match event {
+                BotEvent::Interaction(Spawned(id, _)) => Some(*id),
+                _ => None,
+            });
+            if let (true, Some(new)) = (gone, new) {
+                return anyhow::Ok(new);
+            }
+        }
+    })
+    .await;
+    turned.with_context(|| format!("turning the piece, saw {seen:?}"))?
+}
+
 // Step 38 (CT-030, CT-031): publish a stool, place it on a survival server,
 // kill that server and find the piece there once.
 #[tokio::test]
 async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
-    use atoll_wire::{items::ItemPacket, menus::WindowPacket};
+    use atoll_wire::items::ItemPacket;
 
     let dir = tempfile::tempdir()?;
     let data = dir.path();
@@ -2987,7 +3057,8 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let stool = |ids: &[Value]| {
         json!({"item": ids[1], "on_use": {"kind": "open_menu", "menu": ids[3]}, "shape": {
             "model": {"path": model["path"], "hash": model["hash"]}, "rotation": "cardinal",
-            "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}})
+            "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}],
+            "seats": [{"position": [0, 0.5, 0], "yaw": 0}]}})
     };
     let (release, ids) = publish_entries(
         &staff,
@@ -3056,18 +3127,19 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     aim(&mut builder, [x + 2, y - 1, z]).await?;
     builder.use_item_on([x + 2, y - 1, z], 1).await?;
     let shown = piece(&mut builder).await.context("placing the stool")?;
-    aim(&mut builder, cell).await?;
-    builder.interact(shown).await?;
-    builder
-        .wait_for(
-            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Board"),
-            WAIT,
-        )
-        .await
-        .context("waiting for the menu of the stool")?;
+    ensure!(piece(&mut guest).await? == shown, "two pieces");
+    // A use sits down, and the same use while sneaking turns the piece.
+    sit_and_stand(&mut builder, cell, shown).await?;
+    let turned = turn(&mut builder, cell, shown).await?;
+    builder.input(0).await?;
 
-    // The guest gets neither the piece nor through it.
+    // The guest may sit on it but gets neither the piece nor through it.
     let target = piece(&mut guest).await?;
+    ensure!(target == turned, "{target} is not {turned}");
+    sit_and_stand(&mut guest, cell, target)
+        .await
+        .context("the guest")?;
+    guest.input(0).await?;
     aim(&mut guest, cell).await?;
     guest.attack(target).await?;
     guest
