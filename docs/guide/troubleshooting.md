@@ -17,6 +17,7 @@ from an operation. `--json` turns both into machine-readable output. Set
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
 | A player sees "The connection to the server was interrupted" | The proxy ended the connection: no server could take the player, the client did not answer in time or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log of `atoll up`. It names the cause and no player. |
+| A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
 | The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
@@ -32,6 +33,28 @@ standalone server has its rules in
 of its settings file. The profanity filter of a Microsoft
 account does not matter: the client reports it, but in Atoll it
 [masks nothing](../architecture/chat.md#text-filtering-requested-by-the-client).
+
+## A player file cannot be read
+
+The server refuses a player whose saved data exists but cannot be read, and
+leaves the file as it is. Its log has a line with `Cannot read a player data
+file` or `Cannot read a player's advancements`, the path and the cause.
+
+- Permission or disk error: fix the cause. The player can join again at once,
+  without a restart.
+- Damaged file: stop the server and put the same file from a checkpoint or a
+  backup in its place. If you have none, move the file away. The player then
+  starts with an empty inventory, or without advancements.
+
+Advancements of another Minecraft version do not refuse the player. They are
+not loaded, and nothing is saved over them. A single item that the server does
+not know is still dropped when its owner joins.
+
+A checkpoint that fails with `Entities were not saved` names chunks whose
+stored entities cannot be read. The entities that are there now stay in the
+running world. Repair or restore the region file in the world's `entities`
+folder; the next checkpoint then includes them. A server that stops before
+that loses them.
 
 ## A restored installation does not start
 
