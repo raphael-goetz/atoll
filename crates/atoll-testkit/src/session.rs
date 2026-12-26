@@ -1,8 +1,8 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::Duration,
@@ -39,6 +39,33 @@ pub(super) struct Received {
     packets: AtomicU64,
     undecoded: AtomicU64,
     undecoded_positions: AtomicU64,
+    /// Undecoded packets by name, since the last [`Received::take_undecoded`].
+    kinds: Mutex<BTreeMap<&'static str, u64>>,
+}
+
+/// Names of the play packets that a server sends, from the pinned packet table.
+static NAMES: LazyLock<HashMap<i32, &'static str>> = LazyLock::new(|| {
+    #[derive(serde::Deserialize)]
+    struct Table<'a> {
+        #[serde(borrow)]
+        clientbound: HashMap<&'a str, HashMap<&'a str, i32>>,
+    }
+    let table = include_str!("../../../vendor/pumpkin/assets/packets.json");
+    serde_json::from_str::<Table<'static>>(table)
+        .ok()
+        .and_then(|mut table| table.clientbound.remove("play"))
+        .into_iter()
+        .flatten()
+        .map(|(name, id)| (id, name))
+        .collect()
+});
+
+/// The name of a play packet, or `unknown` for an ID outside the table.
+fn packet_name(mut packet: &[u8]) -> &'static str {
+    atoll_wire::read_varint(&mut packet)
+        .ok()
+        .and_then(|id| NAMES.get(&id).copied())
+        .unwrap_or("unknown")
 }
 
 impl Received {
@@ -47,6 +74,21 @@ impl Received {
             packets: self.packets.load(Relaxed),
             undecoded: self.undecoded.load(Relaxed),
             undecoded_positions: self.undecoded_positions.load(Relaxed),
+        }
+    }
+
+    pub(super) fn take_undecoded(&self) -> BTreeMap<&'static str, u64> {
+        std::mem::take(&mut *self.kinds.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn refuse(&self, packet: &[u8]) {
+        // The name comes first, so that nobody sees a count without it.
+        let mut kinds = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        *kinds.entry(packet_name(packet)).or_default() += 1;
+        drop(kinds);
+        self.undecoded.fetch_add(1, Relaxed);
+        if atoll_wire::is_position_sync(packet) {
+            self.undecoded_positions.fetch_add(1, Relaxed);
         }
     }
 }
@@ -583,10 +625,7 @@ impl Play {
         self.received.packets.fetch_add(1, Relaxed);
         match self.interpret(bytes) {
             Err(_) if self.lenient => {
-                self.received.undecoded.fetch_add(1, Relaxed);
-                if atoll_wire::is_position_sync(bytes) {
-                    self.received.undecoded_positions.fetch_add(1, Relaxed);
-                }
+                self.received.refuse(bytes);
                 Ok(PlayPacket::Other)
             }
             result => result,
@@ -945,6 +984,21 @@ mod tests {
         assert!(matches!(play.decode(&[id])?, PlayPacket::Other));
         let seen = play.received.read();
         assert_eq!((seen.undecoded, seen.undecoded_positions), (2, 1));
+        // A movement in several steps: entity 9, one step, not on the ground.
+        let id = (0..=127).find(|id| packet_name(&[*id]) == "move_entity_pos");
+        let id = id.ok_or("no movement packet")?;
+        let stepped = [id, 9, 2, 0, 1, 0, 2, 0, 3];
+        assert!(matches!(play.decode(&stepped)?, PlayPacket::Other));
+        assert_eq!(
+            play.received.take_undecoded(),
+            BTreeMap::from([
+                ("block_changed_ack", 1),
+                ("move_entity_pos", 1),
+                ("player_position", 1)
+            ])
+        );
+        assert_eq!(play.received.take_undecoded(), BTreeMap::new());
+        assert_eq!(packet_name(&[0xff, 0x7f]), "unknown");
         Ok(())
     }
 

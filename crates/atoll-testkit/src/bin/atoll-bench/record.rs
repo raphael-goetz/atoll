@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::{
     baseline,
-    bots::{Counts, Expected},
+    bots::{Counts, Expected, Kinds},
     procs::Usage,
 };
 
@@ -29,6 +29,8 @@ pub(crate) struct Snapshot {
     /// The driver itself, which runs all bots.
     pub(crate) driver: Usage,
     pub(crate) actions: Counts,
+    /// Packets that did not decode since the session began.
+    pub(crate) undecoded: Kinds,
 }
 
 /// How far the wall clock moved away from the monotonic clock. A machine whose
@@ -347,7 +349,13 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         .iter()
         .filter_map(|p| p["cpu_ms_per_player_second"].as_f64())
         .sum();
-    let acted: BTreeMap<&str, u64> = last
+    let undecoded: Kinds = last
+        .undecoded
+        .iter()
+        .map(|(kind, after)| (*kind, after - first.undecoded.get(kind).unwrap_or(&0)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let mut acted: BTreeMap<&str, u64> = last
         .actions
         .iter()
         .map(|(name, after)| {
@@ -355,6 +363,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
             (*name, after.saturating_sub(before))
         })
         .collect();
+    acted.insert("undecoded", undecoded.values().sum());
     let expected: BTreeMap<&str, Value> = seen
         .expected
         .iter()
@@ -383,6 +392,8 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         "failed_joins": players.failed_joins,
         "disconnects": players.disconnects,
         "undecoded_positions": players.undecoded_positions,
+        "undecoded_kinds": undecoded,
+        "session_undecoded_kinds": last.undecoded,
         "session_switches": players.switches,
         "session_switch_failures": players.switch_failures,
         "driver": { "cores": driver / seconds, "threads": seen.driver_threads },
@@ -529,11 +540,11 @@ pub(crate) mod sample {
                     ("ticks", 6000),
                     ("skipped_ticks", 0),
                     ("packets", packets),
-                    ("undecoded", 0),
                 ]
                 .into_iter()
                 .map(|(name, count)| (name, count * scale))
                 .collect(),
+                undecoded: Kinds::new(),
             }
         };
         [snapshot(false), snapshot(true)]

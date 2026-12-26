@@ -1,11 +1,14 @@
 //! Results as comparable numbers: medians, measured spread, the committed
 //! baseline and the check of a new run against it.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Version of the record and baseline layout. A check refuses any other.
 pub(crate) const SCHEMA: u32 = 2;
@@ -261,6 +264,88 @@ const SWITCH_FAILURES: f64 = 0.02;
 /// Share of play packets that did not decode.
 const UNDECODED: f64 = 0.001;
 
+/// Packets that a bot answers or acts on. Without them it is not where it
+/// should be or does not do its part. `player_position` has a rule of its own.
+const NEEDED: [&str; 17] = [
+    "block_changed_ack",
+    "block_update",
+    "chunk_batch_finished",
+    "disconnect",
+    "keep_alive",
+    "login",
+    "ping",
+    "player_combat_kill",
+    "resource_pack_pop",
+    "resource_pack_push",
+    "respawn",
+    "section_blocks_update",
+    "set_health",
+    "start_configuration",
+    "store_cookie",
+    "transfer",
+    // An ID outside the packet table can be anything.
+    "unknown",
+];
+
+/// How much larger the undecoded share of a record without kinds may be than in
+/// the later run that names them.
+const EXPLAINED: f64 = 1.5;
+
+/// Share of the received packets in the window that did not decode.
+fn undecoded_share(record: &Value) -> f64 {
+    let count = |name: &str| record["actions"][name].as_f64();
+    match (count("undecoded"), count("packets")) {
+        (Some(undecoded), Some(packets)) if packets > 0.0 => undecoded / packets,
+        _ => f64::INFINITY,
+    }
+}
+
+/// Older records count undecoded packets without their kinds. Accept those whose
+/// servers sent only kinds that no bot acts on in a `later` run of the same
+/// scenario and programs.
+pub(crate) fn explain(records: &mut [Value], later: &[Value]) {
+    for record in records {
+        if record["session_undecoded_kinds"].is_object() {
+            continue;
+        }
+        let same: Vec<&Value> = later
+            .iter()
+            .filter(|other| {
+                other["session_undecoded_kinds"].is_object()
+                    && other["scenario"] == record["scenario"]
+                    && other["software"] == record["software"]
+            })
+            .collect();
+        let share = same
+            .iter()
+            .map(|other| undecoded_share(other))
+            .fold(0.0, f64::max);
+        if same.iter().any(|other| !faults(other).is_empty())
+            || undecoded_share(record) > share * EXPLAINED
+        {
+            continue;
+        }
+        let kinds: BTreeSet<&str> = same
+            .iter()
+            .filter_map(|other| other["session_undecoded_kinds"].as_object())
+            .flat_map(|kinds| kinds.keys().map(String::as_str))
+            .collect();
+        let explained = json!({"kinds": kinds, "share": share});
+        record["undecoded_explained"] = explained;
+    }
+}
+
+/// `name count` for each kind, the most frequent first.
+fn kinds<'a>(counts: impl IntoIterator<Item = (&'a str, f64)>) -> String {
+    let mut counts: Vec<(&str, f64)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let counts: Vec<String> = counts
+        .into_iter()
+        .map(|(kind, count)| format!("{kind} {count:.0}"))
+        .collect();
+    counts.join(", ")
+}
+
 /// Slowest tick rate of a server that keeps up. A slower one does less work.
 pub(crate) const TICK_RATE: f64 = 19.5;
 
@@ -359,9 +444,23 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     }
     let undecoded = high(&actions["undecoded"]);
     let packets = low(&actions["packets"]);
-    if packets <= 0.0 || undecoded > packets * UNDECODED {
+    let named = record["session_undecoded_kinds"].as_object();
+    let unexplained = named.is_none() && record["undecoded_explained"].is_null();
+    if packets <= 0.0 || unexplained && undecoded > packets * UNDECODED {
         found.push(format!(
             "{undecoded:.0} of {packets:.0} play packets did not decode"
+        ));
+    }
+    let needed = kinds(
+        named
+            .into_iter()
+            .flatten()
+            .filter(|(kind, _)| NEEDED.contains(&kind.as_str()))
+            .map(|(kind, count)| (kind.as_str(), high(count))),
+    );
+    if !needed.is_empty() {
+        found.push(format!(
+            "packets that the bots act on did not decode: {needed}"
         ));
     }
     if let Some(wanted) = record["expected_displays"].as_f64() {
@@ -844,9 +943,20 @@ fn load_table(records: &[Value]) -> String {
             .iter()
             .filter_map(|record| record["driver"]["cores"].as_f64())
             .fold(0.0, f64::max);
+        let mut unread: BTreeMap<&str, f64> = BTreeMap::new();
+        for record in &records {
+            for (kind, count) in record["undecoded_kinds"].as_object().into_iter().flatten() {
+                *unread.entry(kind).or_default() += count.as_f64().unwrap_or(0.0);
+            }
+        }
+        let unread = if unread.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", kinds(unread))
+        };
         let _ = writeln!(
             text,
-            "| {scenario} | {bots} | {:.0} of {:.0} | {:.0} of {:.0} | {:.0} of {:.0} ({:.0}) | {:.0} of {:.0} ({:.0}) | {:.0} | {:.0} | {:.3} % | {slowest:.1} | {:.2} % | {busiest:.2} |",
+            "| {scenario} | {bots} | {:.0} of {:.0} | {:.0} of {:.0} | {:.0} of {:.0} ({:.0}) | {:.0} of {:.0} ({:.0}) | {:.0} | {:.0} | {:.3} %{unread} | {slowest:.1} | {:.2} % | {busiest:.2} |",
             action("moves"),
             expected("moves"),
             action("attacks"),
@@ -997,6 +1107,28 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
             let _ = writeln!(text, "- {reason}");
         }
         text.push('\n');
+    }
+    for record in records {
+        let explained = &record["undecoded_explained"];
+        let Some(kinds) = explained["kinds"].as_array() else {
+            continue;
+        };
+        if undecoded_share(record) <= UNDECODED {
+            continue;
+        }
+        let kinds: Vec<&str> = kinds.iter().filter_map(Value::as_str).collect();
+        let _ = writeln!(
+            text,
+            "- {} with {} bots, round {}, did not name its undecoded packets ({:.1} %). It counts \
+             because a later run of the same programs found only kinds that no bot acts on \
+             ({:.1} %): {}.",
+            record["scenario"].as_str().unwrap_or("?"),
+            record["bots"],
+            record["round"],
+            undecoded_share(record) * 100.0,
+            explained["share"].as_f64().unwrap_or(f64::NAN) * 100.0,
+            kinds.join(", ")
+        );
     }
     if !all.is_empty() {
         let _ = writeln!(text, "- Machine: {}", fields(machine(all)?));
@@ -1165,8 +1297,6 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::record::sample::record;
 
@@ -1308,7 +1438,65 @@ mod tests {
         Ok(())
     }
 
-    /// Every rule on its own: the record is good except for one value.
+    /// A quarter of the packets were movements that the bots cannot read.
+    fn half_read() -> Value {
+        let mut record = record("a", 1, 2.0, 30_000);
+        record["actions"]["undecoded"] = json!(7500);
+        record["undecoded_kinds"] = json!({"move_entity_pos": 7000, "entity_position_sync": 500});
+        record["session_undecoded_kinds"] = record["undecoded_kinds"].clone();
+        record
+    }
+
+    /// The same as an older driver wrote it.
+    fn unnamed() -> Value {
+        let mut record = half_read();
+        if let Some(fields) = record.as_object_mut() {
+            fields.retain(|field, _| !field.ends_with("undecoded_kinds"));
+        }
+        record
+    }
+
+    #[test]
+    fn unread_movement_of_others_is_reported_and_not_refused() -> Result<()> {
+        let record = half_read();
+        assert_eq!(faults(&record), [""; 0]);
+        let text = summary(&[record])?;
+        assert!(text.contains("25.000 % (move_entity_pos 7000, entity_position_sync 500)"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_later_run_of_the_same_programs_explains_a_record_without_kinds() -> Result<()> {
+        let judge = |later: Value| {
+            let mut records = [unnamed()];
+            explain(&mut records, &[later]);
+            records
+        };
+        let refused = ["7500 of 30000 play packets did not decode"];
+        assert_eq!(faults(&unnamed()), refused);
+        let accepted = judge(half_read());
+        assert_eq!(faults(&accepted[0]), [""; 0]);
+        let text = summary(&accepted)?;
+        assert!(text.contains("no bot acts on (25.0 %): entity_position_sync, move_entity_pos."));
+        // Another scenario or program, a needed packet, or far fewer of them.
+        let cases = [
+            ("/scenario", json!("paper")),
+            ("/software/atoll/version", json!("another")),
+            ("/session_undecoded_kinds/ping", json!(1)),
+            ("/actions/undecoded", json!(300)),
+        ];
+        for (field, value) in cases {
+            let mut later = half_read();
+            if let Some(place) = later.pointer_mut(field) {
+                *place = value;
+            } else {
+                later["session_undecoded_kinds"]["ping"] = value;
+            }
+            assert_eq!(faults(&judge(later)[0]), refused, "{field}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_proxy_without_its_stats_file_is_refused() {
         assert_eq!(faults(&crate::record::sample::proxied()), [""; 0]);
@@ -1318,6 +1506,7 @@ mod tests {
         );
     }
 
+    /// Every rule on its own: the record is good except for one value.
     #[test]
     fn each_broken_rule_refuses_the_record() {
         let good = || record("a", 1, 2.0, 30_000);
@@ -1351,7 +1540,11 @@ mod tests {
                 "200 position corrections",
             ),
             ("/session_switch_failures", json!(4), "4 failed and"),
-            ("/actions/undecoded", json!(40), "40 of 30000 play packets"),
+            (
+                "/session_undecoded_kinds",
+                json!({"keep_alive": 1, "rotate_head": 9}),
+                "act on did not decode: keep_alive 1",
+            ),
             (
                 "/processes/0/ticks_per_second",
                 json!(19.4),
