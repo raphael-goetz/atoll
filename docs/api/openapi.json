@@ -15747,7 +15747,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -15759,9 +15759,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -16106,8 +16106,7 @@
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
               "dynamic_light": {
-                "default": false,
-                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
                 "type": "boolean"
               },
               "kits": {
@@ -17598,7 +17597,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -17610,9 +17609,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -17719,8 +17718,7 @@
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
               "dynamic_light": {
-                "default": false,
-                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
                 "type": "boolean"
               },
               "kits": {
@@ -17814,7 +17812,6 @@
           "values": {
             "$ref": "#/components/schemas/game.scaffold.Input/$defs/Values",
             "default": {
-              "dynamic_light": false,
               "kits": {},
               "markers": {},
               "numbers": {},
@@ -18340,7 +18337,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -18352,9 +18349,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -18574,8 +18571,7 @@
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
               "dynamic_light": {
-                "default": false,
-                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
                 "type": "boolean"
               },
               "kits": {
