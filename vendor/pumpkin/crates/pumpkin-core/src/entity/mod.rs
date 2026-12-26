@@ -5155,6 +5155,7 @@ impl Entity {
     fn send_java_metadata_packet(&self, world: &World, packet: &CSetEntityMetadata) {
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
             tracked.send_to_tracking_players(packet, world);
+            tracked.refresh_outlines(world);
             if let Some(player) = tracked.entity.get_player() {
                 player.try_send_client_packet(packet);
             } else if self.entity_type == &EntityType::PLAYER

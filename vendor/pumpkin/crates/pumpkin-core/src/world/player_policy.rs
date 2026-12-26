@@ -7,6 +7,17 @@ use pumpkin_util::{Hand, math::position::BlockPos};
 /// Installed once before admission. Calls are synchronous. Implementations
 /// must only consult local data, never invoke guest code or wait on I/O.
 pub trait PlayerPolicy: Send + Sync {
+    /// Restrict ordinary entity tracking without overriding distance, chunk
+    /// readiness or spectator checks.
+    fn visible_to(&self, _subject: &Player, _viewer: &Player) -> bool {
+        true
+    }
+
+    /// Add a Java outline for just this pairing. Global flags are untouched.
+    fn glowing_to(&self, _subject: &Player, _viewer: &Player) -> bool {
+        false
+    }
+
     /// One bit per player-inventory index, independent of the current window.
     fn locked_slots(&self, _player: &Player) -> u64 {
         0
