@@ -586,6 +586,20 @@ impl Network {
         manifest["distro"] = json!("survival");
         manifest["world"] = json!("writable");
         let survival = control.group(SURVIVAL, "survival", &manifest).await?;
+        // A player who comes back within the grace period is led to the old
+        // server or a lobby, whatever host they ask for. Without the period a
+        // bot that leaves for the other server gets there.
+        let mut limits = control.read("reservation.limits.get", &network).await?;
+        limits["limits"]["reconnect_seconds"] = json!(0);
+        control
+            .change(
+                "reservation.limits.set",
+                json!({
+                    "network_id": control.network, "expected_revision": limits["revision"],
+                    "limits": limits["limits"],
+                }),
+            )
+            .await?;
         let rules = rules(&lobby, &survival);
         control
             .change(
