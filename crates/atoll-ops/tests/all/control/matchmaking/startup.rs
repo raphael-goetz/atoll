@@ -133,3 +133,25 @@ async fn players_of_a_failed_handoff_can_wait_again_before_the_match_ends() {
     assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
     assert_eq!(room.order(), before);
 }
+
+#[tokio::test]
+async fn a_round_starts_although_a_player_loses_the_connection_for_a_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let claims = room.collect().await;
+    for claim in &claims {
+        room.arrive(claim);
+    }
+    room.advance();
+    let start = room.command().await;
+    assert_eq!(start["action"]["start"]["match_id"], 7);
+    room.seats.edge_lost(&claims[0]).unwrap();
+    room.advance();
+    assert_eq!(room.command().await, start);
+    room.report(Some(2), Some("running")).await;
+    room.advance();
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Running
+    );
+}

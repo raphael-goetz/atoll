@@ -141,6 +141,17 @@ impl Book {
             {
                 return false;
             }
+            // Everybody had arrived when the round began to start. Whoever lost the
+            // connection since keeps the seat for a while and may be on the way back.
+            if lease.view.phase == MatchPhase::Starting {
+                if charges
+                    .iter()
+                    .any(|(claim, _)| claim.member.player == player.member.player)
+                {
+                    continue;
+                }
+                return false;
+            }
             let Some((claim, status)) = charges
                 .iter()
                 .find(|(claim, _)| claim.member == player.member)
@@ -205,7 +216,7 @@ impl Book {
                 MatchPhase::Transferring => {
                     self.intact(tx, network, now, lease, &lease.charges(ledger, now))
                 }
-                MatchPhase::Running => lease
+                MatchPhase::Starting | MatchPhase::Running => lease
                     .roster
                     .iter()
                     .any(|p| p.member.player == claim.member.player && p.team == placement.team),
@@ -418,11 +429,7 @@ impl Round<'_> {
             }
             MatchPhase::Starting => {
                 let charges = lease.charges(ledger, self.now);
-                if !book.intact(tx, self.network, self.now, lease, &charges)
-                    || charges
-                        .iter()
-                        .any(|(_, status)| *status != Status::Occupied)
-                {
+                if !book.intact(tx, self.network, self.now, lease, &charges) {
                     self.abort(book, ledger, lease);
                 } else if let Some(ack) = ack {
                     if ack.match_id == lease.view.slot
