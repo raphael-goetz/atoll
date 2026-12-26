@@ -611,6 +611,45 @@ fn start_logs(
     ])
 }
 
+/// How long the server went without a sign of health while the monitor watched.
+struct Health {
+    turn: Instant,
+    started: Instant,
+    last: Option<Instant>,
+}
+
+impl Health {
+    const LIMIT: Duration = Duration::from_secs(5);
+    /// A turn takes milliseconds. After a longer one the monitor itself stood
+    /// still, answered nobody and saw nothing.
+    const STALL: Duration = Duration::from_secs(1);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            turn: now,
+            started: now,
+            last: None,
+        }
+    }
+
+    /// Begin a turn. A stall of the monitor starts the health window again
+    /// and does not count towards the time to start. Returns its length.
+    fn turn(&mut self, now: Instant) -> Option<Duration> {
+        let stall = now.duration_since(self.turn);
+        self.turn = now;
+        (stall >= Self::STALL).then(|| {
+            self.started += stall;
+            self.last = self.last.map(|_| now);
+            stall
+        })
+    }
+
+    fn lost(&self, now: Instant) -> bool {
+        self.last
+            .is_some_and(|last| now.duration_since(last) >= Self::LIMIT)
+    }
+}
+
 /// Everything here runs on the thread that answers the server, so none of it
 /// may wait for the disk. File access belongs to [Disk].
 struct Watch<'a> {
@@ -624,21 +663,25 @@ struct Watch<'a> {
 
 impl Watch<'_> {
     fn run(&mut self, child: &mut Child, link: &mut MonitorLink) -> io::Result<&'static str> {
-        let started = Instant::now();
+        let mut health = Health::new(Instant::now());
         let mut last_sample = None;
-        let mut last_healthy = None;
         let mut paused_for_save = false;
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
         link.instructions = self.disk.instructions();
-        let mut next_probe = started;
+        let mut next_probe = health.started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
             if let Some(exit) = child.try_wait()? {
                 return Ok(exit_reason(exit, requested, self.state.runtime.as_ref()));
             }
             let now = Instant::now();
+            if let Some(stall) = health.turn(now) {
+                tracing::warn!(instance = %self.launch.instance, millis = stall.as_millis() as u64,
+                    "the monitor stood still, restarting the health window of its server");
+                link.excuse(stall);
+            }
             let mut changed = false;
             if !requested && self.disk.stop_requested()? {
                 requested = true;
@@ -706,8 +749,8 @@ impl Watch<'_> {
                     && link.fresh(now);
                 // The first tick after a long save starts a fresh probe window.
                 // Readiness still requires a successful connection.
-                if engine_ready && paused_for_save && last_healthy.is_some() {
-                    last_healthy = Some(now);
+                if engine_ready && paused_for_save && health.last.is_some() {
+                    health.last = Some(now);
                     next_probe = now;
                 }
                 paused_for_save = !engine_ready && link.saving(now);
@@ -718,27 +761,27 @@ impl Watch<'_> {
                     let ready =
                         TcpStream::connect_timeout(&endpoint, Duration::from_millis(100)).is_ok();
                     if ready {
-                        if last_healthy.is_none()
+                        if health.last.is_none()
                             && let Some(limits) = self.limits
                             && limits.apply(self.launch.steady).is_err()
                         {
                             return Ok("limits_failed");
                         }
-                        last_healthy = Some(now);
+                        health.last = Some(now);
                     }
                     changed |= ready != self.state.ready;
                     self.state.ready = ready;
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
-                if let Some(last) = last_healthy {
-                    // A save can delay ticks, not excuse a dead listener on
-                    // a runtime that is still ticking normally.
-                    if now.duration_since(last) >= Duration::from_secs(5)
-                        && (engine_ready || !link.saving(now))
-                    {
-                        return Ok("health_timeout");
-                    }
-                } else if started.elapsed().as_millis() >= u128::from(self.launch.startup_ms) {
+                // A save can delay ticks, not excuse a dead listener on
+                // a runtime that is still ticking normally.
+                if health.lost(now) && (engine_ready || !link.saving(now)) {
+                    return Ok("health_timeout");
+                }
+                if health.last.is_none()
+                    && now.duration_since(health.started).as_millis()
+                        >= u128::from(self.launch.startup_ms)
+                {
                     return Ok("startup_timeout");
                 }
             }
@@ -1003,6 +1046,25 @@ pub(crate) mod tests {
         };
         assert!(!launch.repeats(&moved));
         Ok(())
+    }
+
+    #[test]
+    fn a_stall_of_the_monitor_does_not_count_against_the_server() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut health = Health::new(start);
+        assert_eq!(health.turn(at(25)), None);
+        health.last = Some(at(25));
+        // Twenty seconds in which nobody answered or looked at the server.
+        assert_eq!(health.turn(at(20_025)), Some(Duration::from_secs(20)));
+        assert!(!health.lost(at(20_025)));
+        assert_eq!(health.started, at(20_000));
+        // The window is as strict as ever while the monitor watches.
+        for millis in (20_050..25_025).step_by(25) {
+            assert_eq!(health.turn(at(millis)), None);
+            assert!(!health.lost(at(millis)));
+        }
+        assert!(health.lost(at(25_025)));
     }
 
     #[cfg(unix)]

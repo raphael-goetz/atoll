@@ -573,6 +573,16 @@ impl MonitorLink {
         self.peer.is_some() && self.checkpoint_until.is_some_and(|until| now < until)
     }
 
+    /// Leave out a time in which this monitor did not run and read no report.
+    pub(crate) fn excuse(&mut self, stall: Duration) {
+        for at in [&mut self.last_tick, &mut self.checkpoint_until]
+            .into_iter()
+            .flatten()
+        {
+            *at += stall;
+        }
+    }
+
     fn observe_tick(&mut self, now: Instant, advanced: bool, checkpoint: bool) {
         if advanced {
             self.last_tick = Some(now);
