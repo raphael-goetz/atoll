@@ -1613,7 +1613,13 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
         kind.transform(0.),
     );
     from_map.map = vec![piece.ok_or("no piece")?];
-    engine.show_map_furniture(from_map);
+    let mut missing = from_map.clone();
+    missing.kinds.clear();
+    assert!(engine.show_map_furniture(missing).is_err());
+    let mut duplicate = from_map.clone();
+    duplicate.map.push(from_map.map[0].clone());
+    assert!(engine.show_map_furniture(duplicate).is_err());
+    engine.show_map_furniture(from_map)?;
     let template = crate::MatchTemplate {
         map: "duel".into(),
         map_id: None,

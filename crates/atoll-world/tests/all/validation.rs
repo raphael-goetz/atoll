@@ -122,7 +122,12 @@ fn placements_require_the_pinned_registry_asset_item_and_runtime_binding() -> Re
         Err(WorldError::Invalid { path, .. }) if path == "placements/statue"
     ));
     runtime.placements.insert(asset, (revision, item));
-    maps.validate_target(candidate.id(), &runtime)?;
+    // Matching IDs alone cannot make a rig appear in an arena that only
+    // restores placed furniture.
+    assert!(matches!(
+        maps.validate_target(candidate.id(), &runtime),
+        Err(WorldError::Invalid { path, .. }) if path.starts_with("placements/statue")
+    ));
     runtime
         .placements
         .insert(asset, (revision, ContentId::generate()));

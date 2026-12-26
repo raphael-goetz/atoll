@@ -3,9 +3,10 @@
 //! of its terrain already.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, hash_map::Entry},
     path::Path,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use atoll_content::ContentId;
@@ -100,8 +101,15 @@ pub fn saved_furniture(world: &Path) -> Result<Vec<FurnitureRecord>, EngineError
 /// Shows the pieces of the map in every match world.
 struct Matches {
     actors: Actors,
-    pieces: Vec<ActorSpec>,
-    shown: Mutex<HashMap<Uuid, Vec<ActorId>>>,
+    pieces: Vec<(Uuid, ActorSpec)>,
+    shown: Mutex<HashMap<Uuid, Shown>>,
+}
+
+/// Match-local actor handles, keyed by the permanent IDs of the map pieces.
+#[derive(Default)]
+struct Shown {
+    actors: HashMap<Uuid, ActorId>,
+    retry: Option<Instant>,
 }
 
 impl Matches {
@@ -115,30 +123,43 @@ impl Matches {
             .map(|world| world.uuid)
             .collect();
         let mut shown = lock(&self.shown);
-        shown.retain(|world, actors| {
+        shown.retain(|world, shown| {
             let open = worlds.contains(world);
             if !open {
-                for actor in actors.drain(..) {
+                for (_, actor) in shown.actors.drain() {
                     self.actors.remove(actor);
                 }
             }
             open
         });
         for world in worlds {
-            shown.entry(world).or_insert_with(|| {
-                let mut actors = Vec::new();
-                for piece in &self.pieces {
-                    let mut spec = piece.clone();
-                    spec.world = Some(world);
-                    match self.actors.spawn(spec) {
-                        Ok(actor) => actors.push(actor),
-                        Err(error) => {
-                            tracing::warn!(%error, "cannot show furniture of a match's map");
+            let shown = shown.entry(world).or_default();
+            if shown.actors.len() == self.pieces.len()
+                || shown.retry.is_some_and(|at| Instant::now() < at)
+            {
+                continue;
+            }
+            // Actor capacity is shared by matches. A full table should not
+            // permanently hide a piece after another match has closed.
+            for (id, piece) in &self.pieces {
+                let Entry::Vacant(slot) = shown.actors.entry(*id) else {
+                    continue;
+                };
+                let mut spec = piece.clone();
+                spec.world = Some(world);
+                match self.actors.spawn(spec) {
+                    Ok(actor) => {
+                        slot.insert(actor);
+                    }
+                    Err(error) => {
+                        if shown.retry.is_none() {
+                            tracing::warn!(%error, "waiting to show map furniture");
                         }
+                        shown.retry = Some(Instant::now() + Duration::from_secs(1));
+                        break;
                     }
                 }
-                actors
-            });
+            }
         }
     }
 }
@@ -157,17 +178,28 @@ impl RunningEngine {
     /// Show the pieces of [`FurnitureContent::map`] in every match of an arena.
     /// They are part of the map: nobody can use, turn or remove them. Call it
     /// once, before the first match.
-    pub fn show_map_furniture(&self, mut content: FurnitureContent) {
+    pub fn show_map_furniture(&self, mut content: FurnitureContent) -> Result<(), EngineError> {
         if self.server.pack_channel.get().is_none() {
             content.release = None;
         }
-        let pieces: Vec<_> = content
-            .map
-            .iter()
-            .filter_map(|piece| content.actor(piece))
-            .collect();
+        if content.map.len() > crate::actors::MAX_ACTORS {
+            return Err(EngineError::InvalidConfig(
+                "too many map pieces for a match",
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        let mut pieces = Vec::with_capacity(content.map.len());
+        for record in &content.map {
+            if !ids.insert(record.id) {
+                return Err(EngineError::InvalidConfig("duplicate map piece identity"));
+            }
+            let spec = content.actor(record).ok_or(EngineError::InvalidConfig(
+                "a map piece has no usable model",
+            ))?;
+            pieces.push((record.id, spec));
+        }
         if pieces.is_empty() {
-            return;
+            return Ok(());
         }
         let matches = Arc::new(Matches {
             actors: self.actors(),
@@ -177,5 +209,6 @@ impl RunningEngine {
         self.server
             .plugin_manager
             .register_blocking::<ServerTickEndEvent, _>(matches, EventPriority::Lowest, None);
+        Ok(())
     }
 }

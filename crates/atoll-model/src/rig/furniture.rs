@@ -45,6 +45,13 @@ impl FurniturePose<'_> {
     /// Recover the occupied cell and snapped turn, rejecting unsupported poses.
     #[must_use]
     pub fn resolve(&self, origin: [f64; 3], transform: [[f32; 4]; 3]) -> Option<([i32; 3], f64)> {
+        // Leave room for the cells of the turned model before converting
+        // to the engine's integer coordinates.
+        let margin = 2. * f64::from(atoll_content::MAX_FURNITURE_REACH);
+        let range = (f64::from(i32::MIN) + margin)..=(f64::from(i32::MAX) - margin);
+        if !origin.iter().all(|n| range.contains(n)) {
+            return None;
+        }
         // Take the model's own rotation away again. The first row of what is
         // left holds the cosine and the sine of the turn.
         let base = self.base().linear;

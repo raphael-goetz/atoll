@@ -153,6 +153,37 @@ fn metadata_needs_edit_rights_at_both_ends_of_a_bench() -> Result {
     Ok(())
 }
 
+#[test]
+fn release_accepts_a_pinned_piece_but_rejects_a_pose_the_match_cannot_show() -> Result {
+    let fixture = Fixture::new()?;
+    let (map, mut piece) = map(&fixture)?;
+    let maps = MapStore::new(fixture.store.clone());
+    let head = maps.get("local", map)?.branches["main"];
+    let mut metadata = maps.metadata(head)?;
+    metadata.placements.clear();
+    piece.position.xyz = [0.5, 65., 0.5];
+    piece.transform = [[1., 0., 0., 0.], [0., 1., 0., 0.5], [0., 0., 1., 0.]];
+    metadata.placements.insert("seat".into(), piece.clone());
+    let target = atoll_world::Target {
+        game_version: atoll_world::GAME_VERSION.into(),
+        data_version: atoll_world::DATA_VERSION,
+        dependencies: maps.manifest(head)?.dependencies,
+        placements: [(piece.asset, (piece.revision, piece.item))].into(),
+        required: Default::default(),
+    };
+    let check = |metadata: &MapMetadata| {
+        maps.validate_target(maps.stage_metadata(head, metadata)?.id(), &target)
+    };
+    check(&metadata)?;
+    piece.transform[0][3] = 0.25;
+    metadata.placements.insert("seat".into(), piece);
+    assert!(matches!(
+        check(&metadata),
+        Err(atoll_world::WorldError::Invalid { path, .. }) if path == "placements/seat"
+    ));
+    Ok(())
+}
+
 fn placements(
     fixture: &Fixture,
     map: MapId,
