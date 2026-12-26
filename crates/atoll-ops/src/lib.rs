@@ -469,7 +469,7 @@ impl Registry {
             .or_else(|| appeals::audit_target(name, &call.input))
             .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
-            .or_else(|| mutation::observation_target(name, &call.input));
+            .or_else(|| mutation::player_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
         // Agent surfaces audit every call with redacted arguments. Redact the

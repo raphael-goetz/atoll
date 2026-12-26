@@ -360,6 +360,9 @@ async fn denied_exports_and_evidence_reads_leave_redacted_immutable_records_unti
         );
         if op == evidence {
             assert_eq!(row.target, cases::audit_reference(case));
+        } else {
+            assert_eq!(row.target.len(), 64);
+            assert!(row.target.bytes().all(|b| b.is_ascii_hexdigit()));
         }
     }
     // The audit owner appends a fresh sequence even on revocation. No caller

@@ -88,13 +88,15 @@ fn hashed(resources: &[String]) -> String {
     hash.finalize().to_hex().to_string()
 }
 
-/// The player a refused `observe.start` named, written as for an accepted one.
-pub(super) fn observation_target(name: &str, input: &Value) -> Option<String> {
-    if name != "observe.start" {
-        return None;
-    }
-    let player = input
-        .get("target")?
+/// Correlate refusals with calls for the same player without recording the
+/// reference itself. Invalid references and self requests have no target.
+pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
+    let subject = match name {
+        "observe.start" => input.get("target")?,
+        crate::privacy::EXPORT_JOB | crate::privacy::ERASE_JOB => input,
+        _ => return None,
+    };
+    let player = subject
         .get("reference")?
         .as_str()?
         .parse::<PlayerRef>()
