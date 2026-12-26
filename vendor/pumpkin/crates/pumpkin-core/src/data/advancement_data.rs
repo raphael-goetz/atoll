@@ -3,7 +3,7 @@ use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement
 use pumpkin_data::Advancement;
 use pumpkin_util::identifier::Identifier;
 use std::fs::create_dir_all;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 use tracing::error;
@@ -81,7 +81,7 @@ impl AdvancementManager {
             return Err(AdvancementDataError::Io(e));
         }
         for (path, json) in to_write {
-            tokio::fs::write(&path, json)
+            replace_file(&path, json)
                 .await
                 .map_err(AdvancementDataError::Io)?;
         }
@@ -92,6 +92,20 @@ impl AdvancementManager {
     pub async fn save_player(&self, player: &Arc<Player>) -> Result<(), AdvancementDataError> {
         self.save_all_players(slice::from_ref(player)).await
     }
+}
+
+/// Writes beside the file and then takes its place. A process that dies in
+/// between must not leave half a file: its player could not log in again.
+pub(crate) async fn replace_file(path: &Path, json: String) -> std::io::Result<()> {
+    let new = path.with_extension("json.new");
+    let result = match tokio::fs::write(&new, json).await {
+        Ok(()) => tokio::fs::rename(&new, path).await,
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&new).await;
+    }
+    result
 }
 
 #[cfg(test)]

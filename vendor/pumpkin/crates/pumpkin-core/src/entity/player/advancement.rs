@@ -3,7 +3,7 @@ pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;
 
-use crate::data::advancement_data::AdvancementManager;
+use crate::data::advancement_data::{AdvancementManager, replace_file};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use indexmap::IndexMap;
@@ -460,7 +460,7 @@ impl PlayerAdvancement {
             error!("Failed to create player advancement directory : {e}");
             return Err(AdvancementDataError::Io(e));
         }
-        tokio::fs::write(&self.path, json)
+        replace_file(&self.path, json)
             .await
             .map_err(AdvancementDataError::Io)?;
         Ok(())

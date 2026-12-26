@@ -51,6 +51,43 @@ async fn wait_for_lamp(engine: &RunningEngine, on: bool) -> Result {
     Ok(())
 }
 
+/// A save that dies halfway must not leave half a file, which would refuse the
+/// player's next login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_advancement_save_keeps_the_last_one() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..EngineConfig::default()
+    })
+    .await?;
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let at = Vector3::new(0.5, 80., 0.5);
+    let player = engine
+        .server
+        .spawn_simulated_player_with_persistence(&world, "Saved", at, GameMode::Creative, true)
+        .await?;
+    engine.checkpoint().await?;
+    let id = player.player().gameprofile.id;
+    let file = dir
+        .path()
+        .join(format!("world/players/advancements/{id}.json"));
+    let saved = std::fs::read(&file)?;
+    // Nothing can be written under the name of the new file.
+    let new = file.with_extension("json.new");
+    std::fs::create_dir(&new)?;
+    assert!(engine.checkpoint().await.is_err());
+    assert_eq!(std::fs::read(&file)?, saved);
+    std::fs::remove_dir(&new)?;
+    engine.checkpoint().await?;
+    assert!(!new.exists());
+    player.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn survival_generates_simulates_and_restores_player_and_terrain() -> Result {
     let dir = tempfile::tempdir()?;
