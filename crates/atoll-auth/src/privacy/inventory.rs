@@ -118,6 +118,18 @@ const KINDS: &str = "
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json
     results.jsonl {name}.log profile-{scenario}-{bots}-{}.txt
     {component}.json {id}.json {name}.json {}.json {sequence:020}.cmd {sequence:020}.json
+    .atoll .atoll-base .atoll-matches .atoll-static .atoll.lock .lock
+    agent.lock monitor.lock CURRENT checkpoints generations generation
+    control profiles server proxy node engine edge instances instance
+    players data world worlds dimensions DIM1 DIM-1 poi region
+    commands console last limits_failed stop locks lock status
+    backup build blobs private-exports uploads objects staging
+    cache catalog content games items kraken-cache-v1 journal
+    results refused clicks sanctions db store tmp dev lobby
+    proxy.prom cpu.max memory.max .rustc_info.json README.md summary.md
+    atoll-proxy atoll-server crates docs game-guests src target release
+    game.wasm test_game.wasm test_game_next.wasm examples completions
+    upload offline .atoll-privacy privacy-nodes
 ";
 
 #[derive(Default)]
@@ -149,6 +161,10 @@ impl Found {
     fn scan(&mut self, file: &str, text: &str) {
         let code = production(text);
         let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            !compact.contains("Table::<") && !compact.contains("TableDefinition::<"),
+            "use a typed declaration with a literal table name in {file}"
+        );
         for marker in ["Table::new(", "TableDefinition::new("] {
             for rest in compact.split(marker).skip(1) {
                 if let Some(literal) = rest.strip_prefix('"') {
@@ -191,6 +207,16 @@ impl Found {
             self.writers.insert(file.to_owned(), writes);
         }
 
+        // A shared helper may get a new destination without introducing a
+        // new writer. Include paths with a new extension or none at all.
+        for path in compact.split(".join(\"").skip(1) {
+            if let Some((path, _)) = path.split_once('"')
+                && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
+                && name.bytes().any(|b| b.is_ascii_alphanumeric())
+            {
+                self.kinds.insert(name.to_owned());
+            }
+        }
         for name in code.split('"') {
             if name
                 .bytes()
@@ -211,7 +237,9 @@ impl Found {
             if name == "tests" || name == "tests.rs" || name.ends_with("_tests.rs") {
                 continue;
             }
-            if path.is_dir() {
+            if path.is_symlink() {
+                continue;
+            } else if path.is_dir() {
                 self.walk(root, &path);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
                 let key = path
@@ -255,6 +283,9 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
     }
     for &(path, count, owner) in WRITERS {
         assert!(!owner.is_empty());
+        if matches!(owner, "world" | "console" | "edits") {
+            assert!(registry.sources.iter().any(|source| source.name == owner));
+        }
         if found.writers.get(path) == Some(&count) {
             found.writers.remove(path);
         }
@@ -279,9 +310,13 @@ fn new_tables_files_and_writes_in_known_modules_are_detected() {
         fs::write(path, bytes)?;
         file.persist(path)?;
         publish(dir.join("unregistered.json"), &contacts)?;
+        publish(dir.join("other.unregistered"), &contacts)?;
+        publish(dir.join("new_contacts"), &contacts)?;
     "#,
     );
     assert!(found.tables.contains("unregistered.contacts"));
     assert!(found.kinds.contains("unregistered.json"));
+    assert!(found.kinds.contains("other.unregistered"));
+    assert!(found.kinds.contains("new_contacts"));
     assert_eq!(found.writers["atoll-server/src/network.rs"], 2);
 }
