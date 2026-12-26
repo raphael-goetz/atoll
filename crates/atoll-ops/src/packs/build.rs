@@ -178,8 +178,13 @@ fn reusable(
         Err(e) if e.code == ErrorCode::NotFound => ReleaseKind::Changes,
         Err(e) => return Err(e),
     };
+    // A partial restore is a new mix of entries, so it counts as a change.
     if let ReleaseKind::Rollback(source) = kind {
-        return nearest(Some(source));
+        match cms.release(source) {
+            Ok(earlier) if earlier.digest == manifest.digest => return nearest(Some(source)),
+            Err(e) if e.code != ErrorCode::NotFound => return Err(e),
+            _ => {}
+        }
     }
     let own = nearest(manifest.parent)?;
     let ReleaseKind::Promotion(source) = kind else {
@@ -1836,6 +1841,41 @@ mod tests {
         );
         let again = f.follow(f.restore(second));
         assert_eq!((again.packs, again.registry), (blue.packs, blue.registry));
+    }
+
+    #[test]
+    fn a_partial_restore_of_a_text_keeps_the_pack_of_the_running_release() {
+        let f = Fixture::new();
+        let png = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &png);
+        f.cms
+            .register_schema(Schema::new("note", 1, json!({"type": "string"})))
+            .unwrap();
+        let key = "demo:note".parse().unwrap();
+        let note = f.cms.create(key, "note", 1, json!("Hello")).unwrap();
+        let first = f.release(&[&note, &f.item("coin")].map(|row| DraftEdit::Pin(row.reference())));
+        f.follow(first);
+        let changed = f.cms.update(note.id, 1, 1, json!("Bye")).unwrap();
+        let gem = f.item("gem");
+        let second = f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
+        let running = f.follow(second);
+
+        let author = AccountId::generate();
+        let draft = f
+            .cms
+            .restore_entries(first, &[note.id].into(), author)
+            .unwrap();
+        let restored = f.publish(draft);
+        let build = f.follow(restored);
+        assert_eq!(
+            (build.packs, build.registry),
+            (running.packs, running.registry)
+        );
+        let reused = f
+            .store
+            .read(|tx| Ok(PackHost::sources(tx, &f.scope(), &[restored].into())))
+            .unwrap();
+        assert_eq!(reused.unwrap(), [second].into());
     }
 
     #[test]
