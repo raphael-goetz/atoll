@@ -780,6 +780,13 @@ impl Player {
     }
 }
 
+/// A vanilla block click can send a second packet with the next sequence
+/// number. Leave that number free so consecutive script steps always count
+/// as separate clicks, even in the same tick. A script has at most 256 steps.
+fn click_sequence(step: usize) -> i32 {
+    i32::try_from((step + 1) * 2).unwrap_or(i32::MAX)
+}
+
 /// Let the bots do the steps of the objective, together at each step.
 async fn play(
     players: &mut Vec<Player>,
@@ -796,9 +803,7 @@ async fn play(
                 .map(|p| p.bot.entity_id()),
             _ => None,
         };
-        // A validated script has at most 256 steps. A new sequence for each
-        // use keeps vanilla block acknowledgements in order.
-        let sequence = i32::try_from(index + 1).unwrap_or(i32::MAX);
+        let sequence = click_sequence(index);
         let mut acting = JoinSet::new();
         let mut idle = Vec::new();
         for (place, mut player) in std::mem::take(players).into_iter().enumerate() {
@@ -850,6 +855,14 @@ async fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scripted_click_leaves_room_for_the_block_click_follow_up() {
+        for step in 1..256 {
+            let follow_up = click_sequence(step - 1) + 1;
+            assert!(click_sequence(step) > follow_up);
+        }
+    }
 
     #[test]
     fn only_a_private_system_marker_acknowledges_delivery() {
