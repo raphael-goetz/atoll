@@ -2735,15 +2735,21 @@ impl World {
         // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
-        if self.level.capabilities.dynamic_light {
-            self.level.light_engine.drain_queued(&self.level);
-        }
+        #[cfg(feature = "dynamic-light")]
+        let light_updates = self.level.capabilities.dynamic_light.then(|| {
+            self.level.work.light_passes.fetch_add(1, Relaxed);
+            self.level.light_engine.drain_queued(&self.level)
+        });
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
         // After player packets and scheduled ticks, before entities, like vanilla: a block
         // placed by a packet is already there when an event queued last tick runs.
         self.flush_block_updates();
+        #[cfg(feature = "dynamic-light")]
+        if let Some(updates) = light_updates {
+            self.flush_light_updates(updates);
+        }
         self.flush_synced_block_events();
         self.handling_tick.store(false, Ordering::Relaxed);
 
@@ -3166,6 +3172,43 @@ impl World {
         }
     }
 
+    /// Send after the blocks that produced the light. The next batch of newly watched
+    /// chunks is encoded later in the tick and already includes the updated arrays.
+    #[cfg(feature = "dynamic-light")]
+    fn flush_light_updates(&self, updates: pumpkin_world::lighting::runtime::LightUpdates) {
+        if updates.is_empty() {
+            return;
+        }
+        let players = self.players.load();
+        for (pos, changed) in updates {
+            let mut viewers = players
+                .iter()
+                .filter(|player| {
+                    player.world().uuid == self.uuid
+                        && player
+                            .watched_section
+                            .load()
+                            .is_within_distance(pos.x, pos.y)
+                        && player
+                            .chunk_sender
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .is_chunk_sent(&pos)
+                })
+                .peekable();
+            if viewers.peek().is_none() {
+                continue;
+            }
+            let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|c| c.value().clone()) else {
+                continue;
+            };
+            match crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed) {
+                Ok(packet) => Self::broadcast_java_players(&packet, viewers),
+                Err(error) => warn!(?pos, %error, "Could not encode a chunk light update"),
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn flush_block_updates(&self) {
         let mut block_state_updates_by_chunk_section: HashMap<
@@ -3188,7 +3231,6 @@ impl World {
         }
 
         // TODO: only send packet to players who have the chunks loaded
-        // TODO: Send light updates to update the wire directly next to a broken block
         for (chunk_section, updates) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;

@@ -102,6 +102,7 @@ pub struct SubsystemWork {
     pub mob_ai_steps: AtomicU64,
     pub spawn_censuses: AtomicU64,
     pub comparator_passes: AtomicU64,
+    pub light_passes: AtomicU64,
 }
 
 /// Host-provided settings applied before opening storage or starting workers.

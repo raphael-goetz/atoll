@@ -193,13 +193,16 @@ impl DynamicLightEngine {
         let Some((light_level, from_id)) = Self::increase_source(cursor, pos, entry, false) else {
             return;
         };
-        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
-            if let Some(new_light) =
+        Self::for_each_neighbor(cursor, pos, false, |chunk, cell, neighbor_pos, dir| {
+            let Some(new_light) =
                 ChunkCursor::raise_light::<SkyLightProvider>(chunk, cell, from_id, dir, light_level)
-                && new_light > 0
-            {
+            else {
+                return false;
+            };
+            if new_light > 0 {
                 self.queue_sky_light_increase(neighbor_pos, new_light);
             }
+            true
         });
     }
 
@@ -209,7 +212,7 @@ impl DynamicLightEngine {
         pos: &BlockPos,
         removed_light: u8,
     ) {
-        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+        Self::for_each_neighbor(cursor, pos, false, |chunk, cell, neighbor_pos, dir| {
             let lowered = ChunkCursor::lower_light::<SkyLightProvider, _>(
                 chunk,
                 cell,
@@ -235,6 +238,9 @@ impl DynamicLightEngine {
             // Only once the darkening landed (below `min_y` used to stay at sky=15 and loop).
             if let Some((neighbor_light, true)) = lowered {
                 self.queue_sky_light_decrease(neighbor_pos, neighbor_light);
+                true
+            } else {
+                false
             }
         });
     }
