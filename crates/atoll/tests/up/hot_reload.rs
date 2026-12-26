@@ -13,6 +13,27 @@ use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use super::*;
 
+// Grants, mob spawns and menus share the same per-server console budget.
+// Retry a rejected command only when the relay explicitly says to do so.
+async fn relay(staff: &Client, name: &str, input: Value) -> Result<()> {
+    timeout(WAIT, async {
+        loop {
+            match on_arrival(staff, name, input.clone()).await {
+                Err(error)
+                    if error
+                        .downcast_ref::<ApiError>()
+                        .is_some_and(|e| e.code == ErrorCode::RateLimited && e.retryable) =>
+                {
+                    sleep(Duration::from_millis(500)).await;
+                }
+                result => return result.map(|_| ()),
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for the relay to accept {name}"))?
+}
+
 /// Edit several entries in a single draft and publish their exact candidate.
 async fn edit(staff: &Client, patches: &[(&Value, Value)]) -> Result<String> {
     let input = json!({"environment": "dev", "name": "Harbor changes"});
@@ -109,7 +130,7 @@ impl Viewer {
         let mut input = server.clone();
         input["player"] = json!(self.bot.uuid());
         input["menu"] = menu.clone();
-        on_arrival(staff, "menu.open", input).await?;
+        relay(staff, "menu.open", input).await?;
         let (window, _, actual) = page(&mut self.bot).await?;
         ensure!(
             actual == label,
@@ -238,7 +259,7 @@ impl Stool {
         give["player"] = json!(builder.bot.uuid());
         give["id"] = item.clone();
         give["count"] = json!(1);
-        on_arrival(staff, "item.deliver", give).await?;
+        relay(staff, "item.deliver", give).await?;
         builder.updated(item, "Stool", 16, false, None).await?;
         let [x, y, z] = builder.bot.position().map(|n| n.floor() as i32);
         let floor = [x + 2, y - 1, z];
@@ -327,7 +348,7 @@ impl Wolf {
         input["mob"] = kind.clone();
         input["position"] = json!(at);
         input["yaw"] = json!(180);
-        replanned(staff, "mob.spawn", input).await?;
+        relay(staff, "mob.spawn", input).await?;
         let hitbox = piece(hunter).await.context("the mob's hitbox")?;
         ensure!(piece(other).await? == hitbox);
         Ok(Self { at, hitbox })
@@ -541,7 +562,7 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
         give["player"] = json!(viewer.bot.uuid());
         give["id"] = item.clone();
         give["count"] = json!(1);
-        on_arrival(&staff, "item.deliver", give).await?;
+        relay(&staff, "item.deliver", give).await?;
         viewer.updated(item, "Ticket", 16, false, None).await?;
         viewer.open(&staff, &server, menu, "Harbor").await?;
         viewer.check_wire(None, false)?;
