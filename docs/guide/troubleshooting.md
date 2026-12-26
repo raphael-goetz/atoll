@@ -17,7 +17,8 @@ from an operation. `--json` turns both into machine-readable output. Set
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
 | A player sees "The connection to the server was interrupted" | The proxy ended the connection: no server could take the player, the client did not answer in time or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log of `atoll up`. It names the cause and no player. |
-| A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
+| A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read or are damaged. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
+| A player sees "Your previous session is still closing" | The same player is still connected, or their last save has not finished after ten seconds. The server lets nobody in before that save. | Try again. If it stays, check the disk and the log for a save that hangs. |
 | The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
@@ -38,23 +39,59 @@ account does not matter: the client reports it, but in Atoll it
 
 The server refuses a player whose saved data exists but cannot be read, and
 leaves the file as it is. Its log has a line with `Cannot read a player data
-file` or `Cannot read a player's advancements`, the path and the cause.
+file` or `Cannot read a player's advancements` and the cause. The line does not
+name the player, because logs leave the server. Compare its time with the
+player's login, and find their UUID in `usercache.json` in the server's `data`
+folder. The files are `players/data/<uuid>.dat` and
+`players/advancements/<uuid>.json` in the world folder.
 
-- Permission or disk error: fix the cause. The player can join again at once,
-  without a restart.
-- Damaged file: stop the server and put the same file from a checkpoint or a
-  backup in its place. If you have none, move the file away. The player then
-  starts with an empty inventory, or without advancements.
+If the cause is a permission or a disk error, fix it. The player can join again
+without a restart. If the file is damaged, work in this order:
 
-Advancements of another Minecraft version do not refuse the player. They are
-not loaded, and nothing is saved over them. A single item that the server does
-not know is still dropped when its owner joins.
+1. **Save a good copy first, while the server still runs.** A world keeps only
+   its two newest checkpoints, and stopping the server writes another one. Look
+   for the file in `.atoll/checkpoints/*/players/` in the world folder, or in a
+   backup. Copy it to a private folder outside the world. A checkpoint that is
+   newer than the damage holds the damaged file. `gzip -t <file>` finds a
+   `.dat` file that was cut off, but not every other damage.
+2. Stop the server.
+3. Move the damaged file out of the world folder and put the good copy in its
+   place, with the same name, owner and permissions.
+4. Start the server and let the player join. Then delete both copies outside
+   the world. Erasure requests do not reach them.
+
+Without a good copy, leave out the second half of step 3. The player then
+starts with an empty inventory, or without advancements.
+
+- **A world on top of a published one:** put the good copy into the server's
+  own world folder, also if the log line says `layer="base"`. Never change the
+  published world: the server then refuses to start with `overlay belongs to
+  another base`. If you only remove the server's own file, the player gets the
+  older one from the published world.
+- **A file from a backup:** do not bring back the file of a player whose data
+  was erased after that backup. `atoll restore` repeats such erasures. A file
+  that you copy by hand skips them.
+
+Advancements of another Minecraft version do not refuse the player if the file
+is complete JSON and names its version. They are not loaded, nothing is saved
+over them, and the player earns no advancements or rewards until the file fits
+the server again. A single item that the server does not know is still dropped
+when its owner joins.
+
+## Stored chunks or entities cannot be read
 
 A checkpoint that fails with `Entities were not saved` names chunks whose
 stored entities cannot be read. The entities that are there now stay in the
-running world. Repair or restore the region file in the world's `entities`
-folder; the next checkpoint then includes them. A server that stops before
-that loses them.
+running world and are lost when the server stops. A log line with `Pump region`
+and `has an invalid entry` names a region file that is shorter than its own
+table says. The server does not replace such a file with new terrain.
+
+Repair a region like a player file: save a good copy first, stop the server,
+then replace the file. It is in `region` or `entities` in the folder of its
+dimension, and its name has the region's two numbers. Never replace it while
+the server runs, because the server keeps region files open. One file holds 32
+by 32 chunks. All of them go back to the time of the copy, so take the files of
+`region` and `entities` from the same checkpoint.
 
 ## A restored installation does not start
 
