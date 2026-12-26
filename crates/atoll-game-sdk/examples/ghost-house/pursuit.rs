@@ -215,10 +215,17 @@ pub(super) fn tick(
         frame.solid = !ctx.line_clear(eye(at), eye(at)).unwrap_or(false);
         if frame.solid {
             let interval = u64::from(tuning.scratch_ticks);
-            for (i, listener) in people.iter().enumerate() {
-                if !hunter.resting(now)
-                    && now % interval == i as u64
-                    && distance2(at, listener.pos) <= f64::from(tuning.scratch_range).powi(2)
+            // A thin wall can take less than a second to cross. Warn the
+            // first listener on entry and spread a crowd across eight ticks.
+            if !hunter.resting(now) {
+                let reach = f64::from(tuning.scratch_range).powi(2);
+                for listener in r
+                    .seats
+                    .iter_mut()
+                    .filter(|s| {
+                        s.active() && now >= s.scratch_after && distance2(at, s.pos) <= reach
+                    })
+                    .take(2)
                 {
                     check(
                         ctx,
@@ -227,6 +234,7 @@ pub(super) fn tick(
                             Sound::new(assets::sound(assets::RAP, gear.released())).at(eye(at)),
                         ),
                     );
+                    listener.scratch_after = now + interval;
                 }
             }
         } else {

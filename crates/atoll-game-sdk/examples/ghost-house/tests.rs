@@ -1403,7 +1403,7 @@ fn the_wall_knocks_privately_and_occludes_the_dust() {
     let at = presence(&g).unwrap();
     move_to(&mut g, 0, Vec3 { x: at.x + 3., ..at });
     g.mock().obstructed = true;
-    g.tick(1020);
+    g.tick(1002);
     let calls = g.mock().take();
     assert!(calls.iter().any(|a| matches!(a, Action::Sound(Some(1), sound) if sound.name == assets::RAP && sound.at.is_some())));
     assert!(
@@ -1411,6 +1411,13 @@ fn the_wall_knocks_privately_and_occludes_the_dust() {
             .iter()
             .any(|a| matches!(a, Action::Particles(_, d) if d.color == 0xd4eff2))
     );
+    for tick in 1003..=1022 {
+        g.tick(tick);
+        let knocks = g.mock().take().into_iter()
+            .filter(|a| matches!(a, Action::Sound(Some(1), sound) if sound.name == assets::RAP && sound.at.is_some()))
+            .count();
+        assert_eq!(knocks, usize::from(tick == 1022));
+    }
     g.mock().obstructed = false;
     use_item(&mut g, 0, Kind::Medium.item(), 0);
     g.tick(1023);

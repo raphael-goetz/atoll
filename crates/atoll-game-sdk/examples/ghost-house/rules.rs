@@ -151,6 +151,7 @@ pub(super) struct Seat {
     pub(super) pos: Vec3,
     pub(super) previous: Vec3,
     pub(super) swings: Option<u32>,
+    pub(super) scratch_after: u64,
     pub(super) dark_until: u64,
     pub(super) alone: bool,
     // On rejoin the current engine sample still shows the arrival tile.
@@ -372,6 +373,7 @@ impl Round {
                     pos,
                     previous: pos,
                     swings: None,
+                    scratch_after: 0,
                     dark_until: 0,
                     alone: n == 1,
                     resume_at: 0,
