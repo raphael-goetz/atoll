@@ -22,6 +22,7 @@ async fn a_released_mob_is_spawned_and_cleared_through_the_relay() -> Result<()>
     let spawn = |release, kind, registry| Command::Spawn(release, kind, registry, place, 90);
     let good = spawn(content.release, mob, content.digest);
     assert!(deliver(&engine, &content, &good).is_err(), "not installed");
+    assert!(reload(engine.mobs(), Some(&content)).is_err());
     install(&engine, Some(&content))?;
     let mobs = engine.mobs().context("no mobs")?;
 
@@ -48,7 +49,46 @@ async fn a_released_mob_is_spawned_and_cleared_through_the_relay() -> Result<()>
 
     deliver(&engine, &content, &Command::Clear(Some(rig)))?;
     assert_eq!(mobs.list().len(), 1);
-    deliver(&engine, &content, &Command::Clear(None))?;
+
+    // Neither a removed kind nor a changed body may slip through a live update.
+    let mut next = Content {
+        release: ReleaseId::generate(),
+        digest: BlobId::digest(b"next"),
+        mobs: content.mobs.clone(),
+    };
+    assert!(reload(engine.mobs(), None).is_err());
+    next.mobs
+        .mobs
+        .get_mut(&mob)
+        .context("no kind")?
+        .1
+        .stats
+        .max_health = 10.;
+    assert!(reload(engine.mobs(), Some(&next)).is_err());
+    assert_eq!(mobs.list(), std::slice::from_ref(golem));
+    next.mobs
+        .mobs
+        .get_mut(&mob)
+        .context("no kind")?
+        .1
+        .stats
+        .max_health = 20.;
+    let switch = reload(engine.mobs(), Some(&next))?;
+    let actors = engine.actors();
+    let (previous, release) = (content.release, next.release);
+    engine
+        .commands()
+        .try_enqueue(move |_| {
+            switch();
+            actors.repin(previous, release);
+        })?
+        .wait()
+        .await?;
+    assert_eq!(mobs.list(), std::slice::from_ref(golem));
+    assert!(deliver(&engine, &next, &good).is_err());
+    deliver(&engine, &next, &spawn(next.release, mob, next.digest))?;
+    assert_eq!(mobs.list().len(), 2);
+    deliver(&engine, &next, &Command::Clear(None))?;
     assert!(mobs.list().is_empty());
     engine.shutdown().await?;
     Ok(())

@@ -21,6 +21,7 @@ struct Snapshot {
     items: PreparedItems,
     menus: menus::Prepared,
     actors: Option<Arc<mobs::Content>>,
+    mobs: Switch,
     hud: Switch,
     sounds: Switch,
 }
@@ -34,6 +35,7 @@ async fn prepare(
     hud: hud::Commands,
     sounds: Sounds,
     template: Option<TemplateId>,
+    mobs: Option<atoll_pumpkin::mobs::Mobs>,
 ) -> Result<Snapshot> {
     let source = request
         .source
@@ -56,12 +58,17 @@ async fn prepare(
         let staged = prepared.as_ref().map(items::Prepared::source);
         let bytes = staged.as_deref();
         let pinned = (active.view, active.release);
+        let actors =
+            mobs::load(Some(&pinned), bytes).context("The mob or rig registry is invalid.")?;
         Ok(Snapshot {
             items: items::encode(active.release, prepared, &locale)
                 .context("An item cannot be represented by this server.")?,
             menus: menus::prepare(&pinned, bytes).context("The menu registry is invalid.")?,
-            actors: mobs::load(Some(&pinned), bytes)
-                .context("The mob or rig registry is invalid.")?,
+            mobs: Box::new(
+                mobs::reload(mobs, actors.as_deref())
+                    .context("The mob definitions changed beyond their drops.")?,
+            ),
+            actors,
             hud: Box::new(
                 hud.reload(&pinned, bytes)
                     .context("The HUD registry is invalid.")?,
@@ -100,6 +107,7 @@ impl Activation {
                 items();
             }),
             Box::new(engine.repin_blocks(release)),
+            next.mobs,
             Box::new(move || actors.repin(previous, release)),
             next.hud,
             next.sounds,
@@ -222,6 +230,7 @@ impl Driver {
                     actors.hud.clone(),
                     self.sounds.clone(),
                     link.template(),
+                    engine.mobs(),
                 )),
             });
             return Ok(());
