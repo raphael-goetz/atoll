@@ -17,7 +17,7 @@ use tokio::{task::spawn_blocking, time::sleep};
 use uuid::Uuid;
 
 use super::{
-    BuildNetwork, GameEvent, Key, api_error, locked,
+    BuildNetwork, GameEvent, Key, api_error, crowded, locked,
     runs::{self, Wanted},
 };
 use crate::{
@@ -704,10 +704,12 @@ impl BuildNetwork {
                 let saved = project.save().await;
                 drop(edit);
                 Ok(Left::text(match saved {
-                    Ok(_) => "Saved. This is the project's newest revision now",
+                    Ok(_) => "Saved. This is the project's newest revision now".to_owned(),
                     Err(error) => {
                         tracing::error!(%error, "a builder's save failed");
-                        "The project could not be saved. It stays open, and the next save has everything"
+                        crowded(&error).unwrap_or_else(|| {
+                            "The project could not be saved. It stays open, and the next save has everything".into()
+                        })
                     }
                 }))
             }

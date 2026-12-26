@@ -75,7 +75,12 @@ const IDENTITY: &[u8] = b"atoll:";
 /// it has none. A server turns every stack with such an identity into the real
 /// item, so only a world that our own servers saved may bring them along.
 pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
-    nbt::without(nbt, named, IDENTITY)
+    nbt::without(nbt, named, nbt::MAX_TAGS, IDENTITY)
+}
+
+/// The same for a chunk of a region file, which may hold more.
+pub(crate) fn chunk_without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, nbt::MAX_CHUNK_TAGS, IDENTITY)
 }
 
 // Never serialize the raw player compound. Books, custom items and other
@@ -113,7 +118,7 @@ pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {
 // Step 22 refuses native payloads requiring a data fix. Unlike historical
 // Anvil, an omitted version in a native record cannot inherit the level's.
 pub(crate) fn check_native_nbt(nbt: &[u8]) -> Result<()> {
-    let root = nbt::document(nbt, nbt.starts_with(&[10, 0, 0]))?;
+    let root = nbt::chunk(nbt, nbt.starts_with(&[10, 0, 0]))?;
     if root.int("DataVersion")? != Some(crate::DATA_VERSION) {
         return Err(invalid("DataVersion", "native record requires conversion"));
     }
@@ -325,7 +330,7 @@ fn decode(
     kind: ChunkKind,
 ) -> Result<ChunkData> {
     check_version(world_version)?;
-    let root = nbt::document(
+    let root = nbt::chunk(
         &nbt,
         kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]),
     )?;

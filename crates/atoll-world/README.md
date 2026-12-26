@@ -78,8 +78,9 @@ revisioned edits, validation profiles, review, channel rollback and readiness.
   and extracted world, paths up to 32 components and 1,024 UTF-8 bytes.
   Duplicate, overlapping, escaping, encrypted and linked entries fail intake.
   Directory intake rejects symlinks, special files and Unix hard links.
-- One expanded document up to 16 MiB, 64 levels and 262,144 tags. Total
-  expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
+- One expanded document up to 16 MiB, 64 levels and 262,144 tags. A
+  chunk may hold 2,097,152 tags, about 500 chests of filled shulker boxes.
+  Total expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
   reserializer. The borrowed parser checks collection counts before allocating
   and retains raw spans for block entities, entities and schematic patches.
 - Modern section-based Anvil data versions 2844 through 5141. Legacy root,

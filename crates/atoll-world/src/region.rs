@@ -17,7 +17,7 @@ use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
 
 use crate::{
     Result, WorldError,
-    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES, without_identities},
+    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES, chunk_without_identities},
     invalid,
 };
 
@@ -224,10 +224,11 @@ impl RegionIndex {
             if intake == Intake::Import {
                 // Entity documents may have a root without a name.
                 let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
-                let clean = without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
-                    path: label.clone(),
-                    source,
-                })?;
+                let clean =
+                    chunk_without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
+                        path: label.clone(),
+                        source,
+                    })?;
                 if let Some(clean) = clean {
                     let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
                     out.write_all(&clean)?;

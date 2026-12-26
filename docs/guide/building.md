@@ -47,6 +47,10 @@ you do not want to do twice. The game stands still while the world is copied,
 for about 0.4 seconds with every 100 MiB of the world. At the limit of 1 GiB
 that is about 4 seconds, longer if the disk is busy.
 
+A single chunk can hold about 500 chests full of filled shulker boxes. With
+more than that the project cannot be saved. The chat then names the place, and
+the next save works again after you have taken some of it out.
+
 While a project is open, nobody can change the metadata, the regions or the
 dependencies of its branch, or archive the map. Such a change is refused and
 names the open build session. It is possible again about a minute after the

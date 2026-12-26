@@ -143,6 +143,22 @@ const SESSION: &str = "build_session";
 /// Detail that says that the session's last save has not finished.
 const UNSAVED: &str = "unsaved";
 
+impl WorldError {
+    /// The chunk that a world file broke in, if the error is about one.
+    pub fn chunk(&self) -> Option<[i32; 2]> {
+        let (Self::Nbt { path, .. } | Self::Invalid { path, .. }) = self else {
+            return None;
+        };
+        // The region reader labels every chunk as `region/r.0.0.mca[x,z]`.
+        let (x, z) = path
+            .strip_suffix(']')?
+            .rsplit_once('[')?
+            .1
+            .split_once(',')?;
+        Some([x.parse().ok()?, z.parse().ok()?])
+    }
+}
+
 fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
     WorldError::Invalid {
         path: path.into(),
@@ -179,6 +195,14 @@ impl From<atoll_store::Error> for WorldError {
 
 impl From<WorldError> for ApiError {
     fn from(error: WorldError) -> Self {
+        if let WorldError::Nbt { .. } = &error
+            && let Some([x, z]) = error.chunk()
+        {
+            return Self::new(
+                ErrorCode::InvalidInput,
+                format!("The world cannot be read: chunk {x}, {z} is damaged or holds too much"),
+            );
+        }
         match error {
             WorldError::Forbidden => Self::new(ErrorCode::Forbidden, "Map access denied"),
             WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),

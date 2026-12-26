@@ -652,6 +652,55 @@ mod tests {
         Ok(())
     }
 
+    /// A world with one chunk at 3, 5 that holds `count` empty tags.
+    fn filled(root: &Path, count: u32) -> Result<()> {
+        let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+        nbt.extend(b"\x08\0\x06Status\0\x0eminecraft:full\x09\0\x04pile\x01");
+        nbt.extend(count.to_be_bytes());
+        nbt.resize(nbt.len() + count as usize, 0);
+        nbt.push(0);
+        let payload = gzip(&nbt)?;
+        let mut region = vec![0; 8192];
+        let slot = 4 * (3 + 32 * 5);
+        let sectors = (payload.len() + 5).div_ceil(4096);
+        region[slot..slot + 4].copy_from_slice(&[0, 0, 2, sectors as u8]);
+        region.extend((payload.len() as u32 + 1).to_be_bytes());
+        region.push(1);
+        region.extend(payload);
+        region.resize(8192 + sectors * 4096, 0);
+        fs::create_dir_all(root.join("region"))?;
+        fs::write(root.join("region/r.0.0.mca"), region)?;
+        fs::write(
+            root.join("level.dat"),
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_crowded_chunk_can_be_saved_and_recovered_and_an_overfull_one_is_named() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let world = temp.path().join("world");
+        filled(&world, 600_000)?;
+        // The intake of a recovered world, and then a save in Build.
+        let first = maps.stage_directory(&world)?.id();
+        let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
+        for revision in [first, saved] {
+            maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
+                .into_data()
+                .unwrap();
+        }
+        filled(&world, 2_500_000)?;
+        for parent in [None, Some(first)] {
+            let error = maps.stage_tree(&world, parent, None, None).err().unwrap();
+            assert_eq!(error.chunk(), Some([3, 5]), "{error}");
+            let error = atoll_types::ApiError::from(error);
+            assert!(error.message.contains("chunk 3, 5"), "{error}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn managed_saves_outlive_the_map_upload_size_limit() -> Result<()> {
         let temp = tempfile::tempdir()?;
