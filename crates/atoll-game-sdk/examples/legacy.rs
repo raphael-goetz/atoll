@@ -1,19 +1,22 @@
-//! Compatibility fixture. Build from the original SDK contract, without
-//! linking the current SDK or its optional event export.
+//! Compatibility fixture. Generate all types and component metadata from
+//! the frozen original contract. Only the original callbacks are exported.
 
-wit_bindgen::generate!({
-    path: "examples/legacy",
-    world: "game",
-});
+#[allow(missing_docs, unreachable_pub, clippy::all)]
+mod original {
+    wit_bindgen::generate!({
+        path: "examples/legacy",
+        world: "game",
+    });
+}
 
-use atoll::game::{
+use original::atoll::game::{
     host, messages,
     types::{GameEvent, MatchInfo, Player, PlayerId, RoundOutcome},
 };
 
 struct Legacy;
 
-impl exports::atoll::game::callbacks::Guest for Legacy {
+impl original::exports::atoll::game::callbacks::Guest for Legacy {
     fn match_created(_: MatchInfo) -> Result<(), String> {
         Ok(())
     }
@@ -37,4 +40,8 @@ impl exports::atoll::game::callbacks::Guest for Legacy {
     }
 }
 
-export!(Legacy);
+// Use the SDK's generated C ABI shim for this one unchanged interface.
+// The world export macro would also require the new events interface.
+atoll_game_sdk::bindings::exports::atoll::game::callbacks::__export_atoll_game_callbacks_0_1_0_cabi!(
+    Legacy with_types_in original::exports::atoll::game::callbacks
+);
