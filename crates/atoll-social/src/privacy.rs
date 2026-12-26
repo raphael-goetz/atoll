@@ -14,14 +14,23 @@ use crate::{
 /// All subject-bearing tables including secondary indexes.
 pub const TABLES: &[&str] = &[PEOPLE.name, PARTIES.name, DEADLINES.name, PEERS.name];
 
-/// Find a subject without traversing unrelated parties. Player rows own the
-/// reverse indexes for all incoming invitations and current membership.
+/// Player rows own the reverse indexes for invitations and membership.
+/// A unilateral block can exist even before its target has a social row.
 pub fn discover(
     tx: &impl ReadTransaction,
     network: NetworkId,
     player: PlayerRef,
 ) -> Result<bool, ApiError> {
-    Ok(tx.get(PEOPLE, &(network, player))?.is_some())
+    let key = (network, player);
+    if tx.get(PEOPLE, &key)?.is_some() || tx.get(PEERS, &key)?.is_some() {
+        return Ok(true);
+    }
+    let mut found = false;
+    tx.visit_group(PEOPLE, &network, |_, row| {
+        found |= row.value.blocked.contains(&player);
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 /// Export settings and visible counts only. No group IDs, other players,
@@ -32,7 +41,8 @@ pub fn export(
     player: PlayerRef,
     now: Timestamp,
 ) -> Result<Option<Value>, ApiError> {
-    if !discover(tx, network, player)? {
+    // The presence of a section must not disclose an incoming block.
+    if tx.get(PEOPLE, &(network, player))?.is_none() {
         return Ok(None);
     }
     let view = overview(tx, network, player, now)?;
@@ -59,8 +69,8 @@ pub fn erase(
     let mut peers = own.friends;
     peers.extend(own.incoming);
     peers.extend(own.outgoing);
-    tx.visit(PEOPLE, |(scope, peer), row| {
-        if scope == network && row.value.blocked.contains(&player) {
+    tx.visit_group(PEOPLE, &network, |peer, row| {
+        if row.value.blocked.contains(&player) {
             peers.insert(peer);
         }
         Ok(())

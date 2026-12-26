@@ -98,6 +98,7 @@ network and be steered from a file.
 
 Next steps:
 
+- [Try a development server](dev-server.md) with a private overlay and tick profiler.
 - [Upgrade and go back if needed](upgrades.md#upgrade). Save and check a
   backup before replacing the executable.
 - Point an agent at the printed MCP address as described in

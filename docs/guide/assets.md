@@ -73,6 +73,10 @@ than two minutes stops the upload.
 - Files that are not part of the world do not stop an import. The `.atoll/`
   folder of an Atoll workspace and files an operating system adds
   (`__MACOSX/`, `.DS_Store`, `Thumbs.db` and similar) are left out and listed.
+- Custom items in chests, item frames and other places of an imported world or
+  schematic become plain items. The import lists the files of a world that had
+  some. Items that players or builders put into a map on your own servers stay
+  as they are.
 - Paths use your own namespace; `minecraft:` is reserved for the game.
 
 Agents and scripts use the same checks through the `upload.*` and `asset.*`

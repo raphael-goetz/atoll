@@ -5,6 +5,7 @@ use std::sync::Arc;
 use atoll_types::PlayerId;
 use atoll_wire::pack_gate::CHANNEL;
 use pumpkin_core::{
+    entity::player::Player,
     net::java::{PackChannel, PackState},
     server::Server,
 };
@@ -45,6 +46,11 @@ fn update(previous: Option<&PackState>, data: &[u8]) -> Option<PackState> {
 
 pub(super) fn current(server: &Server, player: PlayerId) -> Option<Arc<PackGate>> {
     let player = server.get_player_by_uuid(player.0)?;
+    on_connection(server, &player)
+}
+
+/// Login refresh runs before admission to the server's player list.
+pub(super) fn on_connection(server: &Server, player: &Player) -> Option<Arc<PackGate>> {
     let client = player.client.java()?;
     if server.stop_token.is_cancelled() || client.is_closed() {
         return None;

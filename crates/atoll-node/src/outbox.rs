@@ -6,7 +6,9 @@
 //! moves to `data/refused`, where an operator can read it.
 
 use std::{
+    collections::BinaryHeap,
     fs, io,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -16,6 +18,74 @@ use tracing::{error, info, warn};
 
 /// Sibling of the outbox for records control will never accept.
 const REFUSED: &str = "refused";
+
+// The game and menu outboxes are written by the child. In particular, never
+// follow a replaced parent when removing a file after a control round trip.
+pub(crate) fn in_directory<T>(
+    path: &Path,
+    action: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let directory = crate::access::open_pinned(path)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        action(&PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            directory.as_raw_fd()
+        )))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if path.canonicalize()? != path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        action(path)
+    }
+}
+
+/// Keep only the earliest names. A backlog must not grow the relay in memory.
+pub(crate) fn first_json(dir: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
+    in_directory(dir, |pinned| {
+        let mut files = BinaryHeap::new();
+        for entry in fs::read_dir(pinned)?.flatten() {
+            let path = dir.join(entry.file_name());
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                continue;
+            }
+            files.push(path);
+            if files.len() > limit {
+                files.pop();
+            }
+        }
+        Ok(files.into_sorted_vec())
+    })
+}
+
+// Read one extra byte to detect a growing or oversized file without loading it.
+pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    crate::access::regular_file(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    in_directory(parent, |dir| fs::remove_file(dir.join(name)))
+}
 
 /// The result files of one assigned arena.
 pub(crate) struct Outbox {
@@ -58,9 +128,9 @@ impl Outbox {
                 return Ok(());
             }
             Err(error) if error.code != ErrorCode::InvalidInput => return Err(error),
-            Err(error) => {
+            Err(_) => {
                 if let [(path, _)] = batch.as_slice() {
-                    self.refuse(path, &error.to_string());
+                    self.refuse(path, "invalid report");
                     return Ok(());
                 }
             }
@@ -70,7 +140,7 @@ impl Outbox {
             match submit(self.instance, self.generation, vec![record]).await {
                 Ok(receipt) => self.stored(&receipt, [path.as_path()]),
                 Err(error) if error.code == ErrorCode::InvalidInput => {
-                    self.refuse(&path, &error.to_string());
+                    self.refuse(&path, "invalid report");
                 }
                 Err(error) => return Err(error),
             }
@@ -80,24 +150,16 @@ impl Outbox {
 
     /// The next records in name order, within the limits of one report.
     fn batch(&self) -> Vec<(PathBuf, GameRecord)> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
+        let Ok(files) = first_json(&self.dir, RESULTS_PER_REPORT) else {
             return Vec::new();
         };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .collect();
-        files.sort();
         let mut batch = Vec::new();
         let mut size = 0;
         for path in files {
-            if batch.len() == RESULTS_PER_REPORT {
-                break;
-            }
-            let bytes = match fs::read(&path) {
+            let bytes = match read_limited(&path, RESULTS_REPORT_BYTES as u64) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    warn!(file = %path.display(), %error, "game result not read");
+                    warn!(instance = %self.instance, kind = ?error.kind(), "game result not read");
                     continue;
                 }
             };
@@ -115,7 +177,7 @@ impl Outbox {
                     size += bytes.len() + 1;
                     batch.push((path, record));
                 }
-                Err(error) => self.refuse(&path, &error.to_string()),
+                Err(_) => self.refuse(&path, "invalid record"),
             }
         }
         batch
@@ -125,25 +187,33 @@ impl Outbox {
         info!(instance = %self.instance, stored = receipt.stored,
             duplicates = receipt.duplicates, "game results submitted");
         for path in files {
-            if let Err(error) = fs::remove_file(path) {
-                warn!(file = %path.display(), %error, "submitted game result not removed");
+            if let Err(error) = remove(path) {
+                warn!(instance = %self.instance, kind = ?error.kind(), "submitted game result not removed");
             }
         }
     }
 
     /// Set a record aside that control will never accept.
-    fn refuse(&self, path: &Path, reason: &str) {
+    fn refuse(&self, path: &Path, reason: &'static str) {
         let aside = || -> io::Result<()> {
-            let dir = self.dir.with_file_name(REFUSED);
-            fs::create_dir_all(&dir)?;
-            fs::rename(path, dir.join(path.file_name().unwrap_or_default()))
+            let data = self.dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            in_directory(data, |parent| match fs::create_dir(parent.join(REFUSED)) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                result => result,
+            })?;
+            in_directory(&self.dir, |from| {
+                in_directory(&data.join(REFUSED), |to| {
+                    fs::rename(from.join(name), to.join(name))
+                })
+            })
         };
         match aside() {
             Ok(()) => {
-                error!(instance = %self.instance, file = %path.display(), reason, "game result refused and set aside");
+                error!(instance = %self.instance, reason, "game result refused and set aside");
             }
             Err(error) => {
-                error!(instance = %self.instance, file = %path.display(), reason, %error, "refused game result not set aside");
+                error!(instance = %self.instance, reason, kind = ?error.kind(), "refused game result not set aside");
             }
         }
     }
@@ -158,7 +228,7 @@ mod tests {
     use super::*;
 
     fn outbox(root: &Path, name: &str) -> Outbox {
-        let dir = root.join(name).join("results");
+        let dir = root.canonicalize().unwrap().join(name).join("results");
         fs::create_dir_all(&dir).unwrap();
         Outbox {
             instance: InstanceId::generate(),
@@ -179,10 +249,14 @@ mod tests {
             round,
             outcome: RoundEnd::Finished,
             winner: None,
+            winner_player: None,
+            result_at: None,
+            sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![
                 GameStat {
+                    since: None,
                     player: "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a".into(),
                     stat: "falls".into(),
                     delta: 1,
@@ -206,6 +280,76 @@ mod tests {
             stored: u32::try_from(records.len()).unwrap(),
             duplicates: 0,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relay_cannot_read_or_move_files_of_another_environment() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir()?;
+        let dev = outbox(root.path(), "dev");
+        let other = outbox(root.path(), "production");
+        write(&other, 1, 0);
+        let private = other.dir.join("0001.json");
+        let original = fs::read(&private)?;
+        fs::remove_dir(&dev.dir)?;
+        symlink(&other.dir, &dev.dir)?;
+        assert!(dev.batch().is_empty());
+        fs::remove_file(&dev.dir)?;
+        fs::create_dir(&dev.dir)?;
+        symlink(&private, dev.dir.join("linked.json"))?;
+        fs::hard_link(&private, dev.dir.join("hard.json"))?;
+        assert!(dev.batch().is_empty());
+        symlink(&other.dir, dev.dir.with_file_name(REFUSED))?;
+        fs::write(dev.dir.join("0001.json"), b"broken")?;
+        assert!(dev.batch().is_empty());
+        assert_eq!(fs::read(&private)?, original);
+        assert!(dev.dir.join("0001.json").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_directory_replaced_during_submission_cannot_redirect_cleanup() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let dev = outbox(root.path(), "dev");
+        let other = outbox(root.path(), "production");
+        write(&dev, 1, 0);
+        write(&other, 1, 0);
+        let dir = dev.dir.clone();
+        drain(&[dev], |_, _, records| {
+            fs::rename(&dir, dir.with_file_name("old")).unwrap();
+            symlink(&other.dir, &dir).unwrap();
+            let receipt = receipt(&records);
+            async move { Ok(receipt) }
+        })
+        .await
+        .unwrap();
+        assert!(dir.is_symlink());
+        assert_eq!(files(&other.dir), 1);
+    }
+
+    #[test]
+    fn oversized_results_are_bounded_before_parsing() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dev = outbox(root.path(), "dev");
+        let file = dev.dir.join("oversized.json");
+        fs::File::create_new(&file)?.set_len(10 * RESULTS_REPORT_BYTES as u64)?;
+        assert_eq!(
+            read_limited(&file, RESULTS_REPORT_BYTES as u64)?.len(),
+            RESULTS_REPORT_BYTES + 1
+        );
+        assert!(dev.batch().is_empty());
+        assert!(
+            dev.dir
+                .with_file_name(REFUSED)
+                .join("oversized.json")
+                .is_file()
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -267,6 +411,40 @@ mod tests {
         assert!(refused.join("0000.json").is_file());
         assert!(refused.join("0002.json").is_file());
         assert_eq!(files(&refused), 2);
+    }
+
+    #[tokio::test]
+    async fn a_future_seal_only_sets_aside_its_own_round() {
+        let root = tempfile::tempdir().unwrap();
+        let outbox = outbox(root.path(), "arena");
+        for round in 1..=3 {
+            write(&outbox, round, 1);
+        }
+        let now = atoll_types::Timestamp::now();
+        let bad = outbox.dir.join("0001.json");
+        let mut record: GameRecord = serde_json::from_slice(&fs::read(&bad).unwrap()).unwrap();
+        record.sealed_at = now.checked_add(std::time::Duration::from_secs(86400));
+        fs::write(&bad, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut stored = Vec::new();
+        drain(std::slice::from_ref(&outbox), |_, _, records| {
+            let accepted = records.iter().try_for_each(|record| record.check_seal(now));
+            let result = accepted.map(|()| {
+                stored.extend(records.iter().map(|record| record.round));
+                receipt(&records)
+            });
+            async move { result }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stored, [2, 3]);
+        assert_eq!(files(&outbox.dir), 0);
+        assert!(
+            outbox
+                .dir
+                .with_file_name(REFUSED)
+                .join("0001.json")
+                .is_file()
+        );
     }
 
     #[tokio::test]

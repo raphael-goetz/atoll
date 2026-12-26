@@ -106,7 +106,8 @@ impl FurnitureRuntime {
         clicked: [f64; 3],
     ) -> Result<(), Refusal> {
         let _changes = self.begin()?;
-        let Some(kind) = self.content.kinds.get(&piece.definition) else {
+        let content = self.content();
+        let Some(kind) = content.kinds.get(&piece.definition) else {
             return Ok(());
         };
         if kind.shape.seats.is_empty() {

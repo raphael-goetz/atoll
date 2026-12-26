@@ -409,6 +409,7 @@ impl Authenticator {
         let players = self.network_players(network, now)?;
         let live = &players.online;
         let cms = Kraken::new(self.store.clone(), network);
+        let mut deferred = BTreeMap::<_, Vec<u64>>::new();
         for click in &input.clicks {
             let key = (click.instance_id, click.generation, click.sequence);
             // A retry after a lost answer, or a process that ended meanwhile.
@@ -422,11 +423,33 @@ impl Authenticator {
             let Some(release) = server.release else {
                 continue;
             };
-            let task = action(&cms, release, click).unwrap_or_else(|error| {
-                tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
+            let timely = self.clicks.timely(click, input.sent_at, now);
+            if timely && click.release.is_some() && click.release == server.pending_release {
+                // The click loop can beat the serving heartbeat. Keep the
+                // original sequence and timestamp on the node until then.
+                deferred
+                    .entry((server.id, server.generation))
+                    .or_default()
+                    .push(click.sequence);
+                continue;
+            }
+            // A sequence is scoped to a process, which can now serve several
+            // releases. Never look up an old slot in a different menu.
+            let stale = click.release.is_some_and(|pin| pin != release)
+                || (click.release.is_none()
+                    && server
+                        .reload
+                        .as_ref()
+                        .is_some_and(|r| r.strategy == atoll_control::Strategy::Live));
+            let task = if stale {
                 None
-            });
-            let state = if !self.clicks.timely(click, input.sent_at, now) {
+            } else {
+                action(&cms, release, click).unwrap_or_else(|error| {
+                    tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
+                    None
+                })
+            };
+            let state = if stale || !timely {
                 State::Ended(ClickOutcome::Expired)
             } else if task.is_none() {
                 State::Ended(ClickOutcome::Failed)
@@ -464,8 +487,12 @@ impl Authenticator {
                     .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
+                deferred: deferred
+                    .remove(&(server.id, server.generation))
+                    .unwrap_or_default(),
                 instance_id: server.id,
                 generation: server.generation,
+                reload: server.reload,
                 server: server.server,
                 group: server.group,
             })
@@ -1360,6 +1387,7 @@ mod tests {
             let key = (server, 1, sequence);
             let click = MenuClick {
                 instance_id: server,
+                release: None,
                 generation: 1,
                 sequence,
                 player,
@@ -1473,6 +1501,7 @@ mod tests {
             ..Clicks::default()
         };
         let click = |at| MenuClick {
+            release: None,
             instance_id: InstanceId::generate(),
             generation: 1,
             sequence: 1,
@@ -1625,6 +1654,7 @@ mod tests {
                 release: ReleaseId::generate(),
                 group: self.home,
                 click: MenuClick {
+                    release: None,
                     instance_id: server,
                     generation: 1,
                     sequence: 1,
@@ -1923,7 +1953,7 @@ mod tests {
         let server = InstanceId::generate();
         let elsewhere = host.group("staging").await;
         let build = host.group_of("build", "hub", "build").await;
-        let dev = host.group_of("dev", "hub", "dev").await;
+        let dev = host.group_of("dev", "dev", "dev").await;
         let duel = host.group_of("duel", "hub", "game").await;
         let survival = host.group_of("survival", "hub", "survival").await;
         host.change(
@@ -2098,6 +2128,7 @@ mod tests {
             .unwrap();
         let node = host.auth.context(principal);
         let click = |instance_id, generation, sequence, slot| MenuClick {
+            release: host.release,
             instance_id,
             generation,
             sequence,
@@ -2184,6 +2215,16 @@ mod tests {
         assert_eq!(values[0].answers, [failed(5), failed(6)]);
         assert_eq!(host.state((server, generation, 4)), State::Waiting);
 
+        // The lifetime survives an update. A delayed click on an old menu
+        // cannot trigger an action in its replacement.
+        let mut stale = click(server, generation, 7, 0);
+        stale.release = Some(ReleaseId::generate());
+        let values = exchange(&node, vec![stale]).await.unwrap();
+        assert!(values[0].answers.contains(&ClickAnswer {
+            sequence: 7,
+            outcome: ClickOutcome::Expired,
+        }));
+
         // The nodes of a network share one reading of its players for a
         // moment. The next one has the new player.
         host.login(2, server);
@@ -2206,6 +2247,7 @@ mod tests {
         let found = |schema, page, slot| {
             let click = MenuClick {
                 instance_id: InstanceId::generate(),
+                release: None,
                 generation: 1,
                 sequence: 1,
                 player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001"))
@@ -2229,6 +2271,7 @@ mod tests {
     #[test]
     fn a_click_on_a_figure_finds_only_its_own_actions() {
         let click = |page, slot| MenuClick {
+            release: None,
             instance_id: InstanceId::generate(),
             generation: 1,
             sequence: 1,

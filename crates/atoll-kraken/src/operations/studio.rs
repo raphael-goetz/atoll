@@ -1,7 +1,7 @@
 //! Management operations for authoring and delivery. A restricted consumer
 //! grant must never confer access to draft identities or other consumers.
 
-use atoll_types::{Cursor, Page, ReleaseId};
+use atoll_types::{Cursor, InstanceId, Page, ReleaseId};
 
 use super::*;
 use crate::{
@@ -39,6 +39,38 @@ pub struct ListConsumers {
     cursor: Option<Cursor>,
 }
 
+/// Latest server acknowledgement from the authenticated deployment snapshot.
+/// The request cannot supply this evidence.
+#[derive(Clone, Debug)]
+pub struct ServerDelivery {
+    /// Consumer name registered by the node.
+    pub instance: InstanceId,
+    /// Exact release the node is asked to prepare.
+    pub desired: ReleaseId,
+    /// Release reported on this generation's current heartbeat.
+    pub active: Option<ReleaseId>,
+    /// Failed activation and its public reason.
+    pub rejected: Option<(ReleaseId, String)>,
+    /// Publication that could not reach the server, with the public cause.
+    pub blocked: Option<(ReleaseId, String)>,
+    /// Description of this supervised deployment.
+    pub server: ServerDeployment,
+}
+
+/// How a followed release reaches an individual server.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ServerDeployment {
+    /// Group that owns the server.
+    pub group: String,
+    /// Process lifetime, distinct from a Kraken release generation.
+    pub generation: u64,
+    /// The latest rollout switched this server in play.
+    pub live: bool,
+    /// Why the rollout needed to replace a server, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement_reason: Option<String>,
+}
+
 /// Independent high water marks. An absent acknowledgement is never a zero.
 /// Expose the public reason, excluding diagnostic details and trace information.
 #[derive(Serialize, JsonSchema)]
@@ -53,6 +85,79 @@ pub struct Delivery {
     active_release: Option<ReleaseId>,
     rejected: Option<u64>,
     reason: Option<String>,
+    /// The controller could not deliver this generation to the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<ServerDeployment>,
+}
+
+// Read each immutable manifest at most once, even for many replicas of a
+// single large release. An assignment never leaks into another environment.
+fn deployments(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    environment: &str,
+) -> Result<BTreeMap<String, Delivery>> {
+    let mut generations = BTreeMap::new();
+    let mut generation = |id| -> Result<Option<u64>> {
+        if let Some(value) = generations.get(&id) {
+            return Ok(*value);
+        }
+        // Historical acknowledgements can outlive retention. Omit a missing
+        // pin like a missing hub generation, without hiding other consumers.
+        let value = tx
+            .get(release::RELEASES, &(cms.network, id))?
+            .filter(|row| row.value.environment == environment)
+            .map(|row| row.value.generation);
+        generations.insert(id, value);
+        Ok(value)
+    };
+    let mut rows = BTreeMap::new();
+    for server in &cms.servers {
+        let Some(mut desired) = generation(server.desired)? else {
+            continue;
+        };
+        let active = server.active.map(&mut generation).transpose()?.flatten();
+        let rejected = server
+            .rejected
+            .as_ref()
+            .map(|(id, _)| generation(*id))
+            .transpose()?
+            .flatten();
+        let mut blocked_reason = None;
+        if let Some((id, message)) = &server.blocked
+            && let Some(target) = generation(*id)?
+        {
+            desired = target;
+            if rejected != Some(target) {
+                blocked_reason = Some(message.clone());
+            }
+        }
+        let consumer = server.instance.to_string();
+        // A confirmed activation proves both earlier phases. Never infer
+        // either of them merely from a successful node.content request.
+        rows.insert(
+            consumer.clone(),
+            Delivery {
+                consumer,
+                desired,
+                downloaded: active,
+                staged: active,
+                active,
+                active_release: server.active.filter(|_| active.is_some()),
+                rejected,
+                reason: server
+                    .rejected
+                    .as_ref()
+                    .filter(|_| rejected.is_some())
+                    .map(|(_, reason)| reason.clone()),
+                blocked_reason,
+                server: Some(server.server.clone()),
+            },
+        );
+    }
+    Ok(rows)
 }
 
 impl Query for ListConsumers {
@@ -69,14 +174,21 @@ impl Query for ListConsumers {
         let scope = (cms.network, env.name);
         let index = tx.get(rollout::CONSUMERS, &scope)?;
         let version = index.as_ref().map(|row| row.version);
+        let mut managed = deployments(tx, cms, &scope.1)?;
+        let mut all = index.map(|row| row.value).unwrap_or_default();
+        all.extend(managed.keys().cloned());
         let names = search::page(
-            index.into_iter().flat_map(|row| row.value),
+            all.into_iter(),
             self.limit,
             self.cursor.as_ref(),
-            (&scope, version),
+            (&scope, version, managed.keys().collect::<Vec<_>>()),
         )?;
         let mut items = Vec::new();
         for consumer in names.items {
+            if let Some(row) = managed.remove(&consumer) {
+                items.push(row);
+                continue;
+            }
             let state = tx
                 .get(rollout::STATUS, &(scope.clone(), consumer.clone()))?
                 .ok_or_else(missing)?
@@ -104,6 +216,8 @@ impl Query for ListConsumers {
                 active_release,
                 rejected: state.rejected.map(|ack| ack.generation),
                 reason,
+                blocked_reason: None,
+                server: None,
             });
         }
         Ok(Page {
@@ -506,6 +620,45 @@ mod tests {
         ] {
             assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
         }
+    }
+
+    #[test]
+    fn a_missing_historical_rejection_does_not_hide_the_active_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        cms.register_schema(Schema::new("card", 1, json!({"type":"object"})))
+            .unwrap();
+        let card = cms
+            .create("hub:card".parse().unwrap(), "card", 1, json!({}))
+            .unwrap();
+        let author = AccountId::generate();
+        let draft = cms.create_draft("dev", "First", author).unwrap();
+        let draft = cms
+            .save_draft(
+                draft.id,
+                draft.edit_version,
+                &[crate::DraftEdit::Pin(card.reference())],
+            )
+            .unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+        let cms = cms.with_server_delivery(vec![ServerDelivery {
+            instance: InstanceId::generate(),
+            desired: release.release,
+            active: Some(release.release),
+            rejected: Some((ReleaseId::generate(), "Previous attempt failed.".into())),
+            blocked: None,
+            server: ServerDeployment {
+                group: "hub".into(),
+                generation: 1,
+                live: true,
+                replacement_reason: None,
+            },
+        }]);
+        let page = query::<ListConsumers>(&cms, json!({"environment":"dev"}), None).unwrap();
+        let server = &page["items"][0];
+        assert_eq!(server["active_release"], json!(release.release));
+        assert!(server["rejected"].is_null() && server["reason"].is_null());
     }
 
     #[test]

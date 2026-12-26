@@ -19,6 +19,7 @@ mod overview;
 mod player;
 mod players_board;
 mod queues;
+mod retention;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
 mod staff;
@@ -36,6 +37,7 @@ use integrations::IntegrationSettings;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
+use retention::RetentionSettings;
 use support::Support;
 use theme::Palette;
 
@@ -112,6 +114,8 @@ enum Route {
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
     IntegrationSettings { network: Option<String> },
+    #[route("/settings/retention?:network")]
+    RetentionSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -169,6 +173,7 @@ impl Route {
             | Self::PlayerStats { network }
             | Self::TernSettings { network }
             | Self::IntegrationSettings { network }
+            | Self::RetentionSettings { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -217,6 +222,10 @@ impl Route {
             },
             Self::TernSettings { .. } => assistant::settings::route(id),
             Self::IntegrationSettings { .. } => integrations::route(id),
+            Self::RetentionSettings { .. } => match id {
+                Some(_) => Self::overview(id),
+                None => retention::route(),
+            },
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),

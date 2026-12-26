@@ -59,7 +59,7 @@ impl Round<'_> {
             };
             // Only arena matches have a game host. Say so instead of leaving
             // the players to wait for a match that would run no game.
-            if !(instance.group_kind == Some(GroupKind::Arena)
+            if !(matches!(instance.group_kind, Some(GroupKind::Arena | GroupKind::Dev))
                 && runtime.capabilities.contains(crate::ARENA_CAPABILITY))
                 && let Some(build) = crate::maps::assigned_manifest(tx, &snapshot.desired, a)?.game
             {
@@ -75,7 +75,7 @@ impl Round<'_> {
                 continue;
             }
             let priority = match instance.group_kind {
-                Some(GroupKind::Arena) => {
+                Some(GroupKind::Arena | GroupKind::Dev) => {
                     let Some(arena) = &runtime.arena else {
                         continue;
                     };
@@ -125,7 +125,7 @@ impl Round<'_> {
             return Ok(None);
         };
         let a = &instance.assignment;
-        let sequence = if instance.group_kind == Some(GroupKind::Arena) {
+        let sequence = if matches!(instance.group_kind, Some(GroupKind::Arena | GroupKind::Dev)) {
             let Some(seq) = self.submit(
                 tx,
                 instance,

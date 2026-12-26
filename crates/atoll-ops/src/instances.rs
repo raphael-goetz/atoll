@@ -29,7 +29,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use redact::redact;
+pub(crate) use redact::{address, personal_id};
+pub use redact::{install_panic_hook, redact};
 use relay::Relay;
 
 use crate::{
@@ -266,9 +267,59 @@ impl ReadOperation for Instances<InstanceLogs> {
 struct Listing;
 struct Reading;
 
+/// The workspace grant cannot stand in for permission to inspect player data.
+/// Hide the entries as well as their contents: some names are player UUIDs.
+pub fn private_entry(part: &str) -> bool {
+    let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.starts_with(".tmp")
+        // Kept copies of a world from before an upgrade, and their digests.
+        || name.starts_with("rollout-checkpoint")
+        // Release caches, and the updates and commands a node hands over.
+        || name.starts_with("kraken-cache-")
+        || name.starts_with("kraken-live-")
+        || name.starts_with("game-reload.")
+        || matches!(
+            name.as_str(),
+            "players"
+                | "playerdata"
+                | "stats"
+                | "advancements"
+                | "entities"
+                | "atoll-furniture.json"
+                | ".atoll"
+                | ".atoll-privacy"
+                | "results"
+                | "refused"
+                | "console"
+                | "clicks"
+                | "live.json"
+                | "arena.json"
+                | "reload.json"
+                | "dev.json"
+                | "usercache.json"
+                | "ops.json"
+                | "whitelist.json"
+                | "banned-players.json"
+                | "banned-ips.json"
+        )
+}
+
+fn public_entry(name: &str) -> bool {
+    !private_entry(name) && !atoll_control::server_privacy::live_report(name)
+}
+
 fn file_target(input: &InstanceFile) -> Result<LocateInstance, ApiError> {
-    workspace_path(&input.path)
+    let parts = workspace_path(&input.path)
         .map_err(|_| invalid("path", "Use a relative path inside the instance workspace"))?;
+    // The node relay also serves furniture.list and item.delivery.get. Their
+    // fixed internal requests may read a report, but a workspace grant alone
+    // must not expose the owners of every piece or all delivery receipts.
+    if parts.into_iter().any(|part| !public_entry(part)) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "This entry contains private server data",
+        ));
+    }
     Ok(LocateInstance {
         network_id: input.network_id,
         group_id: input.group_id,
@@ -292,10 +343,21 @@ impl ReadOperation for Instances<Listing> {
     async fn execute(&self, ctx: &Context, input: InstanceFile) -> Result<FileListing, ApiError> {
         let locate = file_target(&input)?;
         match self
-            .locate(ctx, locate, Task::ListFiles { path: input.path })
+            .locate(
+                ctx,
+                locate,
+                Task::ListFiles {
+                    path: input.path.clone(),
+                },
+            )
             .await?
         {
-            Outcome::Listing { listing } => Ok(listing),
+            Outcome::Listing { mut listing }
+                if listing.path == input.path.trim_end_matches('/') =>
+            {
+                listing.entries.retain(|entry| public_entry(&entry.name));
+                Ok(listing)
+            }
             other => Err(failed(other)),
         }
     }
@@ -316,10 +378,16 @@ impl ReadOperation for Instances<Reading> {
     async fn execute(&self, ctx: &Context, input: InstanceFile) -> Result<FileContent, ApiError> {
         let locate = file_target(&input)?;
         match self
-            .locate(ctx, locate, Task::ReadFile { path: input.path })
+            .locate(
+                ctx,
+                locate,
+                Task::ReadFile {
+                    path: input.path.clone(),
+                },
+            )
             .await?
         {
-            Outcome::Content { mut content } => {
+            Outcome::Content { mut content } if content.path == input.path => {
                 if let Some(text) = content.text.take() {
                     let (text, changed) = redact(&text);
                     content.text = Some(text);
@@ -421,4 +489,35 @@ pub(crate) fn audit_target(name: &str, input: &Value) -> Option<String> {
     }
     let id: InstanceId = input.get("instance_id")?.as_str()?.parse().ok()?;
     Some(format!("instance:{id}"))
+}
+
+#[test]
+fn privacy_rejects_player_folders_before_relay_and_filters_older_nodes() {
+    let mut request = InstanceFile {
+        network_id: NetworkId::generate(),
+        group_id: atoll_types::GroupId::generate(),
+        instance_id: InstanceId::generate(),
+        path: "world/region".into(),
+    };
+    assert!(file_target(&request).is_ok());
+    assert!(public_entry("region"));
+    for folder in [
+        "players",
+        "playerdata",
+        "stats",
+        "advancements",
+        "PLAYERS. ",
+        "kraken-cache-v1",
+        "kraken-live-v1",
+        "reload.json",
+        "game-reload.wasm",
+        "game-reload.json",
+        "dev.json",
+    ] {
+        assert!(!public_entry(folder));
+        for suffix in ["", "/data", "/profile.json"] {
+            request.path = format!("world/{folder}{suffix}");
+            assert!(matches!(file_target(&request), Err(e) if e.code == ErrorCode::Forbidden));
+        }
+    }
 }

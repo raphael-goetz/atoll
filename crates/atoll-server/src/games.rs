@@ -23,16 +23,21 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd, SecretValue, ServiceSecrets};
+use atoll_control::{
+    DevRestart, DevRound, GamePlacement, GameRecord, GameStat, RoundEnd, SecretValue,
+    ServiceSecrets,
+};
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
     RoundOutcome, RoundRecord, SecretSource,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
-    CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, SceneEvent, TickContext,
+    CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, SceneEnd, SceneEvent,
+    TickContext,
 };
-use atoll_types::{InstanceId, PlayerId, ReleaseId};
+use atoll_store::BlobId;
+use atoll_types::{InstanceId, PlayerId, ReleaseId, Timestamp};
 use tokio::sync::mpsc;
 use tracing::warn;
 use uuid::Uuid;
@@ -77,7 +82,33 @@ impl ResultFiles {
     /// Convert a round sealed by a generation of an instance to the control
     /// plane's record.
     pub fn record(round: &RoundRecord, (instance, generation): (InstanceId, u64)) -> GameRecord {
+        let timestamp = |time: std::time::SystemTime| {
+            let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>().ok()?;
+            match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(delta) => epoch.checked_add(delta),
+                Err(delta) => epoch.checked_sub(delta.duration()),
+            }
+        };
         let result = round.result.as_ref();
+        let mut stats = Vec::new();
+        let mut append =
+            |player: Uuid, since: Option<Timestamp>, changes: &BTreeMap<String, i64>| {
+                stats.extend(changes.iter().map(|(stat, delta)| GameStat {
+                    player: player.to_string(),
+                    since,
+                    stat: stat.clone(),
+                    delta: *delta,
+                }));
+            };
+        if round.sessions.is_empty() {
+            for (player, changes) in &round.stats {
+                append(*player, None, changes);
+            }
+        } else {
+            for session in &round.sessions {
+                append(session.player, timestamp(session.since), &session.changes);
+            }
+        }
         GameRecord {
             key: GameRecord::key_of(
                 instance,
@@ -97,6 +128,9 @@ impl ResultFiles {
                 RoundOutcome::Aborted => RoundEnd::Aborted,
             },
             winner: result.and_then(|r| r.winner.clone()),
+            winner_player: result.and_then(|r| r.winner_player).map(PlayerId),
+            sealed_at: round.sealed_at.and_then(timestamp),
+            result_at: round.result_at.and_then(timestamp),
             summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
             placements: result
                 .map(|r| {
@@ -110,17 +144,7 @@ impl ResultFiles {
                         .collect()
                 })
                 .unwrap_or_default(),
-            stats: round
-                .stats
-                .iter()
-                .flat_map(|(player, stats)| {
-                    stats.iter().map(|(stat, delta)| GameStat {
-                        player: player.to_string(),
-                        stat: stat.clone(),
-                        delta: *delta,
-                    })
-                })
-                .collect(),
+            stats,
         }
     }
 }
@@ -139,14 +163,15 @@ impl ProgressSink for ResultFiles {
             .ok_or("no results directory")?;
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
-            let record = Self::record(round, (instance, generation));
-            let bytes = serde_json::to_vec(&record)?;
+            let mut record = Self::record(round, (instance, generation));
             let name = blake3::hash(record.key.as_bytes()).to_hex();
             let target = dir.join(format!("{name}.json"));
             if target.is_file() {
                 // The same record again is stored already. Anything else would
                 // lose this round if it were answered with success.
-                return if fs::read(&target)? == bytes {
+                let previous: GameRecord = serde_json::from_slice(&fs::read(&target)?)?;
+                record.sealed_at = previous.sealed_at;
+                return if previous == record {
                     Ok(())
                 } else {
                     Err(Error::other(format!(
@@ -155,11 +180,14 @@ impl ProgressSink for ResultFiles {
                     )))
                 };
             }
-            let partial = dir.join(format!("{name}.partial"));
-            let mut file = fs::File::create(&partial)?;
+            let bytes = serde_json::to_vec(&record)?;
+            // Restricted permissions and automatic cleanup on write failure.
+            // Backups omit the temporary file, including after a crash.
+            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&partial, &target)?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&target)
+                .map_err(|error| error.error)?;
             fs::File::open(&dir)?.sync_all()
         };
         write().map_err(|error| error.to_string())
@@ -187,6 +215,9 @@ impl SecretSource for ServerSecrets {
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
+    /// The template pin remains stable even when the host evicts retired
+    /// builds. Queues use it to start new matches on the active replacement.
+    pin: OnceLock<String>,
     secrets: Arc<ServerSecrets>,
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
@@ -226,6 +257,7 @@ impl MatchGames {
             .with_secrets(secrets.clone());
         let games = Arc::new(Self {
             host,
+            pin: OnceLock::new(),
             secrets,
             results,
             matches: Mutex::default(),
@@ -257,6 +289,92 @@ impl MatchGames {
     /// The host that validates and activates builds.
     pub fn host(&self) -> &GameHost {
         &self.host
+    }
+
+    /// The build that a newly allocated match will receive.
+    pub fn active_build(&self) -> Option<String> {
+        let game = self.pin.get()?;
+        Some(self.host.active(game)?.digest())
+    }
+
+    /// Skip a viewer's sample if a roster update or guest is still running.
+    pub(crate) fn match_build(&self, id: MatchId) -> Option<String> {
+        self.matches
+            .try_lock()
+            .ok()?
+            .get(&id)
+            .map(|game| game.build().digest())
+    }
+
+    fn active_round(id: MatchId, game: &GameMatch) -> Option<DevRound> {
+        if !game.round_active() || game.status() != &MatchStatus::Running {
+            return None;
+        }
+        Some(DevRound {
+            match_id: id.0,
+            round: game.round(),
+            build: game.build().digest().parse().ok()?,
+        })
+    }
+
+    pub(crate) fn active_rounds(&self) -> Vec<DevRound> {
+        let Ok(matches) = self.matches.try_lock() else {
+            return Vec::new();
+        };
+        matches
+            .iter()
+            .filter_map(|(&id, game)| Self::active_round(id, game))
+            .collect()
+    }
+
+    /// Load the verified pair delivered to the current process directory.
+    /// Compilation runs off the engine thread and outside the roster lock.
+    pub async fn reload(
+        self: &Arc<Self>,
+        build: BlobId,
+        manifest: BlobId,
+        restart: Option<DevRestart>,
+        engine: &RunningEngine,
+    ) -> anyhow::Result<()> {
+        let games = Arc::clone(self);
+        let read_slot = engine.match_reader();
+        tokio::task::spawn_blocking(move || {
+            let (component, json) =
+                atoll_node::read_game_reload(&std::env::current_dir()?, build, manifest)?;
+            let candidate: GameManifest = serde_json::from_slice(&json)?;
+            let name = games.pin.get().context("no game is staged")?;
+            anyhow::ensure!(
+                &candidate.game == name,
+                "choose a build of the assigned game"
+            );
+            let staged = games.host.stage_reload(candidate, &component)?;
+            let mut matches = games.lock();
+            let running = if let Some(review) = restart {
+                let id = MatchId(review.guest.match_id);
+                let game = matches.get_mut(&id).context("unknown game match")?;
+                let slot = read_slot(id).context("closed arena slot")?;
+                anyhow::ensure!(
+                    Self::active_round(id, game) == Some(review.guest)
+                        && slot.state == atoll_pumpkin::MatchState::Running
+                        && slot.resets == review.resets
+                        && slot.players == review.players as usize
+                        && game.players().len() == slot.players,
+                    "the approved round or player count changed"
+                );
+                Some(game)
+            } else {
+                None
+            };
+            staged.activate(running)?;
+            anyhow::Ok(())
+        })
+        .await??;
+        // A scene belongs to the guest that started it. Its viewers get
+        // their camera, HUD and title back before the new round goes on.
+        if let Some(review) = restart {
+            engine.end_match_scenes(MatchId(review.guest.match_id), SceneEnd::Reload);
+        }
+        Ok(())
     }
 
     fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
@@ -297,11 +415,21 @@ impl MatchGames {
     /// starts it at once. A running game switches at its next safe point. A
     /// game that ended is replaced, and the new one continues its round number.
     pub fn assign(&self, id: MatchId, seed: u64, digest: &str) -> Result<(), MatchError> {
-        let build = self
-            .host
-            .find(digest)
-            .ok_or_else(|| MatchError::UnknownGame(digest.to_owned()))?;
+        self.assign_selected(id, seed, Some(digest))
+    }
+
+    pub(crate) fn assign_selected(
+        &self,
+        id: MatchId,
+        seed: u64,
+        digest: Option<&str>,
+    ) -> Result<(), MatchError> {
         let mut matches = self.lock();
+        let build = match digest {
+            Some(pin) => self.host.find(pin),
+            None => self.pin.get().and_then(|game| self.host.active(game)),
+        }
+        .ok_or_else(|| MatchError::UnknownGame(digest.unwrap_or("default").to_owned()))?;
         if let Some(game) = matches.get_mut(&id)
             && game.status() == &MatchStatus::Running
         {
@@ -338,12 +466,26 @@ impl MatchGames {
             )
             .context("parsing a game manifest")?;
             let bytes = fs::read(&path).context("reading a game component")?;
-            self.host
+            let (build, _) = self
+                .host
                 .activate(manifest, &bytes)
                 .with_context(|| format!("activating staged game build {}", path.display()))?;
+            let _ = self.pin.set(build.manifest().game.clone());
             activated += 1;
         }
         Ok(activated)
+    }
+
+    /// Seal every open round before acknowledging a development shutdown.
+    pub(crate) fn close_all(&self) -> anyhow::Result<()> {
+        let mut matches = self.lock();
+        let mut waiting = 0;
+        for game in matches.values_mut() {
+            game.close();
+            waiting += game.retry_settlement();
+        }
+        anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
+        Ok(())
     }
 
     /// Close the game of a match, for example when the arena closes it.
@@ -788,6 +930,9 @@ mod tests {
 
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
+            result_at: None,
+            sessions: vec![],
+            sealed_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(60)),
             match_id: 1,
             game: "ring".into(),
             version: "1".into(),
@@ -796,11 +941,33 @@ mod tests {
             outcome: RoundOutcome::Finished,
             result: Some(atoll_game_host::RoundResult {
                 winner: Some(winner.into()),
+                winner_player: None,
                 placements: Vec::new(),
                 summary: String::new(),
             }),
             stats: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_write_cannot_make_an_old_round_look_new() {
+        let root = tempfile::tempdir().unwrap();
+        let files = ResultFiles::default();
+        let key = (InstanceId::generate(), 1);
+        let record = round("red");
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, []).unwrap();
+        files.set_dir(blocked, key);
+        assert!(files.commit(&record).is_err());
+        let dir = root.path().join("available");
+        files.set_dir(dir.clone(), key);
+        files.commit(&record).unwrap();
+        let file = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+        let stored: GameRecord = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            stored.sealed_at,
+            Some("1970-01-01T00:01:00Z".parse().unwrap())
+        );
     }
 
     #[test]

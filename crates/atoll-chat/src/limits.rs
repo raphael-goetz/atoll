@@ -1,6 +1,9 @@
 //! Network-local attempt quotas. Only the server clock advances the buckets.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
 
 use atoll_types::{
     ApiError, ErrorCode, Timestamp,
@@ -62,11 +65,23 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
+    pub(crate) fn prune(&mut self, now: Timestamp, forgotten: &BTreeSet<PlayerRef>) {
+        for id in forgotten {
+            self.senders.remove(id);
+        }
+        self.expire(now);
+    }
+
     fn advance(&mut self, now: Timestamp) -> Result<(), LimitReason> {
         if self.latest.is_some_and(|last| now < last) {
             return Err(LimitReason::Clock);
         }
         self.latest = Some(now);
+        self.expire(now);
+        Ok(())
+    }
+
+    fn expire(&mut self, now: Timestamp) {
         // A flood of new keys at capacity cannot force a scan per message.
         if self.last_cleanup.is_none_or(|last| {
             now.duration_since(last)
@@ -80,7 +95,6 @@ impl Limiter {
             });
             self.last_cleanup = Some(now);
         }
-        Ok(())
     }
 
     /// Charge both quotas before doing any filter work. A throttled sender
@@ -176,6 +190,26 @@ mod tests {
             .unwrap()
             .checked_add(Duration::from_millis(ms))
             .unwrap()
+    }
+
+    #[test]
+    fn erasure_drops_one_senders_fingerprints_and_idle_limits_expire() {
+        let mut limiter = Limiter::default();
+        let limits = RateLimits::default();
+        let player = PlayerRef::generate();
+        let peer = PlayerRef::generate();
+        for sender in [player, peer] {
+            limiter.charge(sender, "direct", &limits, at(0)).unwrap();
+            limiter
+                .duplicate(sender, "direct", &limits, "example", at(0))
+                .unwrap();
+        }
+        limiter.prune(at(1), &BTreeSet::from([player]));
+        assert!(!limiter.senders.contains_key(&player));
+        assert_eq!(limiter.senders[&peer].repeats.len(), 1);
+        limiter.prune(at(60_000), &BTreeSet::new());
+        assert!(limiter.senders.is_empty());
+        assert!(limiter.channels.is_empty());
     }
 
     #[test]

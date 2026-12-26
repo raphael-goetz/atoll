@@ -44,8 +44,20 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
 /// Bring an opened store up to date. Every command that opens one does this
 /// first, and refuses migrations incompatible with this version.
 pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
+    store.check_restore()?;
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    let applied = atoll_auth::privacy::Registry::default().replay(&store)?;
+    if applied != 0 {
+        tracing::info!(applied, "Replayed privacy erasures from backup");
+    }
+    if let Some(until) = store.read(atoll_auth::privacy::restore_review_until)?
+        && until > atoll_types::Timestamp::now()
+    {
+        eprintln!(
+            "Restored backup. Retention is paused for 24 hours after first start, until {until}. Review and renew any extended holds before then."
+        );
+    }
     atoll_ops::assistant::charge_lost_requests(&store)?;
     // Only the network directory is needed. Old events are never replayed.
     let now = atoll_types::Timestamp::now();

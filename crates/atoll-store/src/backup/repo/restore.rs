@@ -12,7 +12,10 @@ use super::{
     BackupError, Body, Entry, Kind, Manifest, RecoveryKey, Repository, RestoreReport, blob_name,
     source, world_of,
 };
-use crate::Store;
+use crate::{
+    Storage, Store, WriteTransaction,
+    backup::{Erasure, ErasureKey, REPLAY},
+};
 
 #[cfg(unix)]
 mod staging;
@@ -27,6 +30,17 @@ impl Repository {
         key: &RecoveryKey,
         target: &Path,
     ) -> Result<RestoreReport, BackupError> {
+        self.restore_with_options(id, key, target, false)
+    }
+
+    /// Allow a deliberate recovery from a repository with no verifiable list.
+    pub fn restore_with_options(
+        &self,
+        id: Option<&str>,
+        key: &RecoveryKey,
+        target: &Path,
+        allow_missing_erasures: bool,
+    ) -> Result<RestoreReport, BackupError> {
         let started = Instant::now();
         // Keep every referenced object and the selected generation in place
         // from the first inventory read until publication.
@@ -39,9 +53,54 @@ impl Repository {
             None => self.latest_locked()?,
         };
         let body = self.open_body(&manifest, key)?;
+        let erasure_key = body.erasure_key.as_deref().and_then(ErasureKey::parse);
+        let decisions = erasure_key
+            .as_ref()
+            .ok_or(BackupError::ErasureList)
+            .and_then(|host| {
+                self.decisions(
+                    &manifest.id,
+                    key,
+                    host,
+                    body.erasure_repository.as_deref(),
+                    false,
+                )
+            });
+        let (decisions, warning) = match decisions {
+            Ok(decisions) => (decisions, None),
+            Err(_) if allow_missing_erasures => {
+                // A prepared decision may still be unsettled. Keep every
+                // authenticated decision in the last published list.
+                let known = erasure_key
+                    .as_ref()
+                    .and_then(|host| {
+                        self.decisions(
+                            &manifest.id,
+                            key,
+                            host,
+                            body.erasure_repository.as_deref(),
+                            true,
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                (known, Some(
+                    "Erasure list unavailable or incomplete. Erased data may be present. Reconcile deletions before allowing access. This installation cannot update the source repository.".to_owned()
+                ))
+            }
+            Err(_) => return Err(BackupError::ErasureList),
+        };
         let mut report = staging::install(target, |private| {
-            self.restore_into(&manifest, &body, private)
+            self.restore_into(
+                &manifest,
+                &body,
+                private,
+                erasure_key.as_ref(),
+                &decisions,
+                warning.is_some(),
+            )
         })?;
+        report.erasure_warning = warning;
         report.unreadable = unreadable;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(report)
@@ -52,6 +111,9 @@ impl Repository {
         manifest: &Manifest,
         body: &Body,
         target: &Path,
+        erasure_key: Option<&ErasureKey>,
+        decisions: &[(String, Erasure)],
+        unverified: bool,
     ) -> Result<RestoreReport, BackupError> {
         let objects = manifest
             .objects
@@ -64,6 +126,8 @@ impl Repository {
         }
         let mut report = RestoreReport {
             generation: manifest.id.clone(),
+            erasures_staged: 0,
+            erasure_warning: None,
             created_at: manifest.created_at,
             files: 0,
             bytes: 0,
@@ -76,9 +140,10 @@ impl Repository {
         for entry in &body.entries {
             // These node records can be newer than the store. Authenticate
             // their contents too, but let the node rebuild them on startup.
-            let omit = entry.kind == Kind::File
-                && (source::node_dir(&entry.path, "cursor.json")
-                    || source::node_dir(&entry.path, "restored"));
+            let omit = source::edge_cache(&entry.path)
+                || entry.kind == Kind::File
+                    && (source::node_dir(&entry.path, "cursor.json")
+                        || source::node_dir(&entry.path, "restored"));
             let mut file = match entry.kind {
                 Kind::Directory => {
                     let directory = target.join(safe_relative(&entry.path)?);
@@ -143,6 +208,21 @@ impl Repository {
         let (store, summary) = Store::import_snapshot(target, BufReader::new(dump))?;
         if summary != body.store {
             return Err(damaged("store snapshot counts differ from the manifest"));
+        }
+        if let Some(key) = erasure_key {
+            key.install(target)?;
+        }
+        if unverified {
+            store.quarantine_repository(self)?;
+        }
+        if !decisions.is_empty() {
+            store.write(|tx| {
+                for (id, decision) in decisions {
+                    tx.put(REPLAY, id, decision, Some(0))?;
+                    report.erasures_staged += 1;
+                }
+                Ok(())
+            })?;
         }
         store.suspend_backups()?;
         drop(store);

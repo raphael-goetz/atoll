@@ -973,6 +973,21 @@ fn a_schematic_pastes_turns_and_undoes_like_any_clipboard() -> Result {
 }
 
 #[test]
+fn a_custom_item_in_a_schematic_becomes_a_plain_item() -> Result {
+    use atoll_world::chunk::schematic::Schematic;
+    let chest = |identity: &[u8]| {
+        let mut item = b"\x0a\0\x04item\x0a\0\x15minecraft:custom_data".to_vec();
+        item.extend(identity);
+        item.extend(b"\x08\0\x05owner\0\x04kept\0\0");
+        let id = "minecraft:chest";
+        let file = schematic_of("minecraft:item_display", id, id, &item, 5141)?;
+        Result::Ok(Schematic::import(&file, |_| true)?.nbt().to_vec())
+    };
+    assert_eq!(chest(b"\x08\0\x08atoll:id\0\x03any")?, chest(b"")?);
+    Ok(())
+}
+
+#[test]
 fn a_foreign_or_powerful_block_entity_is_left_out_and_reported() -> Result {
     use atoll_world::chunk::schematic::Schematic;
     let resolve = |name: &str| match name.split_once('[').map_or(name, |(name, _)| name) {

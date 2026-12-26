@@ -111,6 +111,9 @@ struct Directory {
     /// Matching players, including those beyond the limit.
     total: u32,
     as_of: Timestamp,
+    // A session filter can reveal information even when it matches no row.
+    #[serde(skip)]
+    sessions: bool,
 }
 
 struct List;
@@ -127,6 +130,14 @@ impl Operation for List {
 }
 
 impl ReadOperation for List {
+    fn read_grants(output: &Directory) -> &'static [&'static str] {
+        if output.sessions {
+            &[SESSIONS_GRANT]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: DirectoryQuery) -> Result<Directory, ApiError> {
         let network = network(ctx)?;
         let sessions = ctx.principal.allows(SESSIONS_GRANT);
@@ -207,6 +218,7 @@ fn list(
         players,
         total,
         as_of: Timestamp::now(),
+        sessions,
     })
 }
 
@@ -331,6 +343,10 @@ fn start_checks(
 }
 
 impl Mutation for StartObservation {
+    fn related_grants(_: &Start, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(vec![SESSIONS_GRANT.into()])
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -377,10 +393,10 @@ pub(super) struct StaffCode {
     network: NetworkId,
     verifier: [u8; 32],
     staff: StaffSession,
-    expires_at: Timestamp,
+    pub(super) expires_at: Timestamp,
     /// The character that typed the code. The code is used up from then on.
     #[serde(default)]
-    offer: Option<Subject>,
+    pub(super) offer: Option<Subject>,
 }
 
 fn verifier(code: &str) -> [u8; 32] {
@@ -719,6 +735,39 @@ pub(super) fn disconnected(tx: &mut WriteTx, subject: Subject) -> Result<(), Api
     signal(tx, subject, Signal::Disconnected, Timestamp::now()).map(drop)
 }
 
+// A target's erasure must leave a durable restore for the observer, including
+// one who is offline. The proxy derives the pending effect from the saved stage.
+pub(super) fn forget_target(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    target: PlayerRef,
+) -> Result<(), ApiError> {
+    let now = Timestamp::now();
+    for (owner, staff, mut observation) in observe::all(tx)? {
+        if owner != network || observation.player != target {
+            continue;
+        }
+        if !observation.closed() {
+            let Some(player) = tx.get(REFERENCES, &(network, staff))? else {
+                // There is no longer anyone to restore.
+                observe::erase(tx, network, staff)?;
+                continue;
+            };
+            let observer = Subject {
+                network,
+                player: player.value,
+            };
+            if let Some((updated, _)) = signal(tx, observer, Signal::TargetMoved, now)? {
+                observation = updated;
+            }
+        }
+        observation.player = PlayerRef::generate();
+        observation.target = SessionEpoch::generate();
+        observe::save(tx, network, staff, &observation)?;
+    }
+    Ok(())
+}
+
 pub(super) fn arrived(
     tx: &mut WriteTx,
     subject: Subject,
@@ -1024,6 +1073,7 @@ mod tests {
 
     #[test]
     fn codes_and_offers_expire() {
+        use crate::players::privacy;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let auth = Authenticator::new(store.clone());
@@ -1062,6 +1112,15 @@ mod tests {
                 assert!(link(tx, subject, "abcdefghjklm", after(299))?.contains("Owner"));
                 assert!(confirm_link(tx, subject, after(300))?.starts_with("Nothing"));
                 assert!(tx.get(STAFF_LINKS, &account)?.is_none());
+                // Cleanup must work when neither side ever returns.
+                issue(tx)?;
+                assert_eq!(privacy::preview(tx, start, after(299))?, 0);
+                assert_eq!(privacy::preview(tx, start, after(300))?, 1);
+                assert_eq!(privacy::retain(tx, start, after(300))?, 1);
+                assert!(tx.get(STAFF_CODES, &account)?.is_none());
+                issue(tx)?;
+                privacy::erase_account_challenges(tx, account)?;
+                assert!(tx.get(STAFF_CODES, &account)?.is_none());
                 Ok(())
             })
             .unwrap();

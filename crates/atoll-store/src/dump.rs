@@ -129,6 +129,11 @@ impl Store {
                 },
             )?;
             summary.tables += 1;
+            // Keep the table's revision fence, but omit temporary handles
+            // together with blobs/uploads. Ordinary logical dumps stay exact.
+            if required.is_some() && name == "uploads.files" {
+                continue;
+            }
             let definition: embedded::Rows = TableDefinition::new(&name);
             let rows = match tx.open_table(definition) {
                 Ok(rows) => rows,
@@ -139,8 +144,31 @@ impl Store {
             for row in rows.iter()? {
                 let (key, row) = row?;
                 let (version, bytes) = row.value();
+                let mut value = text(bytes)?;
                 if let Some(required) = required.as_deref_mut() {
+                    if name == "privacy.world_erasure" {
+                        // Read the matching decision in this same transaction.
+                        // A handoff can finish while the checkpoint is copied.
+                        let expiry: embedded::Rows = TableDefinition::new("privacy.backup_expiry");
+                        let receipts = tx.open_table(expiry)?;
+                        let receipt = receipts
+                            .get(key.value())?
+                            .ok_or(Error::Corrupt("world erasure has no backup deadline"))?;
+                        let (version, body) = receipt.value();
+                        let job = serde_json::from_slice(key.value())?;
+                        required
+                            .pending_world
+                            .insert(job, serde_json::from_slice(body)?);
+                        // Catalog order puts backup_expiry before world_erasure.
+                        // This copy is clean only through the preceding decision.
+                        required.erasure_revision =
+                            required.erasure_revision.min(version.saturating_sub(1));
+                    }
                     required.row(&name, schema, bytes)?;
+                    let Some(filtered) = crate::backup::generation_row(&name, value)? else {
+                        continue;
+                    };
+                    value = filtered;
                 }
                 write_line(
                     &mut out,
@@ -148,7 +176,7 @@ impl Store {
                         table: name.clone(),
                         key: text(key.value())?,
                         version,
-                        value: text(bytes)?,
+                        value,
                     },
                 )?;
                 summary.rows += 1;

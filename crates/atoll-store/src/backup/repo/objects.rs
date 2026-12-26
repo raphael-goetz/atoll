@@ -3,14 +3,98 @@
 //! readable manifest and the digest of a matching object.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     ffi::OsStr,
     fs::File,
     io::{self, ErrorKind, Read},
     os::unix::fs::MetadataExt,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 use super::{BackupError, PruneReport, Repository, directory, object_id};
+
+// A repository is reopened at every scheduler tick. Keep object digests
+// across handles but never across a change of file identity or contents.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl Stamp {
+    fn read(file: &File) -> io::Result<Self> {
+        let m = file.metadata()?;
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.len(),
+            changed: (m.ctime(), m.ctime_nsec()),
+            modified: (m.mtime(), m.mtime_nsec()),
+        })
+    }
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+
+type Digest = Arc<Mutex<Option<String>>>;
+
+#[derive(Default)]
+struct Checks {
+    files: HashMap<Stamp, (Digest, Instant)>,
+    swept: Option<Instant>,
+}
+
+static CHECKS: LazyLock<Mutex<Checks>> = LazyLock::new(Mutex::default);
+
+// Serialize concurrent checks of one object, without holding the process
+// cache lock during disk I/O. Failed reads leave the digest unset for retry.
+fn check_for(stamp: Stamp) -> io::Result<Digest> {
+    let mut checks = CHECKS
+        .lock()
+        .map_err(|_| io::Error::other("backup check interrupted"))?;
+    let now = Instant::now();
+    if checks.swept.is_none_or(|at| now.duration_since(at) >= DAY) {
+        checks
+            .files
+            .retain(|_, (_, at)| now.duration_since(*at) < DAY);
+        checks.swept = Some(now);
+    }
+    let entry = checks
+        .files
+        .entry(stamp)
+        .or_insert_with(|| (Digest::default(), now));
+    if now.duration_since(entry.1) >= DAY {
+        *entry = (Digest::default(), now);
+    }
+    Ok(Arc::clone(&entry.0))
+}
+
+// Explicit verification and restore still read every requested byte.
+// Only maintenance can rely on a recent check of the same open file.
+fn intact(file: &File, id: &str, size: Option<u64>) -> io::Result<bool> {
+    let stamp = Stamp::read(file)?;
+    if stamp.size > super::CHUNK as u64 + 16 || size.is_some_and(|n| n != stamp.size) {
+        return Ok(false);
+    }
+    let check = check_for(stamp)?;
+    let mut cached = check
+        .lock()
+        .map_err(|_| io::Error::other("backup check interrupted"))?;
+    if let Some(digest) = cached.as_deref() {
+        return Ok(digest == id);
+    }
+    let bytes = read_chunk(file)?;
+    if bytes.len() as u64 != stamp.size || Stamp::read(file)? != stamp {
+        return Ok(false);
+    }
+    let digest = blake3::hash(&bytes).to_hex();
+    *cached = Some(digest.to_string());
+    Ok(digest.as_str() == id)
+}
 
 const SHARD: &str = ".atoll-shard";
 
@@ -37,7 +121,7 @@ fn pinned(folder: &File, name: &str, expected: &File) -> io::Result<File> {
 }
 
 impl Repository {
-    pub(super) fn manifests(&self) -> io::Result<File> {
+    pub(in crate::backup) fn manifests(&self) -> io::Result<File> {
         pinned(&self.folder, "generations", &self.generations_dir)
     }
 
@@ -46,9 +130,26 @@ impl Repository {
     }
 
     pub(super) fn read_object(&self, id: &str) -> io::Result<Vec<u8>> {
+        read_chunk(&self.open_object(id)?)
+    }
+
+    pub(super) fn intact_object(&self, id: &str, size: u64) -> io::Result<bool> {
+        intact(&self.open_object(id)?, id, Some(size))
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_checks(&self, manifest: &super::Manifest) -> io::Result<()> {
+        for object in &manifest.objects {
+            let stamp = Stamp::read(&self.open_object(&object.id)?)?;
+            CHECKS.lock().unwrap().files.remove(&stamp);
+        }
+        Ok(())
+    }
+
+    fn open_object(&self, id: &str) -> io::Result<File> {
         let shard = directory::child(&self.objects()?, &id[..2], false)?;
         self.require_owned(&shard)?;
-        read_chunk(&directory::open_file(&shard, id[2..].as_ref())?)
+        directory::open_file(&shard, id[2..].as_ref())
     }
 
     pub(super) fn claim_legacy_shards(&self) -> Result<(), BackupError> {
@@ -121,7 +222,16 @@ impl Repository {
         };
         self.require_owned(&shard)?;
         let metadata = shard.metadata()?;
-        directory::publish_new(&shard, &id[2..], data)?;
+        // Use the writer's handle, so a replacement at this path cannot
+        // inherit verification of the bytes we just synced.
+        let written = directory::publish_new(&shard, &id[2..], data)?;
+        if let Ok(stamp) = Stamp::read(&written)
+            && stamp.size == data.len() as u64
+            && let Ok(check) = check_for(stamp)
+            && let Ok(mut cached) = check.lock()
+        {
+            *cached = Some(id.to_owned());
+        }
         Ok(Created {
             id: id.to_owned(),
             device: metadata.dev(),
@@ -224,7 +334,14 @@ impl Repository {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read_chunk(file: &File) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     let mut bytes = Vec::new();
     file.take(super::CHUNK as u64 + 17)
         .read_to_end(&mut bytes)?;
@@ -234,15 +351,18 @@ fn read_chunk(file: &File) -> io::Result<Vec<u8>> {
 fn remove_object(shard: &File, id: &str) -> io::Result<Option<u64>> {
     let name = &id[2..];
     let file = directory::open_file(shard, name.as_ref())?;
-    let bytes = read_chunk(&file)?;
     // Even in a shard we created, a foreign file could have a plausible name.
-    if bytes.len() > super::CHUNK + 16
-        || blake3::hash(&bytes).to_hex().as_str() != id
+    let stamp = Stamp::read(&file)?;
+    if !intact(&file, id, None)?
+        || Stamp::read(&file)? != stamp
         || !directory::same(&file, &directory::open_file(shard, name.as_ref())?)?
     {
         return Ok(None);
     }
     directory::remove(shard, name)?;
     shard.sync_all()?;
-    Ok(Some(bytes.len() as u64))
+    if let Ok(mut checks) = CHECKS.lock() {
+        checks.files.remove(&stamp);
+    }
+    Ok(Some(stamp.size))
 }

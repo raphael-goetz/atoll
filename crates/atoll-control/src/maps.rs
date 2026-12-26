@@ -22,6 +22,17 @@ type Key = (NetworkId, TemplateId, u64);
 type Lifetime = (InstanceId, u64);
 const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
 
+// Map releases are verified by MapStore, not the raw artifact store. Check
+// the same profile the node will see, including the resolved requirements.
+fn check_selection(manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiError> {
+    let mut resolved = manifest.clone();
+    resolved.map = Some(map.revision);
+    resolved
+        .required_capabilities
+        .extend(map.capabilities.clone());
+    resolved.check_profile().map(drop)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Binding {
     scope: String,
@@ -125,6 +136,7 @@ impl Change for PublishMapTemplate {
             &self.roster,
             runtime,
         )?;
+        check_selection(manifest, &selected)?;
         let key = (network, template.template_id, template.revision);
         state.maps.binding = Some((
             key,
@@ -293,9 +305,8 @@ impl MapChanges {
             return Ok(());
         };
         let key = (desired.network.id, first.template_id, first.revision);
-        let runtime = desired
-            .manifest(first.template_id, first.revision)?
-            .validate_runtime(store, key.0)?;
+        let manifest = desired.manifest(first.template_id, first.revision)?;
+        let runtime = manifest.validate_runtime(store, key.0)?;
         if let Some(binding) = tx.get(BINDINGS, &key)? {
             let binding = binding.value;
             let resolved = MapStore::new(store.clone()).resolve_map(
@@ -305,6 +316,7 @@ impl MapChanges {
                 &binding.roster,
                 runtime,
             )?;
+            check_selection(manifest, &resolved)?;
             let lifetimes = std::iter::once(first)
                 .chain(starts)
                 .map(|a| (a.id, a.generation))

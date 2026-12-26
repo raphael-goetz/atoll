@@ -52,7 +52,7 @@ fn content(lamp: bool) -> ContentSet {
             "model":model, "carrier":"note_block", "collision":"full", "hardness":0.8,
             "fallback":"minecraft:stone", "item":id(ITEM),
             "drops":[{"item":id(ITEM),"min":1,"max":1,"chance":1.0}],
-            "sounds":{"place":id(CLICK),"break_sound":id(CLICK)}
+            "sounds":{"place":id(CLICK),"break_sound":id(CLICK),"interact":id(CLICK)}
         }}}));
     }
     serde_json::from_value(json!({
@@ -63,7 +63,7 @@ fn content(lamp: bool) -> ContentSet {
 }
 
 /// The release with the lamp, or a later one that retired it.
-fn blocks(lamp: bool, direct_pack: bool) -> Result<BlockContent> {
+pub(crate) fn blocks(lamp: bool, direct_pack: bool) -> Result<BlockContent> {
     let pools = Target::Java26_4_1.carrier_pools();
     let first = content(true).plan_carriers(&pools, &AllocationManifest::default());
     let first = first.map_err(|errors| format!("{errors:?}"))?;
@@ -257,7 +257,7 @@ async fn placed_block_reaches_viewers_with_its_sound_and_survives_restarts() -> 
     Ok(())
 }
 
-fn lamp() -> LogicalBlockState {
+pub(crate) fn lamp() -> LogicalBlockState {
     LogicalBlockState {
         id: id(LAMP),
         schema_version: 1,

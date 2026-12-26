@@ -209,6 +209,7 @@ pub struct Kraken<S = Store> {
     attribution: history::Attribution,
     binding_permissions: HashSet<String>,
     in_use: BTreeSet<ReleaseId>,
+    servers: Vec<operations::ServerDelivery>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +222,7 @@ impl<S: Storage> Kraken<S> {
             attribution: history::Attribution::system(),
             binding_permissions: HashSet::new(),
             in_use: BTreeSet::new(),
+            servers: Vec::new(),
         }
     }
 
@@ -230,6 +232,13 @@ impl<S: Storage> Kraken<S> {
     /// Releases that this network no longer retains are ignored.
     pub fn with_releases_in_use(mut self, releases: BTreeSet<ReleaseId>) -> Self {
         self.in_use = releases;
+        self
+    }
+
+    /// Include the host's supervised servers in the delivery display. These
+    /// consumers follow group assignments and never count as gate subscribers.
+    pub fn with_server_delivery(mut self, servers: Vec<operations::ServerDelivery>) -> Self {
+        self.servers = servers;
         self
     }
 

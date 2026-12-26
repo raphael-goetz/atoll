@@ -34,7 +34,9 @@ use crate::{
     Risk, WriteServices, assistant, cases,
     jobs::{self, JobId},
 };
-pub use history::{append, discover, erase, erase_case, expired, export, retain};
+pub use history::{
+    append, discover, erase, erase_case, erase_staff, expired, export, retain, staff_activity,
+};
 pub use triage::AssistDeadline;
 
 /// Grant to turn AI moderation assist on or off. The provider itself is
@@ -558,6 +560,14 @@ impl Operation for Get {
 }
 
 impl ReadOperation for Get {
+    fn read_grants(output: &CaseAssist) -> &'static [&'static str] {
+        if output.annotations.iter().any(|a| a.evidence && !a.withheld) {
+            &[READ, EVIDENCE]
+        } else {
+            &[READ]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<CaseAssist, ApiError> {
         let network = reader(ctx)?;
         let key = (network, input.id);

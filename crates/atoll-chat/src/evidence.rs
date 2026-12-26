@@ -233,6 +233,7 @@ impl Buffer {
 }
 
 struct Buffers {
+    revision: u64,
     public: Buffer,
     private: BTreeMap<String, Buffer>,
     // Erased players. A session that outlives the erasure for a moment must
@@ -241,9 +242,15 @@ struct Buffers {
 }
 
 fn strip(evidence: &mut Evidence, players: &BTreeSet<PlayerRef>) {
-    for shown in &mut evidence.dispatch.displayed {
+    let dispatch = &mut evidence.dispatch;
+    dispatch.displayed.retain_mut(|shown| {
         shown.recipients.retain(|player| !players.contains(player));
-    }
+        !shown.recipients.is_empty()
+    });
+    // A report seals the surviving variants and checks this count against
+    // their recipients. A bystander's erasure must not invalidate that seal.
+    let recipients: usize = dispatch.displayed.iter().map(|d| d.recipients.len()).sum();
+    dispatch.record.delivered = u32::try_from(recipients).unwrap_or(u32::MAX);
 }
 
 /// Shared read handle. All user-facing accesses must pass through the registry
@@ -259,6 +266,7 @@ impl History {
         Self {
             network,
             buffers: Arc::new(Mutex::new(Buffers {
+                revision: config.revision,
                 public: Buffer::new(config.public_window),
                 private: private_buffers(config),
                 erased: BTreeSet::new(),
@@ -271,6 +279,12 @@ impl History {
             return Err(denied());
         }
         self.buffers.lock().map_err(|_| unavailable())
+    }
+
+    /// The listener must catch up with committed capture changes before
+    /// granting access to a private message.
+    pub fn revision(&self, network: NetworkId) -> Result<u64, ApiError> {
+        Ok(self.lock(network)?.revision)
     }
 
     pub(crate) fn install(&self, config: &Configuration, missed: bool) -> Result<(), ApiError> {
@@ -292,6 +306,7 @@ impl History {
             }
         }
         buffers.private = next;
+        buffers.revision = config.revision;
         Ok(())
     }
 

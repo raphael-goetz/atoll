@@ -12,6 +12,9 @@ use atoll_kraken::{
 use atoll_ops::follow::follow_content;
 use atoll_types::GroupId;
 
+#[path = "content/reload.rs"]
+mod reload;
+
 const FOLLOW: &str = "group.content.set";
 
 /// Run the controller once and return each group's problem.

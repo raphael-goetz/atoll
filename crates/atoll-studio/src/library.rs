@@ -325,6 +325,7 @@ pub(crate) fn LeftOut(findings: Value) -> Element {
             let why = match f["code"].as_str()? {
                 "skipped_workspace_data" => "private data of an Atoll workspace",
                 "skipped_system_file" => "added by an operating system",
+                "removed_item_identity" => "custom items here became plain items",
                 _ => "not part of the world",
             };
             Some((f["path"].as_str()?.to_owned(), why))

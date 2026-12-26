@@ -23,8 +23,10 @@ use super::{
     keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
     source,
 };
-use crate::{DumpSummary, Storage, Store};
+use super::{ErasureKey, REPLAY};
+use crate::{DumpSummary, ReadTransaction, Storage, Store};
 
+const INCOMPLETE: &str = ".backup-restore-incomplete";
 const CONFIG: &str = "atoll-backup.json";
 const FORMAT: u32 = 1;
 const CHUNK: usize = 4 * 1024 * 1024;
@@ -42,6 +44,8 @@ struct Config {
     recipient: String,
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    erasures: bool,
     #[serde(default)]
     sequence: u64,
     #[serde(default)]
@@ -166,6 +170,10 @@ struct Entry {
 struct Body {
     entries: Vec<Entry>,
     store: DumpSummary,
+    #[serde(default)]
+    erasure_key: Option<String>,
+    #[serde(default)]
+    erasure_repository: Option<String>,
 }
 
 /// One generation as listed without the recovery key.
@@ -373,6 +381,12 @@ pub struct PruneReport {
 /// Result of [`Repository::restore`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RestoreReport {
+    /// Decisions the host must replay before opening its listeners.
+    #[serde(default)]
+    pub erasures_staged: usize,
+    /// Explicit acknowledgement that decisions may be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erasure_warning: Option<String>,
     /// Restored generation.
     pub generation: String,
     /// Creation time of the generation in Unix seconds.
@@ -397,7 +411,7 @@ pub struct RestoreReport {
 #[derive(Clone, Debug)]
 pub struct Repository {
     root: PathBuf,
-    folder: std::sync::Arc<File>,
+    pub(super) folder: std::sync::Arc<File>,
     objects_dir: std::sync::Arc<File>,
     generations_dir: std::sync::Arc<File>,
     recipient: Recipient,
@@ -820,6 +834,27 @@ impl Repository {
         ))
     }
 
+    /// Authenticate all erasure decisions and count those for the requested
+    /// generation, without staging them or changing the repository.
+    pub fn verify_erasures(&self, id: &str, recovery: &RecoveryKey) -> Result<usize, BackupError> {
+        let _lease = self.read_lock()?;
+        let body = self.open_body(&self.requested(id)?, recovery)?;
+        let key = body
+            .erasure_key
+            .as_deref()
+            .and_then(ErasureKey::parse)
+            .ok_or(BackupError::ErasureList)?;
+        self.decisions(
+            id,
+            recovery,
+            &key,
+            body.erasure_repository.as_deref(),
+            false,
+        )
+        .map(|decisions| decisions.len())
+        .map_err(|_| BackupError::ErasureList)
+    }
+
     /// Remove generations outside retention and collect unreferenced objects.
     /// Expiry excludes snapshots taken before the erasure decision from all
     /// retention slots. Deletion waits for a verified replacement.
@@ -828,18 +863,25 @@ impl Repository {
         policy: &Retention,
         expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
-        self.delete(policy, |manifests| {
-            let pairs = manifests
-                .iter()
-                .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
-            kept(pairs, policy, expiry, None)
-        })
+        let _lock = self.lock()?;
+        self.delete_locked(policy, expiry, None, &BTreeMap::new(), None)
     }
 
     /// Read what is in the repository once, to plan retention from it.
     pub fn inventory(&self) -> Result<Inventory, BackupError> {
         let _lease = self.read_lock()?;
         self.inventory_locked()
+    }
+
+    /// Evaluate possible replacements for scheduled cleanup. Read object
+    /// contents only if the policy would actually evict a generation.
+    pub fn retention_inventory(
+        &self,
+        policy: &Retention,
+        expiry: Option<Expiry>,
+    ) -> Result<Inventory, BackupError> {
+        let _lease = self.read_lock()?;
+        self.listed(self.candidates(policy, expiry, None, None)?)
     }
 
     /// A quick listing for display, without hashing the entire repository.
@@ -892,43 +934,35 @@ impl Repository {
         policy: &Retention,
         expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
-        self.delete(policy, |manifests| {
-            let mut keep: BTreeSet<_> = manifests
-                .iter()
-                .map(|m| m.id.as_str())
-                .filter(|id| !ids.contains(*id))
-                .collect();
-            // An empty selection must still trigger the last-copy refusal.
-            if !keep.is_empty() {
-                let pairs = manifests
-                    .iter()
-                    .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
-                keep.extend(kept(pairs, policy, expiry, None));
-            }
-            keep
-        })
-    }
-
-    /// Delete every generation `select` does not keep.
-    fn delete(
-        &self,
-        policy: &Retention,
-        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
-    ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
-        self.delete_locked(policy, &BTreeMap::new(), select)
+        self.delete_locked(policy, expiry, None, &BTreeMap::new(), Some(ids))
     }
 
     fn delete_locked(
         &self,
         policy: &Retention,
+        expiry: Option<Expiry>,
+        incoming: Option<u64>,
         pinned: &BTreeMap<String, u64>,
-        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
+        approved: Option<&BTreeSet<String>>,
     ) -> Result<PruneReport, BackupError> {
-        let (manifests, unreadable) = self.verified()?;
-        let keep = select(&manifests);
-        if !manifests.is_empty() && keep.is_empty() {
+        let (manifests, unreadable) = self.candidates(policy, expiry, incoming, approved)?;
+        let mut keep = slots(&manifests, policy, expiry, incoming);
+        if !manifests.is_empty()
+            && (keep.is_empty()
+                || approved.is_some_and(|ids| manifests.iter().all(|m| ids.contains(&m.id))))
+        {
             return Err(BackupError::NoReplacement);
+        }
+        // An approval is an upper bound on deletion. Other generations
+        // stay even when they did not win a retention slot.
+        if let Some(ids) = approved {
+            keep.extend(
+                manifests
+                    .iter()
+                    .filter(|m| !ids.contains(&m.id))
+                    .map(|m| m.id.as_str()),
+            );
         }
         let mut report = PruneReport {
             unreadable,
@@ -962,6 +996,22 @@ impl Repository {
     }
 }
 
+fn slots<'a>(
+    manifests: &'a [Manifest],
+    policy: &Retention,
+    expiry: Option<Expiry>,
+    incoming: Option<u64>,
+) -> BTreeSet<&'a str> {
+    kept(
+        manifests
+            .iter()
+            .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision)),
+        policy,
+        expiry,
+        incoming,
+    )
+}
+
 /// The generations a policy keeps, given one more created at `incoming`.
 /// `generations` are sorted, oldest first.
 fn kept<'a>(
@@ -993,6 +1043,7 @@ fn object_id(id: &str) -> bool {
 
 struct Writer<'a> {
     repo: &'a Repository,
+    erasure_key: &'a ErasureKey,
     dedup: &'a [u8; KEY_LEN],
     created: Vec<objects::Created>,
     publishing: bool,
@@ -1027,9 +1078,10 @@ impl Writer<'_> {
         let sealed = keys::seal(&key, NONCE, CHUNK_AAD, plain)?;
         let id = blake3::hash(&sealed).to_hex().to_string();
         if !self.referenced.contains_key(&id) {
-            let intact = match self.repo.read_object(&id) {
-                Ok(bytes) if bytes == sealed => true,
-                Ok(_) => {
+            let size = sealed.len() as u64;
+            let intact = match self.repo.intact_object(&id, size) {
+                Ok(true) => true,
+                Ok(false) => {
                     return Err(BackupError::Damaged(vec![format!(
                         "object {id} is damaged"
                     )]));
@@ -1037,7 +1089,6 @@ impl Writer<'_> {
                 Err(error) if error.kind() == ErrorKind::NotFound => false,
                 Err(error) => return Err(error.into()),
             };
-            let size = sealed.len() as u64;
             if !intact {
                 self.write_or_count(&id, &sealed)?;
             }
@@ -1169,6 +1220,15 @@ impl Writer<'_> {
 }
 
 impl Store {
+    /// Refuse a data directory left halfway through an offline restore.
+    pub fn check_restore(&self) -> crate::Result<()> {
+        if self.data_dir().join(INCOMPLETE).try_exists()? {
+            return Err(atoll_types::ApiError::new(atoll_types::ErrorCode::Unavailable,
+                "Restore did not finish. Restore again into an empty directory before starting Atoll").into());
+        }
+        Ok(())
+    }
+
     /// Write a new generation of this installation to `repo` while the
     /// installation keeps running. Writers are not blocked; blob collection
     /// waits until the generation is complete so that every blob the store
@@ -1213,12 +1273,18 @@ impl Store {
     ) -> Result<GenerationSummary, BackupError> {
         let _lock = repo.lock()?;
         let recipient = repo.recipient()?;
+        self.check_restore()?;
+        if self.read(|tx| Ok(!tx.scan(REPLAY)?.is_empty()))? {
+            return Err(BackupError::ErasureList);
+        }
+        let erasure_key = self.erasure_key()?;
         let created_at = options.created_at.unwrap_or_else(now);
         let mut suffix = [0u8; 16];
         getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
         let mut writer = Writer {
             repo,
+            erasure_key: &erasure_key,
             dedup: &options.dedup_key,
             created: Vec::new(),
             publishing: false,
@@ -1227,7 +1293,7 @@ impl Store {
             data: self.data_dir(),
             spill: space::Spill::default(),
             referenced: BTreeMap::new(),
-            base: repo.usage()?,
+            base: 0,
             added: 0,
             counted: 0,
             limit: options.max_bytes,
@@ -1279,6 +1345,16 @@ impl Store {
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
         (writer.observe)(STORE_ENTRY);
         let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        // Before publishing any files, cover this ID with exactly the world
+        // handoffs outstanding in the snapshot. A concurrent acknowledgment
+        // cannot turn the captured checkpoint into a clean replacement.
+        self.sync_erasures_locked(
+            writer.repo,
+            writer.erasure_key,
+            recipient,
+            Some((id, &required)),
+        )?;
+        writer.base = writer.repo.usage()?;
         // A result file can be omitted only if this exact snapshot holds it.
         // List under the existing collection pin after capturing all rows.
         let sources = source::collect(data, &required)?;
@@ -1308,7 +1384,12 @@ impl Store {
             entries.push(entry);
         }
         required.check()?;
-        let body = Body { entries, store };
+        let body = Body {
+            entries,
+            store,
+            erasure_key: Some(writer.erasure_key.encode()),
+            erasure_repository: writer.repo.id().map(str::to_owned),
+        };
         let data_key = keys::random_key()?;
         let mut manifest = Manifest {
             format: FORMAT,
@@ -1348,6 +1429,58 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn cleanup_reads_no_objects_without_a_deletion_and_reuses_daily_checks() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("control"))?;
+        let key = RecoveryKey::generate()?;
+        let path = dir.path().join("repo");
+        let repo = Repository::init(&path, &key.recipient())?;
+        let options = BackupOptions {
+            dedup_key: [7; KEY_LEN].into(),
+            max_bytes: None,
+            created_at: Some(1_000),
+        };
+        let policy = Retention::default();
+        let first = store.backup(&repo, &options)?;
+        let second = store.backup(&repo, &options)?;
+        objects::READS.set(0);
+        assert_eq!(repo.prune(&policy, None)?.removed, [first.id]);
+        assert_eq!(objects::READS.get(), 0, "fresh writes are already checked");
+
+        // Force a cold cache, including on the scheduler's newly opened handle.
+        let repo = Repository::open(&path)?;
+        let manifest = repo.read_manifest(&second.id)?;
+        repo.forget_checks(&manifest)?;
+        assert_eq!(repo.retention_inventory(&policy, None)?.len(), 1);
+        assert!(repo.prune(&policy, None)?.removed.is_empty());
+        assert_eq!(objects::READS.get(), 0, "no eviction needs no object reads");
+
+        let third = store.backup(&repo, &options)?;
+        let third_manifest = repo.read_manifest(&third.id)?;
+        repo.forget_checks(&third_manifest)?;
+        objects::READS.set(0);
+        let inventory = repo.retention_inventory(&policy, None)?;
+        assert_eq!(
+            inventory.plan(&policy, None).removed.as_slice(),
+            std::slice::from_ref(&second)
+        );
+        assert_eq!(objects::READS.get(), third.objects);
+        let repo = Repository::open(&path)?;
+        assert_eq!(repo.prune(&policy, None)?.removed, [second.id]);
+        assert_eq!(
+            objects::READS.get(),
+            third.objects,
+            "reopen reuses the check"
+        );
+        assert!(repo.verify(&third.id, None)?.problems.is_empty());
+        assert!(
+            objects::READS.get() > third.objects,
+            "explicit verification always reads"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_legacy_manifest_still_opens_after_the_first_numbered_write() -> TestResult {
@@ -1390,11 +1523,17 @@ mod tests {
         for shard in fs::read_dir(path.join("objects"))? {
             fs::remove_file(shard?.path().join(".atoll-shard"))?;
         }
+        fs::remove_file(path.join("erasures.json"))?;
         let repo = Repository::open(&path)?;
         assert_eq!(repo.latest()?.sequence, 0);
         assert_eq!(store.backup(&repo, &options)?.sequence, 1);
         assert!(repo.verify(id, Some(&key))?.problems.is_empty());
-        repo.restore(Some(id), &key, &dir.path().join("restored"))?;
+        let restored = dir.path().join("restored");
+        assert!(matches!(
+            repo.restore(Some(id), &key, &restored),
+            Err(BackupError::ErasureList)
+        ));
+        repo.restore_with_options(Some(id), &key, &restored, true)?;
         Ok(())
     }
 
@@ -1430,7 +1569,7 @@ mod tests {
     /// older version could have mixed two checkpoints. Every object, every
     /// digest and the seal stay valid.
     fn mix(repo: &Repository, id: &str, key: &RecoveryKey) -> TestResult {
-        let mut manifest = repo.read_manifest(id)?;
+        let manifest = repo.read_manifest(id)?;
         let mut body = repo.open_body(&manifest, key)?;
         let entry = body
             .entries
@@ -1438,6 +1577,11 @@ mod tests {
             .find(|entry| entry.path.ends_with("/level.dat"))
             .ok_or("no world file")?;
         entry.path = entry.path.replace("level.dat", "other.dat");
+        reseal(repo, manifest, body)
+    }
+
+    fn reseal(repo: &Repository, mut manifest: Manifest, body: Body) -> TestResult {
+        let id = manifest.id.clone();
         let data_key = keys::random_key()?;
         manifest.key = repo.recipient()?.wrap(&data_key)?;
         let plain = serde_json::to_vec(&body)?;
@@ -1447,6 +1591,48 @@ mod tests {
             &format!("{id}.json"),
             &manifest.encoded()?,
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_edge_rebuilds_its_cache_even_when_an_old_backup_contains_one() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("control");
+        let store = Store::open(&data)?;
+        let edge = data.join("proxy/sanctions");
+        fs::create_dir_all(&edge)?;
+        fs::write(edge.join("atoll.redb"), b"stale edge")?;
+        fs::write(data.join("proxy/fixture"), b"legacy edge")?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
+        let id = store
+            .backup(
+                &repo,
+                &BackupOptions {
+                    dedup_key: Zeroizing::new([7; KEY_LEN]),
+                    max_bytes: None,
+                    created_at: None,
+                },
+            )?
+            .id;
+        let manifest = repo.read_manifest(&id)?;
+        let mut body = repo.open_body(&manifest, &key)?;
+        assert!(
+            !body
+                .entries
+                .iter()
+                .any(|entry| source::edge_cache(&entry.path))
+        );
+        let fixture = body
+            .entries
+            .iter_mut()
+            .find(|entry| entry.path == "proxy/fixture")
+            .ok_or("missing fixture")?;
+        fixture.path = "proxy/sanctions/atoll.redb".into();
+        reseal(&repo, manifest, body)?;
+        let target = dir.path().join("restored");
+        repo.restore(None, &key, &target)?;
+        assert!(!target.join("proxy/sanctions").exists());
         Ok(())
     }
 

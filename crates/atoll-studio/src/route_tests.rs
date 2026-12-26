@@ -1693,3 +1693,112 @@ async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
     assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
     server.abort();
 }
+
+#[tokio::test]
+async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
+    use atoll_auth::privacy::Retention;
+    use atoll_ops::privacy::{Grounds, Policy};
+    use atoll_types::Timestamp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let now = Timestamp::now();
+    let date = |days: u64| now.checked_add(Duration::from_secs(days * 86400)).unwrap();
+    let id = store
+        .write(|tx| {
+            Ok(Retention::current(tx)?.protect(
+                tx,
+                "cases",
+                &1,
+                Grounds::ActiveCase,
+                date(2),
+                None,
+            )?)
+        })
+        .unwrap();
+    let path = "/settings/retention";
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let view = settle(&mut dom, "the current policy and hold", |html| {
+        html.contains("Active case") && html.contains("retention-review")
+    })
+    .await;
+    for key in json!(Policy::default()).as_object().unwrap().keys() {
+        assert!(
+            view.contains(&format!("id=\"retention-{key}\"")),
+            "missing {key}"
+        );
+    }
+    assert!(view.contains(&date(2).to_string()));
+    interact(&mut dom, "retention-export_hours", Some("169"));
+    assert!(dioxus::ssr::render(&dom).contains("from 1 to 168"));
+    interact(&mut dom, "retention-export_hours", Some("2"));
+    interact(&mut dom, "retention-review", None);
+    settle(&mut dom, "the archive deadline change", |html| {
+        html.contains("24 → 2 hours") && !html.contains("Review paused")
+    })
+    .await;
+    let policy = || async {
+        owner
+            .read::<Value>("privacy.retention.preview", &json!({}))
+            .await
+            .unwrap()
+            .output
+    };
+    assert_eq!(policy().await["policy"]["export_hours"], 24);
+    interact(&mut dom, "retention-apply", None);
+    settle(&mut dom, "the new policy", |html| {
+        html.contains("Retention settings saved.")
+            && html.contains("retention-review")
+            && !html.contains("retention-apply")
+    })
+    .await;
+    assert_eq!(policy().await["policy"]["export_hours"], 2);
+
+    let next = date(10).to_string()[..10].to_string();
+    interact(
+        &mut dom,
+        &format!("retention-{id}-kind"),
+        Some("legal_obligation"),
+    );
+    interact(&mut dom, &format!("retention-{id}-date"), Some(&next));
+    interact(&mut dom, &format!("retention-{id}-renew"), None);
+    settle(&mut dom, "the new grounds and date", |html| {
+        html.contains("Renew hold") && html.contains(&format!("{next}T00:00:00Z"))
+    })
+    .await;
+    interact(&mut dom, "retention-apply", None);
+    settle(&mut dom, "the reviewed hold", |html| {
+        !html.contains("retention-apply") && html.contains(&format!("{next}T00:00:00Z"))
+    })
+    .await;
+    assert_eq!(policy().await["protected"][0]["reason"], "legal_obligation");
+    interact(&mut dom, &format!("retention-{id}-release"), None);
+    settle(&mut dom, "the release warning", |html| {
+        html.contains("Release hold")
+            && html.contains("permanently delete")
+            && html.contains("Current grounds")
+            && html.contains("Legal obligation")
+            && html.contains(&format!("{next}T00:00:00Z"))
+            && html.contains("When released")
+    })
+    .await;
+    interact(&mut dom, "retention-apply", None);
+    settle(&mut dom, "no remaining holds", |html| {
+        html.contains("No records are on hold.")
+    })
+    .await;
+    assert_eq!(policy().await["protected"], json!([]));
+    let network = sample_network(&owner, &store).await;
+    open(
+        &owner,
+        &format!("{path}?network={network}"),
+        &["Open installation settings"],
+    )
+    .await;
+    server.abort();
+}

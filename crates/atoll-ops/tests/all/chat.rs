@@ -80,6 +80,71 @@ fn request(input: Value) -> Call {
     }
 }
 
+#[tokio::test]
+async fn revocation_of_a_secondary_grant_withholds_evidence_in_the_audit_transaction() {
+    struct Revoked(&'static str);
+    impl Authority for Revoked {
+        fn check(&self, _: &Principal, grant: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+            if tx.is_some() && grant == self.0 {
+                return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let case = store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                AccountId::generate(),
+                PlayerRef::generate(),
+                "Report".into(),
+                &["protected excerpt".into()],
+                Timestamp::now(),
+            )?)
+        })
+        .unwrap();
+    for (operation, revoked) in [
+        ("moderation.case.get", "moderation.evidence"),
+        ("moderation.assist.get", "moderation.read"),
+    ] {
+        let mut principal = Principal::new(
+            AccountId::generate().to_string(),
+            [
+                "moderation.read",
+                "moderation.evidence",
+                "moderation.assist",
+            ],
+        )
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), Revoked(revoked));
+        principal.scope = format!("network:{network}");
+        let ctx = Context::new(principal)
+            .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
+        let error = registry
+            .dispatch(&ctx, operation, request(json!({"id":case.case_id})))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        let row = audit(&store, &ctx);
+        assert_eq!(row.outcome, Outcome::Denied);
+        assert_eq!(
+            row.target,
+            atoll_moderation::cases::audit_reference(case.case_id)
+        );
+        assert_eq!(row.metadata.reason, Some(ErrorCode::Forbidden));
+        assert!(
+            !serde_json::to_string(&row)
+                .unwrap()
+                .contains("protected excerpt")
+        );
+    }
+}
+
 async fn configuration(registry: &Registry, ctx: &Context) -> Configuration {
     let value = registry
         .dispatch(&ctx.fresh(), GET, Call::default())
@@ -428,6 +493,87 @@ impl Authority for Link {
 }
 
 #[tokio::test]
+async fn private_read_is_withheld_if_the_listener_changes_during_audit() {
+    struct Listener(std::sync::Mutex<Pipeline>);
+    impl Authority for Listener {
+        fn policy_revision(&self) -> String {
+            "link-v1/test".into()
+        }
+
+        fn check(&self, _: &Principal, _: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+            if tx.is_some() {
+                // This executes after the message was selected, before release.
+                self.0.lock().unwrap().install(Configuration {
+                    revision: 2,
+                    ..Configuration::default()
+                })?;
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let config = store
+        .write(|tx| {
+            let mut channel = Configuration::default()
+                .channels
+                .into_iter()
+                .find(|c| c.name == "direct")
+                .unwrap();
+            channel.retention = Retention::Private(Some(Window::default()));
+            let change = Configure {
+                expected_revision: 0,
+                change: Change::Channel(channel),
+            };
+            atoll_chat::config::commit(tx, network, &change)?;
+            Ok(atoll_chat::config::load(tx, network)?)
+        })
+        .unwrap();
+    let mut pipeline = Pipeline::new(network, config).unwrap();
+    let sender = PlayerRef::generate();
+    let recipient = PlayerRef::generate();
+    let message = Message {
+        sender,
+        route: Route::Direct(recipient),
+        raw: "short-lived private text".into(),
+        origin: Origin::Unsigned,
+        client_timestamp: None,
+    };
+    let id = pipeline
+        .dispatch(
+            &message,
+            &CheckContext::new(sender, Check::Help),
+            Enforcement::Snapshot(&[]),
+            &Conversation,
+            Timestamp::now(),
+            |_| true,
+        )
+        .record
+        .id;
+    let history = pipeline.history();
+    let mut principal = Principal::new(recipient.to_string(), ["privacy.export"]).authenticated(
+        PrincipalKind::Local,
+        TokenId::generate(),
+        Listener(std::sync::Mutex::new(pipeline)),
+    );
+    principal.scope = format!("network:{network}");
+    let ctx = Context::new(principal)
+        .with_service(WriteServices::new(store.clone(), Audit { fail: false }))
+        .with_service(history);
+    let error = Registry::standard()
+        .unwrap()
+        .dispatch(&ctx, "chat.evidence.mine", request(json!({"id":id})))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let row = audit(&store, &ctx);
+    assert_eq!(row.outcome, Outcome::Denied);
+    assert!(!serde_json::to_string(&row).unwrap().contains(&message.raw));
+}
+
+#[tokio::test]
 async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_audit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -440,10 +586,11 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         .find(|c| c.name == "direct")
         .unwrap();
     direct.retention = Retention::Private(Some(Window::default()));
-    let edit = request(json!(Configure {
+    let mut opt_in = Configure {
         expected_revision: 0,
-        change: Change::Channel(direct.clone())
-    }));
+        change: Change::Channel(direct.clone()),
+    };
+    let edit = request(json!(opt_in));
     let admin = staff(&store, network, "network.write");
     assert_eq!(
         registry
@@ -454,6 +601,9 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         ErrorCode::Forbidden
     );
 
+    config.revision = store
+        .write(|tx| Ok(atoll_chat::config::commit(tx, network, &opt_in)?))
+        .unwrap();
     let mut pipeline = Pipeline::new(network, config).unwrap();
     let sender = PlayerRef::generate();
     let recipient = PlayerRef::generate();
@@ -542,4 +692,86 @@ async fn private_read_uses_authenticated_participant_or_case_scope_and_redacts_a
         assert_eq!(row.target.len(), 64);
         assert!(!serde_json::to_string(&row).unwrap().contains(body));
     }
+
+    use atoll_ops::privacy::{POLICY, Policy};
+    store
+        .write(|tx| {
+            let off = Policy {
+                private_messages: 0,
+                ..Policy::default()
+            };
+            tx.put(POLICY, &(), &off, Some(0))?;
+            atoll_chat::config::disable_private_capture(tx)?;
+            atoll_chat::config::disable_private_capture(tx)?;
+            let disabled = atoll_chat::config::load(tx, network)?;
+            assert_eq!(disabled.revision, 2);
+            assert!(
+                disabled
+                    .channels
+                    .iter()
+                    .all(|c| !matches!(c.retention, Retention::Private(Some(_))))
+            );
+            Ok(())
+        })
+        .unwrap();
+    // Both participants and investigators must lose access before the next
+    // listener refresh. Even re-enabling a channel cannot revive old text.
+    for (ctx, op, args) in [
+        (&participant, mine, json!({"id":id})),
+        (&reviewer, INVESTIGATE, json!({"id":id,"case_id":case_id})),
+    ] {
+        assert_eq!(
+            registry
+                .dispatch(&ctx.fresh(), op, request(args))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    let mut principal = Principal::new(
+        AccountId::generate().to_string(),
+        ["network.write", "moderation.evidence"],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), Staff);
+    principal.scope = format!("network:{network}");
+    let editor = Context::new(principal)
+        .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
+    opt_in.expected_revision = 2;
+    let mut reenable = request(json!(opt_in));
+    reenable.mode = Mode::Plan;
+    assert_eq!(
+        registry
+            .dispatch(&editor, UPDATE, reenable)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    let next = store
+        .write(|tx| {
+            tx.put(POLICY, &(), &Policy::default(), None)?;
+            assert_eq!(atoll_chat::config::load(tx, network)?.revision, 2);
+            atoll_chat::config::commit(tx, network, &opt_in)?;
+            Ok(atoll_chat::config::load(tx, network)?)
+        })
+        .unwrap();
+    let read = request(json!({"id":id}));
+    assert_eq!(
+        registry
+            .dispatch(&participant.fresh(), mine, read.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    pipeline.install(next).unwrap();
+    assert_eq!(
+        registry
+            .dispatch(&participant.fresh(), mine, read)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }

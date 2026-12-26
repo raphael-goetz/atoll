@@ -14,7 +14,7 @@ use atoll_ops::{
 use atoll_pack::compiler::{ReleaseMobs, release_mobs};
 use atoll_pumpkin::{
     RunningEngine,
-    mobs::{MobContent, MobCount, MobKind},
+    mobs::{MobContent, MobCount, MobKind, Mobs},
 };
 use atoll_store::BlobId;
 use atoll_types::{ContentId, ReleaseId};
@@ -91,6 +91,28 @@ pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Resu
         "mobs installed"
     );
     Ok(())
+}
+
+/// Prepare the replacement drop tables beside the simulation. A server with
+/// no mob hooks cannot acquire a new mob kind in place.
+pub(crate) fn reload(
+    mobs: Option<Mobs>,
+    content: Option<&Content>,
+) -> Result<impl FnOnce() + Send + 'static + use<>> {
+    let empty = BTreeMap::new();
+    let definitions = content.map_or(&empty, |content| &content.mobs.mobs);
+    ensure!(
+        mobs.is_some() || definitions.is_empty(),
+        "no mob runtime installed"
+    );
+    let switch = mobs
+        .map(|mobs| mobs.reload_drops(content.map(|content| content.release), definitions))
+        .transpose()?;
+    Ok(move || {
+        if let Some(switch) = switch {
+            switch();
+        }
+    })
 }
 
 /// Mobs by kind for the runtime report. Absent without mobs in the release and

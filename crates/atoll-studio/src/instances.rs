@@ -275,6 +275,7 @@ pub(crate) fn ReviewPanel(
     let label = proposal.title.clone();
     let actions = rsx! {
         Button { label, variant, disabled: !ready,
+            id: (proposal.operation == crate::retention::CHANGE).then(|| "retention-apply".to_owned()),
             pending: matches!(review, Review::Applying(_)).then(|| "Applying".to_owned()),
             on_press: move |_| if ready && let Some(plan) = confirm.clone() { on_confirm.call(plan); } }
     };
@@ -296,7 +297,13 @@ pub(crate) fn ReviewPanel(
                     _ => rsx! {},
                 }
                 if let Some(plan) = &plan {
-                    if let Some(summary) = summary { {summary} } else { PlanSummary { impact: Same(plan.impact.clone()) } }
+                    if let Some(summary) = summary {
+                        {summary}
+                    } else if proposal.operation == crate::retention::CHANGE {
+                        {crate::retention::summary(&plan.impact.changes)}
+                    } else {
+                        PlanSummary { impact: Same(plan.impact.clone()) }
+                    }
                     p { class: "ui-caption", "Plan {plan.plan_id} · expires {plan.expires_at}" }
                 }
                 if let Review::Failed { message, .. } = &review {

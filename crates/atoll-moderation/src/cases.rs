@@ -160,6 +160,11 @@ pub enum EventKind {
         /// Appealed sanction.
         sanction: SanctionId,
     },
+    /// Erasure settled the appeal without a ruling on the sanction.
+    AppealSettledByErasure {
+        /// Appeal record.
+        appeal: AppealId,
+    },
     /// An independent reviewer decided the appeal and closed the case.
     AppealDecided {
         /// Appeal record.

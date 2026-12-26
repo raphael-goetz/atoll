@@ -107,6 +107,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         .copied()
         .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)));
     let tls = tls_config(args, address)?;
+    let store = bootstrap::open_store(args)?;
     let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot serve the API listener");
     let listener = TcpListener::bind(address).await.map_err(failed)?;
     let address = listener.local_addr().map_err(failed)?;
@@ -116,7 +117,6 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
             .map_or(&format!("{scheme}://{address}"), String::as_str),
         tls.is_some(),
     )?;
-    let store = bootstrap::open_store(args)?;
     let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
     let games = crate::games::lab(&store)?;

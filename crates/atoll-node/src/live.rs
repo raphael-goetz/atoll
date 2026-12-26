@@ -9,14 +9,13 @@ use std::{
 };
 
 use atoll_control::{
-    CLICKS_DIR, CLICKS_PER_EXCHANGE, Intent, LIVE_FILE, LiveExchange, LiveFile, LiveValues,
-    MenuClick,
+    CLICKS_DIR, CLICKS_PER_EXCHANGE, LIVE_FILE, LiveExchange, LiveFile, LiveValues, MenuClick,
 };
 use atoll_ops::control::NODE_LIVE;
 use atoll_types::{InstanceId, Timestamp};
 use tracing::warn;
 
-use crate::{Agent, artifacts};
+use crate::{Agent, artifacts, outbox, relay_enabled};
 
 /// Pause between two exchanges without a click.
 const PAUSE: Duration = Duration::from_secs(2);
@@ -53,20 +52,17 @@ struct Server {
 /// The clicks a server wrote, in their order. A file that is not a click of
 /// this lifetime is deleted, so it cannot block the others.
 fn clicks(server: &Server) -> Vec<(PathBuf, MenuClick)> {
-    let Ok(entries) = fs::read_dir(server.data.join(CLICKS_DIR)) else {
+    let Ok(files) = outbox::first_json(&server.data.join(CLICKS_DIR), CLICKS_PER_EXCHANGE) else {
         return Vec::new();
     };
-    let mut files: Vec<_> = entries
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    files.sort();
     let mut found = Vec::new();
     for path in files {
-        let click = fs::symlink_metadata(&path)
-            .ok()
-            .filter(|meta| meta.is_file() && meta.len() <= FILE_BYTES)
-            .and_then(|_| serde_json::from_slice::<MenuClick>(&fs::read(&path).ok()?).ok())
+        let Ok(bytes) = outbox::read_limited(&path, FILE_BYTES) else {
+            continue;
+        };
+        let click = (bytes.len() as u64 <= FILE_BYTES)
+            .then(|| serde_json::from_slice::<MenuClick>(&bytes).ok())
+            .flatten()
             .filter(|c| c.instance_id == server.instance && c.generation == server.generation);
         match click {
             Some(click) => found.push((path, click)),
@@ -77,7 +73,7 @@ fn clicks(server: &Server) -> Vec<(PathBuf, MenuClick)> {
 }
 
 fn remove(path: &Path) {
-    if let Err(error) = fs::remove_file(path)
+    if let Err(error) = outbox::remove(path)
         && error.kind() != io::ErrorKind::NotFound
     {
         warn!(%error, "menu click file not removed");
@@ -85,9 +81,99 @@ fn remove(path: &Path) {
 }
 
 fn store(data: &Path, file: &LiveFile) -> io::Result<()> {
-    let mut temporary = tempfile::NamedTempFile::new_in(data)?;
-    temporary.write_all(&serde_json::to_vec(file)?)?;
-    temporary.persist(data.join(LIVE_FILE))?;
+    outbox::in_directory(data, |dir| {
+        let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+        temporary.write_all(&serde_json::to_vec(file)?)?;
+        temporary.persist(dir.join(LIVE_FILE))?;
+        Ok(())
+    })
+}
+
+// Do not rely on the current page count. A failed publication can leave
+// higher-numbered pages from an older generation in the shared directory.
+pub(crate) fn retire_reports(
+    data: &Path,
+    key: (InstanceId, u64),
+    previous: bool,
+) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Lifetime {
+        instance_id: InstanceId,
+        generation: u64,
+    }
+
+    if !data.try_exists()? || !fs::symlink_metadata(data)?.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(data)? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(atoll_control::server_privacy::live_report)
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        let file = match fs::File::open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        use std::io::Read;
+        if let Ok(report) = serde_json::from_reader::<_, Lifetime>(
+            file.take(atoll_types::instances::MAX_FILE_BYTES),
+        ) && report.instance_id == key.0
+            && (if previous {
+                report.generation < key.1
+            } else {
+                report.generation == key.1
+            })
+        {
+            remove(&path);
+        }
+    }
+    Ok(())
+}
+
+// A terminal instance might never have a next generation to clear its menu
+// spool. A delayed exit report must leave a successor's files alone.
+pub(crate) fn retire(data: &Path, key: (InstanceId, u64)) -> io::Result<()> {
+    retire_reports(data, key, false)?;
+    let read = |path: &Path, max: u64| -> io::Result<Option<Vec<u8>>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => match fs::read(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                result => result.map(Some),
+            },
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if !data.try_exists()? || !fs::symlink_metadata(data)?.is_dir() {
+        return Ok(());
+    }
+    let path = data.join(LIVE_FILE);
+    if let Some(bytes) = read(&path, 2 * 1024 * 1024)?
+        && let Ok(file) = serde_json::from_slice::<LiveFile>(&bytes)
+        && (file.values.instance_id, file.values.generation) == key
+    {
+        remove(&path);
+    }
+    let dir = data.join(CLICKS_DIR);
+    if dir.try_exists()? && fs::symlink_metadata(&dir)?.is_dir() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(bytes) = read(&path, FILE_BYTES)?
+                && let Ok(click) = serde_json::from_slice::<MenuClick>(&bytes)
+                && (click.instance_id, click.generation) == key
+            {
+                remove(&path);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -97,13 +183,13 @@ impl Agent {
         self.snapshot
             .iter()
             .flat_map(|snapshot| &snapshot.assignments)
-            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.content_release.is_some())
+            .filter(|w| relay_enabled(w) && w.manifest.content_release.is_some())
             .map(|w| Server {
                 instance: w.assignment.id,
                 generation: w.assignment.generation,
                 data: artifacts::data_dir(&self.processes.directory(w)),
             })
-            .filter(|server| server.data.is_dir())
+            .filter(|server| outbox::in_directory(&server.data, |_| Ok(())).is_ok())
             .collect()
     }
 
@@ -114,8 +200,10 @@ impl Agent {
         }
         self.live.click.is_some_and(|at| at.elapsed() < FOLLOW)
             || self.menu_servers().iter().any(|server| {
-                fs::read_dir(server.data.join(CLICKS_DIR))
-                    .is_ok_and(|mut entries| entries.next().is_some())
+                outbox::in_directory(&server.data.join(CLICKS_DIR), |dir| {
+                    Ok(fs::read_dir(dir)?.next().is_some())
+                })
+                .unwrap_or(false)
             })
     }
 
@@ -152,9 +240,16 @@ impl Agent {
                 return;
             }
         };
-        // Handed over. Sending one again would change nothing.
-        for path in &files {
-            remove(path);
+        // A click can arrive ahead of the first heartbeat on its release.
+        // Leave that exact file in the spool, including its original age.
+        for (path, click) in files.iter().zip(&request.clicks) {
+            if !answer.iter().any(|server| {
+                server.instance_id == click.instance_id
+                    && server.generation == click.generation
+                    && server.deferred.contains(&click.sequence)
+            }) {
+                remove(path);
+            }
         }
         let at = Timestamp::now();
         for values in answer {
@@ -175,17 +270,89 @@ impl Agent {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_redirect_click_cleanup_or_network_values() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let server = Server {
+            instance: InstanceId::generate(),
+            generation: 1,
+            data: root.join("dev"),
+        };
+        let other = root.join("production");
+        fs::create_dir(&other)?;
+        fs::create_dir(&server.data)?;
+        fs::write(other.join("private.json"), b"private")?;
+        symlink(&other, server.data.join(CLICKS_DIR))?;
+        assert!(clicks(&server).is_empty());
+        assert_eq!(fs::read(other.join("private.json"))?, b"private");
+        let file = LiveFile {
+            at: Timestamp::now(),
+            values: LiveValues {
+                instance_id: server.instance,
+                generation: server.generation,
+                server: "dev-1".into(),
+                group: "dev".into(),
+                online: 0,
+                group_online: 0,
+                reload: None,
+                queue: Default::default(),
+                answers: Vec::new(),
+                deferred: Vec::new(),
+            },
+        };
+        store(&server.data, &file)?;
+        assert!(server.data.join(LIVE_FILE).is_file());
+        fs::rename(&server.data, root.join("previous"))?;
+        symlink(&other, &server.data)?;
+        assert!(store(&server.data, &file).is_err());
+        assert!(!other.join(LIVE_FILE).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn retiring_a_generation_removes_stale_tail_pages_and_keeps_its_successor() -> io::Result<()> {
+        use atoll_ops::{furniture_live::page_file, item_delivery::RECEIPTS};
+        let dir = tempfile::tempdir()?;
+        let data = &dir.path().canonicalize()?;
+        let id = InstanceId::generate();
+        let write = |name: &str, generation: u64| {
+            fs::write(
+                data.join(name),
+                serde_json::json!({
+                    "instance_id":id, "generation":generation, "pieces":[], "pages":1,
+                })
+                .to_string(),
+            )
+        };
+        write(&page_file(0), 2)?;
+        write(&page_file(80), 1)?;
+        write(RECEIPTS, 2)?;
+        retire(data, (id, 1))?;
+        assert!(data.join(page_file(0)).is_file());
+        assert!(data.join(RECEIPTS).is_file());
+        assert!(!data.join(page_file(80)).exists());
+        write(&page_file(70), 1)?;
+        retire_reports(data, (id, 3), true)?;
+        assert_eq!(fs::read_dir(data)?.count(), 0);
+        Ok(())
+    }
+
     #[test]
     fn clicks_keep_their_order_and_foreign_files_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server {
             instance: InstanceId::generate(),
             generation: 3,
-            data: dir.path().to_owned(),
+            data: dir.path().canonicalize().unwrap(),
         };
         let spool = dir.path().join(CLICKS_DIR);
         fs::create_dir(&spool).unwrap();
         let click = |sequence, generation| MenuClick {
+            release: None,
             instance_id: server.instance,
             generation,
             sequence,
@@ -203,5 +370,10 @@ mod tests {
         let found: Vec<_> = clicks(&server).iter().map(|(_, c)| c.sequence).collect();
         assert_eq!(found, [2, 12]);
         assert_eq!(fs::read_dir(&spool).unwrap().count(), 2);
+        let next = spool.join("next.json");
+        fs::write(&next, serde_json::to_vec(&click(21, 4)).unwrap()).unwrap();
+        retire(&server.data, (server.instance, 3)).unwrap();
+        assert_eq!(fs::read_dir(&spool).unwrap().count(), 1);
+        assert!(next.is_file());
     }
 }

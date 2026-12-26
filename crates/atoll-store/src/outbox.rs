@@ -4,9 +4,55 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::{Error, Result};
+use crate::{Error, Result, WriteTx};
 
 pub(crate) const LOG: TableDefinition<u64, (&str, &[u8])> = TableDefinition::new("__atoll.outbox");
+
+impl WriteTx {
+    /// Migrate one bounded batch of legacy outbox audiences. Replace a private
+    /// subject with the empty (still private) marker. Preserve topic, event
+    /// identity, order, and all public events. The caller transfers the old
+    /// bindings to expiry-managed records in this same transaction.
+    pub fn detach_outbox_subjects(
+        &mut self,
+        topic: &str,
+        after: u64,
+    ) -> Result<(Option<u64>, Vec<serde_json::Value>)> {
+        const BATCH: usize = 128;
+        let mut log = self.tx.open_table(LOG)?;
+        let mut changed = Vec::new();
+        let mut detached = Vec::new();
+        let mut next = None;
+        for (index, item) in log
+            .range((Bound::Excluded(after), Bound::Unbounded))?
+            .take(BATCH)
+            .enumerate()
+        {
+            let (seq, event) = item?;
+            if index + 1 == BATCH {
+                next = Some(seq.value());
+            }
+            let (name, bytes) = event.value();
+            if name != topic {
+                continue;
+            }
+            let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+            if value
+                .get("subject")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| !id.is_empty())
+            {
+                detached.push(value.clone());
+                value["subject"] = "".into();
+                changed.push((seq.value(), serde_json::to_vec(&value)?));
+            }
+        }
+        for (seq, bytes) in changed {
+            log.insert(seq, (topic, bytes.as_slice()))?;
+        }
+        Ok((next, detached))
+    }
+}
 
 /// A committed event. Persist the sequence after processing to resume on
 /// reconnect. A consumer that loses its acknowledgement must deduplicate by

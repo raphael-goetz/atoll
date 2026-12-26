@@ -29,6 +29,10 @@ pub(super) fn builtins() -> Vec<Source> {
     vec![
         // Winners are matched by name, so erase results before the profile.
         super::results::source(),
+        super::world::source(),
+        super::console::source(),
+        super::assets::source(),
+        super::admission::source(),
         Source {
             name: "players",
             tables: players::PLAYER_TABLES,
@@ -54,11 +58,18 @@ pub(super) fn builtins() -> Vec<Source> {
                         "players.sessions",
                         "players.links",
                         "players.pending",
+                        "players.discord_codes",
+                        "moderation.observations",
                     ],
                 )?;
                 Ok(sections)
             },
-            erase: |tx, who, _, _| PrivacyRegistry::default().erase(tx, who.subject),
+            erase: |tx, who, limits, _| {
+                if limits.account_only() {
+                    return Ok(());
+                }
+                PrivacyRegistry::default().erase(tx, who.subject)
+            },
             preview: |tx, limits| {
                 players::privacy::preview(tx, limits.cutoff(limits.policy.history)?, limits.now)
             },
@@ -95,9 +106,9 @@ pub(super) fn builtins() -> Vec<Source> {
                 )?;
                 Ok(account)
             },
-            erase: |tx, who, _, _| {
+            erase: |tx, who, limits, _| {
                 if let Some(id) = who.account {
-                    accounts::privacy::erase(tx, id)?;
+                    accounts::privacy::erase(tx, id, limits.is_replay())?;
                 }
                 Ok(())
             },
@@ -193,7 +204,10 @@ pub(super) fn builtins() -> Vec<Source> {
                 )?;
                 Ok(data)
             },
-            erase: |tx, who, _, _| {
+            erase: |tx, who, limits, _| {
+                if limits.account_only() {
+                    return Ok(());
+                }
                 atoll_social::privacy::erase(tx, who.subject.network, who.reference)
             },
             preview: |tx, limits| atoll_social::privacy::preview(tx, limits.now),
@@ -235,11 +249,21 @@ pub(super) fn builtins() -> Vec<Source> {
             },
         },
         files::source(),
+        super::webhooks::source(),
+        super::maps::source(),
+        super::uploads::source(),
         super::edits::source(),
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,
-            discover: |tx, who| atoll_ops::privacy::has_activity(tx, who.reference, who.account),
+            discover: |tx, who| {
+                atoll_ops::privacy::has_activity(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                )
+            },
             export: |tx, who, limits| {
                 let rows = atoll_ops::privacy::job_history(
                     tx,
@@ -253,21 +277,47 @@ pub(super) fn builtins() -> Vec<Source> {
                 project_rows(rows, &["operation", "submitted_at", "updated_at", "state"])
             },
             erase: |tx, who, _, job| {
-                atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)
+                atoll_ops::privacy::erase_derived(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                    job,
+                )
             },
-            preview: |tx, limits| atoll_ops::privacy::expired_derived(tx, limits.now),
-            retain: |tx, limits| atoll_ops::privacy::prune_derived(tx, limits.now),
+            preview: |tx, limits| {
+                let cutoff = limits.cutoff(limits.policy.history)?;
+                Ok(atoll_ops::privacy::expired_derived(tx, limits.now)?
+                    + atoll_ops::privacy::expired_history(tx, cutoff)?)
+            },
+            retain: |tx, limits| {
+                let cutoff = limits.cutoff(limits.policy.history)?;
+                Ok(atoll_ops::privacy::prune_derived(tx, limits.now)?
+                    + atoll_ops::privacy::prune_history(tx, cutoff)?)
+            },
         },
     ]
 }
 
-fn relevant(row: &AuditRow, who: Target) -> bool {
-    let matches = |id: &str| {
-        who.account.is_some_and(|a| a.to_string() == id) || who.reference.to_string() == id
-    };
-    matches(&row.actor)
-        || matches(&row.target)
-        || row.metadata.approved_by.as_deref().is_some_and(matches)
+fn relevant(who: Target) -> impl Fn(&AuditRow) -> bool {
+    // Registry operations hash the list of affected resources. Sanction
+    // searches hash one typed ID directly. Compute both once per subject.
+    fn references(id: String) -> [String; 3] {
+        let target = atoll_ops::audit::resource_target(std::slice::from_ref(&id));
+        let direct = blake3::hash(id.as_bytes()).to_hex().to_string();
+        [id, target, direct]
+    }
+    let account = who.account.map(|id| references(id.to_string()));
+    let player = references(who.reference.to_string());
+    let scope = format!("network:{}", who.subject.network);
+    move |row| {
+        let matches = |ids: &[String; 3]| {
+            ids[0] == row.actor
+                || ids.contains(&row.target)
+                || row.metadata.approved_by.as_ref() == Some(&ids[0])
+        };
+        account.as_ref().is_some_and(matches) || (row.scope == scope && matches(&player))
+    }
 }
 
 fn expired(tx: &impl ReadTransaction, limits: &Retention) -> Result<Vec<u64>, ApiError> {
@@ -290,8 +340,9 @@ fn expired(tx: &impl ReadTransaction, limits: &Retention) -> Result<Vec<u64>, Ap
 
 fn erase_audit(tx: &mut WriteTx, who: Target, limits: &Retention) -> Result<(), ApiError> {
     let mut matches: Vec<(u64, Timestamp)> = Vec::new();
+    let related = relevant(who);
     tx.visit(audit::ROWS, |sequence, row| {
-        if relevant(&row.value, who) {
+        if related(&row.value) {
             matches.push((sequence, row.value.timestamp));
         }
         Ok(())
@@ -328,8 +379,9 @@ fn audit_source() -> Source {
         tables: &[audit::ROWS.name],
         discover: |tx, who| {
             let mut found = false;
+            let related = relevant(who);
             tx.visit(audit::ROWS, |_, row| {
-                found |= relevant(&row.value, who);
+                found |= related(&row.value);
                 Ok(())
             })?;
             Ok(found)
@@ -337,9 +389,13 @@ fn audit_source() -> Source {
         export: |tx, who, limits| {
             let mut rows = Vec::new();
             let cutoff = limits.cutoff(limits.policy.audit)?;
-            tx.visit(audit::ROWS, |_, row| {
-                if row.value.timestamp > cutoff && relevant(&row.value, who) {
-                    rows.push(json!(row.value));
+            let related = relevant(who);
+            tx.visit(audit::ROWS, |sequence, row| {
+                let row = row.value;
+                if row.timestamp > cutoff && related(&row)
+                    && limits.disposition("audit", &sequence)? != Disposition::Purge
+                {
+                    rows.push(json!({"operation": row.operation, "timestamp": row.timestamp, "outcome": row.outcome}));
                 }
                 Ok(())
             })?;
@@ -358,4 +414,125 @@ fn audit_source() -> Source {
             Ok(keys.len())
         },
     }
+}
+
+#[test]
+fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_store::Result<()> {
+    use super::{Registry, retention};
+    use atoll_ops::{
+        PrincipalKind,
+        audit::{Outcome, resource_target},
+        privacy::Change,
+    };
+    use atoll_store::{Storage, Store};
+    use atoll_types::{AccountId, NetworkId, OperationId, players::PlayerRef};
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let who = Target {
+        subject: players::Subject {
+            network,
+            player: atoll_types::PlayerId(Default::default()),
+        },
+        reference: PlayerRef::generate(),
+        account: Some(AccountId::generate()),
+    };
+    let now = Timestamp::now();
+    let actor = AccountId::generate();
+    let scope = format!("network:{network}");
+    let target = resource_target(&[who.reference.to_string()]);
+    let sanction = blake3::hash(who.reference.to_string().as_bytes())
+        .to_hex()
+        .to_string();
+    let other = format!("network:{}", NetworkId::generate());
+    let account = resource_target(&[who.account.unwrap().to_string()]);
+    let review = now.checked_add(days(30)).unwrap();
+    let end = now.checked_add(days(365)).unwrap();
+    let old = now.checked_sub(days(365)).unwrap();
+    store.write(|tx| {
+        for (operation, scope, target, timestamp) in [
+            ("privacy.export", &scope, &target, now),
+            ("sanction.list", &scope, &sanction, now),
+            ("privacy.export", &other, &target, now),
+            ("account.disable", &other, &account, now),
+            ("sanction.list", &scope, &sanction, old),
+        ] {
+            audit::append(
+                tx,
+                AuditRow {
+                    actor: actor.to_string(),
+                    kind: PrincipalKind::Staff,
+                    delegation: None,
+                    operation: operation.into(),
+                    scope: scope.clone(),
+                    target: target.clone(),
+                    request_id: OperationId::generate(),
+                    timestamp,
+                    outcome: Outcome::Denied,
+                    metadata: Default::default(),
+                },
+            )?;
+        }
+        let limits = Retention::load(tx, now)?;
+        limits.protect(tx, "audit", &2_u64, Grounds::LegalObligation, review, None)?;
+        let limits = Retention::load(tx, now)?;
+        erase_audit(tx, who, &limits)?;
+        Ok(())
+    })?;
+    let registry = Registry::default();
+    let source = audit_source();
+    let export = |at| {
+        store.read(|tx| {
+            let limits = Retention::load(tx, at)?;
+            Ok((source.export)(tx, who, &limits)?
+                .map(|rows| (source.redact)(who, rows))
+                .transpose()?)
+        })
+    };
+    let rows = export(now)?.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    for private in [actor.to_string(), target, sanction, account, scope] {
+        assert!(!rows.to_string().contains(&private));
+    }
+    let (id, retained) = store.read(|tx| {
+        assert!((source.discover)(tx, who)?);
+        assert!(tx.get(audit::ROWS, &5)?.is_none());
+        let limits = Retention::load(tx, now)?;
+        assert!(limits.grounds("audit", &2_u64)? == Some(Grounds::LegalObligation));
+        assert!(limits.grounds("audit", &3_u64)?.is_none());
+        let report = registry.report(tx, now)?;
+        let holds: Vec<_> = report
+            .protected
+            .iter()
+            .filter(|h| h.reason == Grounds::SecurityAudit)
+            .collect();
+        assert_eq!(holds.len(), 2);
+        assert!(
+            holds
+                .iter()
+                .all(|h| h.review_at == review && h.until == Some(end))
+        );
+        Ok((holds[0].id, tx.get(audit::ROWS, &2)?.unwrap()))
+    })?;
+    store.write(|tx| {
+        Ok(retention::change(
+            tx,
+            Change::Release {
+                id,
+                expected_revision: 1,
+            },
+        )?)
+    })?;
+    assert_eq!(export(now)?.unwrap().as_array().unwrap().len(), 2);
+    registry.maintain(&store, end)?;
+    assert!(export(end)?.is_none());
+    store.read(|tx| {
+        // The legal hold preserves the original, inaccessible expired row.
+        assert_eq!(tx.get(audit::ROWS, &2)?.unwrap(), retained);
+        for sequence in [1, 3, 4, 5] {
+            assert!(tx.get(audit::ROWS, &sequence)?.is_none());
+        }
+        Ok(())
+    })
 }

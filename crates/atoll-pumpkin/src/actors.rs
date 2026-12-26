@@ -53,7 +53,7 @@ use hitboxes::{Children, Click, Clicks};
 pub use atoll_model::rig::{ActorId, Interaction};
 pub use hitboxes::{ActorHit, HitboxEvent, HitboxId, HitboxListener, MAX_CLICKS};
 pub(crate) use hitboxes::{sight, viewer_id};
-pub(crate) use wire::{Entries, encode, interaction, remove};
+pub(crate) use wire::{Entries, encode, interaction, position, remove};
 
 /// Clip time advanced per server tick, independent of tick jitter.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -405,6 +405,16 @@ impl RunningEngine {
 }
 
 impl Actors {
+    /// Keep the clocks, entity IDs and hitboxes of unchanged rigs. Call at the
+    /// content boundary. Only actors bound to the previous release follow it.
+    pub fn repin(&self, previous: ReleaseId, next: ReleaseId) {
+        for actor in lock(&self.inner.state).actors.values_mut() {
+            if actor.release == Some(previous) {
+                actor.release = Some(next);
+            }
+        }
+    }
+
     pub(crate) fn new(registry: &mut Registry) -> Result<Self, MetricError> {
         Ok(Self {
             inner: Arc::new(Inner {
@@ -608,6 +618,26 @@ impl Actors {
             .filter(|(_, actor)| !actor.removing)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    pub(crate) fn debug_interactions(
+        &self,
+        player: &Player,
+        mut visit: impl FnMut(&atoll_model::rig::Volume),
+    ) {
+        let viewer = viewer_id(player);
+        let world = player.world().uuid;
+        let state = lock(&self.inner.state);
+        for actor in state.actors.values() {
+            if !actor.removing
+                && state.worlds.get(&world) == Some(&actor.instance.world())
+                && let Some(children) = &actor.children
+            {
+                for volume in children.visible(viewer) {
+                    visit(volume);
+                }
+            }
+        }
     }
 
     /// World and position of every live actor.

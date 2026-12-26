@@ -44,10 +44,46 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn manifest(&self) -> BlobId {
+        self.manifest
+    }
+
+    pub(super) fn locale(&self) -> &str {
+        &self.locale
+    }
+
     /// The verified private registry artifact, which also holds the blocks.
     pub(super) fn source(&self) -> Arc<[u8]> {
         self.source.clone()
     }
+}
+
+/// Reuse the startup verification, including the binding between a Kraken
+/// artifact, the assigned release and the private Java registry.
+pub(super) async fn reload(
+    active: &Active,
+    data: &Path,
+    manifest: Option<BlobId>,
+    locale: &str,
+) -> Result<Option<Prepared>> {
+    let settings = manifest.map(|manifest| Settings {
+        release: active.release,
+        manifest,
+        locale: locale.to_owned(),
+    });
+    load(settings, data, Source::Managed(Some(active))).await
+}
+
+pub(super) fn encode(
+    release: ReleaseId,
+    prepared: Option<Prepared>,
+    locale: &str,
+) -> Result<atoll_pumpkin::items::PreparedItems> {
+    Ok(atoll_pumpkin::items::PreparedItems::prepare(
+        Some(release),
+        prepared.map(|items| items.registry),
+        locale,
+    )?)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -121,21 +157,28 @@ pub(super) async fn install(
     items: Option<Prepared>,
     report: Option<&mut RuntimeReport>,
 ) -> Result<RunningEngine> {
-    if let Some(items) = items {
-        if let Err(error) = engine
-            .install_item_release(Some(items.release), items.registry, &items.locale)
-            .await
-        {
-            engine.close_admission();
-            if engine.shutdown().await.is_err() {
-                tracing::warn!("Engine did not confirm shutdown after item installation failed");
-            }
-            return Err(error).context("installing item registry");
+    let release = items
+        .as_ref()
+        .map(|i| i.release)
+        .or_else(|| report.as_ref()?.release);
+    let Some(release) = release else {
+        return Ok(engine);
+    };
+    let locale = items.as_ref().map_or("en", Prepared::locale);
+    let registry = items.as_ref().map(|i| Arc::clone(&i.registry));
+    if let Err(error) = engine
+        .install_item_release(Some(release), registry, locale)
+        .await
+    {
+        engine.close_admission();
+        if engine.shutdown().await.is_err() {
+            tracing::warn!("Engine did not confirm shutdown after item installation failed");
         }
-        if let Some(report) = report {
-            report.capabilities.insert(CAPABILITY.into());
-            report.capabilities.insert(items.manifest.to_string());
-        }
+        return Err(error).context("installing item registry");
+    }
+    if let (Some(report), Some(items)) = (report, items) {
+        report.capabilities.insert(CAPABILITY.into());
+        report.capabilities.insert(items.manifest.to_string());
     }
     Ok(engine)
 }
@@ -179,6 +222,35 @@ mod tests {
         let fixture = pack(Target::Java1_21_4, id)?;
         let bytes = serde_json::to_vec(&fixture.manifest)?;
         assert!(verify(BlobId::digest(&bytes), &bytes, &fixture.registry).is_err());
+        Ok(())
+    }
+
+    #[cfg(feature = "lobby")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_managed_release_without_a_build_retires_saved_items_at_startup() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut server = atoll_pumpkin::Distro::Lobby.settings();
+        server.data_dir = root.path().into();
+        server.online_mode = false;
+        server.port = 0;
+        let engine = atoll_pumpkin::Engine::start(server).await?;
+        let engine = install(engine, None, None).await?;
+        assert!(engine.item_registry().is_none());
+        let mut report = RuntimeReport {
+            release: Some(ReleaseId::generate()),
+            ..Default::default()
+        };
+        let engine = install(engine, None, Some(&mut report)).await?;
+        assert_eq!(
+            engine
+                .item_registry()
+                .context("missing empty registry")?
+                .iter()
+                .count(),
+            0
+        );
+        assert!(!report.capabilities.contains(CAPABILITY));
+        engine.shutdown().await?;
         Ok(())
     }
 

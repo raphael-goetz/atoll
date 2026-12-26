@@ -283,6 +283,27 @@ impl SoundDirector {
         &self.registry
     }
 
+    /// Keep a snapshot of the installed registry across a release change.
+    pub fn snapshot(&self) -> Arc<SoundRegistry> {
+        Arc::clone(&self.registry)
+    }
+
+    /// Stop the previous release, including repeats. The new emitters start
+    /// on the next advance for listeners who have applied the pack. Keep
+    /// playback IDs monotonic so a late stop cannot affect a new sound.
+    #[must_use = "send the stop commands before advancing the new schedule"]
+    pub fn replace(&mut self, registry: Arc<SoundRegistry>, seed: u64) -> Vec<SoundCommand> {
+        let viewers: Vec<_> = self.viewers.keys().copied().collect();
+        let mut stops = Vec::new();
+        for viewer in viewers {
+            stops.extend(self.hold(viewer, 1, false));
+        }
+        self.viewers.clear();
+        self.registry = registry;
+        self.seed = seed;
+        stops
+    }
+
     /// Ticks advanced so far.
     pub fn tick(&self) -> u64 {
         self.tick

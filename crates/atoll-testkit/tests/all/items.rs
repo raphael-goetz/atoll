@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
-fn id(n: usize) -> Result<ContentId> {
+pub(super) fn id(n: usize) -> Result<ContentId> {
     Ok(format!("cnt_{n:026}").parse()?)
 }
 
@@ -28,7 +28,7 @@ fn item(n: usize, key: &str, data: Value) -> Result<Value> {
 }
 
 /// Wand, relic, snack and crown share no selector. The first three share a material.
-fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
+pub(super) fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
     let hash = "a".repeat(64);
     let model = json!({"path": "port:models/token.json", "hash": hash});
     let mut all = vec![
@@ -74,7 +74,7 @@ fn registry(entries: &[usize], renamed: bool) -> Result<Arc<ItemRegistry>> {
             5,
             "port:stone",
             json!({
-                "display_name": [{"text": "Rune"}], "model": model,
+                "display_name": [{"text": if renamed { "Glyph" } else { "Rune" }}], "model": model,
                 "material": "minecraft:stone", "permission": "port:item.stone",
                 "components": {"use_cooldown": {"seconds": 2.0}}
             }),
@@ -260,6 +260,48 @@ async fn bots_receive_custom_items_and_hooks_enforce_policy() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_worn_armor_keeps_it_on_the_owner_with_a_full_inventory() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut bot = Bot::connect_embedded(engine, BotOptions::named("Wearer")).await?;
+        let player = bot.uuid();
+        engine
+            .install_items(registry(&[1, 4], false)?, "en")
+            .await?;
+        engine.set_player_permission(player, "port:item.crown", true);
+        let crown = engine.give_item(player, id(4)?, 1).await?.stack;
+        received(&mut bot, &crown).await?;
+        bot.quick_move(36).await?;
+        settle(engine, player, |slots| slots.get(&39) == Some(&crown)).await?;
+        for _ in 0..36 {
+            engine.give_item(player, id(1)?, 1).await?;
+        }
+        engine.install_items(registry(&[1], false)?, "en").await?;
+        // Pass the equipment report in the switch tick.
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        let slots = engine.inventory(player)?;
+        assert_eq!(holdings(engine, &slots, id(1)?)?, 36);
+        let worn = slots.get(&39).context("lost worn crown")?;
+        assert_eq!(
+            worn.components.get("minecraft:attribute_modifiers"),
+            Some(&None)
+        );
+        assert!(
+            worn.component("minecraft:custom_data")
+                .unwrap_or_default()
+                .contains(&id(4)?.to_string())
+        );
+        assert!(engine.item_entities().is_empty());
+        engine
+            .install_items(registry(&[1, 4], false)?, "en")
+            .await?;
+        assert_eq!(engine.inventory(player)?.get(&39), Some(&crown));
+        bot.disconnect().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn block_use_checks_the_custom_item_without_placing_the_carrier() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let engine = Engine::start(EngineConfig {
@@ -409,6 +451,29 @@ async fn items_keep_identity_across_restarts_and_retire_to_the_fallback() -> Res
     let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Keeper")).await?;
     let given = engine.give_item(bot.uuid(), id(1)?, 1).await?;
     received(&mut bot, &given.stack).await?;
+    // CT-003. The same connection keeps the stack through deletion and
+    // rollback. Only the restored definition can grant a use.
+    let (sender, mut events) = mpsc::unbounded_channel();
+    engine.subscribe_items(Arc::new(Recorder(sender)));
+    engine.install_items(registry(&[2], false)?, "en").await?;
+    let slots = engine.inventory(bot.uuid())?;
+    let retired = slots.get(&0).context("deleted item lost")?;
+    let data = retired
+        .component("minecraft:custom_data")
+        .context("missing identity")?;
+    ensure!(data.contains("atoll:inert") && data.contains(&id(1)?.to_string()));
+    received(&mut bot, retired).await?;
+    bot.use_item(0, 1).await?;
+    let used = next(&mut events, ItemActionKind::Use).await?;
+    assert_eq!(used.refused, Some(Refusal::Inert));
+    engine
+        .install_items(registry(&[1, 2], false)?, "en")
+        .await?;
+    received(&mut bot, &given.stack).await?;
+    assert_eq!(engine.inventory(bot.uuid())?.get(&0), Some(&given.stack));
+    bot.use_item(0, 2).await?;
+    let used = next(&mut events, ItemActionKind::Use).await?;
+    assert_eq!((used.item, used.refused), (id(1)?, None));
     engine.shutdown().await?;
 
     // Same release after a restart: same ID and the identical canonical stack.
@@ -458,7 +523,7 @@ type Slots = BTreeMap<usize, SlotStack>;
 /// Wait until the server-side inventory satisfies `done`. The server handles
 /// one connection's packets in order, so a visible later effect also proves
 /// that every earlier packet, including a refused one, has been handled.
-async fn settle(
+pub(super) async fn settle(
     engine: &RunningEngine,
     player: Uuid,
     mut done: impl FnMut(&Slots) -> bool,
@@ -872,6 +937,10 @@ async fn dropped_custom_stacks_keep_identity_and_wait_for_a_free_slot() -> Resul
         };
         assert_eq!(stack, &runes);
         let [x, y, z] = *at;
+        engine.install_items(registry(&[1, 5], true)?, "en").await?;
+        let renamed = engine.describe_item(id(5)?, 2)?;
+        assert_ne!(runes, renamed);
+        let wand = engine.describe_item(id(1)?, 1)?;
         for bot in [&thrower, &catcher] {
             let slots = engine.inventory(bot.uuid())?;
             assert_eq!(holdings(engine, &slots, id(5)?)?, 0);
@@ -881,7 +950,7 @@ async fn dropped_custom_stacks_keep_identity_and_wait_for_a_free_slot() -> Resul
         catcher.click(20, 1, Click::Throw).await?;
         catcher.move_to(x, y, z).await?;
         let slots = settle(engine, catcher.uuid(), |slots| {
-            slots.get(&20) == Some(&runes)
+            slots.get(&20) == Some(&renamed)
         })
         .await
         .context("picking up the runes")?;

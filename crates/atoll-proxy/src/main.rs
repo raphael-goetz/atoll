@@ -157,35 +157,9 @@ fn generate(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The time of writing, for the end of the stats file. A reader divides by the
-/// time between two files, not between two reads.
-fn written() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!(
-        "# TYPE atoll_stats_written_seconds gauge\natoll_stats_written_seconds {:.3}\n",
-        now.as_secs_f64()
-    )
-}
-
-/// Benchmark hook, off unless `ATOLL_STATS_FILE` is set: replace the file with
-/// the current counters twice a second. It only reads metrics.
-async fn export_stats(path: PathBuf, render: impl Fn() -> String) {
-    let staging = path.with_extension("tmp");
-    let mut every = tokio::time::interval(Duration::from_millis(500));
-    loop {
-        every.tick().await;
-        let written = std::fs::write(&staging, render() + &written())
-            .and_then(|()| std::fs::rename(&staging, &path));
-        if written.is_err() {
-            tracing::warn!("Could not write the stats file");
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
+    atoll_ops::instances::install_panic_hook();
     let args = Args::parse();
     let _logs = atoll_observe::try_init(Default::default())?;
     let text = std::fs::read_to_string(args.config).context("reading proxy configuration")?;
@@ -247,13 +221,7 @@ async fn main() -> Result<()> {
         }
         None => (proxy, None),
     };
-    if let Some(path) = std::env::var_os("ATOLL_STATS_FILE") {
-        let registry = proxy.metrics();
-        tokio::spawn(export_stats(path.into(), move || {
-            let wire = atoll_wire::stats::snapshot().render_prometheus();
-            format!("{}{wire}", registry.render_prometheus())
-        }));
-    }
+    proxy.export_stats();
     let listener = TcpListener::bind(address)
         .await
         .context("binding proxy listener")?;

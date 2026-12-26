@@ -2,6 +2,7 @@
 //! remains authoritative even when a consumer only needs a few modeled fields.
 
 pub mod contents;
+pub(crate) mod links;
 mod nbt;
 pub mod schematic;
 
@@ -65,6 +66,48 @@ pub fn check_version(version: i32) -> Result<()> {
 /// Validate the binary structure of a named, decompressed NBT document.
 pub fn validate_nbt(nbt: &[u8]) -> Result<()> {
     nbt::root(nbt).map(drop)
+}
+
+/// Names under which a server records which item definition a stack belongs to.
+const IDENTITY: &[u8] = b"atoll:";
+
+/// A document from outside without the identities of custom items, or `None` if
+/// it has none. A server turns every stack with such an identity into the real
+/// item, so only a world that our own servers saved may bring them along.
+pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, IDENTITY)
+}
+
+// Never serialize the raw player compound. Books, custom items and other
+// nested tags can contain arbitrary text and references to other players.
+pub(crate) fn player_summary(bytes: &[u8]) -> Result<serde_json::Value> {
+    let data = nbt::root(bytes)?;
+    // The engine also writes counters into the player compound. Rebuild
+    // numeric category and registry IDs instead of exporting arbitrary keys.
+    let mut statistics = Vec::new();
+    if let Some(stats) = data.child("Statistics")? {
+        for (&key, field) in &stats.fields {
+            if let Ok(key) = str::from_utf8(key)
+                && let Some((category, statistic)) = key.split_once(':')
+                && let Ok(category @ 0..=8) = category.parse::<u8>()
+                && let Ok(statistic) = statistic.parse::<u16>()
+                && let Tag::Int(value) = &field.value
+            {
+                statistics.push(serde_json::json!({
+                    "category":category, "statistic":statistic, "value":value,
+                }));
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "level": data.int("XpLevel")?,
+        "experience": data.int("XpTotal")?,
+        "score": data.int("Score")?,
+        "statistics": statistics,
+        "game_mode": data.int("playerGameType")?,
+        "inventory_stacks": data.list("Inventory", 10)?.len(),
+        "ender_chest_stacks": data.list("EnderItems", 10)?.len(),
+    }))
 }
 
 // Step 22 refuses native payloads requiring a data fix. Unlike historical
@@ -308,16 +351,7 @@ fn decode(
             record_spans(&root, "block_entities", &mut records)?;
         }
         ChunkKind::Entities => {
-            check_position(&root, ["Position-X", "Position-Z"], position)?;
-            if let Some(tag) = root.get("Position") {
-                let expected = position.map(i32::to_be_bytes);
-                if !matches!(tag, Tag::Ints(bytes) if *bytes == expected.as_flattened()) {
-                    return Err(invalid(
-                        "Position",
-                        "entity coordinates disagree with region",
-                    ));
-                }
-            }
+            entity_position(&root, position)?;
             record_spans(&root, "Entities", &mut records)?;
         }
         ChunkKind::Poi => {
@@ -337,6 +371,20 @@ fn decode(
         sections,
         records,
     })
+}
+
+fn entity_position(root: &Compound<'_>, position: [i32; 2]) -> Result<()> {
+    check_position(root, ["Position-X", "Position-Z"], position)?;
+    if let Some(tag) = root.get("Position") {
+        let expected = position.map(i32::to_be_bytes);
+        if !matches!(tag, Tag::Ints(bytes) if *bytes == expected.as_flattened()) {
+            return Err(invalid(
+                "Position",
+                "entity coordinates disagree with region",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_position(root: &Compound<'_>, keys: [&str; 2], position: [i32; 2]) -> Result<()> {

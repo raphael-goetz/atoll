@@ -168,7 +168,7 @@ fn publish(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn data_dir(directory: &Path) -> PathBuf {
+pub(super) fn data_dir(directory: &Path) -> PathBuf {
     // `artifacts::render` points the server at `../data`, the directory
     // shared by every generation of this instance.
     directory.join("..").join("data")
@@ -181,10 +181,19 @@ pub(crate) async fn provision(
     work: &Work,
     directory: &Path,
 ) -> Result<Option<Provisioned>, ContentError> {
+    let data = crate::managed_content_dir(&data_dir(directory), work.manifest.content_release);
+    provision_into(control, network_id, work, data).await
+}
+
+async fn provision_into(
+    control: &Control,
+    network_id: NetworkId,
+    work: &Work,
+    data: PathBuf,
+) -> Result<Option<Provisioned>, ContentError> {
     let Some(pin) = work.manifest.content_release else {
         return Ok(None);
     };
-    let data = data_dir(directory);
     fs::create_dir_all(&data)?;
     let a = &work.assignment;
     let mut fetcher = Fetcher {
@@ -206,6 +215,7 @@ pub(crate) async fn provision(
     if let Ok(bytes) = fs::read(data.join(PIN_FILE))
         && let Ok(mut local) = serde_json::from_slice::<Provisioned>(&bytes)
         && local.release == pin
+        && local.consumer == a.id.to_string()
         && local.verify(&data).await
     {
         // The Java build can appear after the release was first provisioned.
@@ -280,6 +290,28 @@ pub(crate) async fn provision(
     }
     record(&data, &provisioned)?;
     Ok(Some(provisioned))
+}
+
+/// Stage a separate, complete cache. Do not touch the startup pin or any
+/// files the server could still be opening for an earlier request.
+pub(crate) async fn stage(
+    control: Control,
+    network: NetworkId,
+    work: Work,
+    data: PathBuf,
+) -> Result<crate::ReloadSource, ContentError> {
+    let local = provision_into(&control, network, &work, data)
+        .await?
+        .ok_or_else(|| ContentError::Rejected("missing target release".into()))?;
+    if local.consumer != work.assignment.id.to_string() {
+        return Err(ContentError::Rejected("wrong server consumer".into()));
+    }
+    Ok(crate::ReloadSource {
+        environment: local.environment,
+        projection: local.projection,
+        manifest: local.items.map(|build| build.manifest),
+        capabilities: local.capabilities,
+    })
 }
 
 async fn late_items(

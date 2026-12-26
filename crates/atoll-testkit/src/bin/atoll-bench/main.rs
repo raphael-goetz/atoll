@@ -493,6 +493,9 @@ fn atoll_server(
     ];
     if let Some(distro) = distro {
         argv.extend(["--distro".into(), distro.into()]);
+        if distro == "dev" {
+            argv.extend(["--environment".into(), "dev".into()]);
+        }
     }
     let mut proc = Proc::spawn(
         name,

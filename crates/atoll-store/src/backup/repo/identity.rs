@@ -10,6 +10,10 @@ use std::{
 
 use super::{BackupError, CONFIG, Config, FORMAT, Recipient, Repository, directory};
 
+// Generation encoding stays unchanged. Readers that ignore the erasure
+// inventory must refuse the repository before choosing any generation.
+const REPLAY_FORMAT: u32 = 2;
+
 fn config(folder: &File) -> Result<Config, BackupError> {
     let bytes = match directory::read(folder, CONFIG) {
         Ok(bytes) => bytes,
@@ -19,10 +23,10 @@ fn config(folder: &File) -> Result<Config, BackupError> {
         Err(error) => return Err(error.into()),
     };
     let config: Config = serde_json::from_slice(&bytes)?;
-    if config.format > FORMAT {
+    if config.format > REPLAY_FORMAT {
         return Err(BackupError::NewerFormat(config.format));
     }
-    if config.format != FORMAT || config.id.as_ref().is_some_and(|s| !valid(s)) {
+    if config.format < FORMAT || config.id.as_ref().is_some_and(|s| !valid(s)) {
         return Err(BackupError::RepositoryMismatch);
     }
     Ok(config)
@@ -195,6 +199,25 @@ impl Repository {
         self.check(&self.recipient, Some(id))
     }
 
+    // The writer holds the exclusive lease. Once the first authenticated
+    // list exists, losing it must never silently reinitialize the repository.
+    pub(in crate::backup) fn initialize_erasures(
+        &self,
+        initialize: impl FnOnce(&str) -> Result<(), BackupError>,
+    ) -> Result<(), BackupError> {
+        let mut marker = config(&self.folder)?;
+        self.check(&marker.recipient.parse()?, marker.id.as_deref())?;
+        if !marker.erasures {
+            initialize(self.id().ok_or(BackupError::RepositoryMismatch)?)?;
+        }
+        if !marker.erasures || marker.format < REPLAY_FORMAT {
+            marker.erasures = true;
+            marker.format = REPLAY_FORMAT;
+            save(&self.folder, &marker)?;
+        }
+        Ok(())
+    }
+
     /// The repository directory.
     pub fn root(&self) -> &Path {
         &self.root
@@ -211,7 +234,7 @@ impl Repository {
         self.acquire(true, None)
     }
 
-    pub(super) fn lock(&self) -> Result<File, BackupError> {
+    pub(in crate::backup) fn lock(&self) -> Result<File, BackupError> {
         self.acquire(false, None)
     }
 

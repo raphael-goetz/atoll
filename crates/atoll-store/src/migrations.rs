@@ -63,6 +63,10 @@ struct Progress {
     // older record) grants nothing, even when the previous plan was empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rollback_to: Option<Vec<String>>,
+    // Recorded ahead of its turn to lock out older binaries. The step still
+    // runs in order on the next start of a binary that knows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fence: bool,
 }
 
 fn matches_plan(ids: &[String], plan: &[StoreMigration]) -> bool {
@@ -81,6 +85,9 @@ fn history(
         let progress: Progress = serde_json::from_slice(bytes.value())?;
         if progress.done != progress.cursor.is_none() {
             return Err(Error::Corrupt("inconsistent migration cursor"));
+        }
+        if progress.fence && plan.iter().any(|step| step.id == id.value()) {
+            continue;
         }
         recorded.insert(id.value().to_owned(), progress);
     }
@@ -180,6 +187,25 @@ impl Store {
         Ok(ran)
     }
 
+    /// Refuse binaries that do not know this step, before the steps ahead of
+    /// it have run. A restored snapshot can predate several migrations.
+    pub(crate) fn fence_migration(&self, step: &StoreMigration) -> Result<()> {
+        self.write(|writer| {
+            let mut table = writer.tx.open_table(PROGRESS)?;
+            if table.get(step.id)?.is_none() {
+                let progress = Progress {
+                    done: true,
+                    cursor: None,
+                    reversibility: step.reversibility,
+                    rollback_to: None,
+                    fence: true,
+                };
+                table.insert(step.id, serde_json::to_vec(&progress)?.as_slice())?;
+            }
+            Ok(())
+        })
+    }
+
     fn migration_batch(&self, plan: &[StoreMigration], index: usize) -> Result<bool> {
         let step = &plan[index];
         self.write(|writer| {
@@ -200,6 +226,7 @@ impl Store {
                 reversibility: step.reversibility,
                 rollback_to: (done && step.reversibility == Reversibility::Rollback)
                     .then(|| plan[..index].iter().map(|s| s.id.to_owned()).collect()),
+                fence: false,
             };
             let bytes = serde_json::to_vec(&progress)?;
             writer

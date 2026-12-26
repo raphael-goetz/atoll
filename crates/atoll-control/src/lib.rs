@@ -6,10 +6,12 @@
 
 mod access;
 pub mod admission;
+pub mod admission_privacy;
 mod arena;
 mod commands;
 mod content;
 mod deploy;
+mod dev;
 pub mod handoff;
 mod health;
 mod limits;
@@ -27,12 +29,14 @@ mod routing;
 mod runtime;
 pub mod scaling;
 mod secrets;
+pub mod server_privacy;
 
 pub use access::*;
 pub use arena::*;
 pub use commands::*;
 pub use content::*;
 pub use deploy::*;
+pub use dev::*;
 pub use health::*;
 pub use limits::*;
 pub use live::*;

@@ -5,13 +5,15 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_content::{SceneActor, Track};
+use atoll_content::{HudRegistry, SceneActor, SoundRegistry, Track};
 use atoll_ops::scene_live::{Command, PREFIX};
-use atoll_pumpkin::{RunningEngine, SceneContent, SceneEvent, Sounds, actors::ActorSpec};
+use atoll_pumpkin::{
+    Huds, PreparedScenes, RunningEngine, SceneContent, SceneEvent, Sounds, actors::ActorSpec,
+};
 use atoll_types::ContentId;
 use tokio::sync::mpsc::Sender;
 
-use crate::{actors, hud, mobs::Content};
+use crate::{actors, mobs::Content};
 
 fn cast(content: &Content) -> Result<BTreeMap<ContentId, ActorSpec>> {
     let mut cast = BTreeMap::new();
@@ -47,21 +49,54 @@ fn cast(content: &Content) -> Result<BTreeMap<ContentId, ActorSpec>> {
 pub(crate) fn install(
     engine: &RunningEngine,
     content: &Content,
-    hud: &hud::Commands,
+    huds: &Huds,
     sounds: Option<Sounds>,
     events: Option<Sender<SceneEvent>>,
 ) -> Result<()> {
-    engine
-        .install_scenes(SceneContent {
-            release: Some(content.release),
-            scenes: content.mobs.scenes.clone(),
-            actors: cast(content)?,
-            sounds,
-            huds: hud.huds().cloned(),
-            fonts: hud.fonts.clone(),
-            events,
+    let mut scenes = resources(content, &huds.registry(), huds.clone(), sounds)?;
+    scenes.events = events;
+    engine.install_scenes(scenes).context("installing scenes")
+}
+
+fn resources(
+    content: &Content,
+    fonts: &HudRegistry,
+    huds: Huds,
+    sounds: Option<Sounds>,
+) -> Result<SceneContent> {
+    Ok(SceneContent {
+        release: Some(content.release),
+        scenes: content.mobs.scenes.clone(),
+        actors: cast(content)?,
+        sounds,
+        huds: Some(huds),
+        // Titles can name fonts even when this release has no HUD.
+        fonts: fonts
+            .fonts()
+            .map(|font| (font.id, font.key.to_string()))
+            .collect(),
+        events: None,
+    })
+}
+
+/// Check the timelines against the next release, away from the tick. The
+/// handles stay the same, but the installed HUDs and sounds are still those
+/// of the previous release. A server with games has no live switch, so no
+/// game waits for a signal.
+pub(crate) fn reload(
+    content: Option<&Content>,
+    fonts: &HudRegistry,
+    heard: &SoundRegistry,
+    huds: Huds,
+    sounds: Sounds,
+) -> Result<Option<PreparedScenes>> {
+    content
+        .filter(|content| !content.mobs.scenes.is_empty())
+        .map(|content| {
+            let scenes = resources(content, fonts, huds, Some(sounds))?;
+            Ok(PreparedScenes::new(scenes, heard)?)
         })
-        .context("installing scenes")
+        .transpose()
 }
 
 /// A disconnect after delivery was queued affects only that viewer.

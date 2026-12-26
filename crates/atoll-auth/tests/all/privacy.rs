@@ -1,5 +1,5 @@
 //! Exercise privacy operations through real staff and verified linked sessions.
-//! Drop every store handle between the first checkpoint and publication.
+//! Reopen the store and rebuild the registry at each handler boundary.
 #![cfg(test)]
 
 use std::{
@@ -18,7 +18,7 @@ use atoll_kraken::{DraftId, Kraken, ReviewDecision};
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
-    jobs::{Job, JobRef, State},
+    jobs::{Job, JobId, JobRef, State},
     moderation_staff::StaffAccounts,
     social::PlayerReferences,
 };
@@ -550,7 +550,8 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     assert_eq!(holds[0]["until"], json!(end));
     let review: Timestamp = serde_json::from_value(holds[0]["review_at"].clone()).unwrap();
     assert!(Timestamp::now() < review && review <= end);
-    let release = json!({"release": {"id": holds[0]["id"]}});
+    let release =
+        json!({"release": {"id": holds[0]["id"], "expected_revision":holds[0]["revision"]}});
     assert!(matches!(
         host.plan(&admin, "privacy.retention.change", &release).await,
         Err(error) if error.code == ErrorCode::InvalidInput
@@ -639,6 +640,192 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
             .iter()
             .any(|hold| hold["source"] == "sanctions")
     );
+}
+
+#[tokio::test]
+async fn erasure_discloses_installation_losses_and_rejects_changed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let admin = host.staff(&f.owner, Some(network));
+    let player = host.linked(&f.account, network);
+    Kraken::new(host.store.clone(), NetworkId::generate())
+        .create_draft("dev", "Another draft", f.account.account_id)
+        .unwrap();
+    let request = json!({"reference": f.reference, "reason":"subject_request"});
+    let plan = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    let impact = &plan.impact.changes["all_networks"];
+    assert_eq!(impact["delete_installation_account"], true);
+    assert_eq!(impact["remove_role_assignments"], 1);
+    assert_eq!(impact["delete_sessions"], 1);
+    assert_eq!(impact["delete_delegated_credentials"], 2);
+    assert_eq!(impact["delete_jobs"], 0);
+    assert_eq!(impact["discard_unfinished_drafts"], 2);
+    host.change(&player, "privacy.export", json!({})).await;
+    let approved = admin.fresh().with_approval(&plan, &admin.principal);
+    let error = host
+        .registry
+        .dispatch(&approved, "privacy.erase", apply(&plan, request.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let revised = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    assert_eq!(revised.impact.changes["all_networks"]["delete_jobs"], 1);
+    assert!(host.auth.player_context(&f.game).is_ok());
+}
+
+mod checkpoints;
+#[cfg(unix)]
+mod mounted;
+
+#[tokio::test]
+async fn every_handler_checkpoint_survives_restart_before_publication() {
+    const JOBS: Table<JobId, Value> = Table::new("ops.jobs", 1);
+    const STAGING: Table<JobId, Value> = Table::new("ops.jobs.staging", 1);
+    const FILES: Table<JobId, Value> = Table::new("privacy.files", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let (f, records) = {
+        let host = Host::open(&dir);
+        let f = Fixture::seed(&host).await;
+        let records = checkpoints::Records::seed(&host, &f).await;
+        (f, records)
+    };
+    let network = f.game.subject().network;
+    let input = json!({"reference": f.reference, "reason": "subject_request"});
+    let mut download = None;
+    for operation in ["privacy.export", "privacy.erase"] {
+        let (job, sources) = {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            let linked = host.linked(&f.account, network);
+            let other = json!({"reference": f.other});
+            assert_eq!(
+                host.plan(&linked, operation, &other)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+            let plan = host.plan(&staff, operation, &input).await.unwrap();
+            let sources = plan.impact.changes["sources"].as_array().unwrap().clone();
+            assert!(!sources.is_empty());
+            let request = staff.fresh().with_approval(&plan, &staff.principal);
+            let receipt = host
+                .registry
+                .dispatch(&request, operation, apply(&plan, input.clone()))
+                .await
+                .unwrap();
+            (serde_json::from_value::<JobRef>(receipt).unwrap(), sources)
+        };
+        let mut progress = 0;
+        for source in &sources {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert_eq!(
+                host.status(&staff, job).await.progress,
+                progress,
+                "{source}"
+            );
+            let (before, cursor) = host
+                .store
+                .read(|tx| {
+                    Ok((
+                        tx.get(JOBS, &job.job_id)?.unwrap().value,
+                        tx.get(STAGING, &job.job_id)?.unwrap().value,
+                    ))
+                })
+                .unwrap();
+            assert!(host.step(), "{source}");
+            let after = host.status(&staff, job).await;
+            assert!(
+                after.progress > progress && after.progress < 100,
+                "{source}"
+            );
+            progress = after.progress;
+            // Model a crash after a source committed but before the generic
+            // job runner committed its cursor. Keep every domain write.
+            let staged = host
+                .store
+                .write(|tx| {
+                    tx.put(JOBS, &job.job_id, &before, None)?;
+                    tx.put(STAGING, &job.job_id, &cursor, None)?;
+                    Ok(tx.get(FILES, &job.job_id)?.map(|row| row.version))
+                })
+                .unwrap();
+            assert_eq!(staged.is_some(), operation == "privacy.export");
+            drop(staff);
+            drop(host);
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert!(host.step(), "{source}");
+            assert_eq!(host.status(&staff, job).await.progress, progress);
+            let replayed = host
+                .store
+                .read(|tx| Ok(tx.get(FILES, &job.job_id)?.map(|row| row.version)))
+                .unwrap();
+            assert_eq!(
+                staged, replayed,
+                "a completed section was replaced for {source}"
+            );
+            // No partial result may escape, even to the authorized requester.
+            assert!(
+                host.read(&staff, "privacy.download", json!(job))
+                    .await
+                    .is_err()
+            );
+            assert!(host.auth.player_context(&f.game).is_ok());
+        }
+        {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert_eq!(host.status(&staff, job).await.progress, progress);
+            assert!(host.step());
+        }
+        let host = Host::open(&dir);
+        assert!(!host.step());
+        let staff = host.staff(&f.owner, Some(network));
+        if operation == "privacy.erase" {
+            // The store committed and revoked access. The managed world
+            // has not yet acknowledged the handoff after this restart.
+            let pending = host.status(&staff, job).await;
+            assert_eq!(pending.state, State::Running);
+            assert_eq!(pending.progress, 99);
+            assert!(host.auth.player_context(&f.game).is_err());
+            records.check_committed_store(&host, &f);
+            host.registry
+                .run_maintenance(&host.store, Timestamp::now())
+                .unwrap();
+        }
+        let status = host.status(&staff, job).await;
+        assert_eq!(status.state, State::Committed);
+        assert_eq!(status.progress, 100);
+        let filter = json!({"operation":"job.publish", "target":job.job_id, "outcome":"success"});
+        let receipt = host
+            .read(&host.staff(&f.owner, None), "audit.query", filter)
+            .await
+            .unwrap();
+        assert_eq!(receipt["items"].as_array().unwrap().len(), 1);
+        if let Some(previous) = download {
+            records.check_erased_world();
+            assert!(host.auth.player_context(&f.game).is_err());
+            assert!(
+                host.read(&staff, "privacy.download", json!(previous))
+                    .await
+                    .is_err()
+            );
+        } else {
+            let archive = host
+                .read(&staff, "privacy.download", json!(job))
+                .await
+                .unwrap();
+            let bytes = STANDARD
+                .decode(archive["archive_base64"].as_str().unwrap())
+                .unwrap();
+            records.check_archive(&bytes, &sources);
+            download = Some(job);
+        }
+    }
 }
 
 #[tokio::test]
@@ -877,6 +1064,15 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
         let host = Host::open(&dir);
         let f = Fixture::seed(&host).await;
         let network = f.game.subject().network;
+        let node = host.store.data_dir().join("node");
+        let instance = f.game.session().destination.backend;
+        std::fs::create_dir_all(node.join(format!("dev/instances/{instance}/data/world"))).unwrap();
+        std::fs::write(
+            node.join("identity.json"),
+            serde_json::to_vec(&("local", network, atoll_types::NodeId::generate(), "dev"))
+                .unwrap(),
+        )
+        .unwrap();
         let player = host.linked(&f.account, network);
         let staff = host.staff(&f.owner, Some(network));
         let plan = host
@@ -910,14 +1106,46 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
     let host = Host::open(&dir);
     // Erasure invalidates the linked requester. Its audit receipt remains
     // inspectable by authorized staff even after the player session is gone.
-    for _ in 0..100 {
-        if !host.step() {
-            break;
-        }
-    }
+    while host.step() {}
     assert!(!host.step());
     assert!(host.auth.player_context(&f.game).is_err());
     let admin = host.staff(&f.owner, None);
+    let staff = host.staff(&f.owner, Some(f.game.subject().network));
+    let other = host.staff(&f.owner, Some(NetworkId::generate()));
+    assert_eq!(
+        host.read(&other, "job.get", json!(job))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Running, 99));
+    assert!(!json!(status).to_string().contains(&f.reference.to_string()));
+    assert!(
+        !host
+            .read(&staff, "job.list", json!({}))
+            .await
+            .unwrap()
+            .to_string()
+            .contains(&job.job_id.to_string())
+    );
+    assert!(host.plan(&staff, "job.cancel", &json!(job)).await.is_err());
+    let completed = json!({"operation":"privacy.erasure.completed", "target":job.job_id});
+    assert_eq!(
+        host.read(&admin, "audit.query", completed.clone())
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    host.registry
+        .run_maintenance(&host.store, Timestamp::now())
+        .unwrap();
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Committed, 100));
+    let events = host.read(&admin, "audit.query", completed).await.unwrap();
+    assert_eq!(events["items"].as_array().unwrap().len(), 1);
+    assert!(!events.to_string().contains(&f.reference.to_string()));
     let receipt = host
         .read(
             &admin,
@@ -1037,6 +1265,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
     let instance_id = InstanceId::generate();
     let digest = "ab".repeat(32);
     StoredResult {
+        development: false,
         group_id: GroupId::generate(),
         instance_id,
         generation: 1,
@@ -1050,6 +1279,9 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             round: number,
             outcome: RoundEnd::Finished,
             winner: Some(winner.into()),
+            winner_player: None,
+            result_at: None,
+            sealed_at: None,
             summary: format!("{winner} was fastest"),
             placements: (1..)
                 .zip(players)
@@ -1062,6 +1294,7 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             stats: players
                 .iter()
                 .map(|(player, delta)| GameStat {
+                    since: None,
                     player: (*player).into(),
                     stat: "best_ticks".into(),
                     delta: *delta,

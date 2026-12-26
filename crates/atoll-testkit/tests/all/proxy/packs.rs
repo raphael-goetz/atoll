@@ -19,6 +19,8 @@ use atoll_wire::{
 
 use super::*;
 
+#[path = "pack_items.rs"]
+mod items;
 #[path = "pack_sounds.rs"]
 mod sounds;
 
@@ -616,6 +618,241 @@ async fn a_required_replacement_blocks_switch_completion_until_loaded() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() -> Result {
+    use atoll_wire::blocks::ChunkColumn;
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish(&store, true, "updated", None)?;
+        let mut blocks = crate::blocks::blocks(true, false)?;
+        blocks.release = Some(before);
+        server.install_blocks(blocks)?;
+        let (edge, mut directory, _) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, BotOptions {
+            observe_chunks: true,
+            ..script("Builder", vec![vec![Status::Loaded]])
+        }).await?;
+        gate(server, &bot, |g| g.base_usable(before)).await?;
+        let [px, y, pz] = bot.position().map(|n| n.floor() as i32);
+        let (x, z) = (px.div_euclid(16), pz.div_euclid(16));
+        let here = |e: &BotEvent| matches!(e, BotEvent::Chunk {position, ..} if *position == [x,z]);
+        bot.wait_for(here, WAIT).await?;
+        let dx = if px.rem_euclid(16) < 8 { 2 } else { -2 };
+        let at = [px + dx, y, pz];
+        server.set_custom_blocks(vec![(at, Some(crate::blocks::lamp()))]).await?;
+        let carrier = server.loaded_block_state(at).ok_or("missing block")?;
+        assert_ne!(carrier, 1);
+        bot.wait_for(
+            |e| matches!(e, BotEvent::BlocksChanged { states, .. } if states.contains(&(at, carrier))),
+            WAIT,
+        ).await?;
+        let switch = server.repin_blocks(after);
+        server.commands().try_enqueue(move |_| switch())?.wait().await?;
+        // A batch already framed for the previous gate can arrive after
+        // the block update. Wait for the actual transition on this socket.
+        let wait_cell = async |bot: &mut Bot, expected: u16| -> Result {
+            timeout(WAIT, async {
+                loop {
+                    let BotEvent::Chunk { packet, .. } = bot.wait_for(here, WAIT).await? else {
+                        return Err("missing chunk".into());
+                    };
+                    let local = |v: i32| v.rem_euclid(16) as usize;
+                    let state = ChunkColumn::decode(&packet[1..])?
+                        .get(local(at[0]), y, local(at[2]), -64)
+                        .ok_or("missing block")?;
+                    if state == expected {
+                        return Ok::<_, Box<dyn Error>>(());
+                    }
+                }
+            }).await?
+        };
+        wait_cell(&mut bot, 1).await?;
+        // The click resends the cell after playing its optional effect. A
+        // viewer still on the previous pack must see only the fallback.
+        let click = |e: &BotEvent| matches!(e, BotEvent::Sound { name, .. } if name == "port:click");
+        bot.use_item_on(at, 1).await?;
+        let event = bot.wait_for(
+            |e| click(e) || matches!(e, BotEvent::BlocksChanged { states, .. } if states.contains(&(at, 1))),
+            WAIT,
+        ).await?;
+        assert!(!click(&event));
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, after)])?)?;
+        let pack = push(&mut bot, true).await?;
+        bot.respond_pack(pack.uuid, Status::Loaded).await?;
+        gate(server, &bot, |g| g.base_usable(after)).await?;
+        wait_cell(&mut bot, carrier).await?;
+        bot.use_item_on(at, 2).await?;
+        bot.wait_for(click, WAIT).await?;
+        assert_eq!(server.loaded_block_state(at), Some(carrier));
+        bot.disconnect().await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registry_change_waits_for_a_heartbeat_and_reuses_the_applied_pack() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish_base(&store, true)?;
+        let (edge, mut directory, events) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut bot =
+            Bot::connect(edge.addr, script("Registry", vec![vec![Status::Loaded]])).await?;
+        let applied = push(&mut bot, false).await?;
+        let first = gate(server, &bot, |g| g.base_usable(before)).await?;
+
+        let mut next = backend("lobby", server, after);
+        next.ready = false;
+        directory.replace(Snapshot::new(2, vec![next.clone()])?)?;
+        // Pack responses consume any pending directory update before the
+        // chat barrier. This one cannot activate the unconfirmed release.
+        bot.respond_pack(applied.uuid, Status::Loaded).await?;
+        chat_echo(&mut bot, "waiting").await?;
+        assert_eq!(events.activations(bot.uuid(), after), 0);
+        next.ready = true;
+        directory.replace(Snapshot::new(3, vec![next])?)?;
+        let current = gate(server, &bot, |g| g.base_usable(after)).await?;
+        assert_eq!(current.session, first.session);
+        assert!(current.revision > first.revision);
+        assert_eq!(current.layers, first.layers);
+        chat_echo(&mut bot, "updated").await?;
+        assert_eq!(events.activations(bot.uuid(), after), 1);
+        assert!(!events.all().iter().any(|e| {
+            e.phase == Phase::Play
+                && matches!(e.change, Change::Action(Action::Push(_) | Action::Pop(_)))
+        }));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_live_catalog_lookup_keeps_forwarding_and_cannot_offer_a_superseded_pin() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let initial = publish_base(&store, true)?;
+        let slow = ReleaseId::generate();
+        let latest = publish(&store, true, "latest", None)?;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let reading = Arc::clone(&started);
+        let (resume, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, initial)],
+            Default::default(),
+            WAIT * 2,
+            |proxy, config| {
+                config.packless = Some(Arc::new(move |release| {
+                    if release != slow {
+                        return false;
+                    }
+                    reading.notify_one();
+                    wait.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recv_timeout(WAIT * 3)
+                        .is_ok()
+                }));
+                proxy
+            },
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, script("Relay", vec![vec![Status::Loaded]])).await?;
+        let first = push(&mut bot, false).await?;
+        gate(server, &bot, |g| g.base_usable(initial)).await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, slow)])?)?;
+        tokio::time::timeout(WAIT, started.notified()).await?;
+        chat_echo(&mut bot, "during lookup").await?;
+        directory.replace(Snapshot::new(3, vec![backend("lobby", server, latest)])?)?;
+        pop(&mut bot, true, first.uuid).await?;
+        let next = push(&mut bot, true).await?;
+        resume.send(())?;
+        bot.respond_pack(next.uuid, Status::Loaded).await?;
+        gate(server, &bot, |g| g.base_usable(latest)).await?;
+        assert!(!events.all().iter().any(|e| e.offer.release == slow));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packless_release_can_gain_lose_and_reoffer_the_first_pack_in_play() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let plain = ReleaseId::generate();
+        let packed = publish_base(&store, true)?;
+        let view =
+            |revision, release| Snapshot::new(revision, vec![backend("lobby", server, release)]);
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, plain)],
+            Default::default(),
+            WAIT,
+            |proxy, config| {
+                config.packless = Some(Arc::new(move |release| release == plain));
+                proxy
+            },
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, script("Artist", vec![])).await?;
+        chat_echo(&mut bot, "plain").await?;
+        assert!(server.pack_gate(PlayerId(bot.uuid())).is_none());
+        directory.replace(view(2, packed)?)?;
+        let first = push(&mut bot, true).await?;
+        bot.respond_pack(first.uuid, Status::Loaded).await?;
+        let applied = gate(server, &bot, |g| g.base_usable(packed)).await?;
+
+        directory.replace(view(3, plain)?)?;
+        pop(&mut bot, true, first.uuid).await?;
+        let held = gate(server, &bot, |g| g.active().is_none()).await?;
+        assert_eq!(held.session, applied.session);
+        directory.replace(view(4, packed)?)?;
+        let again = push(&mut bot, true).await?;
+        assert_eq!(first.sha1, again.sha1);
+        assert_ne!(first.uuid, again.uuid);
+        bot.respond_pack(first.uuid, Status::Loaded).await?;
+        chat_echo(&mut bot, "old reply").await?;
+        assert!(
+            server
+                .pack_gate(PlayerId(bot.uuid()))
+                .is_some_and(|g| !g.base_usable(packed))
+        );
+        bot.respond_pack(again.uuid, Status::Loaded).await?;
+        let resumed = gate(server, &bot, |g| g.base_usable(packed)).await?;
+        assert_eq!(resumed.session, applied.session);
+        chat_echo(&mut bot, "resumed").await?;
+        assert_eq!(events.activations(bot.uuid(), packed), 1);
+        assert!(events.all().iter().any(|e| e.change == Change::Resume));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;
@@ -771,6 +1008,93 @@ async fn declining_during_play_keeps_the_old_pack_or_enters_limbo() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_hud_icons_return_on_each_viewers_own_pack_confirmation() -> Result {
+    use atoll_content::{HudCommand, HudHandle, HudHandleId};
+    use atoll_pumpkin::{HudContent, HudScope};
+    use atoll_wire::hud::HudPacket;
+
+    use crate::hud::{ACTION, COIN, registry, view};
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish(&store, true, "updated", None)?;
+        let (edge, mut directory, _) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let content = HudContent {
+            release: Some(before),
+            registry: Arc::new(registry()?),
+            direct_pack: false,
+        };
+        let huds = server.install_huds(content.clone())?;
+        let mut fast = Bot::connect(edge.addr, script("Early", vec![vec![Status::Loaded]])).await?;
+        let mut slow = Bot::connect(edge.addr, script("Late", vec![vec![Status::Loaded]])).await?;
+        let icon = |e: &BotEvent| {
+            matches!(e, BotEvent::Hud(HudPacket::ActionBar(t)) if t.contains(COIN) && t.contains("Coins 2"))
+        };
+        let mut handles = Vec::new();
+        for bot in [&mut fast, &mut slow] {
+            gate(server, bot, |g| g.base_usable(before)).await?;
+            let viewer = PlayerId(bot.uuid());
+            let handle = HudHandle {
+                viewer,
+                scope: huds.open_scope(viewer, HudScope::Server)?,
+                id: HudHandleId::generate(),
+            };
+            huds.apply(HudCommand::Create {
+                handle,
+                view: view(before, ACTION, "en", 2),
+            })?;
+            bot.wait_for(icon, WAIT).await?;
+            handles.push(handle);
+        }
+
+        // The server switches first. Neither player has the next font yet.
+        let running = huds.clone();
+        server
+            .commands()
+            .try_enqueue(move |_| {
+                running.replace(HudContent {
+                    release: Some(after),
+                    ..content
+                });
+            })?
+            .wait()
+            .await?;
+        for bot in [&mut fast, &mut slow] {
+            bot.wait_for(
+                |e| matches!(e, BotEvent::Hud(HudPacket::ActionBar(t)) if t == "Coins 2"),
+                WAIT,
+            )
+            .await?;
+        }
+
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, after)])?)?;
+        let early = push(&mut fast, true).await?;
+        let late = push(&mut slow, true).await?;
+        fast.respond_pack(early.uuid, Status::Loaded).await?;
+        fast.wait_for(icon, WAIT).await?;
+        assert_eq!(huds.shown(PlayerId(slow.uuid()))[0].text, "Coins 2");
+        slow.respond_pack(late.uuid, Status::Loaded).await?;
+        slow.wait_for(icon, WAIT).await?;
+        for handle in handles {
+            assert_eq!(huds.shown(handle.viewer)[0].handle, handle);
+        }
+        fast.disconnect().await?;
+        slow.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actors_require_the_optional_base_on_each_connection() -> Result {
     use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig, rig::Rig};
     use atoll_pumpkin::actors::ActorSpec;
@@ -779,7 +1103,7 @@ async fn actors_require_the_optional_base_on_each_connection() -> Result {
         let root = tempfile::tempdir()?;
         let store = Store::open(root.path())?;
         let release = publish_base(&store, false)?;
-        let (edge, _directory, _events) = serve(
+        let (edge, mut directory, _events) = serve(
             key,
             &store,
             vec![backend("lobby", server, release)],
@@ -850,6 +1174,33 @@ async fn actors_require_the_optional_base_on_each_connection() -> Result {
             declined.wait_for(display, WAIT).await?,
             BotEvent::DisplayData { entity_id, .. } if entity_id == public_id
         ));
+        // The same actor follows a new pin without losing its logical or
+        // entity identity. It vanishes until this connection has the pack.
+        let next = publish(&store, false, "updated", None)?;
+        let held = actors.clone();
+        server
+            .commands()
+            .try_enqueue(move |_| held.repin(release, next))?
+            .wait()
+            .await?;
+        applied
+            .wait_for(
+                |event| matches!(event, BotEvent::EntitiesRemoved(ids) if ids.contains(&gated_id)),
+                WAIT,
+            )
+            .await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, next)])?)?;
+        let offered = push(&mut applied, true).await?;
+        applied.respond_pack(offered.uuid, Status::Loaded).await?;
+        gate(server, &applied, |g| g.base_usable(next)).await?;
+        applied
+            .wait_for(
+                |event| matches!(event, BotEvent::DisplaySpawned { entity_id, .. } if *entity_id == gated_id),
+                WAIT,
+            )
+            .await?;
+        assert_eq!(actors.display_entities(gated)?[0], gated_id);
+        assert_eq!(actors.display_entities(public)?[0], public_id);
         applied.disconnect().await?;
         declined.disconnect().await?;
         Ok(())
