@@ -219,7 +219,13 @@ impl Form {
                         self.field(
                             format!("/values/kits/{team}/{index}/{part}"),
                             format!("{} {}", title(part), index + 1),
-                            None,
+                            match part {
+                                "item" => Some("Vanilla item or released item ID (cnt_…)".into()),
+                                "slot" => {
+                                    Some("0–35 inventory, 36–39 feet to head, 40 offhand".into())
+                                }
+                                _ => None,
+                            },
                         )
                     })
                 })
@@ -465,6 +471,17 @@ mod tests {
         assert_eq!(form.input().unwrap()["values"]["dynamic_light"], true);
         form.set_dynamic_light(false);
         assert_eq!(form.input().unwrap()["values"]["dynamic_light"], false);
+    }
+
+    #[test]
+    fn kit_form_preserves_a_released_head_item() {
+        let mut form = form();
+        let id = "cnt_00000000000000000000000001";
+        form.set("/values/kits/red/0/item", id.into());
+        form.set("/values/kits/red/0/slot", "39".into());
+        let input = form.input().unwrap();
+        assert_eq!(input["values"]["kits"]["red"][0]["item"], id);
+        assert_eq!(input["values"]["kits"]["red"][0]["slot"], 39);
     }
 
     #[test]
