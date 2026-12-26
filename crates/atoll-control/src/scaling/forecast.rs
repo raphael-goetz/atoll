@@ -289,6 +289,9 @@ fn assess(
                     limits.expired.insert(a.id);
                 } else {
                     f.starting += 1;
+                    if loads.get(&a.id).is_none_or(|load| !load.active) {
+                        limits.vacant.insert(a.id);
+                    }
                 }
                 continue;
             }
@@ -326,6 +329,7 @@ fn assess(
                 if phase == Phase::Ready && !load.active && idle_runtime(runtime, dev) {
                     f.warm_ready += 1;
                     limits.ready.insert(a.id);
+                    limits.vacant.insert(a.id);
                     if stabilized(
                         tx,
                         network,
@@ -407,6 +411,11 @@ pub(crate) fn evaluate(
             .manifest(group.template_id, group.revision)?
             .distro
             == "arena";
+    // The idle window is for sessions that nobody closes. An operator who asks
+    // for fewer sessions only has to wait for the ones in use.
+    if !paused && mode == super::Mode::FixedScale && group.kind == GroupKind::Dev {
+        limits.retire.append(&mut limits.vacant);
+    }
     let mut plan = simulate(
         &s.desired,
         &s.observed,

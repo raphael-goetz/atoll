@@ -106,7 +106,8 @@ impl Host {
                     let dir = self.dir(instance);
                     let record = status(&dir).unwrap_or_default();
                     eprintln!(
-                        "generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        "group {:?}, generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        instance.group_kind,
                         instance.assignment.generation,
                         instance.phase,
                         instance.assignment.intent,

@@ -165,6 +165,8 @@ pub(crate) struct Constraints {
     pub retire: BTreeSet<InstanceId>,
     pub expired: BTreeSet<InstanceId>,
     pub ready: BTreeSet<InstanceId>,
+    /// Running or starting without a player, seat, match or pending command.
+    pub vacant: BTreeSet<InstanceId>,
 }
 
 pub(crate) fn simulate(

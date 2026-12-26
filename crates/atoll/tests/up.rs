@@ -4104,6 +4104,12 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
         "Kraken mutation history changed during restore"
     );
     recovery::check_files(&restored.join(&world))?;
+    // Unfinished transfers start again after a restore. Check before the
+    // restored host can accept new ones.
+    ensure!(
+        !restored.join("blobs/uploads").exists(),
+        "the backup brought temporary uploads back"
+    );
     let (network, again) = Network::start_with_args(&restored, true, &args).await?;
     ensure!(again.network_id == ready.network_id && again.owner_exists);
 
@@ -4137,7 +4143,12 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     );
     ensure!(restored_accounts == accounts);
     let restored_blobs = digests(&restored.join("blobs"))?;
-    for (path, digest) in &blobs {
+    let published: Vec<_> = blobs
+        .iter()
+        .filter(|(path, _)| !path.starts_with("uploads/"))
+        .collect();
+    ensure!(!published.is_empty(), "no published blob to compare");
+    for (path, digest) in published {
         ensure!(
             restored_blobs.get(path) == Some(digest),
             "blob {path} differs"
