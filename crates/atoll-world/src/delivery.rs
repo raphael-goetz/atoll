@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, path::Path};
 
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobError, BlobId, Storage, Store};
 use atoll_types::InstanceId;
 
 use crate::{MapStore, Placements, Result, WorldError, chunk::ChunkKind, invalid, tree};
@@ -16,6 +16,11 @@ pub const ARENA_MAP_BYTES: usize = 8 * 1024 * 1024;
 pub const ARENA_MAP_OBJECTS: usize = 4096;
 
 impl MapStore {
+    pub(crate) fn check_arena_delivery(&self, revision: BlobId) -> Result<()> {
+        arena_starts(&self.metadata(revision)?)?;
+        self.arena_tree(revision).map(drop)
+    }
+
     /// Verify the selected publication without following a channel or changing
     /// readiness. The caller must authorize the node and active generation first.
     pub fn arena_objects(
@@ -40,25 +45,34 @@ impl MapStore {
         let mut include = |id| -> Result<()> {
             count += 1;
             if count > ARENA_MAP_OBJECTS {
-                return Err(invalid("map", "arena object count exceeded"));
+                return Err(invalid(
+                    "map",
+                    "arena map exceeds the limit of 4096 object references",
+                ));
             }
             let bytes = self
                 .store
                 .blobs()
                 .clone()
                 .with_max_bytes(remaining as u64)
-                .get(id)?;
+                .get(id)
+                .map_err(|error| match error {
+                    BlobError::TooLarge { .. } => {
+                        invalid("map", "arena map exceeds the 8 MiB delivery limit")
+                    }
+                    other => other.into(),
+                })?;
             remaining -= bytes.len();
             objects.insert(id, bytes);
             Ok(())
         };
         include(revision)?;
         let manifest = self.manifest(revision)?;
-        if !manifest.files.contains_key("level.dat") || manifest.regions.len() > 256 {
-            return Err(invalid(
-                "map",
-                "a complete small arena snapshot is required",
-            ));
+        if !manifest.files.contains_key("level.dat") {
+            return Err(invalid("map", "arena map is missing level.dat"));
+        }
+        if manifest.regions.len() > 256 {
+            return Err(invalid("map", "arena map exceeds the limit of 256 regions"));
         }
         include(manifest.metadata)?;
         for &id in manifest.files.values() {
@@ -71,7 +85,7 @@ impl MapStore {
             if !index.native && index.kind != ChunkKind::Poi {
                 return Err(invalid(
                     "map",
-                    "arena terrain and entities require native regions",
+                    "Anvil regions cannot be delivered directly. Open the map in Build, save it and publish the new revision",
                 ));
             }
             for object in index.slots.values() {
@@ -122,17 +136,29 @@ impl MapStore {
         }
         let metadata = maps.metadata(revision)?;
         metadata.validate()?;
-        if metadata.spawns.is_empty() || metadata.spawns.len() > 128 {
-            return Err(invalid("spawns", "arena requires 1 to 128 starts"));
-        }
-        let mut spawns = Vec::new();
-        for spawn in metadata.spawns.values() {
-            if spawn.position.dimension != "minecraft:overworld" {
-                return Err(invalid("spawns", "arena supports overworld starts only"));
-            }
-            spawns.push(spawn.position.xyz.map(|value| value.floor() as i32));
-        }
+        let spawns = arena_starts(&metadata)?;
         maps.write_snapshot(&maps.manifest(revision)?, destination)?;
         Ok((spawns, metadata))
     }
+}
+
+fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]>> {
+    if metadata.spawns.is_empty() || metadata.spawns.len() > 128 {
+        return Err(invalid("spawns", "arena requires 1 to 128 starts"));
+    }
+    let mut spawns = Vec::new();
+    for spawn in metadata.spawns.values() {
+        if spawn.position.dimension != "minecraft:overworld" {
+            return Err(invalid("spawns", "arena supports overworld starts only"));
+        }
+        let [x, y, z] = spawn.position.xyz.map(|value| value.floor() as i32);
+        if !(-63..=318).contains(&y) {
+            return Err(invalid(
+                "spawns",
+                "arena starts must be between Y -63 and 318",
+            ));
+        }
+        spawns.push([x, y, z]);
+    }
+    Ok(spawns)
 }

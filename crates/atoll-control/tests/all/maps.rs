@@ -1,7 +1,7 @@
 //! Map selectors are frozen in template revisions and resolved once per start.
 #![cfg(test)]
 
-#[path = "../../../atoll-world/tests/support/arena.rs"]
+#[path = "../../../atoll-world/tests/support/managed.rs"]
 mod fixture;
 
 use atoll_control::{
@@ -12,7 +12,7 @@ use atoll_control::{
 };
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
+    ApiError, ErrorCode, GroupId, Impact, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
 use atoll_world::{
     ChannelChange, Decision, MapId, MapReleaseId, MapSelector, MapSource, MapStore, MemoryRuntime,
@@ -72,7 +72,7 @@ impl Scenario {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path()).unwrap();
         let maps = MapStore::new(store.clone());
-        let (base, mut profile) = fixture::arena(&store);
+        let (base, mut profile) = fixture::managed(&store);
         profile
             .target
             .dependencies
@@ -226,6 +226,16 @@ impl Scenario {
         }
     }
 
+    fn plan(&self, template: &impl Change) -> Result<Impact, ApiError> {
+        self.store
+            .read(|tx| {
+                Ok(template
+                    .preview(tx, &self.store, LOCAL, Timestamp::now())
+                    .map(|prepared| prepared.impact))
+            })
+            .unwrap()
+    }
+
     fn group(&self, name: &str, revision: u64, replicas: u32) -> GroupId {
         apply(
             &self.store,
@@ -265,6 +275,87 @@ fn dev_map_requires_a_match_slot_before_publication() {
 }
 
 #[test]
+fn map_template_plans_explain_which_distro_accepts_a_map() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    let error = s.plan(&template).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.field_paths(), ["template.manifest.distro"]);
+    assert!(error.message.contains("arena"), "{error}");
+}
+
+#[test]
+fn map_template_plans_refuse_incompatible_anvil_and_keep_a_playable_fallback() {
+    let s = Scenario::new();
+    let (import, profile) = fixture::arena(&s.store);
+    let map = s
+        .store
+        .write(|tx| {
+            let map = s.maps.create(tx, "local", "Imported", None, &import)?.id;
+            s.maps
+                .configure(tx, "local", "builder", map, None, &profile)?
+                .commit(tx)?;
+            Ok(map)
+        })
+        .unwrap();
+    let release = publish(&s.store, map, import.id());
+    let mut template = s.template(MapSelector::Release(release));
+    template.sources[0].map = map;
+    let error = s.plan(&template).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("Anvil"), "{error}");
+
+    template.sources.push(MapSource {
+        map: s.map,
+        selector: MapSelector::Release(s.original),
+    });
+    let impact = s.plan(&template).unwrap();
+    assert_eq!(
+        impact.changes["current_selection"]["revision"],
+        json!(s.first)
+    );
+}
+
+#[test]
+fn map_template_plans_check_the_node_spawn_limit_before_switching_a_channel() {
+    let s = Scenario::new();
+    let live = apply(
+        &s.store,
+        LOCAL,
+        s.template(MapSelector::Channel("live".into())),
+    )
+    .unwrap();
+    s.group("live", live.template.revision, 0);
+    let mut metadata = s.maps.metadata(s.second).unwrap();
+    let mut spectator = metadata.spawns["s1"].clone();
+    spectator.purpose = "spectator".into();
+    for i in metadata.spawns.len()..129 {
+        metadata
+            .spawns
+            .insert(format!("spectator{i}"), spectator.clone());
+    }
+    let next = s
+        .maps
+        .update_metadata("local", s.map, "main", s.second, &metadata)
+        .unwrap();
+    let release = publish(&s.store, s.map, next);
+    let change = ChannelChange {
+        map: s.map,
+        channel: "live".into(),
+        release,
+        expected_generation: 1,
+    };
+    let error = s
+        .store
+        .read(|tx| Ok(affected_groups(tx, &s.store, "local", &change)))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("128"), "{error}");
+}
+
+#[test]
 fn match_rosters_must_fit_the_runtime_participant_limit() {
     let s = Scenario::new();
     let mut template = s.template(MapSelector::Release(s.original));
@@ -289,9 +380,17 @@ fn raw_digest_publication_cannot_bypass_review() {
         apply(&s.store, LOCAL, raw).unwrap_err().code,
         ErrorCode::InvalidInput
     );
-    let mut legacy = s.template(MapSelector::Release(s.original)).template;
-    legacy.manifest.map = Some(s.store.blobs().put(b"opaque snapshot").unwrap());
-    apply(&s.store, LOCAL, legacy).unwrap();
+}
+
+#[test]
+fn map_template_plans_refuse_opaque_pins_without_a_reviewed_world_to_fetch() {
+    let s = Scenario::new();
+    let mut raw = s.template(MapSelector::Release(s.original)).template;
+    raw.manifest.map = Some(s.store.blobs().put(b"opaque snapshot").unwrap());
+    let error = s.plan(&raw).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.field_paths(), ["manifest.map"]);
+    assert!(error.message.contains("map.template.publish"), "{error}");
 }
 
 #[test]
@@ -506,20 +605,18 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
             ErrorCode::Conflict
         );
     }
-    // The test fixture is Anvil and only admissible to the memory adapter.
-    assert_eq!(
-        FetchArtifact {
-            network_id,
-            node_id,
-            instance_id,
-            generation,
-            digest: first
-        }
-        .arena_objects(store, node)
-        .unwrap_err()
-        .code,
-        ErrorCode::NotFound
-    );
+    let objects = FetchArtifact {
+        network_id,
+        node_id,
+        instance_id,
+        generation,
+        digest: first,
+    }
+    .arena_objects(store, node)
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (starts, _) = MapStore::restore_arena(first, objects, &root.path().join("arena")).unwrap();
+    assert_eq!(starts.len(), 4);
     maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
         .unwrap();
     assert_eq!(

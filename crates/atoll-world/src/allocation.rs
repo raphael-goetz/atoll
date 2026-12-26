@@ -265,6 +265,33 @@ impl MapStore {
         roster: &Roster,
         runtime: ReleaseRuntime,
     ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |_| Ok(()))
+    }
+
+    /// Select a world for delivery to a managed arena or development server.
+    /// A smaller variant that cannot be delivered must not hide a playable one.
+    pub fn resolve_arena(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+    ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |revision| {
+            self.check_arena_delivery(revision)
+        })
+    }
+
+    fn resolve_checked(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+        check: impl Fn(BlobId) -> Result<()>,
+    ) -> Result<ResolvedMap> {
         if roster.players == 0
             || !roster.teams.is_empty()
                 && roster.teams.values().map(|n| u64::from(*n)).sum::<u64>()
@@ -305,16 +332,29 @@ impl MapStore {
                 ));
             }
         }
-        choices
-            .into_iter()
-            .min_by_key(|(max, choice)| (*max, choice.map, choice.release, choice.channel.clone()))
-            .map(|(_, choice)| choice)
-            .ok_or_else(|| {
-                invalid(
-                    "sources",
-                    "no released variant fits the roster, team layout, spawn capacity and runtime",
-                )
-            })
+        choices.sort_by_key(|(max, choice)| {
+            (*max, choice.map, choice.release, choice.channel.clone())
+        });
+        let mut tried = BTreeSet::new();
+        let mut refusal = None;
+        for (_, choice) in choices {
+            if !tried.insert(choice.revision) {
+                continue;
+            }
+            match check(choice.revision) {
+                Ok(()) => return Ok(choice),
+                Err(error @ WorldError::Invalid { .. }) => {
+                    refusal.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(refusal.unwrap_or_else(|| {
+            invalid(
+                "sources",
+                "no released variant fits the roster, team layout, spawn capacity and runtime",
+            )
+        }))
     }
 
     /// Reserve a single generation in the same writer as the assignment.

@@ -30,7 +30,27 @@ fn check_selection(manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiErro
     resolved
         .required_capabilities
         .extend(map.capabilities.clone());
-    resolved.check_profile().map(drop)
+    map_distro(resolved.check_profile()?)
+}
+
+fn map_distro(distro: GroupKind) -> Result<(), ApiError> {
+    if matches!(distro, GroupKind::Arena | GroupKind::Dev) {
+        return Ok(());
+    }
+    Err(invalid(
+        "template.manifest.distro",
+        "Choose arena or dev for a published map",
+    ))
+}
+
+pub(crate) fn reject_raw_map(manifest: &Manifest) -> Result<(), ApiError> {
+    if manifest.map.is_some() {
+        return Err(invalid(
+            "manifest.map",
+            "Use map.template.publish to select a reviewed map release or channel",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,10 +137,11 @@ impl Change for PublishMapTemplate {
         let project = project(scope, network)?;
         let manifest = &self.template.manifest;
         let distro = manifest.check_profile()?;
-        if manifest.map.is_some() || matches!(distro, GroupKind::Proxy | GroupKind::Limbo) {
+        map_distro(distro)?;
+        if manifest.map.is_some() {
             return Err(invalid(
                 "template.manifest.map",
-                "Select a world-capable template without a raw map pin",
+                "Omit the raw map pin and select the map in sources",
             ));
         }
         let limits = RuntimeRequirements::from(manifest);
@@ -133,7 +154,7 @@ impl Change for PublishMapTemplate {
         distro.check_capabilities(&self.roster.capabilities, "roster.capabilities")?;
         let (mut state, template, runtime) = self.template.publication(tx, store, scope)?;
         let registry = runtime.registry;
-        let selected = MapStore::new(store.clone()).resolve_map(
+        let selected = MapStore::new(store.clone()).resolve_arena(
             tx,
             &project,
             &self.sources,
@@ -207,13 +228,15 @@ impl MapTemplateRef {
         scope: Boundary,
     ) -> Result<ResolvedMap, ApiError> {
         let (binding, manifest) = self.load(tx, scope)?;
-        Ok(MapStore::new(store.clone()).resolve_map(
+        let selected = MapStore::new(store.clone()).resolve_arena(
             tx,
             &binding.scope,
             &binding.sources,
             &binding.roster,
             manifest.release_runtime(binding.registry),
-        )?)
+        )?;
+        check_selection(&manifest, &selected)?;
+        Ok(selected)
     }
 }
 
@@ -266,13 +289,14 @@ pub fn affected_groups(
                 continue;
             }
             let manifest = state.desired.manifest(key.1, key.2)?;
-            maps.resolve_map(
+            let selected = maps.resolve_arena(
                 tx,
                 scope,
                 &binding.sources,
                 &binding.roster,
                 manifest.release_runtime(binding.registry),
             )?;
+            check_selection(manifest, &selected)?;
             for group in consumers {
                 let environment = state
                     .desired
@@ -310,10 +334,11 @@ impl MapChanges {
         };
         let key = (desired.network.id, first.template_id, first.revision);
         let manifest = desired.manifest(first.template_id, first.revision)?;
+        reject_raw_map(manifest)?;
         let runtime = manifest.validate_runtime(store, key.0)?;
         if let Some(binding) = tx.get(BINDINGS, &key)? {
             let binding = binding.value;
-            let resolved = MapStore::new(store.clone()).resolve_map(
+            let resolved = MapStore::new(store.clone()).resolve_arena(
                 tx,
                 &binding.scope,
                 &binding.sources,
