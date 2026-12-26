@@ -224,6 +224,10 @@ async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
     assert_eq!(initial.brightness, Some((15 << 4) | (15 << 20)));
     assert!(collect(&b, &mut second).await?.displays.is_empty());
 
+    // A refused show must not publish a half-constructed display.
+    assert!(!f.send(lantern(None, "minecraft:air")));
+    assert!(collect(&a, &mut first).await?.removed.is_empty());
+    assert!(collect(&b, &mut second).await?.displays.is_empty());
     assert!(f.send(lantern(None, "minecraft:torch")));
     let replaced = collect(&a, &mut first).await?;
     assert_eq!(replaced.removed, [old]);

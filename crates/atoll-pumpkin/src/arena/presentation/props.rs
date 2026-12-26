@@ -11,7 +11,7 @@ use atoll_model::rig::{Affine, Brightness, DisplayOptions, DisplayTransform, Int
 use atoll_types::play::{PropBody, PropChange, PropTransform};
 use bytes::Bytes;
 use pumpkin_core::{
-    entity::{Entity, EntityBase, player::Player},
+    entity::{Entity, player::Player},
     world::World,
 };
 use pumpkin_data::{item::Item, item_stack::ItemStack};
@@ -54,10 +54,10 @@ impl Props {
         }
         match change {
             PropChange::Show(body) => {
-                self.0.remove(&slot);
                 let Some(mut display) = Display::new(world, services, slot, viewer, body) else {
                     return false;
                 };
+                self.0.remove(&slot);
                 let mut packets = 1024;
                 display.sync(world, &mut packets);
                 self.0.insert(slot, display);
@@ -201,7 +201,7 @@ impl Display {
         };
         let appearance = Appearance::new(&body.item, services)?;
         let pose = pose([0.; 3], body.yaw, body.pitch, body.scale)?;
-        Some(Self {
+        let display = Self {
             entity: Entity::reserve_ids(1),
             uuid: display_id(slot),
             viewer,
@@ -210,7 +210,14 @@ impl Display {
             pose,
             appearance,
             paired: BTreeMap::new(),
-        })
+        };
+        // Establish that both possible audiences can receive this display.
+        // Even a show before the first join must report an encoding failure.
+        display.initial(true)?;
+        if display.appearance.waiting.is_some() {
+            display.initial(false)?;
+        }
+        Some(display)
     }
 
     fn initial(&self, packed: bool) -> Option<[Bytes; 2]> {
