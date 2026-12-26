@@ -195,8 +195,13 @@ async fn provision_into(
         return Ok(None);
     };
     fs::create_dir_all(&data)?;
-    if let Err(error) = take_back(&data) {
-        warn!(%error, "content that was set aside is lost, fetching it again");
+    // Without this copy nothing may start or install: it can be the last one.
+    take_back(&data)?;
+    let live = data.join(LIVE_CACHE);
+    if is_dir(&live)?
+        && let Err(error) = clear(&live.join("staging"))
+    {
+        warn!(%error, "abandoned staged content not removed");
     }
     let a = &work.assignment;
     let mut fetcher = Fetcher {
@@ -255,7 +260,7 @@ async fn provision_into(
     // the one that works, which stays until the new one is complete.
     let next_dir = staging(&data)?;
     let filled = match fill(&mut fetcher, &provisioned, bundle.snapshot, &next_dir).await {
-        Ok(()) => install(&next_dir, &data, &provisioned),
+        Ok(()) => install(&next_dir, &data, || record(&data, &provisioned)),
         Err(error) => Err(error),
     };
     // A failed attempt must not keep a second copy on the disk either.
@@ -339,8 +344,26 @@ fn staging(data: &Path) -> io::Result<PathBuf> {
 /// release goes away and last when one arrives, so a pin always has its files.
 const PARTS: [&str; 3] = [PIN_FILE, CACHE_DIR, "items"];
 
-fn is_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|entry| entry.is_dir())
+/// A failed look is an error, never an absent file.
+fn found(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_dir(path: &Path) -> io::Result<bool> {
+    Ok(found(path)?.is_some_and(|entry| entry.is_dir()))
+}
+
+/// Make renames in this directory survive a loss of power.
+fn sync(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
 }
 
 /// Where the working release waits while the next one takes its place.
@@ -348,50 +371,72 @@ fn previous(data: &Path) -> PathBuf {
     data.join(LIVE_CACHE).join("previous")
 }
 
-/// Move one part, if it exists, and replace what is in its new place.
+/// Move one part, if it exists, and replace what is in its new place. The
+/// order of the moves holds on the disk too.
 fn shift(name: &str, from: &Path, to: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(from.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entry => entry?,
-    };
+    if found(&from.join(name))?.is_none() {
+        return Ok(());
+    }
     clear(&to.join(name))?;
-    fs::rename(from.join(name), to.join(name))
+    fs::rename(from.join(name), to.join(name))?;
+    sync(to)?;
+    sync(from)
 }
 
 fn set_aside(data: &Path) -> io::Result<()> {
+    take_back(data)?;
     let old = previous(data);
-    clear(&old)?;
     fs::create_dir_all(&old)?;
+    sync(&data.join(LIVE_CACHE))?;
+    sync(data)?;
     PARTS.iter().try_for_each(|name| shift(name, data, &old))
 }
 
-/// Undo [set_aside] if no new pin was written since, also after a crash.
+/// Undo [set_aside] if no new pin was written since, also after a crash. The
+/// copy goes away only once a pin is in place.
 fn take_back(data: &Path) -> io::Result<()> {
     let old = previous(data);
     // The server can write here. Never follow a link it left.
-    if !is_dir(&data.join(LIVE_CACHE)) {
+    if !is_dir(&data.join(LIVE_CACHE))? || found(&old)?.is_none() {
         return Ok(());
     }
-    if is_dir(&old) && !data.join(PIN_FILE).is_file() && old.join(PIN_FILE).is_file() {
-        let mut parts = PARTS.iter().rev();
-        parts.try_for_each(|name| shift(name, &old, data))?;
+    if is_dir(&old)? && found(&data.join(PIN_FILE))?.is_none() {
+        PARTS
+            .iter()
+            .rev()
+            .try_for_each(|name| shift(name, &old, data))?;
     }
-    clear(&old)
+    if let Err(error) = clear(&old) {
+        warn!(%error, "earlier content not removed");
+    }
+    Ok(())
 }
 
-/// Move a complete release into place and keep the earlier one until the new
-/// pin is written.
-fn install(staged: &Path, data: &Path, provisioned: &Provisioned) -> Result<(), ContentError> {
+/// Move a complete release into place and keep the earlier one until `pin`
+/// has recorded the new one.
+fn install(
+    staged: &Path,
+    data: &Path,
+    pin: impl FnOnce() -> Result<(), ContentError>,
+) -> Result<(), ContentError> {
+    let aside = set_aside(data);
+    let moved = aside.is_ok();
     let place = || -> Result<(), ContentError> {
-        set_aside(data)?;
+        aside?;
         fs::rename(staged.join(CACHE_DIR), data.join(CACHE_DIR))?;
         shift("items", staged, data)?;
-        record(data, provisioned)
+        sync(data)?;
+        pin()?;
+        sync(data)?;
+        Ok(())
     };
     let placed = place();
-    // With the new pin in place this only removes the earlier release.
+    if placed.is_err() && moved {
+        // The pin may be written and still be lost with the power.
+        clear(&data.join(PIN_FILE))?;
+    }
     if let Err(error) = take_back(data) {
-        warn!(%error, "earlier content not restored or removed");
+        warn!(%error, "earlier content waits for the next start");
     }
     placed
 }
@@ -586,7 +631,9 @@ mod tests {
                 work.manifest.content_release = Some(first);
                 let live = data_dir(&directory).join(LIVE_CACHE);
                 assert!(!live.join("staging").exists() && !live.join("previous").exists());
+                fs::create_dir(live.join("staging"))?;
                 let offline = provision(&control, network, &work, &directory).await?;
+                assert!(!live.join("staging").exists());
                 assert_eq!(offline.unwrap().release, first);
             } else {
                 previous = Some(result?.unwrap().release);
@@ -666,11 +713,74 @@ mod tests {
         record(data, &local(old)).unwrap();
         // The staged cache is gone, so it cannot be moved.
         let staged = staging(data).unwrap();
-        assert!(install(&staged, data, &local(new)).is_err());
+        let pin = || record(data, &local(new));
+        assert!(install(&staged, data, pin).is_err());
+        assert_release(data, old, "old");
+        // Everything is in place, but the pin cannot be written.
+        fill_with(&staged, "new");
+        let full = || -> Result<(), ContentError> {
+            Err(io::Error::from(io::ErrorKind::StorageFull).into())
+        };
+        assert!(install(&staged, data, full).is_err());
+        assert_release(data, old, "old");
+        // Or it is written, and the disk fails after that.
+        fill_with(&staged, "new");
+        let late = || -> Result<(), ContentError> {
+            pin()?;
+            Err(io::Error::from(io::ErrorKind::StorageFull).into())
+        };
+        assert!(install(&staged, data, late).is_err());
         assert_release(data, old, "old");
         fill_with(&staged, "new");
-        install(&staged, data, &local(new)).unwrap();
+        install(&staged, data, pin).unwrap();
         assert_release(data, new, "new");
+    }
+
+    #[test]
+    fn a_crash_while_the_earlier_release_returns_does_not_lose_it() {
+        let old = ReleaseId::generate();
+        for step in 0..=3 {
+            let root = tempfile::tempdir().unwrap();
+            let data = root.path();
+            fill_with(data, "old");
+            record(data, &local(old)).unwrap();
+            set_aside(data).unwrap();
+            fill_with(data, "new");
+            for part in PARTS.iter().rev().take(step) {
+                shift(part, &previous(data), data).unwrap();
+            }
+            take_back(data).unwrap();
+            assert_release(data, old, "old");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_that_cannot_return_is_never_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let [old, new] = [(); 2].map(|()| ReleaseId::generate());
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        fill_with(data, "old");
+        record(data, &local(old)).unwrap();
+        set_aside(data).unwrap();
+        let mode = |mode| {
+            fs::set_permissions(previous(data), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Nothing can leave this directory, so each attempt has to stop.
+        mode(0o500);
+        for _ in 0..3 {
+            assert!(take_back(data).is_err());
+            let staged = staging(data).unwrap();
+            fill_with(&staged, "new");
+            let pin = || record(data, &local(new));
+            assert!(install(&staged, data, pin).is_err());
+            assert!(!data.join(PIN_FILE).exists());
+        }
+        mode(0o700);
+        take_back(data).unwrap();
+        assert_release(data, old, "old");
     }
 
     #[test]
