@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     }
     if wanted("missing_manifest") {
         timeout(Duration::from_secs(90), missing_manifest()).await??;
-        println!("missing_manifest: the arena failed before advertising seats");
+        println!("missing_manifest: the template was refused");
     }
     if wanted("capture") {
         timeout(Duration::from_secs(240), capture_round()).await??;
@@ -863,27 +863,13 @@ async fn service_credential() -> Result<()> {
 
 async fn missing_manifest() -> Result<()> {
     let bytes = fs::read(fixtures()?.first)?;
-    let (mut host, assignment) = assign_game(&bytes, None, Access::Direct, &[]).await?;
-    let root = host.instance_root(&assignment);
-    host.attempts
-        .push(Attempt(root.join(assignment.generation.to_string())));
-    loop {
-        host.tick().await?;
-        let instance = host.instance().await?;
-        ensure!(
-            !instance
-                .transitions
-                .iter()
-                .any(|t| matches!(t.phase, Phase::Ready | Phase::Allocated)),
-            "an arena without its required build advertised seats"
-        );
-        if instance.phase == Phase::Failed {
-            let last = instance.transitions.last().context("missing failure")?;
-            ensure!(last.outcome == Some(atoll_control::RuntimeOutcome::StartupFailed));
-            return Ok(());
-        }
-        sleep(Duration::from_millis(75)).await;
-    }
+    let refused = assign_game(&bytes, None, Access::Direct, &[]).await.err();
+    let error = refused.context("a template without the manifest of its game was published")?;
+    ensure!(
+        format!("{error:?}").contains("Pin a manifest for the game"),
+        "{error:?}"
+    );
+    Ok(())
 }
 
 fn manifest(name: &str, capabilities: &[Capability], settings: &[(&str, &str)]) -> GameManifest {
