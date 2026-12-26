@@ -25,6 +25,10 @@ zip.workspace = true
 zrip-decode.workspace = true
 zrip.workspace = true
 
+[build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
 [dev-dependencies]
 jsonschema.workspace = true
 

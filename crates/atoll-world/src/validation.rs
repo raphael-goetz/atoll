@@ -428,8 +428,9 @@ impl Column<'_> {
 // Until the engine can supply collision shapes, fail closed for unrecognized
 // surfaces, partial blocks, fluids and hazards.
 fn safe_floor(block: &str) -> bool {
+    const BLOCKS: &[&str] = include!(concat!(env!("OUT_DIR"), "/block_names.rs"));
     let name = block.strip_prefix("minecraft:").unwrap_or(block);
-    !name.contains(':')
+    BLOCKS.binary_search(&name).is_ok()
         && (matches!(
             name,
             "stone"
@@ -540,6 +541,32 @@ mod tests {
             maps.validate_release(needs_display.id(), &profile),
             "dependencies.capabilities/displays",
         );
+    }
+
+    #[test]
+    fn spawn_floors_must_exist_in_the_pinned_game() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        let metadata = maps.metadata(base.id()).unwrap();
+        let stage = |block| {
+            maps.stage_platform(&crate::Platform {
+                blocks: vec![crate::Cuboid {
+                    min: [0, 63, 0],
+                    max: [15, 63, 15],
+                    block,
+                }],
+                metadata: metadata.clone(),
+                spawn: [2, 64, 2],
+            })
+            .unwrap()
+            .id()
+        };
+        maps.validate_release(stage("minecraft:pale_oak_planks"), &profile)
+            .unwrap();
+        let unknown = stage("minecraft:cloud_planks");
+        let floor = "/spawns/s1/position/minecraft:overworld[2,63,2]";
+        rejects(maps.validate_draft(unknown, &metadata, &profile), floor);
+        rejects(maps.validate_release(unknown, &profile), floor);
     }
 
     #[test]
