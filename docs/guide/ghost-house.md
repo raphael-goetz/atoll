@@ -1,8 +1,9 @@
 # Ghost House
 
-Two to sixteen players enter a dark manor. The ghosts start in the attic.
-Everyone else starts with a coloured key and one chance to get out together.
-Listen for a quickening heartbeat. When the candles go out, hide.
+Enter a dark manor alone or with up to 15 friends. Turn the coloured keys
+and get out before the last heartbeat stops. Alone, the house hunts you.
+With friends, one or more of you start in the attic as ghosts. You can
+also play together against the house.
 
 ## Start a game
 
@@ -12,21 +13,26 @@ Listen for a quickening heartbeat. When the candles go out, hide.
 2. Select **Review the new game**. The plan lists the items, sounds, face and
    files it will add. Applying it again keeps edits to that artwork.
    Select **Apply**, then **Test with bots**. Check
-   all five levels. The bots open a lock and escape. In the other script the
-   ghost catches the last player.
+   all five levels. With the defaults, one bot turns three keys and escapes.
+   In the other script it stays in the hall and the house wins.
 3. For the shroud, models, sounds and face, **Publish** the game, then run
    `pack.build` and `pack.publish` with that release ID. For a first run
    without a release, skip this step. You'll see vanilla items, hear vanilla
    sounds and see “Caught” on capture.
-4. **Deploy to development** starts `game-manor`. Check the release in the plan.
-   Use `game.get` to find its
-   `group_id`. Read `queue.settings.get`, then use `queue.settings.set` to
-   [map a host name to the group](../architecture/game-host.md#delivery-and-durable-results)
-   in a matchmaking room. For a first game, set two teams of one in the queue.
-   The game draws its own roles.
-5. Join that host name with two Java clients. Accept the pack if offered.
-   [Make a game](make-a-game.md) covers the same
-   steps from the command line.
+4. **Deploy to development** starts `game-manor`. The first plan includes
+   a room at `game-manor.localhost`. Check that address and the release.
+   Later deployments leave the room alone. To change it, read
+   `queue.settings.get` and edit the room with `queue.settings.set`.
+5. In Java Multiplayer, join **game-manor.localhost** on the proxy port.
+   Keep the hostname in the server address so the proxy can select the room.
+   If your computer cannot resolve it, map it to `127.0.0.1` for local play.
+   For remote players use a hostname that points to your proxy. Accept the
+   pack if offered. [Make a game](make-a-game.md) covers the command line.
+
+The default room collects ready players for up to two seconds. Once inside,
+a lone player waits at most three more seconds for company. Server startup
+and downloading the pack can take longer. When you see **You are alone**,
+the house has taken the ghost's place.
 
 The house uses darkness, lightning and a short picture when you're caught.
 Type `/pictures off` to replace the picture with words and skip lightning.
@@ -37,7 +43,8 @@ reconnects until the process stops. Sound and potion effects still play.
 
 Right-click one of the first six items during the first 15 seconds of hiding, or let
 the game choose. When the hunt begins, right-click slot 1 to use your gift.
-The item and the line above your hotbar show the cooldown.
+The item and the line above your hotbar show the cooldown. For a first
+solo game choose **4**. When the hunt starts, use **1** to see a trail.
 
 | Slot | Kind | Gift | Cooldown |
 | --- | --- | --- | --- |
@@ -57,14 +64,39 @@ Find the matching glint on a wall plate. Face it, use the key in
 slot 9 and keep still for 3 seconds. Looking away, moving over a block, using
 another item or taking a hit interrupts you.
 
-The boss bar counts keys turned. Several people can use the same plate.
-The target starts at 80% of the haunted, rounded up. It falls if deaths or
-departures make it impossible. At least one key must turn.
+One haunted player gets three turns. With two or three haunted players,
+each gets two. With four or more, each gets one. A new colour means a new
+plate, preferably far from the last. Check slot 9 again, or find the next
+hidden key. Alone, the line above your hotbar tells you which floor to search.
 
-When the clock strikes, run to the garden gate or the cellar tunnel. Or use
-your new sword and bow to bring down the ghosts. Everyone on your side wins
-if all ghosts fall or leave, or if at least one of you escapes by the end.
-An escape ends play early once nobody living is left inside.
+The boss bar counts turns. Several players can use the same plate. The
+target starts at 80% of all turns, rounded up. Completed turns count even
+after death. The target falls if deaths or departures make it impossible.
+At least one key must turn.
+
+When the clock strikes, run to the garden gate or cellar tunnel. Everyone
+on your side wins if at least one of you gets out by the end. Against human
+ghosts, you can also win if all ghosts fall or leave.
+
+## When the house hunts
+
+Watch for a column of pale dust. It passes through floors and walls at half
+speed. A knock from the wall warns you which way it is coming. It sometimes
+pauses at a doorway. Slip past while your breath still shows.
+
+Break its line of sight, then sneak or stand still. It can hear running
+within 16 blocks, walking within 8 and a turning key within 24. It can see
+12 blocks down a clear path. After 4 seconds without a clue it searches the
+last place for 8 seconds. After 45 quiet seconds it heads towards someone's
+part of the house.
+
+Close contact for 8 ticks costs 7 of your 20 health points. It pushes you
+away and darkens your view for 2 seconds. It vanishes for 12 seconds.
+Use that time to turn a key. Shade hides your movement and sound, Medium
+senses the house, and Trapper holds it still for 3 seconds.
+
+With the lights on it can catch a walker. Sprint. Swing at the dust or shoot
+an arrow through it to buy 15 seconds. The house cannot die. **Get out.**
 
 ## If you're a ghost
 
@@ -93,8 +125,7 @@ found keys. The host handles the return to the lobby.
 The seed chooses the layout and the bot route. **Light → As on the map** is
 the default here. Soul lanterns stay on even when the ghost puts out candles.
 **Always bright** keeps Arena rooms bright as the blocks change.
-Studio shows the range of
-each number. Cooldowns in the tables above are in seconds. Change them with
+Studio shows each range. Change the cooldowns in seconds with
 `runner_cooldown`, `shade_cooldown`, `medium_cooldown`, `locksmith_cooldown`,
 `medic_cooldown`, `trapper_cooldown`, `shriek_cooldown`, `sight_cooldown`,
 `frenzy_cooldown` and `step_cooldown`.
@@ -111,8 +142,9 @@ each number. Cooldowns in the tables above are in seconds. Change them with
 
 | How many | Defaults and meaning |
 | --- | --- |
-| `players`, `ghosts` | Up to 16 players. 0 draws one ghost per started eight players. Choose 1–3 to fix the count, capped at half the players. |
-| `colours`, `quota` | Use the first 2–4 colours of red, blue, yellow and green. Default 4 colours and 80% of keys. |
+| `players`, `ghosts` | Allow 1–16 players. In a human hunt, 0 draws one ghost per started eight players. Choose 1–3 to fix the count, capped at half the players. |
+| `turns` | 0 scales turns per haunted player with group size as above. Choose 1–4 to set a fixed number. |
+| `colours`, `quota` | Use the first 2–4 colours of red, blue, yellow and green. Default 4 colours and 80% of turns. |
 | `keys`, `arrows` | 1 gives out keys at the start by default. Choose 0 to hide them for a longer game. Give each survivor 0–5 arrows at escape, normally 2. |
 
 | How strong | Defaults and meaning |
@@ -125,11 +157,23 @@ each number. Cooldowns in the tables above are in seconds. Change them with
 | `heartbeat_range`, `medium_bonus` | Hear a heartbeat within 24 blocks, 50% farther for a Medium. |
 | `candle_range`, `breath_range`, `silence_range` | Candles react within 7 blocks, breath appears within 12 and silence starts near 10. |
 | `face` | 1 shows the face for 16 ticks with a scream on capture. Set 0 to turn both off for everyone. |
+| `house` | 0 requires a human ghost and at least two people. 1 lets the house hunt a lone player. 2 makes everyone play against the house. Default 1. |
+| `drift_speed`, `chase_speed`, `escape_speed`, `wall_percent` | Speeds in tenths of a block per second, 24 searching, 39 pursuing, 46 with lights on. In walls it moves at 50%. |
+| `scratch_range`, `scratch_ticks`, `pause_seconds` | Hear wall knocks within 10 blocks every 20 ticks. Door pauses last 3 seconds. |
+| `run_range`, `walk_range`, `turn_range`, `see_range` | Hearing and sight in blocks, 16, 8, 24 and 12 respectively. |
+| `lose_seconds`, `search_seconds`, `quiet_seconds` | Follow the last clue for 4 s, search for 8 s, drift closer after 45 s of quiet. |
+| `touch_range`, `touch_ticks`, `touch_damage`, `touch_dark` | Reach 10 tenths of a block, 8 ticks of contact, 7 points of damage and 2 s of darkness. |
+| `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch or 15 s after a hit. |
+| `spawn_range`, `return_range` | First appearance at least 12 blocks away, returns at least 24 away. It waits if all sites are too close. |
+| `grace_seconds`, `camp_seconds` | No touch in the first 10 s. Leave a lock or exit after at most 5 s. |
 
 ## For game makers
 
 Run `atoll game new manor --template ghost-house` to get an editable copy.
 Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
+[house decisions](../../crates/atoll-game-sdk/examples/ghost-house/house.rs),
+[world samples and dust](../../crates/atoll-game-sdk/examples/ghost-house/pursuit.rs),
+[shared settings](../../crates/atoll-game-sdk/examples/ghost-house/tuning.rs),
 [private powers](../../crates/atoll-game-sdk/examples/ghost-house/abilities.rs)
 and [haunting](../../crates/atoll-game-sdk/examples/ghost-house/haunting.rs).
 The [asset table](../../crates/atoll-game-sdk/examples/ghost-house/assets.rs)
@@ -139,6 +183,9 @@ for the models, title HUD and sounds. The
 [bot suite](../../crates/atoll-ops/src/games/template/ghost/bots.rs) walks
 the generated map. Both outcomes replay in simulation. The escape also runs
 on a server. If you move walls or markers, update the route in `game.json`.
+The [balance test](../../crates/atoll-game-sdk/examples/ghost-house/tests/balance.rs)
+compares two routes in an open gallery across 32 seeds. Print the table with
+`cargo test -p atoll-game-sdk --example ghost-house escape_rates -- --nocapture`.
 
 Ghost selection favours players who waited longer in this match. The guest
 matches returning players by name, so use trusted admission with unique
