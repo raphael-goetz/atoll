@@ -140,7 +140,7 @@ mod tests {
     use crate::{content, network::Network};
 
     const WAIT: Duration = Duration::from_secs(20);
-    const MODEL: &[u8] = br#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{}}]}"#;
+    const MODEL: &[u8] = br#"{"parent":"minecraft:block/stone"}"#;
 
     /// A pinned release as the node leaves it, with the registry of its pack.
     struct Pinned {
@@ -189,7 +189,8 @@ mod tests {
         let release = cms.publish(draft.id, candidate.digest, author)?;
         let assets = serde_json::from_value(json!({"demo:stool.json": model}))?;
         let set = cms.hud_content(&release.content, assets)?;
-        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))?;
+        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))
+            .map_err(|error| anyhow!("{error:?}"))?;
 
         let compiler = Compiler::server(&BindingCatalog::default())?;
         let grant = compiler.schemas().fold(
@@ -206,6 +207,8 @@ mod tests {
         )
         .await?;
         client.receive(ServerMessage::Snapshot(snapshot)).await?;
+        // The server opens the same cache.
+        drop(client);
         let settings = serde_json::from_value(json!({
             "consumer": "hub", "environment": "dev", "projection": projection
         }))?;
@@ -221,8 +224,8 @@ mod tests {
         })
     }
 
-    async fn start(root: &Path, pinned: &Pinned) -> Result<RunningEngine> {
-        let engine = Engine::start(EngineConfig {
+    async fn engine_at(root: &Path) -> Result<RunningEngine> {
+        Ok(Engine::start(EngineConfig {
             data_dir: root.join("engine"),
             port: 0,
             online_mode: false,
@@ -231,7 +234,11 @@ mod tests {
             world: WorldKind::Flat,
             ..Default::default()
         })
-        .await?;
+        .await?)
+    }
+
+    async fn start(root: &Path, pinned: &Pinned) -> Result<RunningEngine> {
+        let engine = engine_at(root).await?;
         let (_, items, _) =
             release_registries(&pinned.registry).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         engine.install_items(Arc::new(items), "en").await?;
@@ -302,6 +309,39 @@ mod tests {
             })
             .map(|stack| u32::from(stack.count))
             .sum())
+    }
+
+    /// A release that dropped the kind leaves solid cells behind. Players still
+    /// have a box to click there, so somebody can remove them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_piece_of_a_dropped_kind_can_be_clicked_and_removed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let pinned = publish(root.path()).await?;
+        let engine = start(root.path(), &pinned).await?;
+        let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
+        engine.run_console_command("op Staff").await?;
+        engine.give_item(staff.uuid(), pinned.item, 1).await?;
+        let [x, y, z] = staff.position().map(|v| v.floor() as i32);
+        let cell = [x + 2, y, z];
+        aim(&mut staff, [x + 2, y - 1, z]).await?;
+        staff.use_item_on([x + 2, y - 1, z], 1).await?;
+        placed(&engine, 1).await?;
+        staff.disconnect().await?;
+        engine.shutdown().await?;
+
+        let engine = engine_at(root.path()).await?;
+        engine.install_furniture(FurnitureContent::default(), Arc::new(|_| {}))?;
+        let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
+        engine.run_console_command("op Staff").await?;
+        let shown = appeared(&mut staff).await?;
+        assert_ne!(engine.loaded_block_state(cell), Some(0));
+        aim(&mut staff, cell).await?;
+        staff.attack(shown).await?;
+        placed(&engine, 0).await?;
+        assert_eq!(engine.loaded_block_state(cell), Some(0));
+        staff.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
     }
 
     // CT-030, points 1, 3, 4 and 6 of the step: from a published release to a
