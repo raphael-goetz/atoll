@@ -175,9 +175,14 @@ fn staff_grants(
         return Err(denied());
     }
     let mut grants = roles::grants(tx, &account.assignments, scope)?;
-    // Player management is available only in an exact staff network scope.
+    // Installation-wide assignments can delegate these grants, but each
+    // request has to name the network whose data it will read.
     if !matches!(scope, Some(Scope::Network(_))) {
-        grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
+        grants.retain(|grant| {
+            !grant.starts_with("players.")
+                && !grant.starts_with("privacy.")
+                && !grant.starts_with("insights.")
+        });
     }
     // Only an explicitly scoped node credential can exercise these.
     grants.retain(|grant| !node_grant(grant));
@@ -290,6 +295,9 @@ impl Credential {
             return Err(denied());
         }
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
+        if !matches!(scope, Some(Scope::Network(_))) {
+            grants.retain(|grant| !grant.starts_with("insights."));
+        }
         // Player management is available only in an exact staff network scope.
         grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
         // Staff may delegate these grants but only an explicitly scoped node
