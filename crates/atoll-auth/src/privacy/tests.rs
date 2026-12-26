@@ -86,19 +86,24 @@ fn startup_requires_every_catalogued_store_and_rejects_duplicate_owners() {
     inventory.register(fixture());
     assert_eq!(inventory.check(), Err(RegistrationError::PrivacyCoverage));
 
-    for owner in [
-        "appeals",
-        "cases",
-        "chat",
-        "kraken",
-        "sanctions",
-        "social",
-        "support",
-    ] {
+    for owner in Registry::default().sources.iter().map(|s| s.name) {
         let mut missing = Registry::default();
         missing.sources.retain(|source| source.name != owner);
         assert_eq!(missing.check(), Err(RegistrationError::PrivacyCoverage));
     }
+}
+
+#[test]
+fn legacy_policy_keeps_custom_periods_and_sets_new_defaults() {
+    let mut previous = json!(Policy::default());
+    previous["messages"] = json!(2);
+    let fields = previous.as_object_mut().unwrap();
+    fields.remove("support");
+    fields.remove("game_results");
+    let policy: Policy = serde_json::from_value(previous).unwrap();
+    assert_eq!(policy.messages, 2);
+    assert_eq!(policy.support, 180);
+    assert_eq!(policy.game_results, 90);
 }
 
 async fn administer(
@@ -169,6 +174,15 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
     administer(&registry, &ctx, json!({"configure":policy}))
         .await
         .unwrap();
+    for (field, invalid) in [("support", 0), ("game_results", 3651)] {
+        let mut bad = json!(policy);
+        bad[field] = json!(invalid);
+        assert!(
+            administer(&registry, &ctx, json!({"configure":bad}))
+                .await
+                .is_err()
+        );
+    }
     policy.export_hours = 0;
     assert!(
         administer(&registry, &ctx, json!({"configure":policy}))

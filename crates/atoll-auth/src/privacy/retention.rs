@@ -227,6 +227,8 @@ pub(super) fn review(
         Change::Configure(p) => {
             if [
                 p.messages,
+                p.support,
+                p.game_results,
                 p.private_messages,
                 p.evidence,
                 p.staff_notes,

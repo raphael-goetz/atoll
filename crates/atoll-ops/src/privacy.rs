@@ -161,6 +161,12 @@ pub struct Download {
 pub struct Policy {
     /// Ordinary conversation history.
     pub messages: u32,
+    /// Support conversations after closure or inactivity.
+    #[serde(default = "support_days")]
+    pub support: u32,
+    /// Player statistics, placements and winner attribution.
+    #[serde(default = "result_days")]
+    pub game_results: u32,
     /// Separately captured private messages.
     pub private_messages: u32,
     /// Preserved evidence.
@@ -179,10 +185,20 @@ pub struct Policy {
     pub backups: u32,
 }
 
+fn support_days() -> u32 {
+    180
+}
+
+fn result_days() -> u32 {
+    90
+}
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             messages: 30,
+            support: support_days(),
+            game_results: result_days(),
             private_messages: 7,
             evidence: 180,
             staff_notes: 90,
