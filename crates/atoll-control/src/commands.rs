@@ -1,4 +1,4 @@
-use atoll_store::{BlobId, ReadTransaction, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Store};
 use atoll_types::{
     ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
