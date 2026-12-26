@@ -198,7 +198,9 @@ fn script(seed: u64, carried: bool) -> Option<(Vec<Step>, Vec<Step>)> {
             .into_iter()
             .map(|p| walk(HAUNTED, centre(p))),
     );
-    steps.push(hear(Some(HAUNTED), "Escaped"));
+    // Both bots must see a name on the roll. A ghost leaving also gives
+    // the haunted a win, but would only report "Escaped · none".
+    steps.push(hear(None, "Escaped · Bot"));
 
     let mut failure = vec![hear(None, "The hunt begins")];
     failure.extend(
@@ -216,6 +218,7 @@ fn script(seed: u64, carried: bool) -> Option<(Vec<Step>, Vec<Step>)> {
             });
         }
     }
+    failure.push(hear(None, "The last heartbeat stopped"));
     Some((steps, failure))
 }
 
@@ -251,6 +254,11 @@ mod tests {
                 );
                 assert!(steps.iter().any(|s| s.act == Act::UseItem { slot: 8 }));
                 assert!(failure.iter().any(|s| matches!(s.act, Act::Hit { .. })));
+                assert_eq!(steps.last(), Some(&hear(None, "Escaped · Bot")));
+                assert_eq!(
+                    failure.last(),
+                    Some(&hear(None, "The last heartbeat stopped"))
+                );
             }
         }
     }
