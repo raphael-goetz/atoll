@@ -111,6 +111,8 @@ mod tests {
 
     #[test]
     fn half_a_minute_of_walking_stays_below_the_packet_limiter() -> Result<(), WireError> {
+        // The packet carries the time at which it was built.
+        let chat = serverbound::chat("hello")?;
         let mut held = Held::default();
         for tick in 0..600_u16 {
             let x = f64::from(tick);
@@ -119,7 +121,7 @@ mod tests {
             held.hold(serverbound::look(f32::from(tick), 0.0, true)?);
             held.hold(serverbound::swing()?);
             if tick == 300 {
-                held.hold(serverbound::chat("hello")?);
+                held.hold(chat.clone());
             }
         }
         let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
@@ -128,7 +130,7 @@ mod tests {
             [
                 serverbound::move_player([300.0, 0.0, 0.0], true)?,
                 serverbound::look(300.0, 0.0, true)?,
-                serverbound::chat("hello")?,
+                chat,
                 serverbound::move_player([599.0, 0.0, 0.0], true)?,
                 serverbound::look(599.0, 0.0, true)?,
                 serverbound::swing()?,
