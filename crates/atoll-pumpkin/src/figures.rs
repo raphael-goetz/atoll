@@ -670,7 +670,7 @@ impl Inner {
     }
 }
 
-fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
+pub(crate) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
     if let Some(java) = player.client.java() {
         for packet in packets {
             // A full queue closes the connection, which unpairs it next tick.

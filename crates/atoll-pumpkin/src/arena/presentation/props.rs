@@ -1,0 +1,365 @@
+//! A display exists only as a handful of packets owned by this match world.
+//! Keep the destination for new viewers. Existing clients animate the change.
+
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
+
+use atoll_model::rig::{Affine, Brightness, DisplayOptions, DisplayTransform, InterpolationWindow};
+use atoll_types::play::{PropBody, PropChange, PropTransform};
+use bytes::Bytes;
+use pumpkin_core::{
+    entity::{Entity, EntityBase, player::Player},
+    world::World,
+};
+use pumpkin_data::{item::Item, item_stack::ItemStack};
+use uuid::Uuid;
+
+use super::{Services, connected};
+use crate::{actors, figures::send, items::Installed};
+
+// Bots identify slots without receiving guest handles or a separate channel.
+// The remaining random bytes distinguish every incarnation of a slot.
+const PREFIX: &[u8; 5] = b"ATLPD";
+
+fn display_id(slot: u8) -> Uuid {
+    let mut bytes = Uuid::new_v4().into_bytes();
+    bytes[..5].copy_from_slice(PREFIX);
+    bytes[5] = slot;
+    Uuid::from_bytes(bytes)
+}
+
+/// Match-local prop slot of a Java item display, if it is a game prop.
+pub fn game_prop_slot(uuid: Uuid) -> Option<u8> {
+    let bytes = uuid.as_bytes();
+    (bytes.starts_with(PREFIX) && bytes[5] < 32).then_some(bytes[5])
+}
+
+#[derive(Default)]
+pub(super) struct Props(BTreeMap<u8, Display>);
+
+impl Props {
+    pub(super) fn apply(
+        &mut self,
+        world: &World,
+        services: &Services,
+        slot: u8,
+        viewer: Option<Uuid>,
+        change: PropChange,
+    ) -> bool {
+        if slot >= 32 {
+            return false;
+        }
+        match change {
+            PropChange::Show(body) => {
+                self.0.remove(&slot);
+                let Some(mut display) = Display::new(world, services, slot, viewer, body) else {
+                    return false;
+                };
+                let mut packets = 1024;
+                display.sync(world, &mut packets);
+                self.0.insert(slot, display);
+                true
+            }
+            PropChange::Glide {
+                to,
+                yaw,
+                pitch,
+                ticks,
+            } => self.0.get_mut(&slot).is_some_and(|display| {
+                display.viewer.map(|(id, _)| id) == viewer
+                    && display.glide(world, to, yaw, pitch, ticks)
+            }),
+            PropChange::Remove => {
+                self.0.remove(&slot);
+                true
+            }
+        }
+    }
+
+    pub(super) fn tick(&mut self, world: &World, services: &Services) {
+        // Bound catch-up work independently of the guest's packet budget.
+        // Leave unpaired viewers pending for the next boundary.
+        let mut packets = 1024;
+        self.0.retain(|_, display| {
+            if let Some(active) = &display.appearance.release
+                && services
+                    .items()
+                    .is_none_or(|current| !Arc::ptr_eq(active, &current))
+            {
+                let Some(next) = Appearance::new(&display.body.item, services) else {
+                    return false;
+                };
+                display.appearance = next;
+                for pair in display.paired.values_mut() {
+                    pair.packed = None;
+                }
+            }
+            display.sync(world, &mut packets);
+            true
+        });
+    }
+
+    pub(super) fn departed(&mut self, id: Uuid, connection: Option<&Arc<Player>>) {
+        self.0.retain(|_, display| {
+            if display.viewer.is_some_and(|(viewer, entity)| {
+                viewer == id && connection.is_none_or(|p| p.entity_id() == entity)
+            }) {
+                return false;
+            }
+            if let Some(pair) = display.paired.get(&id)
+                && connection.is_none_or(|p| pair.player.ptr_eq(&Arc::downgrade(p)))
+            {
+                display.unpair(id);
+            }
+            true
+        });
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+struct Appearance {
+    release: Option<Arc<Installed>>,
+    stack: ItemStack,
+    waiting: Option<ItemStack>,
+    // At most two encodings per pose, independent of the number of viewers.
+    initial: [OnceCell<Option<[Bytes; 2]>>; 2],
+}
+
+impl Appearance {
+    fn new(name: &str, services: &Services) -> Option<Self> {
+        let (release, stack, waiting) = if name.starts_with("minecraft:") {
+            let item = Item::from_registry_key(name).filter(|item| item.id != Item::AIR.id)?;
+            (None, ItemStack::new(1, item), None)
+        } else {
+            let active = services.items()?;
+            let (stack, waiting) = active.display_stacks(name.parse().ok()?)?;
+            (Some(active), stack, waiting)
+        };
+        Some(Self {
+            release,
+            stack,
+            waiting,
+            initial: Default::default(),
+        })
+    }
+}
+
+struct Pair {
+    player: Weak<Player>,
+    packed: Option<bool>,
+}
+
+struct Display {
+    entity: i32,
+    uuid: Uuid,
+    viewer: Option<(Uuid, i32)>,
+    anchor: [f64; 3],
+    body: PropBody,
+    pose: DisplayTransform,
+    appearance: Appearance,
+    paired: BTreeMap<Uuid, Pair>,
+}
+
+fn pose(offset: [f64; 3], yaw: f32, pitch: f32, scale: f32) -> Option<DisplayTransform> {
+    Affine::trs(
+        offset,
+        [f64::from(pitch), -f64::from(yaw), 0.],
+        [f64::from(scale); 3],
+    )
+    .decompose()
+}
+
+fn eligible(world: &World, player: &Player) -> bool {
+    !player.is_observing()
+        && player.has_client_loaded()
+        && player.world().uuid == world.uuid
+        && connected(player)
+}
+
+impl Display {
+    fn new(
+        world: &World,
+        services: &Services,
+        slot: u8,
+        viewer: Option<Uuid>,
+        body: PropBody,
+    ) -> Option<Self> {
+        let viewer = if let Some(id) = viewer {
+            let player = world.get_player_by_uuid(id)?;
+            if player.is_observing() || player.world().uuid != world.uuid {
+                return None;
+            }
+            Some((id, player.entity_id()))
+        } else {
+            None
+        };
+        let appearance = Appearance::new(&body.item, services)?;
+        let pose = pose([0.; 3], body.yaw, body.pitch, body.scale)?;
+        Some(Self {
+            entity: Entity::reserve_ids(1),
+            uuid: display_id(slot),
+            viewer,
+            anchor: body.at,
+            body,
+            pose,
+            appearance,
+            paired: BTreeMap::new(),
+        })
+    }
+
+    fn initial(&self, packed: bool) -> Option<[Bytes; 2]> {
+        self.appearance.initial[usize::from(packed)]
+            .get_or_init(|| {
+                let stack = if packed {
+                    &self.appearance.stack
+                } else {
+                    self.appearance.waiting.as_ref()?
+                };
+                let options = DisplayOptions {
+                    // Client distance checks use the original anchor even after
+                    // translation. A display can cross the entire match map.
+                    view_range: 1_500_000.,
+                    brightness: self
+                        .body
+                        .full_bright
+                        .then_some(Brightness { block: 15, sky: 15 }),
+                };
+                let context = match self.body.transform {
+                    PropTransform::Head => 5,
+                    PropTransform::Fixed => 8,
+                };
+                actors::spawn_stack(
+                    self.entity,
+                    self.uuid,
+                    self.anchor,
+                    self.pose,
+                    options,
+                    stack.copy_with_count(1),
+                    Some(context),
+                )
+            })
+            .clone()
+    }
+
+    fn sync(&mut self, world: &World, packets: &mut usize) {
+        let entity = self.entity;
+        self.paired.retain(|_, pair| {
+            let Some(player) = pair.player.upgrade() else {
+                return false;
+            };
+            if eligible(world, &player) {
+                return true;
+            }
+            send(&player, actors::remove(&[entity]));
+            false
+        });
+        if let Some((id, entity)) = self.viewer {
+            if let Some(player) = world
+                .get_player_by_uuid(id)
+                .filter(|p| p.entity_id() == entity)
+            {
+                self.pair(world, &player, packets);
+            }
+        } else {
+            for player in world.players.load().iter() {
+                self.pair(world, player, packets);
+            }
+        }
+    }
+
+    fn pair(&mut self, world: &World, player: &Arc<Player>, packets: &mut usize) {
+        if !eligible(world, player) {
+            return;
+        }
+        let id = player.gameprofile.id;
+        let connection = Arc::downgrade(player);
+        let packed = self.appearance.waiting.is_none()
+            || self
+                .appearance
+                .release
+                .as_ref()
+                .is_some_and(|active| active.has_pack(player));
+        let existing = self
+            .paired
+            .get(&id)
+            .filter(|pair| pair.player.ptr_eq(&connection));
+        if existing.is_some_and(|pair| pair.packed == Some(packed)) {
+            return;
+        }
+        let cost = if existing.is_some() { 1 } else { 2 };
+        if *packets < cost {
+            return;
+        }
+        let Some([spawn, metadata]) = self.initial(packed) else {
+            return;
+        };
+        if existing.is_some() {
+            send(player, [metadata]);
+        } else {
+            self.unpair(id);
+            send(player, [spawn, metadata]);
+        }
+        *packets -= cost;
+        self.paired.insert(
+            id,
+            Pair {
+                player: connection,
+                packed: Some(packed),
+            },
+        );
+    }
+
+    fn glide(&mut self, world: &World, to: [f64; 3], yaw: f32, pitch: f32, ticks: u8) -> bool {
+        let offset = std::array::from_fn(|i| to[i] - self.anchor[i]);
+        let Some(target) = pose(offset, yaw, pitch, self.body.scale) else {
+            return false;
+        };
+        let window = InterpolationWindow {
+            start_delta: 0,
+            duration: ticks,
+        };
+        let Some(packet) = actors::update_transform(self.entity, target, window) else {
+            return false;
+        };
+        self.pose = target;
+        self.body.at = to;
+        self.body.yaw = yaw;
+        self.body.pitch = pitch;
+        self.appearance.initial = Default::default();
+        for pair in self.paired.values() {
+            if let Some(player) = pair.player.upgrade().filter(|p| eligible(world, p)) {
+                send(&player, [packet.clone()]);
+            }
+        }
+        true
+    }
+
+    fn unpair(&mut self, id: Uuid) {
+        if let Some(player) = self
+            .paired
+            .remove(&id)
+            .and_then(|pair| pair.player.upgrade())
+        {
+            send(&player, actors::remove(&[self.entity]));
+        }
+    }
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        let Some(packet) = actors::remove(&[self.entity]) else {
+            return;
+        };
+        for pair in self.paired.values() {
+            if let Some(player) = pair.player.upgrade() {
+                send(&player, [packet.clone()]);
+            }
+        }
+    }
+}

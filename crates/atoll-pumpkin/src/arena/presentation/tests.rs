@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, error::Error, time::Duration};
 use atoll_content::{ContentSet, Recording, SoundRegistry};
 use atoll_types::{
     ContentId, PlayerId,
-    play::{Bar, BarColor, Category, Restrictions, TitleCard, Weather},
+    play::{
+        Bar, BarColor, Category, PropBody, PropChange, PropTransform, Restrictions, TitleCard,
+        Weather,
+    },
 };
 use atoll_wire::{
     PlayPacket,
@@ -113,6 +116,8 @@ struct Output {
     dust: Vec<(Vector3<f64>, i32)>,
     bolts: Vec<i32>,
     removed: Vec<i32>,
+    displays: Vec<(i32, Uuid, [f64; 3])>,
+    metadata: Vec<(i32, atoll_wire::DisplayData)>,
 }
 
 async fn collect(player: &Player, peer: &mut DuplexStream) -> Result<Output> {
@@ -143,7 +148,22 @@ async fn collect(player: &Player, peer: &mut DuplexStream) -> Result<Output> {
                         output.dust.push((dust.position, dust.particle_count));
                     }
                 }
+                packet::SET_ENTITY_DATA => {
+                    if let PlayPacket::DisplayData { entity_id, data } =
+                        atoll_wire::decode_play(&frame)?
+                    {
+                        output.metadata.push((entity_id, data));
+                    }
+                }
                 packet::ADD_ENTITY => {
+                    if let PlayPacket::DisplaySpawned {
+                        entity_id,
+                        uuid,
+                        position,
+                    } = atoll_wire::decode_play(&frame)?
+                    {
+                        output.displays.push((entity_id, uuid, position));
+                    }
                     if let Some(Effect::Spawned {
                         entity_id,
                         kind: "lightning_bolt",
@@ -162,6 +182,162 @@ async fn collect(player: &Player, peer: &mut DuplexStream) -> Result<Output> {
         }
     })
     .await?
+}
+
+fn lantern(viewer: Option<Uuid>, item: &str) -> Presentation {
+    Presentation::Prop {
+        slot: 31,
+        viewer,
+        change: PropChange::Show(PropBody {
+            item: item.into(),
+            at: [1., 64., -1.],
+            yaw: 0.,
+            pitch: 0.,
+            scale: 2.,
+            full_bright: true,
+            transform: PropTransform::Head,
+        }),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    let staging = Arc::clone(&f.engine.server.worlds.load()[0]);
+    let (outside, mut other) = viewer_in(&f.engine.server, &staging)?;
+    let private = Some(a.gameprofile.id);
+    assert!(f.send(lantern(private, "minecraft:lantern")));
+    let seen = collect(&a, &mut first).await?;
+    assert_eq!(seen.displays.len(), 1);
+    let (old, uuid, origin) = seen.displays[0];
+    assert_eq!(game_prop_slot(uuid), Some(31));
+    assert_eq!(origin, [1., 64., -1.]);
+    let [(entity, initial)] = seen.metadata.as_slice() else {
+        return Err("missing initial pose".into());
+    };
+    assert_eq!(*entity, old);
+    assert_eq!(initial.scale, Some([2.; 3]));
+    assert_eq!(initial.item.as_deref(), Some("minecraft:lantern"));
+    assert_eq!(initial.item_transform, Some(5));
+    assert_eq!(initial.brightness, Some((15 << 4) | (15 << 20)));
+    assert!(collect(&b, &mut second).await?.displays.is_empty());
+
+    assert!(f.send(lantern(None, "minecraft:torch")));
+    let replaced = collect(&a, &mut first).await?;
+    assert_eq!(replaced.removed, [old]);
+    assert_eq!(replaced.displays, collect(&b, &mut second).await?.displays);
+    let new = replaced.displays[0].0;
+    assert_ne!(old, new);
+    assert!(f.send(Presentation::Prop {
+        viewer: None,
+        slot: 31,
+        change: PropChange::Glide {
+            to: [4., 65., 8.],
+            yaw: 90.,
+            pitch: -45.,
+            ticks: 59
+        },
+    }));
+    f.game.tick(&f.world);
+    let glide = collect(&a, &mut first).await?;
+    assert!(glide.displays.is_empty());
+    assert_eq!(glide.metadata, collect(&b, &mut second).await?.metadata);
+    let [(entity, moved)] = glide.metadata.as_slice() else {
+        return Err("expected one glide".into());
+    };
+    assert_eq!(*entity, new);
+    assert_eq!(moved.translation, Some([3., 1., 9.]));
+    assert_eq!(moved.duration, Some(59));
+    assert!(moved.item.is_none());
+    assert_ne!(moved.left_rotation, initial.left_rotation);
+
+    let (late, mut third) = viewer_in(&f.engine.server, &f.world)?;
+    f.game.tick(&f.world);
+    let joined = collect(&late, &mut third).await?;
+    assert_eq!(joined.displays, replaced.displays);
+    assert_eq!(joined.metadata[0].1.duration, Some(0));
+    assert_eq!(joined.metadata[0].1.translation, moved.translation);
+    assert_eq!(
+        joined.metadata[0].1.item.as_deref(),
+        Some("minecraft:torch")
+    );
+    late.set_client_loaded(false);
+    f.game.tick(&f.world);
+    assert_eq!(collect(&late, &mut third).await?.removed, [new]);
+    late.set_client_loaded(true);
+    f.game.tick(&f.world);
+    assert_eq!(collect(&late, &mut third).await?.metadata, joined.metadata);
+    f.game.end_round(&f.world);
+    f.game.clear(&f.world, None);
+    assert_eq!(collect(&a, &mut first).await?.removed, [new]);
+    assert_eq!(collect(&b, &mut second).await?.removed, [new]);
+    assert_eq!(collect(&late, &mut third).await?.removed, [new]);
+    let unseen = collect(&outside, &mut other).await?;
+    assert!(unseen.displays.is_empty() && unseen.metadata.is_empty() && unseen.removed.is_empty());
+
+    assert!(f.send(lantern(private, "minecraft:lantern")));
+    let private_id = collect(&a, &mut first).await?.displays[0].0;
+    assert!(f.world.remove_player(&a, false).await.is_some());
+    f.game.clear(&f.world, private);
+    assert_eq!(collect(&a, &mut first).await?.removed, [private_id]);
+    f.game.retire(&f.world);
+    assert!(!f.send(lantern(None, "minecraft:lantern")));
+    for player in [a, b, late, outside] {
+        player.client.clear_player();
+    }
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn props_follow_the_socket_pack_and_retire_with_the_item() -> Result {
+    let f = Fixture::new().await?;
+    let (player, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let id = ContentId::generate();
+    let release = Some(atoll_types::ReleaseId::generate());
+    let set = serde_json::from_value(json!({
+        "assets": {"demo:coin.json": "a".repeat(64)},
+        "entries": [
+            {"id": id, "key": "demo:coin", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                    "model": {"path": "demo:coin.json", "hash": "a".repeat(64)}}}}
+        ]
+    }))?;
+    let selectors = BTreeMap::from([(id, "demo:coin".parse()?)]);
+    let registry = Arc::new(
+        atoll_content::ItemRegistry::compile(&set, &selectors)
+            .map_err(|error| format!("{error:?}"))?,
+    );
+    f.engine
+        .install_item_release(release, registry, "en")
+        .await?;
+    assert!(!f.send(lantern(None, &ContentId::generate().to_string())));
+    let item = id.to_string();
+    assert!(f.send(lantern(None, &item)));
+    let full = collect(&player, &mut peer).await?;
+    assert_eq!(full.metadata[0].1.item.as_deref(), Some(item.as_str()));
+    assert_eq!(full.metadata[0].1.item_model.as_deref(), Some("demo:coin"));
+    crate::packs::install(&f.engine.server)?;
+    f.game.tick(&f.world);
+    let fallback = collect(&player, &mut peer).await?;
+    assert!(fallback.displays.is_empty());
+    assert_eq!(fallback.metadata[0].1.item.as_deref(), Some(item.as_str()));
+    assert_eq!(
+        fallback.metadata[0].1.item_model.as_deref(),
+        Some(crate::items::RETIRED_MODEL)
+    );
+    f.engine.install_item_release(release, None, "en").await?;
+    f.game.tick(&f.world);
+    assert_eq!(
+        collect(&player, &mut peer).await?.removed,
+        [full.displays[0].0]
+    );
+    player.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
 }
 
 fn title(viewer: Uuid) -> Presentation {

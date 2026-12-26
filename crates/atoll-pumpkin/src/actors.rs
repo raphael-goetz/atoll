@@ -53,7 +53,9 @@ use hitboxes::{Children, Click, Clicks};
 pub use atoll_model::rig::{ActorId, Interaction};
 pub use hitboxes::{ActorHit, HitboxEvent, HitboxId, HitboxListener, MAX_CLICKS};
 pub(crate) use hitboxes::{sight, viewer_id};
-pub(crate) use wire::{Entries, encode, interaction, position, remove};
+pub(crate) use wire::{
+    Entries, encode, interaction, position, remove, spawn_stack, update_transform,
+};
 
 /// Clip time advanced per server tick, independent of tick jitter.
 pub const TICK: Duration = Duration::from_millis(50);

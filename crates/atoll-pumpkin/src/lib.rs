@@ -55,6 +55,7 @@ use pumpkin_core::{
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
+pub use arena::presentation::game_prop_slot;
 pub use arena::{
     ArenaConfig, ArenaError, MAX_MATCHES, MatchActions, MatchId, MatchInfo, MatchSlots, MatchState,
     MatchTemplate,
@@ -289,6 +290,9 @@ impl Engine {
         let arena = config.arena.map(|arena| {
             arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))
         });
+        if let Some(arena) = &arena {
+            arena.presentation.set_items(Arc::downgrade(&items));
+        }
         if trusted_proxies.is_some() {
             packs::install(&server)?;
         }
