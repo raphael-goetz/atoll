@@ -430,6 +430,14 @@ impl Processes {
             let launch = launch(work, std::env::current_exe()?, config);
             monitor::lost(&directory, Status::new(&launch))?;
         }
+        // The folders can name generations that the restored control does not
+        // know. It refuses reports for those, and a refused result is set
+        // aside for good. Rounds of earlier generations stay valid.
+        self.result_sources = assignments
+            .iter()
+            .filter(|work| work.manifest.game.is_some())
+            .map(|work| (work.assignment.id, work.assignment.generation))
+            .collect();
         Ok(settled)
     }
 
@@ -661,6 +669,7 @@ mod tests {
         // Control saw this one ready. Its record was replaced meanwhile.
         let mut started = work()?;
         started.phase = Phase::Ready;
+        started.manifest.game = Some(BlobId::digest(b"game"));
         let assignments = [again.clone(), started.clone()];
 
         let (processes, lease) = Processes::open(root.path(), "control", &config)?;
@@ -700,6 +709,11 @@ mod tests {
         fs::remove_dir_all(&live)?;
         drop(held);
         assert!(processes.reconcile(&assignments, &config)?);
+        // Rounds go out only under a generation that control knows.
+        assert_eq!(
+            processes.result_sources,
+            BTreeMap::from([(started.assignment.id, started.assignment.generation)])
+        );
         assert!(marker.exists() && processes.retiring());
         processes.finish_restore()?;
         assert!(!marker.exists() && !processes.retiring());
