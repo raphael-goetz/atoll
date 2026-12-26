@@ -110,7 +110,7 @@ pub(super) async fn server() -> io::Result<()> {
         report.metrics.tick_count += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let mut listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
     if Path::new("defer-ready").try_exists()? {
         writeln!(io::stdout().lock(), "ATOLL_READY")?;
         fs::write("listening", [])?;
@@ -123,7 +123,12 @@ pub(super) async fn server() -> io::Result<()> {
     let mut checkpoint = None;
     loop {
         tokio::select! {
-            result = listener.accept() => drop(result?),
+            result = async {
+                match &listener {
+                    Some(socket) => socket.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => drop(result?),
             _ = tick.tick() => {
                 // A failed test drops its temporary directory without stopping us.
                 if !Path::new("launch.json").try_exists()? {
@@ -142,6 +147,11 @@ pub(super) async fn server() -> io::Result<()> {
                     }
                 } else {
                     link.set_checkpointing(false);
+                    if Path::new("defer-probe").try_exists()? {
+                        listener = None;
+                    } else if listener.is_none() {
+                        listener = Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
+                    }
                     report.metrics.tick_count += 1;
                 }
                 if let Err(error) = link.report(&report).await {

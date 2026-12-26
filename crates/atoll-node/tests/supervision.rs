@@ -181,7 +181,7 @@ async fn slow_checkpoint(dir: &Path) -> Result {
     let before = status(dir)?;
     fs::write(dir.join("checkpoint"), [])?;
     let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let stalled = loop {
         let state = status(dir)?;
         assert!(state["exit"].is_null(), "{state}");
         if dir.join("saved").exists() {
@@ -190,10 +190,28 @@ async fn slow_checkpoint(dir: &Path) -> Result {
                 state["runtime"]["capabilities"],
                 before["runtime"]["capabilities"]
             );
+            // The first post-save probe must fail even though ticks resume.
+            fs::write(dir.join("defer-probe"), [])?;
             fs::remove_file(dir.join("checkpoint"))?;
-            break;
+            break state["runtime"]["metrics"]["tick_count"]
+                .as_u64()
+                .ok_or("missing tick count")?;
         }
         assert!(Instant::now() < deadline, "save never finished");
+        sleep(Duration::from_millis(35)).await;
+    };
+    loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if state["runtime"]["metrics"]["tick_count"]
+            .as_u64()
+            .is_some_and(|n| n > stalled)
+        {
+            assert_eq!(state["ready"], false);
+            fs::remove_file(dir.join("defer-probe"))?;
+            break;
+        }
+        assert!(Instant::now() < deadline, "no tick after the slow save");
         sleep(Duration::from_millis(35)).await;
     }
     loop {
