@@ -101,6 +101,30 @@ async fn changing_configuration_invalidates_plans_and_pending_work() {
 }
 
 #[tokio::test]
+async fn installation_backups_are_hidden_and_refused_in_a_scope() {
+    let host = Host::new();
+    for kind in [
+        PrincipalKind::Staff,
+        PrincipalKind::Api,
+        PrincipalKind::Agent,
+    ] {
+        let mut principal = Principal::new(
+            AccountId::generate().to_string(),
+            OWNER.iter().copied(),
+        )
+        .authenticated(kind, TokenId::generate(), Live);
+        principal.scope = "namespace:build".into();
+        let ctx = host.auth.context(principal);
+        let visible = host
+            .registry
+            .descriptors(&ctx.principal)
+            .any(|d| d.capability.starts_with("backups."));
+        let read = host.read(&ctx, "backup.status", json!({})).await;
+        assert!(!visible && read.is_err(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_restore_cannot_displace_newer_recovery_points_until_reattached() {
     let host = Host::new();
     let owner = host.client(OWNER);
@@ -187,6 +211,40 @@ async fn the_limit_cannot_spend_an_object_that_the_incoming_backup_reuses() {
     fs::write(file.with_file_name("extra"), vec![2; 300_000]).unwrap();
     atoll_ops::backups::tick(&host.store, now + 7200).unwrap();
     assert_eq!(repo.generations().unwrap(), before);
+}
+
+#[tokio::test]
+async fn scoped_sessions_and_delegations_receive_no_installation_grant() {
+    use atoll_ops::auth::Scope;
+    use atoll_types::{NetworkId, OperationId};
+    let host = Host::new();
+    let password = OperationId::generate().to_string();
+    host.auth.bootstrap("owner", "Owner", &password).unwrap();
+    let session = host.auth.login("owner", &password, "test").unwrap();
+    let scope = Scope::Network(NetworkId::generate());
+    let owner = host.auth.context(
+        host.auth
+            .authenticate(&session.token, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    let scoped = host.auth.context(
+        host.auth
+            .authenticate(&session.token, PrincipalKind::Staff, Some(scope.clone()))
+            .unwrap(),
+    );
+    assert!(owner.principal.allows("backups.manage"));
+    assert!(!scoped.principal.allows("backups.read"));
+    for kind in ["agent", "api"] {
+        let input = json!({
+            "kind":kind, "label":"backup", "capabilities":["backups.read", "backups.run", "backups.manage"],
+            "scope":scope, "expires_at":instant(unix_now() + 3600)
+        });
+        let result = host.change(&owner, "token.create", input).await;
+        assert!(
+            matches!(result, Err(error) if error.code == ErrorCode::Forbidden),
+            "{kind}"
+        );
+    }
 }
 
 #[tokio::test]
