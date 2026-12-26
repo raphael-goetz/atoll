@@ -220,6 +220,15 @@ the inert fallback instead. The test is
 Known limit: a custom item in a crafting grid can show the result of the plain
 item it is built on; the result cannot be taken.
 
+### Windows that make something
+
+The same rule covers the anvil, smithing table, loom, grindstone, stonecutter
+and cartography table: while a custom stack lies in the window, no click takes
+the result, and the inputs and levels stay. An enchanting table refuses its
+buttons for a custom item. A villager trade is not covered. The tests are
+`an_anvil_keeps_a_custom_item_its_book_and_the_levels` and
+`an_enchanting_table_takes_no_payment_for_a_custom_item` in the same file.
+
 ### Failed block writes
 
 A block write commits the carrier and the block data together or not at all,
