@@ -153,7 +153,11 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ✅ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | ✅ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ✅ |
-| 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
+| 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ✅ |
 | 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |
+
+Step 99 was accepted on 4 threads of a desktop processor instead of a rented server, because the owner chose
+that machine for all measurements on 23 December 2026. The [status](STATUS.md#other-limits-and-follow-ups)
+says what this does not show.
 
 Step 97 no longer includes the optional container and Kubernetes/Agones drivers ([CL-037](requirements/cloud.md#deployment-and-durable-worlds)): Atoll is meant to run without Kubernetes, and the owner dropped them on 22 December 2026. What is still open in the step is listed in [the status](STATUS.md#known-issues-and-follow-ups).
