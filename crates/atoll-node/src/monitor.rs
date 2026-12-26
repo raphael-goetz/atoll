@@ -272,13 +272,14 @@ fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
                     snapshot.ready = false;
                     snapshot.pid = None;
                 }
-                // A suspended monitor or failed disk must not preserve old
-                // readiness indefinitely. Samples normally arrive every second.
+                // Samples normally arrive every second. A blocked disk delays
+                // them while the server plays on, but a suspended monitor or a
+                // failed disk must not preserve old readiness indefinitely.
                 snapshot.ready &= file
                     .metadata()?
                     .modified()?
                     .elapsed()
-                    .is_ok_and(|age| age < Duration::from_secs(5));
+                    .is_ok_and(|age| age < runtime::PATIENCE);
             }
             Err(TryLockError::Error(e)) => return Err(e),
             Ok(()) => {
