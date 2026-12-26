@@ -303,3 +303,53 @@ impl Drop for Fixture {
         self.server.stop();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_first_view_streams_terrain_without_taking_the_character_with_it() -> Result {
+    let f = Fixture::new().await?;
+    let data = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "runtime_only",
+        "tracks": [{"kind":"camera","cues":[
+            {"tick":0,"value":{"position":[2048,2,0],"yaw":0,"pitch":0}}
+        ]}]
+    }))?;
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(f.scene, ("port:remote".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    f.runtime.state().catalog = Some(Arc::new(catalog));
+    let remote = Vector2::new(128, 0);
+    let home = f.player.position();
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    assert_eq!(f.player.watched_section.load().center, remote);
+    assert_eq!(f.player.position(), home);
+    assert!(f.player.camera_target_id.load().is_none());
+    f.player.apply_client_input(&f.server, 0x20);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    // A vanished destination must not strand an unskippable viewer.
+    assert!(!f.step(owner, 601));
+    assert_eq!(f.player.watched_section.load().center, START);
+    f.clean();
+
+    let owner = f.start()?;
+    assert!(!f.step(owner, 1));
+    f.player
+        .world()
+        .level
+        .loaded_chunks
+        .insert(remote, ChunkData::empty_sync(128, 0));
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(remote);
+    assert!(f.step(owner, 2));
+    assert!(f.player.camera_target_id.load().is_some());
+    assert_eq!(f.player.position(), home);
+    assert!(f.stop(SceneEnd::Reload));
+    assert!(!f.stop(SceneEnd::Reload));
+    assert_eq!(f.player.watched_section.load().center, START);
+    f.clean();
+    Ok(())
+}
