@@ -14,6 +14,9 @@ pub struct AdvancementManager {
     pub advancement_path: PathBuf,
     pub enabled: bool,
     pub save_enabled: bool,
+    /// One save at a time. Two of the same player would share a temporary file,
+    /// and the older one could end last.
+    pub(crate) writes: tokio::sync::Mutex<()>,
 }
 
 impl AdvancementManager {
@@ -34,6 +37,7 @@ impl AdvancementManager {
             advancement_path: path,
             enabled,
             save_enabled: enabled && save_enabled,
+            writes: tokio::sync::Mutex::default(),
         }
     }
 
@@ -59,6 +63,7 @@ impl AdvancementManager {
         if !self.save_enabled {
             return Ok(());
         }
+        let _writes = self.writes.lock().await;
         let mut to_write = Vec::with_capacity(players.len());
         for player in players
             .iter()

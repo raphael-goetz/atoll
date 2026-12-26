@@ -251,6 +251,25 @@ fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn saves_of_the_same_advancements_do_not_meet() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let player = join_saved(&engine).await?;
+    let mut saves = tokio::task::JoinSet::new();
+    for _ in 0..64 {
+        let manager = Arc::clone(&engine.server.advancement_manager);
+        let player = Arc::clone(player.player());
+        saves.spawn(async move { manager.save_player(&player).await });
+    }
+    while let Some(saved) = saves.join_next().await {
+        saved??;
+    }
+    player.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
