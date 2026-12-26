@@ -719,6 +719,39 @@ pub(super) fn disconnected(tx: &mut WriteTx, subject: Subject) -> Result<(), Api
     signal(tx, subject, Signal::Disconnected, Timestamp::now()).map(drop)
 }
 
+// A target's erasure must leave a durable restore for the observer, including
+// one who is offline. The proxy derives the pending effect from the saved stage.
+pub(super) fn forget_target(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    target: PlayerRef,
+) -> Result<(), ApiError> {
+    let now = Timestamp::now();
+    for (owner, staff, mut observation) in observe::all(tx)? {
+        if owner != network || observation.player != target {
+            continue;
+        }
+        if !observation.closed() {
+            let Some(player) = tx.get(REFERENCES, &(network, staff))? else {
+                // There is no longer anyone to restore.
+                observe::erase(tx, network, staff)?;
+                continue;
+            };
+            let observer = Subject {
+                network,
+                player: player.value,
+            };
+            if let Some((updated, _)) = signal(tx, observer, Signal::TargetMoved, now)? {
+                observation = updated;
+            }
+        }
+        observation.player = PlayerRef::generate();
+        observation.target = SessionEpoch::generate();
+        observe::save(tx, network, staff, &observation)?;
+    }
+    Ok(())
+}
+
 pub(super) fn arrived(
     tx: &mut WriteTx,
     subject: Subject,
