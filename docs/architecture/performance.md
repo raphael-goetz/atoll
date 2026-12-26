@@ -342,7 +342,7 @@ is the proxy is not known, because both share the process.
 - The least heap that Paper and Velocity need for this load.
 - `velocity-fast`, and view distances above 4.
 - Atoll against the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)).
-- Runs of 30 minutes per profile, with cold and warm starts
+- Repeated runs of 30 minutes per profile, with cold and warm starts. Only [a whole network](benchmarks.md#thirty-minutes) ran that long
   ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)).
 - Server-side socket writes and compressions: Pumpkin has no such counters. The
   bots' read counters stand in for them in direct runs.

@@ -476,6 +476,7 @@ async fn supervise(
     }
     crate::ready(engine)?;
     tokio::pin!(signal);
+    let hurry = link.hurry();
     let mut checkpoints = crate::checkpoints::Checkpoints::new(engine);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -495,7 +496,22 @@ async fn supervise(
                 }
                 let checkpoint = checkpoints.active_or_due();
                 link.set_checkpointing(checkpoint);
-                sample(engine, link, report, console, actors).await?;
+                {
+                    let sampled = sample(engine, link, report, console, actors);
+                    tokio::pin!(sampled);
+                    // A late monitor may hold this report for some time. It
+                    // must not hold up a stop of the host for as long.
+                    tokio::select! {
+                        result = &mut sampled => result?,
+                        result = &mut signal => {
+                            hurry();
+                            if let Err(error) = sampled.await {
+                                warn!(%error, "Last sample before the shutdown failed");
+                            }
+                            return result.context("listening for shutdown signal");
+                        }
+                    }
+                }
                 // A receipt waits for the next tick. While a save holds that
                 // tick, the reports have to go on, so the switch comes after.
                 if !checkpoint
@@ -661,12 +677,17 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
-    console.list_furniture(engine, link.assignment()).await;
+    // Keep reporting while the list waits for a busy disk.
+    let assignment = link.assignment();
+    preparing(link, report, async {
+        console.list_furniture(engine, assignment).await;
+        Ok(())
+    })
+    .await?;
     let lines = link.take_commands();
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands
         // received during preparation stay queued until the next sample.
-        let assignment = link.assignment();
         let report: &RuntimeReport = report;
         preparing(link, report, async {
             console.run(engine, lines, report, assignment, actors).await;

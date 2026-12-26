@@ -24,7 +24,7 @@ subtle.workspace = true
 sysinfo = { workspace = true, features = ["disk"] }
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
 tracing.workspace = true
 zeroize.workspace = true
@@ -39,7 +39,7 @@ landlock.workspace = true
 atoll-api.workspace = true
 atoll-auth.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
-tokio = { workspace = true, features = ["macros", "net", "signal"] }
+tokio = { workspace = true, features = ["net", "signal", "test-util"] }
 
 [[test]]
 name = "supervision"

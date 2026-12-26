@@ -80,6 +80,8 @@ pub enum ClientPacket<'a> {
     LoadReply,
     /// The client explicitly acknowledged loading the current world.
     PlayerLoaded,
+    /// The client asked to leave the death screen.
+    Respawn,
     /// Public chat carrying last-seen metadata.
     Chat,
     /// A signed command or slash-prefixed chat that Pumpkin dispatches as a
@@ -117,6 +119,11 @@ pub enum BackendPacket {
     },
     /// A packet outside the proxy control flow.
     Other,
+}
+
+fn respawns(packet: &[u8]) -> bool {
+    decode::<play::SClientCommand>(packet)
+        .is_ok_and(|command| command.action_id.0 == play::SClientCommand::PERFORM_RESPAWN)
 }
 
 fn recoverable(reason: &TextComponent) -> bool {
@@ -332,6 +339,19 @@ impl ClientState {
     }
 
     /// Validate one packet and retain only state that survives a switch.
+    /// Whether this play packet must reach a server that has not confirmed the
+    /// player yet. The client says each of them once and waits for the answer,
+    /// so holding one back would leave the player in place for good. Records
+    /// nothing: the packet still goes through [`Self::observe`].
+    pub fn cannot_wait(packet: &[u8]) -> bool {
+        let mut fields = packet;
+        match read_varint(&mut fields).map(PacketId) {
+            Ok(sb::play::PLAYER_LOADED | sb::play::KEEP_ALIVE) => true,
+            Ok(sb::play::CLIENT_COMMAND) => respawns(packet),
+            _ => false,
+        }
+    }
+
     /// An acknowledgement is valid only when explicitly requested by the proxy.
     pub fn observe<'a>(
         &mut self,
@@ -400,6 +420,9 @@ impl ClientState {
                 true,
                 sb::play::ACCEPT_TELEPORTATION | sb::play::CHUNK_BATCH_RECEIVED | sb::play::PONG,
             ) => return Ok(ClientPacket::LoadReply),
+            (true, sb::play::CLIENT_COMMAND) if respawns(packet) => {
+                return Ok(ClientPacket::Respawn);
+            }
             (true, sb::play::CHAT_COMMAND) => {
                 return Ok(ClientPacket::Command(
                     decode::<play::SChatCommand>(packet)?.command,
@@ -544,8 +567,15 @@ mod tests {
         let mut state = ClientState::default();
         let mut loaded = serverbound::player_loaded()?;
         assert_eq!(state.observe(&loaded, true)?, ClientPacket::PlayerLoaded);
+        assert!(ClientState::cannot_wait(&loaded));
         loaded.push(0);
         assert!(state.observe(&loaded, true).is_err());
+        let respawn = serverbound::respawn()?;
+        assert_eq!(state.observe(&respawn, true)?, ClientPacket::Respawn);
+        assert!(ClientState::cannot_wait(&respawn));
+        assert!(!ClientState::cannot_wait(&serverbound::move_player(
+            [1.0; 3], true
+        )?));
         for reply in [
             serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
             serverbound::chunk_batch_received()?,
