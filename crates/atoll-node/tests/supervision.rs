@@ -836,7 +836,10 @@ async fn local_recovery(
     let client = Client::new(origin)?
         .with_scope(Scope::Network(network))
         .bearer(token);
-    change(&client, "node.heartbeat", json!(previous)).await?;
+    let plan = client.plan("node.heartbeat", &previous).await?;
+    client
+        .apply::<Timestamp>("node.heartbeat", &previous, plan.plan_id, None)
+        .await?;
     let marker = root.path().join("dev/restored");
     fs::remove_file(root.path().join("dev/cursor.json"))?;
     fs::write(&marker, "backup")?;
