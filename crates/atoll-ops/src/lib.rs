@@ -545,8 +545,16 @@ impl Registry {
         // data either. What a click runs has an audit row of its own.
         // Studio asks for the step of a running turn every second. The turn
         // itself is recorded when it ends, unless its connection broke before.
+        // A successful secret handoff already committed its audit row in the
+        // transaction that checked the current assignment and pinned versions.
         if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
-            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
+            || ([
+                control::NODE_LIVE,
+                control::NODE_SECRETS,
+                assistant::PROGRESS,
+            ]
+            .contains(&name)
+                && result.is_ok())
         {
             return result.map_err(|error| ctx.annotate(error));
         }

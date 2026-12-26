@@ -123,6 +123,9 @@ pub struct Build {
     pub candidate: BlobId,
     /// Template revision on the game's servers.
     pub revision: u64,
+    /// Secret names explicitly granted to this template revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Time of the deployment.
     pub deployed_at: Timestamp,
 }
@@ -149,6 +152,8 @@ struct Published {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pushed {
     capabilities: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<String>,
     scenario: Option<Scenario>,
 }
 

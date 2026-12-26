@@ -291,6 +291,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         capabilities: source
             .pushed
             .map_or_else(|| template.capabilities(), |p| p.capabilities.clone()),
+        secrets: source.pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings: template
             .guest_settings(&game, &specs, source.metadata)
             .map_err(|issue| refuse(&[issue]))?,
@@ -559,6 +560,7 @@ fn derive(
             || record.template.capabilities(),
             |pushed| pushed.capabilities.clone(),
         ),
+        secrets: pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings,
     };
     let scenario = pushed

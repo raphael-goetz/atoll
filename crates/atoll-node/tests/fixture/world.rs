@@ -112,7 +112,18 @@ async fn provision(
             .put_reader(fs::File::open(env::current_exe()?)?)?
     };
     let budget = json!({"cpu_millis":500,"memory_mib":512});
+    let template_id = serde_json::from_value(template["id"].clone())?;
     for version in [1, 2] {
+        let secret = format!("database_v{version}");
+        change(
+            owner,
+            "secret.set",
+            json!({
+                "network_id":network, "environment":"dev", "service":name,
+                "name":secret, "value":super::synthetic(template_id, version)
+            }),
+        )
+        .await?;
         let configuration = store
             .blobs()
             .put(format!("[server]\nfixture_schema = {version}\n[server.forwarding]\ntrusted_proxies = ['localhost']\n").as_bytes())?;
@@ -122,7 +133,7 @@ async fn provision(
             json!({
                 "network_id":network, "template_id":template["id"],
                 "manifest":{"runtime_digest":runtime,"configuration":configuration,
-                    "protocol":atoll_control::JAVA_PROTOCOL, "distro":"survival","world":"writable",
+                    "protocol":atoll_control::JAVA_PROTOCOL, "distro":"survival","world":"writable","secrets":[secret],
                     "capacity":{"players":10},"resources":{"steady":budget,"startup":budget}}
             }),
         )
@@ -213,6 +224,35 @@ pub(crate) async fn local_restore(
     Ok(())
 }
 
+async fn rollback_waits_for_the_previous_revisions_secret(
+    host: &Host,
+    initial: &atoll_control::Assignment,
+    saved: &Path,
+    digest: &str,
+) -> Result {
+    let owner = &host.owner;
+    let mut credential = json!({
+        "network_id":host.group["network_id"], "environment":"dev",
+        "service":"persistent", "name":"database_v1"
+    });
+    let plan = owner.plan(ROLLBACK, &host.group).await?;
+    change(owner, "secret.delete", credential.clone()).await?;
+    let error = owner
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>(ROLLBACK, &host.group, plan.plan_id, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = owner.plan(ROLLBACK, &host.group).await.unwrap_err();
+    assert!(error.message.contains("database_v1") && error.message.contains("persistent"));
+    halted(host).await?;
+    assert_eq!(checkpoint_digest(saved)?, digest);
+    credential["value"] = json!(super::synthetic(initial.template_id, 1));
+    change(owner, "secret.set", credential).await?;
+    Ok(())
+}
+
 pub(crate) async fn irreversible(
     previous: &Host,
     store: &Store,
@@ -261,6 +301,8 @@ pub(crate) async fn irreversible(
         .join(format!("{old_writer}-{digest}"));
     assert_eq!(checkpoint_digest(&saved)?, digest);
     let migrated = live_world_digest(&world)?;
+    rollback_waits_for_the_previous_revisions_secret(&host, initial, &saved, digest).await?;
+    assert_eq!(live_world_digest(&world)?, migrated);
     fs::write(saved.join("inventory"), "damaged")?;
     let plan = owner.plan(ROLLBACK, &host.group).await?;
     assert!(plan.impact.approvals.iter().any(|a| a == "ops.production"));

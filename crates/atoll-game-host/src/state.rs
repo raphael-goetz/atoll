@@ -16,10 +16,11 @@ use wasmtime_wasi::{
 };
 
 use crate::{
-    Budget, Capability, Effect, KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement,
-    Refusal, RoundOutcome, RoundResult,
+    Budget, Capability, Effect, GameManifest, KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS,
+    Placement, Refusal, RoundOutcome, RoundResult, SecretSource,
     bindings::atoll::game::{
-        blocks, figures, host, kits, messages, positions, results, scores, stats, teleport, timers,
+        blocks, figures, host, kits, messages, positions, results, scores, secrets, stats,
+        teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
     },
 };
@@ -105,7 +106,10 @@ pub(crate) struct MatchState {
     wasi: WasiCtx,
     table: ResourceTable,
     pub(crate) budget: Budget,
-    pub(crate) granted: BTreeSet<Capability>,
+    granted: BTreeSet<Capability>,
+    /// Requested names, and whether this instance has received each value.
+    secret_reads: BTreeMap<String, bool>,
+    pub(crate) secrets: Option<Arc<dyn SecretSource>>,
     pub(crate) data: MatchData,
     calls: u32,
     effects: usize,
@@ -116,9 +120,10 @@ pub(crate) struct MatchState {
 impl MatchState {
     pub(crate) fn new(
         budget: Budget,
-        granted: BTreeSet<Capability>,
+        manifest: &GameManifest,
         seed: u64,
         clock: &Arc<AtomicU64>,
+        secrets: Option<Arc<dyn SecretSource>>,
     ) -> Self {
         // No preopens, arguments, environment, network or host stdio.
         let wasi = WasiCtxBuilder::new()
@@ -133,7 +138,14 @@ impl MatchState {
             wasi,
             table: ResourceTable::new(),
             budget,
-            granted,
+            granted: manifest.capabilities.clone(),
+            secret_reads: manifest
+                .secrets
+                .iter()
+                .cloned()
+                .map(|name| (name, false))
+                .collect(),
+            secrets,
             data: MatchData::default(),
             calls: 0,
             effects: 0,
@@ -156,16 +168,45 @@ impl MatchState {
         if let Some(capability) = capability
             && !self.granted.contains(&capability)
         {
-            if self.data.refusals.len() < 1024 {
-                self.data.refusals.push(Refusal {
-                    capability,
-                    tick: self.data.tick,
-                });
-            }
-            tracing::debug!(%capability, "game call refused");
-            return Err(HostError::Denied);
+            return Err(self.refuse(capability));
         }
         Ok(())
+    }
+
+    fn refuse(&mut self, capability: Capability) -> HostError {
+        if self.data.refusals.len() < 1024 {
+            self.data.refusals.push(Refusal {
+                capability,
+                tick: self.data.tick,
+            });
+        }
+        tracing::debug!(%capability, "game call refused");
+        HostError::Denied
+    }
+
+    // Guard against accidental echoes of values this instance has received.
+    // Bound the scan even for a guest that submits its entire linear memory
+    // as one log line. Include matches that straddle the truncation boundary.
+    fn contains_secret(&self, text: &str) -> bool {
+        let visible = self.budget.text_bytes.max(crate::DIAGNOSTIC_BYTES);
+        self.secrets.as_ref().is_some_and(|source| {
+            self.secret_reads
+                .iter()
+                .filter(|(_, read)| **read)
+                .filter_map(|(name, _)| source.expose(name))
+                .any(|secret| {
+                    let end = text.floor_char_boundary(visible.saturating_add(secret.len()));
+                    text[..end].contains(secret)
+                })
+        })
+    }
+
+    pub(crate) fn diagnostic(&self, text: &str) -> String {
+        if self.contains_secret(text) {
+            "[redacted]".into()
+        } else {
+            crate::bounded(text)
+        }
     }
 
     fn effect(&mut self, effect: Effect) -> Result<(), HostError> {
@@ -186,19 +227,23 @@ impl MatchState {
     }
 
     fn text(&self, text: String) -> Result<String, HostError> {
-        if text.len() > self.budget.text_bytes || text.chars().any(char::is_control) {
+        if text.len() > self.budget.text_bytes
+            || text.chars().any(char::is_control)
+            || self.contains_secret(&text)
+        {
             return Err(HostError::InvalidArgument);
         }
         Ok(text)
     }
 
     /// A lowercase identifier of 1 to `max` letters, digits or `_`.
-    fn name(name: &str, max: usize) -> Result<(), HostError> {
+    fn name(&self, name: &str, max: usize) -> Result<(), HostError> {
         if name.is_empty()
             || name.len() > max
             || !name
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || self.contains_secret(name)
         {
             return Err(HostError::InvalidArgument);
         }
@@ -207,7 +252,12 @@ impl MatchState {
 
     pub(crate) fn push_log(&mut self, line: String) {
         let limit = self.budget.text_bytes;
-        let mut line = line;
+        // Check before truncating so a long credential cannot leak a prefix.
+        let mut line = if self.contains_secret(&line) {
+            "[redacted]".into()
+        } else {
+            line
+        };
         if line.len() > limit {
             let mut end = limit;
             while !line.is_char_boundary(end) {
@@ -271,6 +321,20 @@ impl ResourceLimiter for MatchState {
 }
 
 impl types::Host for MatchState {}
+
+impl secrets::Host for MatchState {
+    fn read(&mut self, name: String) -> Result<String, HostError> {
+        self.call(Some(Capability::Secrets))?;
+        if let Some(read) = self.secret_reads.get_mut(&name)
+            && let Some(source) = &self.secrets
+            && let Some(secret) = source.expose(&name)
+        {
+            *read = true;
+            return Ok(secret.to_owned());
+        }
+        Err(self.refuse(Capability::Secrets))
+    }
+}
 
 impl host::Host for MatchState {
     fn finish_round(&mut self, outcome: types::RoundOutcome) -> Result<(), HostError> {
@@ -340,7 +404,10 @@ impl MatchState {
     fn figure(&mut self, entry: String, shown: bool) -> Result<(), HostError> {
         self.call(Some(Capability::Figures))?;
         let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-        if !(1..=64).contains(&entry.len()) || !entry.bytes().all(id) {
+        if !(1..=64).contains(&entry.len())
+            || !entry.bytes().all(id)
+            || self.contains_secret(&entry)
+        {
             return Err(HostError::InvalidArgument);
         }
         self.effect(Effect::Figure { entry, shown })
@@ -386,7 +453,7 @@ impl scores::Host for MatchState {
     fn set_score(&mut self, objective: String, player: u32, value: i32) -> Result<(), HostError> {
         self.call(Some(Capability::Scores))?;
         let player = self.member(player)?;
-        Self::name(&objective, 16)?;
+        self.name(&objective, 16)?;
         self.data.scores.insert((objective.clone(), player), value);
         self.effect(Effect::Score {
             objective,
@@ -420,14 +487,18 @@ impl kits::Host for MatchState {
     ) -> Result<(), HostError> {
         self.call(Some(Capability::Kits))?;
         let player = self.member(player)?;
-        if !identifier(&kit, false) || slots.len() > 41 {
+        if !identifier(&kit, false) || slots.len() > 41 || self.contains_secret(&kit) {
             return Err(HostError::InvalidArgument);
         }
         let mut checked = Vec::with_capacity(slots.len());
         for slot in slots {
             let index = u8::try_from(slot.slot).map_err(|_| HostError::InvalidArgument)?;
             let count = u8::try_from(slot.count).map_err(|_| HostError::InvalidArgument)?;
-            if index > 40 || !(1..=99).contains(&count) || !identifier(&slot.item, true) {
+            if index > 40
+                || !(1..=99).contains(&count)
+                || !identifier(&slot.item, true)
+                || self.contains_secret(&slot.item)
+            {
                 return Err(HostError::InvalidArgument);
             }
             checked.push(KitSlot {
@@ -460,7 +531,7 @@ impl stats::Host for MatchState {
     fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
         self.call(Some(Capability::Stats))?;
         let player = self.member(player)?;
-        Self::name(&stat, 32)?;
+        self.name(&stat, 32)?;
         let key = (player, stat);
         if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
             return Err(HostError::LimitExceeded);
@@ -499,7 +570,10 @@ impl results::Host for MatchState {
             return Err(HostError::InvalidArgument);
         }
         if let Some(winner) = &result.winner
-            && (winner.is_empty() || winner.len() > 32 || winner.chars().any(char::is_control))
+            && (winner.is_empty()
+                || winner.len() > 32
+                || winner.chars().any(char::is_control)
+                || self.contains_secret(winner))
         {
             return Err(HostError::InvalidArgument);
         }
@@ -549,14 +623,70 @@ impl positions::Host for MatchState {
 mod tests {
     use super::*;
 
+    struct Credential;
+
+    impl SecretSource for Credential {
+        fn expose(&self, name: &str) -> Option<&str> {
+            (name == "signing").then_some("synthetic")
+        }
+    }
+
+    #[test]
+    fn a_credential_cannot_be_echoed_into_a_log_or_a_durable_record() {
+        let manifest = GameManifest::new("test", "1")
+            .with_capability(Capability::Results)
+            .with_capability(Capability::Stats)
+            .with_secret("signing");
+        let mut game = MatchState::new(
+            Budget::default(),
+            &manifest,
+            1,
+            &Arc::default(),
+            Some(Arc::new(Credential)),
+        );
+        game.data.round_active = true;
+        game.data.roster.insert(
+            1,
+            Member {
+                uuid: Uuid::from_u128(1),
+                name: "Player".into(),
+            },
+        );
+        let value = secrets::Host::read(&mut game, "signing".into()).unwrap();
+        assert!(value == "synthetic");
+        let line = format!("{}{value}", "x".repeat(game.budget.text_bytes - 1));
+        host::Host::log(&mut game, line);
+        assert_eq!(
+            game.data.log.front().map(String::as_str),
+            Some("[redacted]")
+        );
+        let result = results::RoundResult {
+            winner: None,
+            placements: Vec::new(),
+            summary: format!("result {value}"),
+        };
+        assert!(matches!(
+            results::Host::commit(&mut game, result),
+            Err(HostError::InvalidArgument)
+        ));
+        assert!(matches!(
+            stats::Host::add_stat(&mut game, 1, value, 1),
+            Err(HostError::InvalidArgument)
+        ));
+        assert!(game.data.result.is_none());
+        assert!(game.data.round_stats.is_empty());
+    }
+
     /// A match in a running round with `players` handles counted from one.
     fn state(players: u32) -> MatchState {
         let budget = Budget {
             calls_per_callback: u32::MAX,
             ..Budget::default()
         };
-        let granted = [Capability::Stats, Capability::Results].into();
-        let mut state = MatchState::new(budget, granted, 1, &Arc::default());
+        let manifest = GameManifest::new("test", "1")
+            .with_capability(Capability::Stats)
+            .with_capability(Capability::Results);
+        let mut state = MatchState::new(budget, &manifest, 1, &Arc::default(), None);
         for handle in 1..=players {
             state.data.roster.insert(
                 handle,

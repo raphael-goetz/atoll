@@ -128,10 +128,14 @@ impl Inventory {
     fn assess(
         sample: Option<HealthSample>,
         single: bool,
+        needs_secrets: bool,
         policy: Option<&PlacementPolicy>,
         pins: &BTreeSet<String>,
         now: Timestamp,
     ) -> Result<Self, &'static str> {
+        if needs_secrets && !sample.as_ref().is_some_and(|s| s.heartbeat.service_secrets) {
+            return Err("node lacks service secret support");
+        }
         let Some(sample) = sample else {
             // Bootstrap the default installation before its first poll.
             return if single && policy.is_none() {
@@ -252,6 +256,7 @@ impl<'a> Reservations<'a> {
             let inventory = Inventory::assess(
                 sample(id)?,
                 desired.nodes.len() == 1,
+                !manifest.secrets.is_empty(),
                 group.placement.as_ref(),
                 &pins,
                 now,
@@ -312,14 +317,10 @@ impl<'a> Reservations<'a> {
         for host in nodes.values_mut() {
             if host.node.enrollment_id.is_some() {
                 host.inventory = Err("pending enrollment");
-            } else if host
-                .node
-                .environment
-                .as_ref()
-                .map_or(desired.environments.len() > 1, |env| {
-                    env != &group.environment
-                })
-            {
+            } else if host.node.environment.as_ref().map_or(
+                desired.environments.len() > 1 || !manifest.secrets.is_empty(),
+                |env| env != &group.environment,
+            ) {
                 host.inventory = Err("environment");
             } else if host.node.cordoned {
                 host.inventory = Err("cordoned");
@@ -481,8 +482,21 @@ pub(crate) fn can_restart(
     observed: &Observed,
     a: &Assignment,
 ) -> Result<bool, ApiError> {
-    let group = desired.group(a.group_id)?;
-    let reservations = Reservations::load(desired, observed, group, now, Some(a.id), |node_id| {
+    Ok(restart_blocker(tx, now, desired, observed, a)?.is_none())
+}
+
+pub(crate) fn restart_blocker(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+    desired: &Desired,
+    observed: &Observed,
+    a: &Assignment,
+) -> Result<Option<&'static str>, ApiError> {
+    // A replacement may target a revision other than the serving one.
+    // Assess its own requirements, including its environment binding.
+    let mut group = desired.group(a.group_id)?.clone();
+    group.revision = a.revision;
+    let reservations = Reservations::load(desired, observed, &group, now, Some(a.id), |node_id| {
         NodeHealth {
             network_id: desired.network.id,
             node_id,
@@ -497,17 +511,19 @@ pub(crate) fn can_restart(
         .manifest(a.template_id, a.revision)?
         .resources
         .startup;
-    Ok(!host.ports.contains(&a.port)
-        && host
+    if host.ports.contains(&a.port)
+        || !host
             .node
             .ports
             .iter()
             .any(|r| (r.first..=r.last).contains(&a.port))
-        && reservations.eligible(host, peak, Some(a.node_id)).is_ok()
-        && reservations
-            .network
-            .limit(desired.network.budget, peak)
-            .is_none())
+    {
+        return Ok(Some("port unavailable"));
+    }
+    Ok(reservations
+        .eligible(host, peak, Some(a.node_id))
+        .err()
+        .or_else(|| reservations.network.limit(desired.network.budget, peak)))
 }
 
 #[cfg(test)]

@@ -36,6 +36,16 @@ the host calls for messages, teleports, timers and finishing a round. Build a
 game as a `cdylib` for `wasm32-wasip2` and request every capability it calls
 in its manifest; the host answers `HostError::Denied` otherwise.
 
+### Service credentials
+
+Request the `secrets` capability and list names in the game manifest's
+`secrets` array. Use `ctx.secret("signing")` or the raw SDK's
+`atoll_game_sdk::secret("signing")`. On success, `Secret::expose()` borrows
+the value. Debug output hides it. Keep the value out of settings, errors,
+logs and player-facing messages. If the deployment omits the name or a
+local test has no credential, the call returns `HostError::Denied`.
+See [deployment grants](../../docs/guide/make-a-game.md#give-a-game-a-service-secret).
+
 ## Standard library
 
 | Module | What it offers | Capability |

@@ -304,8 +304,7 @@ impl Agent {
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
-            self.transfers
-                .retain(|_, running| !running.cancelled_and_done());
+            self.withdraw_transfers(&[])?;
             self.processes.reap()?;
             if !self.processes.retire_absent(&[])?
                 && self.processes.reaped()
@@ -318,6 +317,34 @@ impl Agent {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    fn withdraw_transfers(&mut self, assignments: &[Work]) -> Result<HashSet<InstanceId>, Error> {
+        let mut discarded = Vec::new();
+        // A blocking filesystem call can outlive cancellation. Withhold
+        // both exit acknowledgement and reuse for just this instance.
+        let mut fenced = HashSet::new();
+        self.transfers.retain(|&(id, generation), running| {
+            if !running.cancelled()
+                && assignments.iter().any(|w| {
+                    w.assignment.id == id
+                        && w.assignment.generation == generation
+                        && w.assignment.intent == Intent::Run
+                })
+            {
+                return true;
+            }
+            if running.cancelled_and_done() {
+                discarded.push((id, generation));
+                return false;
+            }
+            fenced.insert(id);
+            true
+        });
+        for key in discarded {
+            self.processes.discard_staging(key)?;
+        }
+        Ok(fenced)
     }
 
     /// Keep polling. During an outage existing monitors keep their children
@@ -403,25 +430,7 @@ impl Agent {
                     && w.world_change.is_some()
             })
         });
-        // A blocking filesystem call can outlive cancellation. Withhold
-        // both exit acknowledgement and reuse for just this instance.
-        let mut fenced = HashSet::new();
-        self.transfers.retain(|&(id, generation), running| {
-            if !running.cancelled()
-                && snapshot.assignments.iter().any(|w| {
-                    w.assignment.id == id
-                        && w.assignment.generation == generation
-                        && w.assignment.intent == Intent::Run
-                })
-            {
-                return true;
-            }
-            if running.cancelled_and_done() {
-                return false;
-            }
-            fenced.insert(id);
-            true
-        });
+        let fenced = self.withdraw_transfers(&snapshot.assignments)?;
         self.processes.reap()?;
         let settled = self
             .processes
@@ -837,6 +846,7 @@ impl Agent {
                                 | "startup_timeout"
                                 | "health_timeout"
                                 | "spawn_failed"
+                                | "secret_handoff_failed"
                                 | "port_busy"
                                 | MONITOR_LOST
                         ));
@@ -916,13 +926,20 @@ impl Agent {
         if self.processes.retiring() {
             return Ok(false);
         }
+        let key = (a.id, a.generation);
+        // The monitor may have started without publishing its claim yet.
+        // Never fetch a second set of values for it.
+        if self.processes.handing_off(work)? {
+            return Ok(false);
+        }
         // Transfers run beside this loop. Only a fresh one gets a moment, so
         // that a lifetime with everything in the cache starts in this tick.
-        let key = (a.id, a.generation);
         let policy = &self.config.supervision;
         let mut wait = Duration::ZERO;
         if !self.transfers.contains_key(&key) {
-            wait = Duration::from_millis(500);
+            if work.manifest.secrets.is_empty() {
+                wait = Duration::from_millis(500);
+            }
             let transfer = transfer::Transfer {
                 client: self.client.clone(),
                 limit: Duration::from_millis(policy.startup_ms),
@@ -943,8 +960,12 @@ impl Agent {
             return Ok(false);
         };
         self.transfers.remove(&key);
-        let transfer::Prepared { executable, lease } = match result {
+        if result.is_err() {
+            self.processes.discard_staging(key)?;
+        }
+        let prepared = match result {
             Ok(prepared) => prepared,
+            Err(transfer::Failure::Secret(error)) => return self.secret_failure(work, error).await,
             Err(transfer::Failure::Agent(error)) => return Err(error),
             Err(transfer::Failure::Report { reason, retry }) => {
                 let retry = retry && a.restarts < policy.restart_limit;
@@ -953,9 +974,22 @@ impl Agent {
         };
         // A transfer can outlast the original instruction. Recheck the
         // generation, intent and pins before handing off to the monitor.
+        if !self.current(work).await? {
+            self.processes.discard_staging(key)?;
+            return Ok(false);
+        }
+        if let Some(lease) = prepared.lease {
+            self.restores.insert(key, lease);
+        }
+        self.processes
+            .start(work, prepared.executable, &self.config, prepared.secrets)?;
+        Ok(false)
+    }
+
+    async fn current(&self, work: &Work) -> Result<bool, Error> {
         let poll = Poll {
             network_id: self.config.network_id,
-            node_id: a.node_id,
+            node_id: work.assignment.node_id,
             after: 0,
             world_recovery: true,
         };
@@ -965,14 +999,43 @@ impl Agent {
             .await?
             .output;
         self.validate(&current)?;
-        if current.generation >= self.processes.last_cursor() && current.assignments.contains(work)
-        {
-            if let Some(lease) = lease {
-                self.restores.insert(key, lease);
-            }
-            self.processes.start(work, executable, &self.config)?;
+        Ok(
+            current.generation >= self.processes.last_cursor()
+                && current.assignments.contains(work),
+        )
+    }
+
+    async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
+        // A stop, replacement or monitor claim during the request is not a
+        // pre-spawn failure. A claimed generation needs an exit receipt.
+        if !self.current(work).await? || self.processes.status(work)?.is_some() {
+            return Ok(false);
         }
-        Ok(false)
+        let (reason, retry) = match error.code {
+            ErrorCode::NotFound => {
+                // Only an index crosses the bounded report field. Control
+                // renders both names from the immutable template revision.
+                let index = error.details["secret"].as_str().and_then(|missing| {
+                    work.manifest
+                        .secrets
+                        .iter()
+                        .position(|name| name == missing)
+                });
+                let reason = index.map_or_else(
+                    || "secret_unavailable".into(),
+                    |i| format!("missing_secret_{i}"),
+                );
+                (reason, false)
+            }
+            ErrorCode::Conflict if error.details["reason"] == "secret_rotated" => {
+                ("secret_rotated".into(), true)
+            }
+            ErrorCode::Forbidden => ("secret_access_denied".into(), false),
+            ErrorCode::Unavailable | ErrorCode::Internal => ("secret_unavailable".into(), true),
+            _ => return Err(error.into()),
+        };
+        let retry = retry && work.assignment.restarts < self.config.supervision.restart_limit;
+        self.report(work, Phase::Failed, &reason, retry, None).await
     }
 
     async fn report(

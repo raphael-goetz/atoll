@@ -108,18 +108,7 @@ impl Class {
         if ids.is_empty() {
             return Ok(0);
         }
-        // The lookup hash is intentionally independent of the verifier. A scan
-        // also catches pre-existing sessions and records rotated before upgrade.
-        let mut hashes = Vec::new();
-        tx.visit(BY_HASH, |hash, row| {
-            if ids.contains_key(&row.value) {
-                hashes.push((hash, row.version));
-            }
-            Ok(())
-        })?;
-        for (hash, version) in hashes {
-            tx.delete(BY_HASH, &hash, Some(version))?;
-        }
+        super::remove_lookups(tx, |id| ids.contains_key(id))?;
         for id in ids.keys() {
             tx.delete(CREDENTIALS, id, None)?;
         }

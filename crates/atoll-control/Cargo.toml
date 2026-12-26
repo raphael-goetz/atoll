@@ -27,6 +27,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
 tracing.workspace = true
 ulid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

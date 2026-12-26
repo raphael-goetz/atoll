@@ -177,8 +177,8 @@ pub enum RolloutStatus {
     Completed,
     /// The previous revision was restored.
     RolledBack,
-    /// A failed writer upgrade needs its checkpoint restored. Scaling stays
-    /// paused until the previous template starts from that checkpoint.
+    /// A writer needs a checkpoint restore or a capacity restoration failed.
+    /// Scaling stays paused until an operator requests rollback again.
     Halted,
     /// The nodes are restoring checkpoints and starting the previous template.
     Restoring,
@@ -198,6 +198,8 @@ pub enum GateFailure {
     Disconnects,
     /// The first Ready report missed the startup deadline.
     Startup,
+    /// The node confirmed a failure before spawning the replacement.
+    NotStarted,
     /// The new lifetime failed or exited.
     Exited,
     /// The new lifetime was drained or stopped on request, such as by a
@@ -227,6 +229,18 @@ pub struct RolloutFailure {
     /// Lifetime that failed the gate, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifetime: Option<Lifetime>,
+}
+
+/// One attempt to restore lost serving capacity during a surge rollback.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Restoration {
+    /// The latest replacement on the original revision.
+    pub lifetime: Lifetime,
+    /// Consecutive starts without a healthy replica.
+    pub attempts: u8,
+    /// The node's public failure reason, if this attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A rollout of one group from its serving revision to another retained
@@ -259,6 +273,9 @@ pub struct Rollout {
     /// What to do when a world upgrade cannot roll back automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<String>,
+    /// Current or paused attempt to restore the previous capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoration: Option<Restoration>,
 }
 
 impl Rollout {
@@ -306,7 +323,11 @@ pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
         r.replacement(a)
             || r.restoring(a)
-            || (r.status == RolloutStatus::RollingBack && a.revision == r.to)
+            || (r.status == RolloutStatus::RollingBack
+                && (a.revision == r.to
+                    || r.restoration
+                        .as_ref()
+                        .is_some_and(|p| p.lifetime.matches(a))))
     })
 }
 
@@ -830,6 +851,7 @@ pub(crate) fn roll_back(
     group.revision = rollout.from;
     // A writer that already opened its world on the new revision cannot go
     // back without its checkpoint when the migration is not reversible.
+    rollout.failure = Some(RolloutFailure { gate, lifetime });
     let restore = rollout.needs_restore();
     let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
     if rollout.status == RolloutStatus::Completed {
@@ -888,7 +910,6 @@ pub(crate) fn roll_back(
     } else {
         RolloutStatus::RolledBack
     };
-    rollout.failure = Some(RolloutFailure { gate, lifetime });
     let summary = json!({
         "status": rollout.status, "failure": rollout.failure, "withdrawn": withdrawn,
         "revision": rollout.from,
@@ -937,9 +958,30 @@ pub(crate) fn check_report(
     s: &mut Snapshot,
     a: &Assignment,
     phase: Phase,
+    not_started: bool,
+    retry: bool,
 ) -> Result<Option<Value>, ApiError> {
     if let Some(status) = worlds::check_restore(s, a, phase)? {
         return Ok(Some(status));
+    }
+    if phase.terminal()
+        && let Some(r) = s
+            .desired
+            .groups
+            .get_mut(&a.group_id)
+            .and_then(|g| g.rollout.as_mut())
+        && r.status == RolloutStatus::RollingBack
+        && let Some(attempt) = &mut r.restoration
+        && attempt.lifetime.matches(a)
+    {
+        attempt.reason = s.observed.get(&a.id).map(|t| t.reason.clone());
+        // The controller owns retries for this exact lifetime. Never let
+        // repeated placement reset the node's retry budget.
+        if !retry || attempt.attempts >= 3 {
+            r.status = RolloutStatus::Halted;
+        }
+        s.dirty = true;
+        return Ok(Some(json!({"status": r.status, "restoration": attempt})));
     }
     let replacement = s
         .desired
@@ -948,7 +990,9 @@ pub(crate) fn check_report(
         .and_then(|g| g.rollout.as_ref())
         .is_some_and(|r| r.replacement(a));
     if replacement && phase.terminal() {
-        let gate = if phase == Phase::Stopped {
+        let gate = if not_started {
+            GateFailure::NotStarted
+        } else if phase == Phase::Stopped {
             GateFailure::Interrupted
         } else {
             GateFailure::Exited
@@ -985,6 +1029,10 @@ pub struct BeginRollout {
 
 impl Change for BeginRollout {
     type Output = Group;
+
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        crate::repository::revision_grants(tx, self.network_id, self.group_id, self.revision)
+    }
 
     fn preview(
         &self,
@@ -1087,6 +1135,7 @@ impl Change for BeginRollout {
             status: RolloutStatus::Running,
             failure: None,
             recovery: None,
+            restoration: None,
         };
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
@@ -1155,6 +1204,64 @@ fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
     }
 }
 
+// Evaluate the replacement while the old writer still holds its port and
+// world. Ignore just that lifetime when reacquiring the startup reservation.
+fn preflight_writer(
+    s: &mut Snapshot,
+    env: &Env<'_, impl ReadTransaction>,
+    old: Lifetime,
+    revision: u64,
+) -> Result<(), ApiError> {
+    let a = s
+        .desired
+        .assignments
+        .get(&old.instance)
+        .filter(|a| old.matches(a))
+        .ok_or_else(|| conflict("The writer changed"))?;
+    let next = Assignment {
+        revision,
+        generation: a
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| conflict("Instance generation exhausted"))?,
+        ..a.clone()
+    };
+    if let Some(reason) =
+        crate::planner::restart_blocker(env.tx, env.now, &s.desired, &s.observed, &next)?
+    {
+        return Err(ApiError::new(
+            atoll_types::ErrorCode::Conflict,
+            format!(
+                "The writer's node cannot start the replacement ({reason}). The current server is still running."
+            ),
+        ));
+    }
+    require_writer_secrets(s, next.group_id, revision)
+}
+
+fn require_writer_secrets(
+    s: &mut Snapshot,
+    group_id: GroupId,
+    revision: u64,
+) -> Result<(), ApiError> {
+    let group = s.desired.group(group_id)?;
+    let names = &s.desired.manifest(group.template_id, revision)?.secrets;
+    if !names.is_empty() {
+        let template = s
+            .desired
+            .templates
+            .get(&group.template_id)
+            .ok_or_else(|| missing("Unknown template"))?;
+        s.writer_grant = Some(crate::SecretGrant {
+            service: group.name.clone(),
+            environment: group.environment.clone(),
+            template: template.name.clone(),
+            names: names.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn start_batch(
     s: &mut Snapshot,
     env: &Env<'_, impl ReadTransaction>,
@@ -1219,6 +1326,7 @@ fn start_batch(
                 start_replacement(s, env, (group_id, rollout.to), slot, effects)?;
             }
             Strategy::InPlace => {
+                preflight_writer(s, env, slot.old, rollout.to)?;
                 drain(s, group_id, slot.old, Intent::Drain, env.now, effects)?;
                 slot.state = SlotState::Replacing;
             }
@@ -1552,8 +1660,19 @@ impl Change for RollbackRollout {
                 {
                     effects.impact.approvals.push("ops.production".into());
                 }
+                if r.needs_restore() {
+                    require_writer_secrets(&mut s, self.group_id, r.from)?;
+                }
                 let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
                 effects.events.push(json!({"rollback": summary}));
+            }
+            Some(mut r) if r.status == RolloutStatus::Halted && r.restoration.is_some() => {
+                r.status = RolloutStatus::RollingBack;
+                effects
+                    .events
+                    .push(json!({"retry_restoration":r.restoration.take()}));
+                group_mut(&mut s, self.group_id)?.rollout = Some(r);
+                s.dirty = true;
             }
             Some(r) if r.status == RolloutStatus::Halted => {
                 worlds::restore(&mut s, &Env { tx, store, now }, &group, r, &mut effects)?;

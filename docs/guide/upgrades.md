@@ -297,6 +297,20 @@ Studio and `backup.status` show this state. Once this installation should
 own backups, review and apply a fresh `backup.configure` plan. A separate
 destination keeps the original recovery points out of its retention policy.
 
+### Credentials after a restore
+
+A backup from before a credential rotation restores the old bearer. It
+works again if the delegation is still valid. A later revocation can also
+be undone.
+
+Before reconnecting clients, have each issuer check `token.list` against
+changes since the backup. Revoke credentials that should no longer work.
+For each affected active delegation, plan and confirm `token.rotate` on
+the same ID and update its consumer. If the response is lost, plan a new
+rotation of that ID. Verify the replacement before reopening access.
+
+### Servers after a restore
+
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's
 records of its servers follow the control plane: every ended generation goes,
@@ -515,6 +529,24 @@ approvals given before the upgrade. Look through them with
 `menu.actions.list` and take back with `menu.actions.revoke` what players
 should not start there.
 
+### After the upgrade: bind old service secrets to a network
+
+Before granting a secret, update the template's pinned server executable to a build that
+accepts secrets on its startup pipe. The agent advertises `service_secrets`
+in its heartbeat. A node without that signal cannot take a revision with
+grants. The signal covers the agent only. An older pinned executable can
+still reject the startup message.
+
+An installation-wide `secret.list` shows `network_id` as `null` for older
+credentials and ones set before the first network existed. No server gets
+these entries. [Set the credential again](make-a-game.md#give-a-game-a-service-secret)
+in its intended network, then remove the old entry with `secret.delete`
+from the installation scope using `"unbound": true` and no `network_id`.
+When several networks exist, select one for each change.
+
+The store holds ciphertext. Keep the control host's separate `secrets.key`
+with the protected backup. Restoring the store alone leaves values unreadable.
+
 ### Store versions and migrations
 
 | Check | What happens |
@@ -556,7 +588,10 @@ Read `rollout.recovery` in `group.get`. Follow the
 [world recovery steps](../../crates/atoll-control/README.md#recover-a-halted-world-rollout).
 Requesting the stop and applying the restore each require `ops.production`
 approval, even in development. The node restores each affected world's
-verified pre-upgrade checkpoint and starts the old template. If the original
+verified pre-upgrade checkpoint and starts the old template with its own
+service secrets. If a name is missing, set it again in the original network,
+environment and group, then plan `group.rollout.rollback` again. The saved
+checkpoint stays in place. If the original
 writer failed during its final save, the plan asks to use its last verified
 local checkpoint instead. **Later changes to those worlds are lost.**
 

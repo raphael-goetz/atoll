@@ -21,9 +21,17 @@ pub enum WorldChange {
 }
 
 impl Slot {
-    fn needs_restore(&self, migration: Option<Migration>) -> bool {
-        if self.new.is_some() {
+    fn needs_restore(
+        &self,
+        migration: Option<Migration>,
+        failure: Option<&RolloutFailure>,
+    ) -> bool {
+        if let Some(new) = self.new {
+            // A failed preflight never opened this world. Other writers in
+            // the same rollout may still need their saved checkpoints.
             migration == Some(Migration::RestoreRequired)
+                && !failure
+                    .is_some_and(|f| f.gate == GateFailure::NotStarted && f.lifetime == Some(new))
         } else {
             // Once the drain is issued, even cancelling mid-save must wait
             // for the original writer and account for its exit.
@@ -38,7 +46,7 @@ impl Rollout {
             && self
                 .slots
                 .iter()
-                .any(|slot| slot.needs_restore(self.settings.migration))
+                .any(|slot| slot.needs_restore(self.settings.migration, self.failure.as_ref()))
     }
 
     pub(super) fn completed_irreversible(&self) -> bool {
@@ -148,8 +156,11 @@ pub(super) fn restore(
     }
     let previous = s.desired.manifest(group.template_id, rollout.from)?;
     previous.validate_runtime(env.store, s.desired.network.id)?;
+    require_writer_secrets(s, group.id, rollout.from)?;
     for slot in &mut rollout.slots {
-        if !slot.needs_restore(rollout.settings.migration) || slot.state == SlotState::Restored {
+        if !slot.needs_restore(rollout.settings.migration, rollout.failure.as_ref())
+            || slot.state == SlotState::Restored
+        {
             // A different world failed. Never roll back player writes on one
             // that has already resumed service.
             continue;

@@ -208,6 +208,10 @@ fn group_mut(s: &mut Snapshot, id: GroupId) -> Result<&mut Group, ApiError> {
 impl Change for BeginCanary {
     type Output = Group;
 
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        crate::repository::revision_grants(tx, self.network_id, self.group_id, self.revision)
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -339,6 +343,24 @@ pub struct FinishCanary<const PROMOTE: bool> {
 
 impl<const PROMOTE: bool> Change for FinishCanary<PROMOTE> {
     type Output = Group;
+
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        if !PROMOTE {
+            return Ok(Vec::new());
+        }
+        let state = Snapshot::load(tx, self.network_id)?;
+        let group = state.desired.group(self.group_id)?;
+        let canary = group
+            .canary
+            .as_ref()
+            .filter(|c| c.candidate == self.candidate && c.generation == self.generation)
+            .ok_or_else(|| conflict("No matching pending canary generation"))?;
+        Ok(state
+            .desired
+            .manifest(group.template_id, canary.revision)?
+            .secrets
+            .clone())
+    }
 
     fn preview(
         &self,

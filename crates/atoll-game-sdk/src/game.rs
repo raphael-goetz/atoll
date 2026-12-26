@@ -61,6 +61,11 @@ impl Ctx {
         self.info.setting(key)
     }
 
+    /// Read a named credential for this server generation (capability `secrets`).
+    pub fn secret(&self, name: &str) -> Result<crate::Secret, HostError> {
+        crate::secret(name)
+    }
+
     /// A setting parsed as `T`, or `default` when it is missing or malformed.
     pub fn setting_or<T: FromStr>(&self, key: &str, default: T) -> T {
         self.setting(key)

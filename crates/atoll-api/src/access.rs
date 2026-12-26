@@ -133,6 +133,7 @@ pub(super) fn node_operation(name: &str) -> bool {
     matches!(
         name,
         NODE_ASSIGNMENTS
+            | atoll_ops::control::NODE_SECRETS
             | NODE_REPORT
             | NODE_HEARTBEAT
             | NODE_ENROLL

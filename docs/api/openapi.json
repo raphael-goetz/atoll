@@ -14258,6 +14258,13 @@
             "default": null,
             "description": "The author's own suite. The one of the template if absent."
           },
+          "secrets": {
+            "description": "Names requested by the game. Requires the secrets capability.\nNo credentials are available in a test or granted by a push.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "upload": {
             "$ref": "#/components/schemas/game.build.push.Input/$defs/FileUploadId",
             "description": "Finished asset upload with the component's bytes."
@@ -14343,17 +14350,23 @@
       },
       "game.deploy.Input": {
         "additionalProperties": false,
-        "description": "Name an existing game.",
         "properties": {
           "key": {
             "description": "Key given to `game.scaffold`.",
             "type": "string"
+          },
+          "secrets": {
+            "description": "Secret names to grant to this revision in dev. Each must be requested\nby the build. Omit to grant none, even on a replacement deployment.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "key"
         ],
-        "title": "GameRef",
+        "title": "DeployInput",
         "type": "object"
       },
       "game.deploy.Output": {
@@ -14383,6 +14396,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "secrets": {
+            "description": "Secret names explicitly granted to this template revision.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -14431,6 +14451,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "secrets": {
+                "description": "Secret names explicitly granted to this template revision.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -16016,6 +16043,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "secrets": {
+            "description": "Secret names explicitly granted to this template revision.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -16440,6 +16474,13 @@
               "game": {
                 "description": "Identifier under which results are stored.",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Names this game requests. A server template separately grants access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "settings": {
                 "additionalProperties": {
@@ -58038,6 +58079,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/map.template.get.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -58400,6 +58448,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/map.template.publish.Input/$defs/WorldPolicy",
@@ -58765,6 +58820,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/map.template.publish.Output/$defs/WorldPolicy",
@@ -69480,6 +69542,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -73495,6 +73564,65 @@
           "duplicates"
         ],
         "title": "ResultsReceipt",
+        "type": "object"
+      },
+      "node.secrets.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A node can name only the placement, never a service, environment or secret.",
+        "properties": {
+          "generation": {
+            "description": "Exact preparing process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/InstanceId",
+            "description": "Assigned instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/NodeId",
+            "description": "Enrolled host."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "SecretRequest",
+        "type": "object"
+      },
+      "node.secrets.Output": {
+        "$defs": {
+          "SecretValue": {
+            "description": "One UTF-8 credential. Serialize only on the private node and startup links.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/components/schemas/node.secrets.Output/$defs/SecretValue"
+        },
+        "title": "Map_of_SecretValue",
         "type": "object"
       },
       "observe.get.Input": {
@@ -84036,19 +84164,38 @@
         "type": "object"
       },
       "secret.delete.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "description": "Environment such as `dev` or `production`.",
             "type": "string"
           },
           "name": {
-            "description": "Secret name within the service.",
             "type": "string"
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.delete.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to the selected or only network."
+          },
           "service": {
-            "description": "Service such as a group or game name.",
             "type": "string"
+          },
+          "unbound": {
+            "default": false,
+            "description": "Delete an older credential which was never bound to a network.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -84060,12 +84207,28 @@
         "type": "object"
       },
       "secret.delete.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "properties": {
           "environment": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.delete.Output/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "service": {
             "type": "string"
@@ -84077,6 +84240,7 @@
           }
         },
         "required": [
+          "network_id",
           "environment",
           "service",
           "name",
@@ -84086,19 +84250,32 @@
         "type": "object"
       },
       "secret.list.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "default": null,
-            "description": "Only this environment.",
             "type": [
               "string",
               "null"
             ]
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.list.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Limit to one network within the current scope."
+          },
           "service": {
-            "default": null,
-            "description": "Only this service.",
             "type": [
               "string",
               "null"
@@ -84110,34 +84287,93 @@
       },
       "secret.list.Output": {
         "$defs": {
-          "Summary": {
-            "description": "One secret without its value.",
+          "Generation": {
             "properties": {
-              "environment": {
-                "type": "string"
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
-              "name": {
-                "type": "string"
+              "instance_id": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/InstanceId"
               },
-              "service": {
-                "type": "string"
-              },
-              "updated_at": {
-                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              "network_id": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/NetworkId"
               },
               "version": {
-                "description": "Increases with every rotation.",
+                "description": "Version delivered to this process before it started.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               }
             },
             "required": [
+              "network_id",
+              "instance_id",
+              "generation",
+              "version"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Summary": {
+            "properties": {
+              "deleted": {
+                "description": "A deleted secret stays visible until its last user exits.",
+                "type": "boolean"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "network_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/secret.list.Output/$defs/NetworkId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an unbound credential, which no server can fetch."
+              },
+              "service": {
+                "type": "string"
+              },
+              "stale_generations": {
+                "description": "Running lifetimes to replace after a rotation or deletion.",
+                "items": {
+                  "$ref": "#/components/schemas/secret.list.Output/$defs/Generation"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              },
+              "version": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "network_id",
               "environment",
               "service",
               "name",
               "version",
-              "updated_at"
+              "updated_at",
+              "deleted",
+              "stale_generations"
             ],
             "type": "object"
           },
@@ -84154,23 +84390,42 @@
         "type": "array"
       },
       "secret.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "description": "Environment such as `dev` or `production`.",
+            "description": "Deployment environment such as dev or production.",
             "type": "string"
           },
           "name": {
             "description": "Secret name within the service.",
             "type": "string"
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.set.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to the selected or only network."
+          },
           "service": {
-            "description": "Service such as a group or game name.",
+            "description": "Name of the group that will use this secret.",
             "type": "string"
           },
           "value": {
             "description": "The new value. Setting an existing secret rotates it.",
-            "type": "string"
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
@@ -84183,12 +84438,28 @@
         "type": "object"
       },
       "secret.set.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "properties": {
           "environment": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.set.Output/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "service": {
             "type": "string"
@@ -84200,6 +84471,7 @@
           }
         },
         "required": [
+          "network_id",
           "environment",
           "service",
           "name",
@@ -87629,6 +87901,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.create.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -87902,6 +88181,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.list.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -88154,6 +88440,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.publish.Input/$defs/WorldPolicy",
                 "default": "read_only",
@@ -88398,6 +88691,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/template.publish.Output/$defs/WorldPolicy",
@@ -89285,6 +89585,71 @@
         "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "title": "TokenId",
         "type": "string"
+      },
+      "token.rotate.Input": {
+        "$defs": {
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the bearer of an active delegation without changing its identity.",
+        "properties": {
+          "token_id": {
+            "$ref": "#/components/schemas/token.rotate.Input/$defs/TokenId",
+            "description": "Non-secret credential reference from the issuer's token list."
+          }
+        },
+        "required": [
+          "token_id"
+        ],
+        "title": "RotateToken",
+        "type": "object"
+      },
+      "token.rotate.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Bearer secret. Never log or cache in a receipt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "token",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
       },
       "upload.abort.Input": {
         "$defs": {
@@ -118771,6 +119136,98 @@
         "x-version": 1
       }
     },
+    "/v1/operations/node.secrets": {
+      "post": {
+        "description": "Node only. Resolves the template's names for this exact placement. Send the response only through the server's private startup pipe.",
+        "operationId": "node.secrets",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.secrets.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.secrets.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Deliver a preparing server's private startup credentials to its enrolled node",
+        "x-capability": "node.assignments",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/observe.get": {
       "post": {
         "description": "Stage of your observation. Success means stage active, never before the destination acknowledged.",
@@ -124201,7 +124658,7 @@
     },
     "/v1/operations/secret.delete": {
       "post": {
-        "description": "The service loses access at once. Older backups still hold the sealed value until they expire.",
+        "description": "Block starts that need this secret. Running servers retain their copies until exit. Older backups hold the sealed value until they expire.",
         "operationId": "secret.delete",
         "parameters": [
           {
@@ -124334,7 +124791,7 @@
     },
     "/v1/operations/secret.list": {
       "post": {
-        "description": "Values are never returned. Versions show when a secret was last rotated.",
+        "description": "Returns names, versions and running generations to replace after rotation or deletion. Values are never returned.",
         "operationId": "secret.list",
         "parameters": [
           {
@@ -124407,7 +124864,7 @@
             "session": []
           }
         ],
-        "summary": "List service secrets by environment and service, without values",
+        "summary": "List service secrets and servers still using old versions",
         "x-capability": "secrets.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -124417,7 +124874,7 @@
     },
     "/v1/operations/secret.set": {
       "post": {
-        "description": "Seals the value for one environment and service. Rotating replaces the value at once; the previous value stops working. The value never appears in plans, outputs, audit records or logs.",
+        "description": "Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies.",
         "operationId": "secret.set",
         "parameters": [
           {
@@ -128171,6 +128628,139 @@
           }
         ],
         "summary": "Revoke one of your credentials immediately",
+        "x-capability": "auth.tokens",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/token.rotate": {
+      "post": {
+        "description": "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
+        "operationId": "token.rotate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/token.rotate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/token.rotate.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
         "x-capability": "auth.tokens",
         "x-idempotent": false,
         "x-risk": "write",

@@ -16,8 +16,8 @@ use std::{
 };
 
 use atoll_client::Client;
-use atoll_control::{FetchArtifact, Work, WorldChange};
-use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP};
+use atoll_control::{FetchArtifact, SecretRequest, ServiceSecrets, Work, WorldChange};
+use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP, NODE_SECRETS};
 use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, CallRequest, CallResponse, Cursor, ErrorCode, NetworkId, NodeId};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -123,6 +123,8 @@ pub(crate) enum Failure {
         /// succeed, so this one counts against the restart limit.
         retry: bool,
     },
+    /// Secret delivery failed. The agent checks the current lifetime before reporting it.
+    Secret(ApiError),
     /// Control refused the request. The agent refreshes its assignments.
     Agent(Error),
 }
@@ -153,6 +155,7 @@ impl Failure {
 
 pub(super) struct Prepared {
     pub executable: PathBuf,
+    pub secrets: ServiceSecrets,
     pub lease: Option<fs::File>,
 }
 
@@ -261,17 +264,12 @@ impl Transfer {
                 .as_ref()
                 .and_then(|path| path.parent())
                 .map(PathBuf::from),
-            task: tokio::spawn(async move {
-                self.run(&work).await.map(|executable| Prepared {
-                    executable,
-                    lease: None,
-                })
-            }),
+            task: tokio::spawn(async move { self.run(&work).await }),
             world,
         }
     }
 
-    async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
+    async fn run(&self, work: &Work) -> Result<Prepared, Failure> {
         let fetched = match self.fetch(work).await {
             // Waiting for another transfer took none of this one's time.
             Ok(()) => {
@@ -317,7 +315,27 @@ impl Transfer {
             })?;
         content::configure(&self.directory, provisioned.as_ref())
             .map_err(|_| Failure::fixed("invalid_configuration"))?;
-        Ok(executable)
+        // Fetch only after staging, outside the shared cache lock. A slow
+        // reply must not keep another assignment from renewing its lease.
+        let secrets = if work.manifest.secrets.is_empty() {
+            ServiceSecrets::new()
+        } else {
+            let request = SecretRequest {
+                network_id: self.network_id,
+                node_id: self.node_id,
+                instance_id: work.assignment.id,
+                generation: work.assignment.generation,
+            };
+            control
+                .ask(NODE_SECRETS, &request)
+                .await
+                .map_err(Failure::Secret)?
+        };
+        Ok(Prepared {
+            executable,
+            secrets,
+            lease: None,
+        })
     }
 
     async fn fetch(&self, work: &Work) -> Result<(), Error> {

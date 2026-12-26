@@ -77,6 +77,24 @@ cannot authorize work. The root locks out concurrent agents and records the
 control origin, network, host and environment in `identity.json`. Reuse the
 same origin spelling. No bearer secret is written there or passed to children.
 
+The staff member who issued a regular node token can use `token.rotate`
+with its `token_id` to replace the bearer without changing the registration.
+Update `ATOLL_NODE_TOKEN` and restart the agent. The previous bearer stops
+working at commit. A bundled node gets a fresh bearer on each launch.
+
+## Service secrets
+
+Only a node bound to the group's deployment environment can start a template
+that names secrets. The agent calls `node.secrets` under `node.assignments`
+after preparing the artifacts and rechecking the assignment. The response
+goes through standard input to the detached monitor and then to the server.
+The launch record retains only names. The monitor masks exact values in
+child logs, including matches split across reads. Neither pipe protects
+against a compromised host or a server that deliberately exports its input.
+Use TLS for a remote control connection and restrict access to the host.
+See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
+for rotation, deletion and stale generations.
+
 ## Launch and recovery
 
 Publish the server executable and UTF-8 TOML containing a `[server]` table
