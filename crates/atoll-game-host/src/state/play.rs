@@ -19,7 +19,7 @@ type Checked<T = ()> = Result<T, HostError>;
 #[derive(Clone, Default)]
 pub(crate) struct Play {
     pub(super) owned: bool,
-    pub(super) watching: BTreeSet<Uuid>,
+    pub(crate) watching: BTreeSet<Uuid>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
