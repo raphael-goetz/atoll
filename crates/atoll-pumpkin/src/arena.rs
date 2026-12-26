@@ -264,7 +264,14 @@ impl MatchActions<'_> {
         self.players.apply(&self.world, action)
     }
 
-    /// Release only what the game owns. None ends ownership for the whole round.
+    /// Return controls and the environment immediately. Timed displays finish
+    /// on the presentation clock, which keeps advancing between rounds.
+    pub fn end_round(&self) {
+        self.players.clear(&self.world, None);
+        self.presentation.end_round(&self.world);
+    }
+
+    /// Release everything the game owns, including any closing cues.
     pub fn clear(&self, player: Option<Uuid>) {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);

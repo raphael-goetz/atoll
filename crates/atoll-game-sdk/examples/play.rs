@@ -197,8 +197,23 @@ impl Game for Chase {
         check(ctx, result);
     }
 
-    fn round_ended(&mut self, _: &Ctx, _: RoundOutcome) {
+    fn round_ended(&mut self, ctx: &Ctx, outcome: RoundOutcome) {
         self.remaining = None;
+        if outcome == RoundOutcome::Finished {
+            check(
+                ctx,
+                ctx.title(
+                    None,
+                    Some(TitleCard {
+                        text: "Round over".into(),
+                        subtitle: if self.tagged { "Tagged!" } else { "Time is up" }.into(),
+                        fade_in: 5,
+                        stay: 40,
+                        fade_out: 5,
+                    }),
+                ),
+            );
+        }
     }
 }
 

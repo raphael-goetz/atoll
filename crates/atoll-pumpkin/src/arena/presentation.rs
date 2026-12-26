@@ -236,6 +236,18 @@ impl GamePresentation {
         }
     }
 
+    pub(super) fn end_round(&self, world: &World) {
+        let mut state = lock(&self.state);
+        state.environment.clear(world, &self.rules);
+        let until = state
+            .tick
+            .saturating_add(atoll_types::play::ROUND_END_CUE_TICKS);
+        for viewer in state.viewers.values_mut() {
+            viewer.screen.end_round(until);
+            viewer.audio.end_round(until);
+        }
+    }
+
     pub(super) fn tick(&self, world: &Arc<World>) {
         let mut state = lock(&self.state);
         state.tick = state.tick.saturating_add(1);
@@ -253,6 +265,7 @@ impl GamePresentation {
                 return false;
             }
             viewer.screen.tick(&player, active.huds.as_ref(), now);
+            viewer.audio.tick(&player, active.sounds.as_ref(), now);
             viewer.bolt.tick(&player, now);
             true
         });

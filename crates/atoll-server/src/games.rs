@@ -874,6 +874,10 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
                 Effect::Player(action) => actions.player(action),
+                Effect::RoundEnded => {
+                    actions.end_round();
+                    true
+                }
                 Effect::Clear(player) => {
                     actions.clear(player);
                     true

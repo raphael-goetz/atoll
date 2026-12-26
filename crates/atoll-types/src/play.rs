@@ -99,6 +99,9 @@ pub struct Restrictions {
     pub no_placing: bool,
 }
 
+/// Grace period for boss bars and sounds without an explicit duration.
+pub const ROUND_END_CUE_TICKS: u64 = 100;
+
 /// A command for one viewer, or the whole match if the viewer is absent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Presentation {

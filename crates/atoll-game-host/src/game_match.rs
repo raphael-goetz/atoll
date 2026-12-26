@@ -696,7 +696,7 @@ impl GameMatch {
                 .call_round_ended(store, round, outcome.into())
         });
         self.seal_round(outcome);
-        self.data_mut().release(None);
+        self.data_mut().release_round();
         if delivered {
             self.safe_point();
         }
@@ -819,7 +819,7 @@ impl GameMatch {
         self.reloads = self.reloads.saturating_add(1);
         if let Some(outcome) = finished {
             self.seal_round(outcome);
-            self.data_mut().release(None);
+            self.data_mut().release_round();
         }
         Ok(())
     }

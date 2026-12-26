@@ -224,9 +224,16 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
 
     // The outline survives re-pairing, but not the end of the round.
     games.end_round(id, RoundOutcome::Finished);
+    pursuer.wait_for(
+        |e| matches!(e, BotEvent::Hud(atoll_wire::hud::HudPacket::Title(text)) if text == "Round over"),
+        WAIT,
+    ).await?;
     pursuer
         .wait_for(
-            |e| matches!(e, BotEvent::Effect(Effect::Flags { entity_id, glowing: false }) if *entity_id == body),
+            |e| {
+                assert!(!matches!(e, BotEvent::Hud(atoll_wire::hud::HudPacket::ClearTitles)));
+                matches!(e, BotEvent::Effect(Effect::Flags { entity_id, glowing: false }) if *entity_id == body)
+            },
             WAIT,
         )
         .await?;

@@ -269,6 +269,10 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
     match effect {
         Effect::Present(cue) => describe_cue(bots, cue),
         Effect::Player(action) => describe_action(bots, action),
+        Effect::RoundEnded => (
+            MomentKind::Player,
+            "restored controls and world rules".into(),
+        ),
         Effect::Clear(player) => (
             MomentKind::Player,
             format!("cleared effects for {}", player.as_ref().map_or("all", who)),

@@ -178,6 +178,85 @@ fn title(viewer: Uuid) -> Presentation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn round_end_restores_rules_now_and_expires_only_the_old_displays() -> Result {
+    use atoll_types::play::ROUND_END_CUE_TICKS;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let f = Fixture::new().await?;
+    let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let viewer = Some(a.gameprofile.id);
+    let bar = |slot| Presentation::BossBar {
+        viewer,
+        slot,
+        value: Some(Bar {
+            text: "Final".into(),
+            color: BarColor::Purple,
+            progress: 1.,
+        }),
+    };
+    let sound = |name: &str| Presentation::Play {
+        viewer,
+        name: name.into(),
+        at: None,
+        volume: 1.,
+        pitch: 1.,
+        channel: Category::Ambient,
+    };
+    assert!(f.send(Presentation::Restrict(Restrictions {
+        no_hunger: true,
+        ..Default::default()
+    })));
+    assert!(f.send(title(a.gameprofile.id)));
+    assert!(f.send(bar(0)));
+    assert!(f.send(bar(1)));
+    assert!(f.send(sound("block.note_block.bell")));
+    assert!(f.send(sound("block.note_block.pling")));
+    assert!(!f.game.rules.hunger.load(Relaxed));
+    f.game.end_round(&f.world);
+    assert!(f.game.rules.hunger.load(Relaxed));
+    let opening = collect(&a, &mut peer).await?;
+    assert!(opening.hud.contains(&HudPacket::Title("Round".into())));
+    assert!(!opening.hud.contains(&HudPacket::ClearTitles));
+    assert_eq!(opening.audio.len(), 2);
+    let bars: Vec<_> = opening
+        .hud
+        .into_iter()
+        .filter_map(|p| match p {
+            HudPacket::BossAdded { uuid, .. } => Some(uuid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), 2);
+    for _ in 0..6 {
+        f.game.tick(&f.world);
+    }
+    assert!(lock(&a.title_owner).is_some());
+    f.game.tick(&f.world);
+    assert!(lock(&a.title_owner).is_none());
+    assert!(f.send(bar(1)));
+    assert!(f.send(sound("block.note_block.pling")));
+    for _ in 7..ROUND_END_CUE_TICKS {
+        f.game.tick(&f.world);
+    }
+    let expired = collect(&a, &mut peer).await?;
+    assert_eq!(
+        expired.hud,
+        [HudPacket::ClearTitles, HudPacket::BossRemoved(bars[0])]
+    );
+    assert!(
+        matches!(expired.audio.as_slice(), [_, SoundPacket::Stop { name: Some(name), .. }] if name.ends_with("bell"))
+    );
+    f.game.clear(&f.world, None);
+    let closed = collect(&a, &mut peer).await?;
+    assert_eq!(closed.hud, [HudPacket::BossRemoved(bars[1])]);
+    assert!(
+        matches!(closed.audio.as_slice(), [SoundPacket::Stop { name: Some(name), .. }] if name.ends_with("pling"))
+    );
+    a.client.clear_player();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> Result {
     let f = Fixture::new().await?;
     let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;

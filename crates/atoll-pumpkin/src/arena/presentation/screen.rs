@@ -17,7 +17,7 @@ const ACTION_TICKS: u64 = 60;
 pub(super) struct Screen {
     title: Option<(Uuid, u64)>,
     action: Option<(Uuid, u64)>,
-    bars: [Option<(Uuid, Bar)>; 4],
+    bars: [Option<(Uuid, Bar, Option<u64>)>; 4],
 }
 
 fn color(value: BarColor) -> VarInt {
@@ -90,16 +90,16 @@ impl Screen {
             return false;
         };
         let Some(value) = value else {
-            if let Some((id, _)) = current.take()
+            if let Some((id, ..)) = current.take()
                 && crate::scenes::connected(player)
             {
                 player.try_send_client_packet(&CBossEvent::new(&id, BosseventAction::Remove));
             }
             return true;
         };
-        let id = current.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
+        let id = current.as_ref().map_or_else(Uuid::new_v4, |(id, ..)| *id);
         let send = |action| player.try_send_client_packet(&CBossEvent::new(&id, action));
-        if let Some((_, old)) = current {
+        if let Some((_, old, _)) = current {
             if old.text != value.text {
                 send(BosseventAction::UpdateTile(TextComponent::text(
                     value.text.clone(),
@@ -123,11 +123,22 @@ impl Screen {
                 flags: 0,
             });
         }
-        *current = Some((id, value.clone()));
+        *current = Some((id, value.clone(), None));
         true
     }
 
+    pub(super) fn end_round(&mut self, until: u64) {
+        for (_, _, deadline) in self.bars.iter_mut().flatten() {
+            deadline.get_or_insert(until);
+        }
+    }
+
     pub(super) fn tick(&mut self, player: &Player, huds: Option<&Huds>, now: u64) {
+        for slot in 0..4 {
+            if matches!(&self.bars[slot], Some((_, _, Some(until))) if now >= *until) {
+                self.bar(player, slot as u8, None);
+            }
+        }
         if self.title.is_some_and(|(_, until)| now >= until) {
             self.clear_title(player, huds);
         }

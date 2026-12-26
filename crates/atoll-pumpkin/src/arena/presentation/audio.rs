@@ -36,6 +36,7 @@ pub(super) fn key(name: &str) -> Option<Key> {
 }
 
 struct Voice {
+    until: Option<u64>,
     event: Key,
     channel: SoundChannel,
     playback: Option<PlaybackId>,
@@ -91,11 +92,31 @@ impl Audio {
             Self::release(player, sounds, [old]);
         }
         self.0.push_back(Voice {
+            until: None,
             event: event.clone(),
             channel,
             playback,
         });
         true
+    }
+
+    pub(super) fn end_round(&mut self, until: u64) {
+        for voice in &mut self.0 {
+            voice.until.get_or_insert(until);
+        }
+    }
+
+    pub(super) fn tick(&mut self, player: &Player, sounds: Option<&Sounds>, now: u64) {
+        // Replaying the same pair replaces it at the back. A prior round's
+        // deadline can never stop a cue from the next one.
+        let expired = self
+            .0
+            .iter()
+            .take_while(|v| v.until.is_some_and(|t| t <= now))
+            .count();
+        if expired != 0 {
+            Self::release(player, sounds, self.0.drain(..expired));
+        }
     }
 
     pub(super) fn stop(

@@ -19,6 +19,7 @@ type Checked<T = ()> = Result<T, HostError>;
 #[derive(Clone, Default)]
 pub(crate) struct Play {
     pub(super) owned: bool,
+    displays: bool,
     pub(crate) watching: BTreeSet<Uuid>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
@@ -62,8 +63,32 @@ impl Play {
 }
 
 impl MatchData {
+    /// A cue from the final callback must survive the very batch that sent it.
+    /// Keep ownership for a subsequent leave, trap, reload or close.
+    pub(crate) fn release_round(&mut self) {
+        if !self.play.displays {
+            self.release(None);
+            return;
+        }
+        self.clear_projection(None);
+        if std::mem::take(&mut self.play.owned) {
+            self.effects.push(Effect::RoundEnded);
+        }
+    }
+
     /// Cleanup is host-owned. A guest cannot consume its budget or suppress it.
     pub(crate) fn release(&mut self, player: Option<Uuid>) {
+        self.clear_projection(player);
+        if self.play.owned || self.play.displays {
+            self.effects.push(Effect::Clear(player));
+            if player.is_none() {
+                self.play.owned = false;
+                self.play.displays = false;
+            }
+        }
+    }
+
+    fn clear_projection(&mut self, player: Option<Uuid>) {
         if let Some(uuid) = player {
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
@@ -73,12 +98,6 @@ impl MatchData {
             self.play.watching.clear();
             self.play.health.clear();
             self.play.cooldowns.clear();
-        }
-        if self.play.owned {
-            self.effects.push(Effect::Clear(player));
-            if player.is_none() {
-                self.play.owned = false;
-            }
         }
     }
 }
@@ -152,7 +171,10 @@ impl MatchState {
     }
 
     fn present(&mut self, cue: Cue) -> Checked {
-        self.effect(Effect::Present(cue))
+        let display = !matches!(cue, Cue::Restrict(_) | Cue::Sky { .. } | Cue::Dust { .. });
+        self.effect(Effect::Present(cue))?;
+        self.data.play.displays |= display;
+        Ok(())
     }
 }
 

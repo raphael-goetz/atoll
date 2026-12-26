@@ -112,7 +112,9 @@ pub enum Effect {
     Player(PlayerAction),
     /// A viewer-scoped cue or an environmental change.
     Present(Presentation),
-    /// Undo this guest's changes for a departing player or the whole round.
+    /// Restore controls and world rules, allowing the last cues to run out.
+    RoundEnded,
+    /// Undo all changes for a departing player or the entire guest.
     Clear(Option<Uuid>),
     /// A system message to every player in the match.
     Broadcast {
@@ -204,6 +206,7 @@ impl Effect {
             | Effect::SetBlock { .. }
             | Effect::Figure { .. }
             | Effect::Score { .. }
+            | Effect::RoundEnded
             | Effect::Clear(_) => true,
         }
     }

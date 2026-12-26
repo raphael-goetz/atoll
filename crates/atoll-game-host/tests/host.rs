@@ -674,6 +674,35 @@ fn original_contract_runs_without_the_optional_input_export() -> Result {
 }
 
 #[test]
+fn closing_cues_outlive_the_round_but_not_the_build() -> Result {
+    use atoll_game_host::Presentation;
+    let host = host()?;
+    let mut manifest = GameManifest::new("closing", "1");
+    manifest.capabilities.extend(Capability::ALL);
+    host.activate(manifest, &fs::read(fixtures()?.play)?)?;
+    let mut game = host.create_match(1, 0, "closing")?;
+    let runner = Uuid::from_u128(1);
+    game.player_joined(runner, "Runner");
+    game.start_round();
+    game.take_effects();
+    game.end_round(RoundOutcome::Finished);
+    let effects = game.take_effects();
+    assert!(
+        matches!(effects.as_slice(),
+            [Effect::Present(Presentation::Title { viewer: None, card: Some(card) }), Effect::RoundEnded]
+                if card.text == "Round over"
+        ),
+        "{effects:?}"
+    );
+    game.player_left(runner);
+    assert_eq!(game.take_effects(), [Effect::Clear(Some(runner))]);
+    game.close();
+    game.close();
+    assert_eq!(game.take_effects(), [Effect::Clear(None)]);
+    Ok(())
+}
+
+#[test]
 fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     use atoll_game_host::{MatchInput, PlayerAction, Presentation};
     let host = host()?;

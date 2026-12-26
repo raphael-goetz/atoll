@@ -69,7 +69,7 @@ pub(super) struct Body {
     watching: Option<ReturnPoint>,
     held: bool,
     selected: u8,
-    bars: [Option<String>; 4],
+    bars: [Option<(String, Option<u64>)>; 4],
     cooldowns: BTreeMap<String, u64>,
 }
 
@@ -150,14 +150,40 @@ impl Arena {
     ) -> Result<(), Fault> {
         match effect {
             Effect::SetBlock { pos, state } => self.blocks.set(*pos, *state)?,
-            Effect::Present(cue) => present(bots, cue),
+            Effect::Present(cue) => {
+                if matches!(cue, Cue::BossBar { .. }) {
+                    for bot in bots.iter_mut() {
+                        for bar in &mut bot.body.bars {
+                            if matches!(bar, Some((_, Some(until))) if tick >= *until) {
+                                *bar = None;
+                            }
+                        }
+                    }
+                }
+                present(bots, cue);
+            }
             Effect::Player(action) => self.update(bots, tick, action),
-            Effect::Clear(only) => {
+            Effect::Clear(_) | Effect::RoundEnded => {
+                let only = if let Effect::Clear(only) = effect {
+                    *only
+                } else {
+                    None
+                };
                 for bot in bots {
                     if only.is_none_or(|id| id == bot.uuid) {
                         bot.watch(false);
+                        let mut bars = Default::default();
+                        if matches!(effect, Effect::RoundEnded) {
+                            bars = std::mem::take(&mut bot.body.bars);
+                            for (_, deadline) in bars.iter_mut().flatten() {
+                                deadline.get_or_insert(
+                                    tick.saturating_add(atoll_types::play::ROUND_END_CUE_TICKS),
+                                );
+                            }
+                        }
                         bot.body = Body {
                             look: bot.body.look,
+                            bars,
                             ..Body::default()
                         };
                     }
@@ -353,12 +379,12 @@ fn present(bots: &mut [Bot], cue: &Cue) {
                 // Changing just the colour or progress sends no title.
                 let old = &mut bot.body.bars[usize::from(*slot)];
                 let text = value.as_ref().map(|bar| bar.text.as_str());
-                if old.as_deref() != text {
-                    if let Some(text) = text {
-                        bot.ears.push(text);
-                    }
-                    *old = text.map(str::to_owned);
+                if old.as_ref().map(|(name, _)| name.as_str()) != text
+                    && let Some(text) = text
+                {
+                    bot.ears.push(text);
                 }
+                *old = text.map(|text| (text.to_owned(), None));
             }
             _ => {}
         }
@@ -629,6 +655,18 @@ mod tests {
         present(&mut bots, &bar(None, Some(0.5)));
         assert!(bots[0].ears.hear("Time left"));
         assert!(!bots[1].ears.hear("Time left"));
+
+        let mut arena = Arena::default();
+        arena.apply(&mut bots, 1, &Effect::RoundEnded).unwrap();
+        let refresh = Effect::Present(bar(first, Some(0.8)));
+        arena.apply(&mut bots, 2, &refresh).unwrap();
+        assert!(!bots[0].ears.hear("Time left"));
+        let after = 1 + atoll_types::play::ROUND_END_CUE_TICKS;
+        arena
+            .apply(&mut bots, after, &Effect::Present(bar(None, Some(0.8))))
+            .unwrap();
+        assert!(!bots[0].ears.hear("Time left"));
+        assert!(bots[1].ears.hear("Time left"));
 
         let cue = Cue::Play {
             viewer: first,
