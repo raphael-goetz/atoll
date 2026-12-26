@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 use super::{Launch, Status, TURN, console};
@@ -32,6 +32,8 @@ struct Shared {
     status: Mutex<Option<Status>>,
     lines: Mutex<Vec<Line>>,
     delivered: Mutex<Vec<Line>>,
+    /// Start of the round of changes under way.
+    changing: Mutex<Option<Instant>>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -73,6 +75,11 @@ impl Disk {
             return Err(io::Error::other("cannot read the instance directory"));
         }
         Ok(self.shared.stop.load(Relaxed))
+    }
+
+    /// Since when the current round of changes has been waiting for the disk.
+    pub(super) fn busy_since(&self) -> Option<Instant> {
+        *lock(&self.shared.changing)
     }
 
     /// The instruction files as last read.
@@ -144,6 +151,7 @@ fn change(
 ) {
     let mut last = None;
     while !shared.done.load(Relaxed) {
+        *lock(&shared.changing) = Some(Instant::now());
         let status = lock(&shared.status).take();
         if let Some(status) = status {
             // A detached monitor can outlive its agent or supervise a
@@ -165,6 +173,7 @@ fn change(
         last = console::delivered(&delivered).or(last);
         let next = console::pending(directory, last.as_deref());
         *lock(&shared.lines) = next;
+        *lock(&shared.changing) = None;
         thread::park_timeout(TURN);
     }
 }

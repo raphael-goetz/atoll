@@ -617,6 +617,8 @@ struct Health {
     turn: Instant,
     started: Instant,
     last: Option<Instant>,
+    /// The disk operation under way and how much of it was already excused.
+    disk: Option<(Instant, Duration)>,
 }
 
 impl Health {
@@ -630,6 +632,7 @@ impl Health {
             turn: now,
             started: now,
             last: None,
+            disk: None,
         }
     }
 
@@ -645,6 +648,28 @@ impl Health {
             self.last = self.last.map(|last| last + stall);
             stall
         })
+    }
+
+    /// Leave out the time in which the disk is blocked. The server may wait
+    /// for the same disk, on its only thread, and then reports nothing. One
+    /// operation excuses at most as much as a server waits for its monitor.
+    fn excuse_disk(&mut self, now: Instant, busy: Option<Instant>) {
+        let Some(since) = busy else {
+            self.disk = None;
+            return;
+        };
+        let blocked = now.duration_since(since).min(runtime::PATIENCE);
+        if blocked < Self::STALL {
+            return;
+        }
+        let excused = match self.disk {
+            Some((start, excused)) if start == since => excused,
+            _ => Duration::ZERO,
+        };
+        self.disk = Some((since, blocked));
+        self.last = self
+            .last
+            .map(|last| (last + blocked.saturating_sub(excused)).min(now));
     }
 
     fn lost(&self, now: Instant) -> bool {
@@ -686,6 +711,7 @@ impl Watch<'_> {
                 link.excuse(stall);
                 stopping = stopping.map(|stop| stop + stall);
             }
+            health.excuse_disk(now, self.disk.busy_since());
             let mut changed = false;
             if !requested && self.disk.stop_requested()? {
                 requested = true;
@@ -1111,14 +1137,53 @@ pub(crate) mod tests {
         assert!(health.lost(at(55_000)));
     }
 
+    #[test]
+    fn a_blocked_disk_does_not_count_against_the_server_for_30_seconds() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let ended = |busy: &dyn Fn(u64) -> Option<Instant>| {
+            let mut health = Health::new(start);
+            health.last = Some(start);
+            (0..120_000).step_by(25).find(|&millis| {
+                health.turn(at(millis));
+                health.excuse_disk(at(millis), busy(millis));
+                health.lost(at(millis))
+            })
+        };
+        // The server never answers again. A disk that works excuses nothing,
+        // and neither do operations that end within a second.
+        assert_eq!(ended(&|_| None), Some(5_000));
+        assert_eq!(ended(&|now| Some(at(now / 900 * 900))), Some(5_000));
+        // Blocked from the first second until the 21st, or for good.
+        let until = |end| move |now| (1_000..end).contains(&now).then(|| at(1_000));
+        assert_eq!(ended(&until(21_000)), Some(25_000 - 25));
+        assert_eq!(ended(&until(u64::MAX)), Some(35_000));
+        // Blocked again and again, with a second in between.
+        let again = |now: u64| (now % 10_000 >= 1_000).then(|| at(now / 10_000 * 10_000 + 1_000));
+        assert!(ended(&again).is_some_and(|end| (25_000..60_000).contains(&end)));
+    }
+
+    /// A monitor thread over a stand-in for the server, with a disk whose
+    /// writes report their start and then wait until the test lets them end.
     #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_blocked_disk_does_not_keep_the_server_waiting() -> io::Result<()> {
+    struct Stage {
+        dir: tempfile::TempDir,
+        server: crate::RuntimeLink,
+        report: RuntimeReport,
+        _endpoint: TcpListener,
+        input: Option<process::ChildStdin>,
+        writes: std::sync::mpsc::Receiver<Status>,
+        release: std::sync::mpsc::Sender<()>,
+        monitor: thread::JoinHandle<io::Result<(&'static str, Status)>>,
+    }
+
+    #[cfg(unix)]
+    fn stage() -> io::Result<Stage> {
         use std::sync::mpsc;
 
         let directory = tempfile::tempdir()?;
         let dir = directory.path().to_owned();
-        let (mut launch, mut link, mut server, mut report) = runtime::tests::linked_pair()?;
+        let (mut launch, mut link, server, report) = runtime::tests::linked_pair()?;
         let endpoint = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         launch.port = endpoint.local_addr()?.port();
         launch.grace_ms = 60_000;
@@ -1153,10 +1218,61 @@ pub(crate) mod tests {
                 capture: &Capture::default(),
             }
             .run(&mut child, &mut link)?;
+            child.kill()?;
             child.wait()?;
             drop(disk);
             Ok((reason, state))
         });
+        Ok(Stage {
+            dir: directory,
+            server,
+            report,
+            _endpoint: endpoint,
+            input,
+            writes,
+            release,
+            monitor,
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_that_waits_for_the_blocked_disk_itself_is_kept() -> io::Result<()> {
+        let mut stage = stage()?;
+        let first = stage.writes.recv().map_err(io::Error::other)?;
+        assert!(!first.ready);
+        for _ in 0..5 {
+            stage.report.metrics.tick_count += 1;
+            stage.server.report(&stage.report).await?;
+        }
+        // The only thread of the server waits for the disk, for longer than
+        // the health window. This silence is the case, not a wait for it.
+        thread::sleep(Health::LIMIT + Duration::from_secs(2));
+        stage.report.metrics.tick_count += 1;
+        stage.server.report(&stage.report).await?;
+        // The disk works again. A silent server now has no excuse.
+        drop(stage.release);
+        let (reason, _) = stage
+            .monitor
+            .join()
+            .map_err(|_| io::Error::other("monitor"))??;
+        assert_eq!(reason, "health_timeout");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_disk_does_not_keep_the_server_waiting() -> io::Result<()> {
+        let Stage {
+            dir,
+            mut server,
+            mut report,
+            _endpoint,
+            input,
+            writes,
+            release,
+            monitor,
+        } = stage()?;
         // The first sample is stuck from here on.
         let first = writes.recv().map_err(io::Error::other)?;
         assert!(!first.drained);
@@ -1165,7 +1281,7 @@ pub(crate) mod tests {
             server.report(&report).await?;
         }
         // A stop still arrives, and so does the closed admission.
-        File::create_new(dir.join("stop"))?;
+        File::create_new(dir.path().join("stop"))?;
         while !server.draining() {
             report.metrics.tick_count += 1;
             server.report(&report).await?;
