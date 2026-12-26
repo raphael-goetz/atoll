@@ -34,7 +34,9 @@ use tokio::{
 use crate::monitor::Launch;
 
 const VERSION: u8 = 1;
-// Includes 32 map-pinned matches and a bounded development profile.
+// Only an authenticated development launch opts into larger frames. Other
+// runtimes may be running under a monitor from before development profiles.
+const LEGACY_FRAME: usize = 8 * 1024;
 const MAX_FRAME: usize = 12 * 1024;
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
@@ -526,7 +528,12 @@ fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
 // with many kinds reports without them instead.
 fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
     let bytes = encode(report)?;
-    if bytes.len() < MAX_FRAME || report.mobs.is_none() {
+    let limit = if report.dev.is_some() {
+        MAX_FRAME
+    } else {
+        LEGACY_FRAME
+    };
+    if bytes.len() < limit || report.mobs.is_none() {
         return Ok(bytes);
     }
     encode(&RuntimeReport {
@@ -797,11 +804,19 @@ mod tests {
             last_command: None,
         });
         report.mobs = mobs(MAX_MOB_KINDS);
-        assert!(encode(&report)?.len() >= MAX_FRAME);
+        assert!(encode(&report)?.len() >= LEGACY_FRAME);
         let expected = RuntimeReport {
             mobs: None,
             ..report.clone()
         };
+        assert_eq!(sent(&report)?, expected);
+        // A monitor that asked for diagnostics accepts the larger report.
+        report.dev = Some(atoll_control::DevReport::default());
+        report.mobs = mobs(48);
+        let length = encode(&report)?.len();
+        assert!((LEGACY_FRAME..MAX_FRAME).contains(&length), "{length}");
+        assert_eq!(sent(&report)?, report);
+        report.dev = None;
         assert_eq!(sent(&report)?, expected);
         Ok(())
     }
