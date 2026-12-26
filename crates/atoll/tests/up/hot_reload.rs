@@ -8,6 +8,7 @@ use atoll_wire::{
     items::{ItemPacket, SlotStack},
     menus::WindowPacket,
     packs::Status,
+    player::PlayerPacket,
 };
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
@@ -63,20 +64,24 @@ struct Viewer {
     wire: Receiver<BotEvent>,
     visible: BTreeSet<i32>,
     offer: Option<String>,
+    /// The menu the client shows, 0 for none.
     window: i32,
+    /// What the client holds in its first hotbar slot now.
+    hand: Option<SlotStack>,
 }
 
 /// The first hotbar slot is 36 in both the player window and our one-row
 /// menu. A direct inventory update numbers the same slot from zero.
-fn held(event: &BotEvent) -> Option<&SlotStack> {
+/// The outer `None` stands for an event that says nothing about the slot.
+fn held(event: &BotEvent) -> Option<Option<&SlotStack>> {
     match event {
         BotEvent::Item(
             ItemPacket::Slot {
                 slot: 36, stack, ..
             }
             | ItemPacket::Inventory { slot: 0, stack },
-        ) => stack.as_ref(),
-        BotEvent::Item(ItemPacket::Content { slots, .. }) => slots.get(36)?.as_ref(),
+        ) => Some(stack.as_ref()),
+        BotEvent::Item(ItemPacket::Content { slots, .. }) => Some(slots.get(36)?.as_ref()),
         _ => None,
     }
 }
@@ -117,6 +122,7 @@ impl Viewer {
             visible: BTreeSet::new(),
             offer: None,
             window: 0,
+            hand: None,
         })
     }
 
@@ -130,6 +136,8 @@ impl Viewer {
         let mut input = server.clone();
         input["player"] = json!(self.bot.uuid());
         input["menu"] = menu.clone();
+        // A page the client got earlier must not count as this one.
+        self.catch_up();
         if let Err(error) = relay(staff, "menu.open", input).await {
             // Report an intervening disconnect or transfer at its source.
             self.check_wire(None, false)?;
@@ -145,6 +153,9 @@ impl Viewer {
     }
 
     fn observe(&mut self, event: BotEvent, waiting: bool) -> Result<()> {
+        if let Some(stack) = held(&event) {
+            self.hand = stack.cloned();
+        }
         match event {
             BotEvent::PackPush { pack, in_play } => {
                 ensure!(in_play && self.offer.is_none(), "unexpected pack offer");
@@ -159,8 +170,16 @@ impl Viewer {
             BotEvent::Reconfigured { .. }
             | BotEvent::Disconnect { .. }
             | BotEvent::Transfer { .. } => anyhow::bail!("player moved: {event:?}"),
+            // Whoever dies drops the items this test is about.
+            BotEvent::Player(PlayerPacket::Death(cause)) => {
+                anyhow::bail!("player died: {cause}")
+            }
+            BotEvent::Player(PlayerPacket::Health { health, .. }) if health <= 0. => {
+                anyhow::bail!("player died")
+            }
+            BotEvent::Window(WindowPacket::Close(id)) if id == self.window => self.window = 0,
             _ if waiting => ensure!(
-                !held(&event).is_some_and(|stack| stack
+                !held(&event).flatten().is_some_and(|stack| stack
                     .component("minecraft:item_model")
                     .is_some_and(|s| s.contains("port:pass"))),
                 "the model appeared before Loaded"
@@ -189,7 +208,9 @@ impl Viewer {
     }
 
     /// Keep the original open window and stack until this release takes over.
-    /// They can be closed and refreshed in either order.
+    /// They can be closed and refreshed in either order. This reads what the
+    /// client shows after every event so far, so it does not matter whether
+    /// the change arrived before or after the call.
     async fn updated(
         &mut self,
         item: &Value,
@@ -198,49 +219,66 @@ impl Viewer {
         model: bool,
         pending: Option<&str>,
     ) -> Result<()> {
-        let window = self.window;
-        let mut closed = window == 0;
-        let observe = |event: &BotEvent| matches!(event, BotEvent::Window(WindowPacket::Close(id)) if *id == window);
         if let Some(expected) = pending {
-            let event = self
+            timeout(WAIT, async {
+                while self.offer.is_none() {
+                    let event = self.wire.recv().await?;
+                    self.observe(event, true)?;
+                }
+                anyhow::Ok(())
+            })
+            .await
+            .context("waiting for the live offer")??;
+            self.check_wire(Some(expected), true)?;
+            let pack = self
                 .bot
-                .wait_for(
-                    |event| {
-                        closed |= observe(event);
-                        matches!(event, BotEvent::PackPush { .. })
-                    },
-                    WAIT,
-                )
+                .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
                 .await?;
             let BotEvent::PackPush {
                 pack,
                 in_play: true,
-            } = event
+            } = pack
             else {
                 anyhow::bail!("no live offer");
             };
-            self.check_wire(Some(expected), true)?;
+            ensure!(pack.sha1 == expected, "an older offer was still unread");
             self.bot.respond_pack(pack.uuid, Status::Loaded).await?;
         }
-        let mut refreshed = false;
-        self.bot
-            .wait_for(
-                |event| {
-                    closed |= observe(event);
-                    refreshed |= held(event)
-                        .is_some_and(|stack| matches_item(stack, item, name, limit, model));
-                    closed && refreshed
-                },
-                WAIT,
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "waiting for {name} with limit {limit}, closed {closed}, refreshed {refreshed}"
-                )
-            })?;
-        self.window = 0;
+        let done = timeout(WAIT, async {
+            while self.window != 0
+                || !self.wire.is_empty()
+                || !self
+                    .hand
+                    .as_ref()
+                    .is_some_and(|stack| matches_item(stack, item, name, limit, model))
+            {
+                let event = self.wire.recv().await?;
+                self.observe(event, false)?;
+            }
+            anyhow::Ok(())
+        })
+        .await;
+        match done {
+            Ok(result) => {
+                result.with_context(|| format!("waiting for {name} with limit {limit}"))?;
+            }
+            Err(_) => anyhow::bail!(
+                "no {name} with limit {limit} after {WAIT:?}: window {}, first slot {:?}",
+                self.window,
+                self.hand
+            ),
+        }
+        // The bot's own receiver still holds what was read here. The next
+        // menu must not be mistaken for one of those pages.
+        self.catch_up();
         Ok(())
+    }
+
+    /// Let the bot's own receiver start at the present. The separate observer
+    /// keeps its place and still checks every event.
+    fn catch_up(&mut self) {
+        let since = self.bot.events().resubscribe();
+        *self.bot.events() = since;
     }
 }
 
@@ -316,11 +354,9 @@ impl Stool {
         .await
         .context("waiting for the original stool")??;
         viewer.check_wire(offer, false)?;
-        let bot = &mut viewer.bot;
         // Ignore an earlier withdrawal of the display while the pack loaded.
-        // The separate connection observer still checks every event.
-        let since = bot.events().resubscribe();
-        *bot.events() = since;
+        viewer.catch_up();
+        let bot = &mut viewer.bot;
         let height = sit_and_stand(bot, self.cell, self.shown, None).await?;
         ensure!(
             (height - expected).abs() < 0.001,
