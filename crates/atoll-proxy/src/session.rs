@@ -459,6 +459,7 @@ impl<'a> Session<'a> {
                     .await;
             }
         };
+        self.play.abandon_held().await?;
         self.play
             .client
             .leave_play(None, &self.play.target.gate)
@@ -646,6 +647,7 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
         }
+        self.play.abandon_held().await?;
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
         self.play.at(Step::Leaving);
@@ -735,6 +737,7 @@ impl<'a> Session<'a> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
+        self.play.abandon_held().await?;
         if matches!(self.play.step, Step::AwaitingServer | Step::ConfirmingSeat) {
             let server = self.play.target.server.as_ref();
             tracing::warn!(
@@ -945,6 +948,19 @@ impl Play<'_> {
         .await;
     }
 
+    /// The server that these packets were for never took the player. Call this
+    /// before the client's next packet is read, so that newer settings win.
+    async fn abandon_held(&mut self) -> Result<(), ProxyError> {
+        let unsent = self.held.abandon(&mut self.client.state)?;
+        for (uuid, status) in unsent.packs {
+            self.client.pack_response(uuid, status, None, true).await?;
+        }
+        if unsent.message {
+            self.client.pending_notice = Some("Message not delivered. Send it again.".into());
+        }
+        Ok(())
+    }
+
     fn departing(&mut self) {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.departing();
@@ -1003,8 +1019,6 @@ impl Play<'_> {
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
-        // They belong to the world being left.
-        self.held.clear();
         self.at(Step::Configuring);
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();

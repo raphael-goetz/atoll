@@ -225,3 +225,25 @@ async fn a_player_who_dies_while_arriving_respawns_and_keeps_the_seat() -> Resul
     bot.disconnect().await?;
     network.stop().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_a_server_that_never_takes_the_player_is_reported_as_lost() -> Result {
+    let mut network = network(Duration::from_secs(20)).await?;
+    network.prove.send_replace(false);
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Early")).await?;
+    timeout(WAIT, network.loaded.recv())
+        .await?
+        .ok_or("no arrival")?;
+    bot.chat("said to nobody").await?;
+    // Give the proxy time to read it before the server goes away.
+    sleep(Duration::from_millis(500)).await;
+    timeout(WAIT, network.server.shutdown()).await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text == "Message not delivered. Send it again."),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.api.abort();
+    Ok(())
+}

@@ -4,7 +4,12 @@
 
 use std::collections::VecDeque;
 
-use atoll_wire::switch::{ClientState, Hold};
+use atoll_wire::{
+    WireError,
+    packs::Status,
+    switch::{ClientPacket, ClientState, Hold},
+};
+use uuid::Uuid;
 
 /// Pumpkin kicks a client after a burst of 500 packets. The rest is for what
 /// arrives while the queue is being emptied.
@@ -16,6 +21,14 @@ const BYTES: usize = 1 << 20;
 pub(super) struct Held {
     packets: VecDeque<(Option<i32>, Vec<u8>)>,
     bytes: usize,
+}
+
+/// What a queue leaves behind when its server never takes the player.
+#[derive(Default)]
+pub(super) struct Unsent {
+    /// The player said something that nobody will read.
+    pub(super) message: bool,
+    pub(super) packs: Vec<(Uuid, Status)>,
 }
 
 impl Held {
@@ -49,11 +62,32 @@ impl Held {
         self.bytes -= packet.len();
         Some(packet)
     }
+
+    /// Empty the queue without a server. Settings, plugin channels and the
+    /// chat session belong to the client, and the next server needs them.
+    pub(super) fn abandon(&mut self, state: &mut ClientState) -> Result<Unsent, WireError> {
+        let mut unsent = Unsent::default();
+        while let Some(packet) = self.next() {
+            match state.observe(&packet, true)? {
+                ClientPacket::Chat | ClientPacket::ChatCommand(_) | ClientPacket::Command(_) => {
+                    unsent.message = true;
+                }
+                ClientPacket::PackResponse { uuid, status } => unsent.packs.push((uuid, status)),
+                ClientPacket::Acknowledged => {
+                    return Err(WireError::Invalid(
+                        "unexpected configuration acknowledgement",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(unsent)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use atoll_wire::{WireError, serverbound};
+    use atoll_wire::{serverbound, switch::registration};
 
     use super::*;
 
@@ -98,6 +132,20 @@ mod tests {
         assert_eq!(held.packets.len(), PACKETS);
         let loaded = serverbound::player_loaded()?;
         assert_eq!(held.hold(loaded.clone()), Some(loaded));
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_without_a_server_keeps_the_clients_state() -> Result<(), WireError> {
+        let mut state = ClientState::default();
+        let mut held = Held::default();
+        let channels = registration(&["test:late"], true, true)?;
+        held.hold(channels.clone());
+        assert!(!held.abandon(&mut state)?.message);
+        assert_eq!(state.play_registration()?, Some(channels));
+        held.hold(serverbound::chat("lost")?);
+        assert!(held.abandon(&mut state)?.message);
+        assert!(!held.abandon(&mut state)?.message);
         Ok(())
     }
 }
