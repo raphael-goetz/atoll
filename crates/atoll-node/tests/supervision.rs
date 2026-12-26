@@ -47,7 +47,11 @@ async fn main() -> Result {
         }
         return Ok(());
     }
-    acceptance().await?;
+    // Keep recovery and transfer failures separate. Each uses its own
+    // enrolled node, store and process inventory.
+    acceptance(Scenario::LocalSecrets).await?;
+    println!("service secret startup, rotation, recovery and deletion passed");
+    acceptance(Scenario::Dedicated).await?;
     println!("node supervision acceptance passed");
     Ok(())
 }
@@ -160,7 +164,12 @@ async fn launch_with_a_map(running: &Path) -> Result {
     Ok(())
 }
 
-async fn acceptance() -> Result {
+enum Scenario {
+    LocalSecrets,
+    Dedicated,
+}
+
+async fn acceptance(scenario: Scenario) -> Result {
     let store_dir = tempfile::tempdir()?;
     let store = Store::open(store_dir.path())?;
     let auth = Authenticator::new(store.clone());
@@ -172,7 +181,7 @@ async fn acceptance() -> Result {
     let downloads = Arc::new(AtomicUsize::new(0));
     let count = downloads.clone();
     // The first transfer meets a short control failure.
-    let fail = Arc::new(AtomicBool::new(true));
+    let fail = Arc::new(AtomicBool::new(matches!(scenario, Scenario::Dedicated)));
     let hold = Arc::new(Hold::default());
     let held = hold.clone();
     let requests = Arc::new(AtomicUsize::new(0));
@@ -311,6 +320,12 @@ async fn acceptance() -> Result {
     assert!(
         matches!(client(enrollment)?.plan("node.enroll", &reference).await, Err(e) if e.code == ErrorCode::Forbidden)
     );
+    if matches!(scenario, Scenario::LocalSecrets) {
+        drop(agent);
+        let result = local_recovery(root.path(), &owner, &store, &origin, token, network).await;
+        service.abort();
+        return result;
+    }
     let template = change(
         &owner,
         "template.create",
@@ -547,7 +562,6 @@ async fn acceptance() -> Result {
     .await?;
     agent.shutdown().await?;
     drop(agent);
-    local_recovery(&host, &store, &origin, token, network).await?;
     let mut agent = open(None)?;
     change(
         &host.owner,
@@ -724,7 +738,39 @@ async fn slow_transfer(
         let last = samples.last().ok_or("health not found")?;
         let age = Timestamp::now().duration_since(last.at).unwrap_or_default();
         assert!(age < Duration::from_secs(15), "heartbeat is {age:?} old");
-        assert!(last.heartbeat.instances.iter().any(|i| i.ready && i.live));
+        if !last.heartbeat.instances.iter().any(|i| i.ready && i.live) {
+            for sample in &last.heartbeat.instances {
+                eprintln!(
+                    "heartbeat generation {}, live {}, ready {}, runtime {:?}",
+                    sample.generation,
+                    sample.live,
+                    sample.ready,
+                    sample.runtime.as_ref().map(|r| r.phase)
+                );
+            }
+            for instance in running.instances().await? {
+                if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
+                    continue;
+                }
+                let dir = running.dir(&instance);
+                let record = status(&dir)?;
+                let modified = dir.join("status.json").metadata()?.modified()?.elapsed();
+                eprintln!(
+                    "generation {} ({:?}), ready {}, child {}, exit {}, runtime {}, sample age {modified:?}",
+                    instance.assignment.generation,
+                    instance.phase,
+                    record["ready"],
+                    record["pid"].is_number(),
+                    record["exit"],
+                    record["runtime"]["phase"]
+                );
+            }
+            return Err(format!(
+                "no live, ready server after {:?} on hold, heartbeat age {age:?}",
+                held.elapsed()
+            )
+            .into());
+        }
         assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
         sleep(Duration::from_millis(500)).await;
     }
@@ -758,7 +804,8 @@ fn no_plaintext(directory: &Path, values: &[&str]) -> Result {
 // the standalone test above, this time without a cached executable. Verify
 // the credential given to each process, including the automatic replacement.
 async fn local_recovery(
-    previous: &Host,
+    enrolled: &Path,
+    owner: &Client,
     store: &Store,
     origin: &str,
     token: &str,
@@ -770,14 +817,10 @@ async fn local_recovery(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     }
-    fs::copy(
-        previous.root.join("node.toml"),
-        root.path().join("node.toml"),
-    )?;
+    fs::copy(enrolled.join("node.toml"), root.path().join("node.toml"))?;
     fs::File::create_new(root.path().join("forwarding.secret"))?;
     let open = || Agent::open_local(origin, root.path(), token.into());
     let mut agent = open()?;
-    let owner = &previous.owner;
     let template = change(
         owner,
         "template.create",
@@ -865,6 +908,8 @@ async fn local_recovery(
 
     // Lose the agent after dispatch but before the detached monitor claims
     // the generation. The old monitor owns the lock and could still spawn.
+    let mut launch: Value =
+        serde_json::from_slice(&fs::read(host.dir(&next[0]).join("launch.json"))?)?;
     host.scale(1).await?;
     let preparing = host
         .until(&mut agent, |items| {
@@ -891,8 +936,6 @@ async fn local_recovery(
         .await?;
     let dir = host.dir(pending);
     fs::create_dir_all(&dir)?;
-    let mut launch: Value =
-        serde_json::from_slice(&fs::read(host.dir(&next[0]).join("launch.json"))?)?;
     launch["instance"] = json!(a.id);
     launch["generation"] = json!(a.generation);
     launch["port"] = json!(a.port);
