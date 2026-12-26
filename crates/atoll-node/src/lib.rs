@@ -1178,9 +1178,48 @@ mod tests {
     }
 
     #[test]
-    fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
+    fn a_cache_that_is_still_written_holds_back_only_its_own_server()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let dir = root.path();
+        installation(root.path())?;
+        let identity = atoll_types::OperationId::generate().to_string();
+        let mut agent = Agent::open_local("http://127.0.0.1:8080", root.path(), identity)?;
+        let digest = atoll_store::BlobId::digest;
+        let resources = serde_json::json!({"cpu_millis": 250, "memory_mib": 128});
+        let work = || {
+            serde_json::from_value::<Work>(serde_json::json!({
+                "id": InstanceId::generate(), "group_id": atoll_types::GroupId::generate(),
+                "node_id": NodeId::generate(), "generation": 1, "port": 25565, "intent": "run",
+                "template_id": atoll_types::TemplateId::generate(), "revision": 1,
+                "manifest": {
+                    "runtime_digest": digest(b"runtime"),
+                    "configuration": digest(b"configuration"), "protocol": 779,
+                    "distro": "lobby", "capacity": {"players": 10},
+                    "resources": {"steady": resources, "startup": resources}
+                },
+                "environment": "dev", "phase": "ready", "observed_at": Timestamp::now()
+            }))
+        };
+        let (leaving, staying) = (work()?, work()?);
+        let mut writing = Vec::new();
+        for work in [&leaving, &staying] {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            writing.push(lock.clone().try_lock_owned()?);
+            let key = (work.assignment.id, work.assignment.generation);
+            agent.staging.insert(key, lock);
+        }
+        let assigned = [staying];
+        let fenced = agent.withdraw_reloads(&assigned);
+        assert_eq!(fenced, HashSet::from([leaving.assignment.id]));
+        // The canceled task has ended. Its server can start again at once.
+        drop(writing.remove(0));
+        assert!(agent.withdraw_reloads(&assigned).is_empty());
+        let left: Vec<_> = agent.staging.keys().map(|(id, _)| *id).collect();
+        assert_eq!(left, [assigned[0].assignment.id]);
+        Ok(())
+    }
+
+    fn installation(dir: &Path) -> std::io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1195,6 +1234,14 @@ mod tests {
             ),
         )?;
         File::create_new(dir.join("forwarding.secret"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn integrated_node_allows_only_loopback_and_keeps_a_distinct_binding() -> Result<(), Error> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        installation(dir)?;
         let identity = atoll_types::OperationId::generate().to_string();
         let local = |control: &str| Agent::open_local(control, dir, identity.clone());
         assert!(matches!(
