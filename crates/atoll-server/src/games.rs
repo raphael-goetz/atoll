@@ -632,12 +632,13 @@ impl MatchGames {
             return Ok(None);
         }
         let games = Arc::clone(self);
-        let (_, (queued, applied, rosters)) = commands
+        let (_, (queued, applied, rosters, dropped)) = commands
             .try_enqueue(move |ctx| {
                 // Taken here, so a full queue leaves them for the next step.
                 let effects = std::mem::take(&mut *games.pending());
                 let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
-                let applied = apply(ctx, effects, games.figures.get());
+                let mut dropped = Drops::default();
+                let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
                 let rosters = ids
                     .into_iter()
                     .filter_map(|(id, owner)| {
@@ -656,14 +657,18 @@ impl MatchGames {
                         ))
                     })
                     .collect::<HashMap<_, _>>();
-                (queued, applied, rosters)
+                (queued, applied, rosters, dropped)
             })?
             .wait()
             .await?;
         let games = Arc::clone(self);
-        let ticked = tokio::task::spawn_blocking(move || games.run(&rosters))
-            .await
-            .map_err(|_| CommandError::Closed)?;
+        let ticked = tokio::task::spawn_blocking(move || {
+            // Access the diagnostic ring only off the engine thread.
+            dropped.record(&games);
+            games.run(&rosters)
+        })
+        .await
+        .map_err(|_| CommandError::Closed)?;
         Ok(Some(StepReport {
             ticked,
             applied,
@@ -855,9 +860,42 @@ async fn deliver_scene_events(
     }
 }
 
+/// Keep at most eight distinct delivery failures per match per boundary.
+/// No per-match guest locks are taken while applying packets.
+#[derive(Default)]
+struct Drops(HashMap<MatchId, Vec<String>>);
+
+impl Drops {
+    fn note(&mut self, id: MatchId, reason: &str) {
+        let lines = self.0.entry(id).or_default();
+        if lines.len() < 8 && !lines.iter().any(|line| line == reason) {
+            lines.push(reason.into());
+        }
+    }
+
+    fn record(self, games: &MatchGames) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut matches = games.lock();
+        for (id, lines) in self.0 {
+            if let Some(game) = matches.get_mut(&id) {
+                for reason in lines {
+                    game.dropped_effect(&reason);
+                }
+            }
+        }
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
-fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwitch>) -> usize {
+fn apply(
+    ctx: &TickContext<'_>,
+    effects: Vec<Batch>,
+    figures: Option<&FigureSwitch>,
+    dropped: &mut Drops,
+) -> usize {
     let mut applied = 0;
     for Batch {
         id,
@@ -867,9 +905,11 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
     } in effects
     {
         let Some(actions) = ctx.game_actions(id) else {
+            dropped.note(id, "batch because the match is unavailable");
             continue;
         };
         if world.is_some_and(|old| actions.world() != old) {
+            dropped.note(id, "batch because the world changed");
             continue;
         }
         let current = |player: Uuid| {
@@ -879,8 +919,23 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
         };
         for effect in effects {
             if !effect.targets_current(current) {
+                dropped.note(id, "effect because the connection changed");
                 continue;
             }
+            let sound;
+            let name = match &effect {
+                Effect::Present(atoll_game_host::Presentation::Play { name, .. }) => {
+                    sound = format!("sound {name}");
+                    &sound[..]
+                }
+                Effect::Present(_) => "display or environment change",
+                Effect::Player(_) => "player change",
+                Effect::SetBlock { .. } => "block change",
+                Effect::Teleport { .. } => "teleport",
+                Effect::Equip { .. } => "kit",
+                Effect::Figure { .. } => "figure",
+                _ => "effect",
+            };
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
                 Effect::Player(action) => actions.player(action),
@@ -913,6 +968,9 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
                 // Scores stay in the game host until scoreboards are rendered.
                 Effect::Score { .. } => true,
             };
+            if !done {
+                dropped.note(id, name);
+            }
             applied += usize::from(done);
         }
     }

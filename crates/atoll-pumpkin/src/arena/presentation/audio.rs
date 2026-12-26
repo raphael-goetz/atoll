@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 use atoll_content::{Key, PlaybackId, SoundChannel, SoundCommand, SoundOrigin};
 use atoll_types::{PlayerId, play::Category};
 use pumpkin_core::entity::player::Player;
-use pumpkin_data::sound::Sound;
 
 use crate::{Sounds, sounds::deliver};
 
@@ -58,29 +57,28 @@ impl Audio {
         let channel = mixer(clip.channel);
         let origin = clip.at.map_or(SoundOrigin::Follow, SoundOrigin::At);
         let event = &clip.event;
-        let playback =
-            if event.namespace() == "minecraft" && Sound::from_name(event.path()).is_some() {
-                deliver(
-                    player,
-                    &SoundCommand::Play {
-                        viewer: PlayerId(player.gameprofile.id),
-                        event: event.clone(),
-                        channel,
-                        origin,
-                        volume: clip.volume,
-                        pitch: clip.pitch,
-                        seed: rand::random(),
-                    },
-                );
-                None
-            } else {
-                let Some(id) = sounds.and_then(|sounds| {
-                    sounds.play_in_match(player, event, channel, origin, clip.volume, clip.pitch)
-                }) else {
-                    return false;
-                };
-                Some(id)
+        let playback = if event.namespace() == "minecraft" && crate::game_sound(event.path()) {
+            deliver(
+                player,
+                &SoundCommand::Play {
+                    viewer: PlayerId(player.gameprofile.id),
+                    event: event.clone(),
+                    channel,
+                    origin,
+                    volume: clip.volume,
+                    pitch: clip.pitch,
+                    seed: rand::random(),
+                },
+            );
+            None
+        } else {
+            let Some(id) = sounds.and_then(|sounds| {
+                sounds.play_in_match(player, event, channel, origin, clip.volume, clip.pitch)
+            }) else {
+                return false;
             };
+            Some(id)
+        };
 
         // A repeated vanilla sound needs just one stop. A fresh released
         // playback on this pair means the old one already ended.

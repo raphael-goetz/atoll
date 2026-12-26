@@ -28,6 +28,9 @@ const START: Vec3 = Vec3 {
 fn cue(ctx: &Ctx, player: PlayerId) -> Result<(), HostError> {
     let viewer = Some(player);
     ctx.sound(viewer, Sound::new("minecraft:block.note_block.pling"))?;
+    if let Some(extra) = ctx.setting("start_sound") {
+        ctx.sound(viewer, Sound::new(extra))?;
+    }
     ctx.title(
         viewer,
         Some(TitleCard {

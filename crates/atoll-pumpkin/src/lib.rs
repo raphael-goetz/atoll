@@ -87,7 +87,7 @@ pub use menus::{
 pub use packs::PackGate;
 pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
-pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
+pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds, game_sound};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{
     CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics,

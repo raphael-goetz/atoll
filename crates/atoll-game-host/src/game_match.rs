@@ -279,6 +279,11 @@ impl GameMatch {
         self.data().log.iter().cloned().collect()
     }
 
+    /// Record a refused delivery after the engine resolved the target.
+    pub fn dropped_effect(&mut self, reason: &str) {
+        self.store.data_mut().push_log(format!("Dropped {reason}"));
+    }
+
     /// Drain diagnostics once into a virtual match report.
     pub fn take_log(&mut self) -> Vec<String> {
         self.data_mut().log.drain(..).collect()

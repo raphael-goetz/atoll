@@ -5059,7 +5059,7 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
     fs::copy(guests.play, release.join("game.wasm"))?;
     let game = json!({
         "template": "parkour",
-        "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5"},
+        "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5", "start_sound": "minecraft:unknown_bell"},
         "capabilities": [
             "messages", "positions", "kits", "results", "sounds", "screen",
             "condition", "visibility", "combat", "events", "watching", "world-view", "items", "rules"
@@ -5103,6 +5103,7 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
         for cue in [
             "Game log: Starting the chase",
             "Game log: Denied particles",
+            "Game log: Dropped sound minecraft:unknown_bell",
             "title to Bot1: Run!",
             "sound to Bot1: minecraft:block.note_block.pling",
             "to Bot1: item used",
@@ -5112,7 +5113,8 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
             ensure!(seen(cue), "{part} missed {cue}: {report}");
         }
         ensure!(
-            !seen("title to Bot2: Run!")
+            !seen("sound to Bot1: minecraft:unknown_bell")
+                && !seen("title to Bot2: Run!")
                 && !seen("sound to Bot2: minecraft:block.note_block.pling"),
             "{part}: {report}"
         );

@@ -323,6 +323,18 @@ fn receive(
     }
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
+        // The lab runs without a release sound registry. Do not let a bot
+        // satisfy a hear step with an event a stock client will never play.
+        if let Effect::Present(atoll_game_host::Presentation::Play { name, .. }) = &effect
+            && !atoll_pumpkin::game_sound(name)
+        {
+            timeline.note(
+                tick,
+                MomentKind::Message,
+                format!("Game log: Dropped sound {name}"),
+            );
+            continue;
+        }
         let (kind, text) = describe(bots, &effect);
         timeline.note(tick, kind, text);
         match &effect {

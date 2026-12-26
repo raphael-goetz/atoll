@@ -30,7 +30,7 @@ use pumpkin_core::{
     server::Server,
     world::World,
 };
-use pumpkin_data::sound::SoundCategory;
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, IdOr, SoundEvent, VarInt,
     java::client::play::{CEntitySoundEffect, CSoundEffect, CStopSound},
@@ -40,6 +40,12 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use uuid::Uuid;
 
 use crate::{EngineError, MatchId, RunningEngine, arena::Arena};
+
+/// Does a stock client know this event without a release sound registry?
+pub fn game_sound(name: &str) -> bool {
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    !path.contains(':') && Sound::from_name(path).is_some()
+}
 
 /// Ticks a client gets to finish a respawn or a change of worlds.
 const SETTLE: u32 = 5;
