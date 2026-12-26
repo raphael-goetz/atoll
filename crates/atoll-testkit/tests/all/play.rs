@@ -21,7 +21,7 @@ use atoll_wire::{
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{arena::offline_uuid, hud};
+use super::{arena::offline_uuid, hud, items};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WAIT: Duration = Duration::from_secs(20);
@@ -229,6 +229,141 @@ async fn build(bot: &mut Bot, sequence: i32, place: bool) -> Result {
         WAIT,
     )
     .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Result {
+    use atoll_types::play::{MatchInput, PlayerAction};
+    use atoll_wire::items::ItemPacket;
+
+    let root = tempfile::tempdir()?;
+    let mut config = Distro::Arena.settings();
+    config.data_dir = root.path().join("arena");
+    config.port = 0;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    let server = Engine::start(config).await?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "courtyard".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    server.start_match(id)?;
+    // Install after world creation, as happens during managed startup.
+    server
+        .install_items(items::registry(&[1, 4], false)?, "en")
+        .await?;
+    let mut bot = join(&server, id, "Keeper").await?;
+    let player = bot.uuid();
+    let wand = items::id(1)?;
+    let crown = items::id(4)?;
+    let held = server.describe_item(wand, 1)?;
+    let worn = server.describe_item(crown, 1)?;
+    boundary(&server, id, move |ctx, game| {
+        game.tick(Some((1, 1)));
+        let Some(world) = ctx.game_world(id) else {
+            return false;
+        };
+        let Some(item) = world.released_item("port:wand") else {
+            return false;
+        };
+        item == wand.to_string()
+            && ctx.equip_in_match(id, player, &[(0, &item, 1), (39, &crown.to_string(), 1)])
+            && !ctx.equip_in_match(id, player, &[(0, "minecraft:stone", 1), (39, &item, 2)])
+            && game.player(PlayerAction::Lock {
+                player,
+                slot: 0,
+                locked: true,
+            })
+    })
+    .await?;
+    let inventory = server.inventory(player)?;
+    assert_eq!(inventory.get(&0), Some(&held));
+    assert_eq!(inventory.get(&39), Some(&worn));
+    bot.quick_move(36).await?;
+    bot.use_item(0, 1).await?;
+    timeout(WAIT, async {
+        loop {
+            let (_, inputs) = server.commands().try_enqueue(move |ctx| {
+                ctx.game_actions(id).map(|game| game.tick(Some((1, 1))))
+            })?.wait().await?;
+            if inputs.ok_or("missing match")?.iter().any(|e| matches!(e,
+                MatchInput::ItemUsed {player: p, item, slot: 0} if *p == player && item == &wand.to_string()
+            )) {
+                return Result::Ok(());
+            }
+        }
+    }).await??;
+    boundary(&server, id, move |_, game| {
+        game.player(PlayerAction::Cooldown {
+            player,
+            item: wand.to_string(),
+            ticks: 80,
+        }) && game.player(PlayerAction::Lock {
+            player,
+            slot: 0,
+            locked: false,
+        })
+    })
+    .await?;
+    bot.wait_for(
+        |event| {
+            matches!(event, BotEvent::Item(ItemPacket::Cooldown {group, ticks: 80})
+        if group == "port:wand")
+        },
+        WAIT,
+    )
+    .await?;
+    bot.quick_move(36).await?;
+    let slot = timeout(WAIT, async {
+        loop {
+            let (_, slots) = server
+                .commands()
+                .try_enqueue(move |ctx| ctx.match_inventory(id, player))?
+                .wait()
+                .await?;
+            if let Some((slot, _, _)) = slots
+                .ok_or("no inventory")?
+                .into_iter()
+                .find(|(slot, name, _)| *slot != 0 && name == &wand.to_string())
+            {
+                return Ok::<u8, Box<dyn Error>>(slot);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(
+        server.inventory(player)?.get(&usize::from(slot)),
+        Some(&held)
+    );
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while server.match_info(id)?.players != 0 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    let back = join(&server, id, "Keeper").await?;
+    boundary(&server, id, move |ctx, _| {
+        ctx.equip_in_match(
+            id,
+            player,
+            &[(slot, &wand.to_string(), 1), (39, &crown.to_string(), 1)],
+        )
+    })
+    .await?;
+    let restored = server.inventory(back.uuid())?;
+    assert_eq!(restored.get(&usize::from(slot)), Some(&held));
+    assert_eq!(restored.get(&39), Some(&worn));
+    server.shutdown().await?;
     Ok(())
 }
 
