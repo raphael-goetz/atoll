@@ -61,6 +61,8 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Historical copies and erasure deadlines | Backup repository, `privacy.backup_expiry` and expiry event | Recovery and removal of older generations | Configured backup schedule bounded by `backups` after erasure, excluding private export blobs | `exports`, backup scheduler, repository custodian |
 | Proxy routes, authentication, rate limiting, node caches and server profiles | Process memory, node content cache and generation status | Authenticate and route connections, provision instances | Session, bounded cache or process lifetime. Node content cache holds release bytes. Restart and reconciliation invalidate live projections | Connection teardown, `players`, `admission`, `sanctions` and `world` |
 | Resource pack replies with a random connection ID | Proxy memory, `PackObservations` | Check delivery by release | Last 512 pushes per network in this process. A reconnect gets a fresh ID without an account lookup | Proxy observation window |
+| Development viewers, overlay commands and tick profiles | `control.desired`, `control.health`, `control.health_partial`, generation `dev.json`, server memory | Private diagnostics for one login | Viewer list until newer health samples replace it, overlay command until the server acknowledges it, overlay until disconnect | None. A viewer is the entity number of one login, which the server does not use again while it runs. No name or UUID is kept with it |
+| Replacement game of a development server | Generation `reload.wasm` and `reload.json` | Try a build without a restart | Next reload or removal of the generation | None. The files hold the component and its manifest, and no state of a match |
 | Diagnostics, metrics, standard output, crash status and panic notices | Diagnostic sink, proxy and server metric files, generation logs and `status.json` | Diagnose failures | Bounded rotating logs and current status. Filters mask recognized sensitive fields and omit panic payloads. Names and text printed by console commands can remain in stored and downloadable logs until rotation. External sinks follow their custodian's schedule | Diagnostics, monitor and instance access filters |
 | Browser cookie and saved CLI credentials | Client profile and `~/.atoll/sessions.json` on the user's device | Authenticate requests | Client logout or replacement. Revocation and expiry invalidate any remaining client copy | `accounts`, `delegations` and client sign-out |
 
@@ -207,6 +209,10 @@ Unallocated database pages, unused region sectors and other free space can
 retain earlier bytes until reuse. Use storage encryption and the storage
 provider's media disposal controls for that risk.
 
+An approved erasure needs no change to development plans. An overlay plan
+holds a connection number, which is refused once the player is disconnected,
+and a reload plan holds only the number of players.
+
 Revocation and the durable world request commit together. The job stays at
 99% if cleanup needs the writer lock. Drain the affected server so it saves
 and stops. Until cleanup finishes, the same player cannot rejoin this
@@ -221,6 +227,9 @@ cleaned save, so `group.rollout.rollback` still works. A copy that no longer
 matches its digest cannot be restored. Erasure deletes it, and a rollback of
 that upgrade stops with `world_checkpoint_invalid`. Exports read only the
 live world.
+A development server that stopped because nobody was connected is cleaned
+like every stopped server. The collector works on its files and does not
+start it.
 The next managed launch checks the journal before loading a save. Cancellation
 after revocation records a late request and leaves cleanup in place. Retrying
 an acknowledged delivery cannot delete progress made after a later login.
@@ -331,7 +340,12 @@ of the round stays. Once a result expires, a digest of its key prevents
 duplicate ingestion. The host timestamps the result when the round ends,
 before disk writes. A winner label that uniquely identifies a player in
 the roster gets that player's identifier. Legacy and ambiguous labels
-can only be matched against current and retained names. Replay combines
+can only be matched against current and retained names. Statistics carry the
+time their player joined the match, so an erasure covers everything from
+that session, including a round that starts while the connection closes.
+A development reload copies the running match in memory only and keeps these
+times. It writes nothing but the result of the round it ends.
+Replay combines
 the network-bound name digests sealed at approval with names in the
 snapshot. An old name may have disappeared or been reused.
 
