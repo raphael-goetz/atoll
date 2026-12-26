@@ -492,6 +492,12 @@ impl Bot {
         self.received.read()
     }
 
+    /// Packets that a [`BotOptions::lenient`] bot could not decode since the last
+    /// call, by their name in the packet table.
+    pub fn take_undecoded(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        self.received.take_undecoded()
+    }
+
     /// Read the buffered event stream directly. A slow reader receives a lag error.
     pub fn events(&mut self) -> &mut broadcast::Receiver<BotEvent> {
         &mut self.events
