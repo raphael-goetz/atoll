@@ -336,7 +336,7 @@ impl Args {
     fn driver_threads(&self) -> usize {
         self.cpus
             .as_ref()
-            .map_or(DRIVER_THREADS, |cpus| cpus.bots.len().min(DRIVER_THREADS))
+            .map_or(DRIVER_THREADS, |cpus| cpus.bots.len().min(OWN_CPUS_THREADS))
     }
 
     /// Bot counts of one session of a scenario: all of them on the same
@@ -1105,6 +1105,10 @@ async fn measure_all(args: &Args) -> Result<Vec<Value>> {
 /// Most threads that run the bots. A record holds how busy they were.
 const DRIVER_THREADS: usize = 4;
 
+/// The most with CPUs of its own, where more threads take nothing from the
+/// measured processes.
+const OWN_CPUS_THREADS: usize = 8;
+
 fn main() -> Result<()> {
     let args = Args::parse(std::env::args().skip(1))?;
     if let Some(cpus) = args.cpus.as_ref().filter(|_| args.results.is_empty()) {
@@ -1263,7 +1267,12 @@ mod tests {
         let settings = args.settings();
         assert_eq!(settings["server_cpus"], "0-3");
         assert_eq!(settings["bot_cpus"], "8-15");
-        assert_eq!(args.driver_threads(), DRIVER_THREADS);
+        assert_eq!(args.driver_threads(), 8);
+        assert_eq!(
+            parse("--server-cpus 0-3 --bot-cpus 8,9")?.driver_threads(),
+            2
+        );
+        assert_eq!(parse("")?.driver_threads(), DRIVER_THREADS);
         assert_eq!(
             parse("--server-cpus 0,1-3 --bot-cpus 8-15")?.settings(),
             settings
