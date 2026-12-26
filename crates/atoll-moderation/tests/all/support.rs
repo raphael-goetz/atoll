@@ -592,7 +592,9 @@ fn notes_stay_out_of_everything_a_player_reads() {
             Ok(serde_json::to_string(&(
                 support::mine(tx, net.network, net.player, 50, net.at(0))?,
                 support::queued(tx, net.network, id, 50)?,
-                privacy::export(tx, net.subject(None), net.cutoffs(9))?,
+                privacy::export(tx, net.subject(None), net.cutoffs(9), |_| {
+                    Ok(privacy::Protection::Ordinary)
+                })?,
             ))
             .unwrap())
         })
@@ -690,6 +692,12 @@ fn erasure_and_retention_remove_the_bodies() {
         .unwrap();
     let thread = net.thread(id);
     assert_eq!(thread.ticket.state, State::Unassigned);
+    assert!(
+        net.store
+            .read(|tx| Ok(support::notes(tx, net.network, id)?))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(net.bodies(id), ["Help", "Hi"]);
     let staff_side = serde_json::to_string(&thread).unwrap();
     assert!(!staff_side.contains(&owner.account.to_string()));
@@ -758,6 +766,39 @@ fn erasure_and_retention_remove_the_bodies() {
 }
 
 #[test]
+fn erasing_a_staff_account_does_not_extend_conversation_retention() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    let staff = privacy::Subject {
+        reference: PlayerRef::generate(),
+        ..net.subject(Some(owner.account))
+    };
+    let ordinary = |_| Ok(privacy::Protection::Ordinary);
+    let released = |_| Ok(privacy::Protection::Pending);
+    let player = net.subject(None);
+    net.store
+        .write(|tx| {
+            assert!(privacy::export(tx, player, net.cutoffs(3), released)?.is_empty());
+            privacy::erase(tx, staff, net.at(3), ordinary)?;
+            let limits = net.cutoffs(1 + KEEP.as_secs());
+            assert!(privacy::export(tx, player, limits, ordinary)?.is_empty());
+            assert_eq!(privacy::preview(tx, limits, ordinary)?, 1);
+            Ok(())
+        })
+        .unwrap();
+    net.step(id, owner, Step::Claim, 4).unwrap();
+    net.store
+        .write(|tx| {
+            privacy::erase(tx, staff, net.at(5), released)?;
+            assert!(support::thread(tx, net.network, id, owner, None, 10).is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn message_and_note_expiry_preserves_retries_and_excludes_other_people_from_exports() {
     let net = Net::new();
     let owner = staff();
@@ -792,7 +833,7 @@ fn message_and_note_expiry_preserves_retries_and_excludes_other_people_from_expo
     let held = |_| Ok(privacy::Protection::Held);
     let export = |limits| {
         net.store
-            .read(|tx| Ok(privacy::export(tx, net.subject(None), limits)?))
+            .read(|tx| Ok(privacy::export(tx, net.subject(None), limits, ordinary)?))
             .unwrap()
     };
     let rows = export(cutoffs);

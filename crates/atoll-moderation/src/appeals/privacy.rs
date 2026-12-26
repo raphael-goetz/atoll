@@ -56,11 +56,13 @@ pub fn export(
     tx: &impl ReadTransaction,
     who: Subject,
     cutoff: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
-    tx.visit(APPEALS, |(network, _), row| {
+    tx.visit(APPEALS, |key, row| {
+        let network = key.0;
         let appeal = row.value;
-        if due(&appeal, cutoff, Protection::Ordinary) {
+        if due(&appeal, cutoff, Protection::Ordinary) || protection(key)? == Protection::Pending {
             return Ok(());
         }
         if own(network, &appeal, who) {
@@ -108,7 +110,8 @@ pub fn erase(
     })?;
     for key in touched {
         let row = tx.get(APPEALS, &key)?.ok_or_else(super::missing)?;
-        let held = protection(key)? == Protection::Held;
+        let disposition = protection(key)?;
+        let held = disposition == Protection::Held;
         if row.value.verdict.is_none() {
             if !held {
                 outcome.deferred.push(key);
@@ -118,7 +121,7 @@ pub fn erase(
         if held {
             continue;
         }
-        if own(key.0, &row.value, who) {
+        if disposition == Protection::Pending || own(key.0, &row.value, who) {
             delete(tx, key, row.version)?;
         } else {
             let mut appeal = row.value;

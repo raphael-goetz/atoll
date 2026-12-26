@@ -39,7 +39,9 @@ pub(super) fn source() -> Source {
         tables: owner::TABLES,
         discover: |tx, who| owner::discover(tx, subject(who)),
         export: |tx, who, limits| {
-            let rows = owner::export(tx, subject(who), cutoffs(limits)?)?;
+            let rows = owner::export(tx, subject(who), cutoffs(limits)?, |key| {
+                protection(limits, key)
+            })?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
         redact: |_, rows| project_rows(rows, &["role", "at", "ended_at", "messages"]),

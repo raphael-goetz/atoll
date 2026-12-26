@@ -141,12 +141,16 @@ pub fn export(
     tx: &impl ReadTransaction,
     who: Subject,
     case_cutoff: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
-    tx.visit(CASES, |(network, _), row| {
+    tx.visit(CASES, |key, row| {
+        let network = key.0;
         let case = row.value;
         // A hold or a longer evidence period can keep an expired case on disk.
-        if case.resolved_at().is_some_and(|at| at <= case_cutoff) {
+        if case.resolved_at().is_some_and(|at| at <= case_cutoff)
+            || protection(key)? == Protection::Pending
+        {
             return Ok(());
         }
         if network == who.network && case.subject == who.reference {
@@ -272,7 +276,8 @@ pub fn erase(
     for key in touched {
         let row = tx.get(CASES, &key)?.ok_or_else(super::missing)?;
         let mut case = row.value;
-        let held = protection(key)? == Protection::Held;
+        let disposition = protection(key)?;
+        let held = disposition == Protection::Held;
         if case.status != Status::Resolved {
             if !held {
                 outcome.deferred.push(key);
@@ -282,7 +287,10 @@ pub fn erase(
         if held {
             continue;
         }
-        if key.0 == who.network && case.subject == who.reference {
+        // A second person's request cannot cancel an earlier deferred deletion.
+        if disposition == Protection::Pending
+            || (key.0 == who.network && case.subject == who.reference)
+        {
             tx.delete(CASES, &key, Some(row.version))?;
         } else {
             redact(key.0, &mut case, who, now)?;

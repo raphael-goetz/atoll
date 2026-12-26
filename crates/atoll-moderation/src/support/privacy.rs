@@ -103,12 +103,13 @@ pub fn export(
     tx: &impl ReadTransaction,
     who: Subject,
     cutoffs: Cutoffs,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Vec<Value>, ApiError> {
     let (own, staff) = find(tx, who, Some(cutoffs))?;
     let mut rows = vec![];
     for key in own {
         let ticket = load(tx, key)?.value;
-        if expired(&ticket, cutoffs) {
+        if expired(&ticket, cutoffs) || protection(key)? == Protection::Pending {
             continue;
         }
         let messages: Vec<_> = range(tx, key, 0, ticket.last)?
@@ -122,7 +123,7 @@ pub fn export(
     }
     for key in staff {
         let ticket = load(tx, key)?.value;
-        if !expired(&ticket, cutoffs) {
+        if !expired(&ticket, cutoffs) && protection(key)? != Protection::Pending {
             rows.push(json!({"role":"staff","at":ticket.opened_at}));
         }
     }
@@ -141,6 +142,8 @@ fn replace(
     if ticket.assignee == Some(account) {
         if ticket.state.owned() {
             advance(&mut ticket, Action::Release, None, None, now)?;
+            // Erasure is not new activity in the player's conversation.
+            ticket.updated_at = before.value.updated_at;
         } else {
             // The player's next message makes it unassigned.
             ticket.assignee = None;
@@ -169,6 +172,7 @@ fn replace(
     })?;
     for (id, mut note) in notes {
         note.by = replacement;
+        note.body.clear();
         tx.put(NOTES, &(key, id), &note, None)?;
     }
     Ok(())
@@ -192,10 +196,12 @@ pub fn erase(
     }
     if let Some(account) = who.account {
         for key in staff {
-            if protection(key)? != Protection::Held {
-                replace(tx, key, account, now)?;
-                done.push(key);
+            match protection(key)? {
+                Protection::Held => continue,
+                Protection::Pending => delete(tx, key)?,
+                Protection::Ordinary => replace(tx, key, account, now)?,
             }
+            done.push(key);
         }
     }
     tx.delete(QUOTA, &(who.network, who.reference), None)?;

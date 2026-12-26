@@ -532,6 +532,37 @@ mod retention {
     }
 
     #[test]
+    fn reporter_erasure_never_cancels_the_subjects_deferred_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let reporter = Subject {
+            network,
+            player: PlayerId(Default::default()),
+            reference: PlayerRef::generate(),
+            account: None,
+        };
+        let id = resolved_case(
+            &store,
+            network,
+            reporter.reference,
+            PlayerRef::generate(),
+            now,
+        );
+        let pending = |_| Ok(Protection::Pending);
+        store
+            .write(|tx| {
+                assert!(privacy::export(tx, reporter, cutoff(now, 365), pending)?.is_empty());
+                let outcome = privacy::erase(tx, reporter, now, pending)?;
+                assert_eq!(outcome.removed, [(network, id)]);
+                assert!(cases::get(tx, network, id).is_err());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn staff_references_leave_with_the_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -674,7 +705,11 @@ mod retention {
             account: Some(leaver),
         };
         let exported = store
-            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .read(|tx| {
+                Ok(privacy::export(tx, who, cutoff(base, 365), |_| {
+                    Ok(Protection::Ordinary)
+                })?)
+            })
             .unwrap();
         assert_eq!(exported.len(), 2);
         store
@@ -782,8 +817,9 @@ mod retention {
         };
         store
             .read(|tx| {
-                assert_eq!(privacy::export(tx, who, base)?.len(), 1);
-                assert!(privacy::export(tx, who, after(base, 1))?.is_empty());
+                let ordinary = |_| Ok(Protection::Ordinary);
+                assert_eq!(privacy::export(tx, who, base, ordinary)?.len(), 1);
+                assert!(privacy::export(tx, who, after(base, 1), ordinary)?.is_empty());
                 assert!(privacy::discover(tx, who)?);
                 Ok(())
             })
@@ -921,7 +957,11 @@ mod retention {
             base,
         );
         let exported = store
-            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .read(|tx| {
+                Ok(privacy::export(tx, who, cutoff(base, 365), |_| {
+                    Ok(Protection::Ordinary)
+                })?)
+            })
             .unwrap();
         assert_eq!(exported.len(), 3);
         assert!(exported.iter().all(|row| row.get("evidence").is_none()));
@@ -953,7 +993,11 @@ mod retention {
         assert_eq!(get(unrelated).unwrap().evidence.len(), 1);
         // Only the deferred open case still refers to the subject.
         let exported = store
-            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .read(|tx| {
+                Ok(privacy::export(tx, who, cutoff(base, 365), |_| {
+                    Ok(Protection::Ordinary)
+                })?)
+            })
             .unwrap();
         assert_eq!(exported.len(), 1);
     }
