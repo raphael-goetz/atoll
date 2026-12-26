@@ -41,9 +41,14 @@ The server refuses a player whose saved data exists but cannot be read, and
 leaves the file as it is. Its log has a line with `Cannot read a player data
 file` or `Cannot read a player's advancements` and the cause. The line does not
 name the player, because logs leave the server. Compare its time with the
-player's login, and find their UUID in `usercache.json` in the server's `data`
-folder. The files are `players/data/<uuid>.dat` and
-`players/advancements/<uuid>.json` in the world folder.
+player's login.
+
+The world folder of a server under `atoll up` is
+`node/<environment>/instances/<instance>/data/world` in the data directory.
+`instance.list` shows the instance. A standalone server has it in its own
+`world` folder. Next to it, `data/usercache.json` lists the UUID of each player
+name. The files in the world folder are `players/data/<uuid>.dat` and
+`players/advancements/<uuid>.json`.
 
 If the cause is a permission or a disk error, fix it. The player can join again
 without a restart. If the file is damaged, work in this order:
@@ -54,11 +59,14 @@ without a restart. If the file is damaged, work in this order:
    backup. Copy it to a private folder outside the world. A checkpoint that is
    newer than the damage holds the damaged file. `gzip -t <file>` finds a
    `.dat` file that was cut off, but not every other damage.
-2. Stop the server.
+2. Stop the server, unless it is down already. Under `atoll up`, note the
+   `replicas` of its group, apply `group.scale` with `replicas` 0 and wait until
+   `instance.list` shows that it has exited. This stops every server of the
+   group. After `instance.stop` alone, the group can start the server again.
 3. Move the damaged file out of the world folder and put the good copy in its
    place, with the same name, owner and permissions.
-4. Start the server and let the player join. Then delete both copies outside
-   the world. Erasure requests do not reach them.
+4. Start the server, or set `replicas` back, and let the player join. Then
+   delete both copies outside the world. Erasure requests do not reach them.
 
 Without a good copy, leave out the second half of step 3. The player then
 starts with an empty inventory, or without advancements.
@@ -82,17 +90,22 @@ when its owner joins.
 
 A checkpoint that fails with `Entities were not saved` names chunks whose
 stored entities cannot be read. The entities that are there now stay in the
-running world and are lost when the server stops. A log line with `Pump region`
-and `has an invalid entry` names a region file that is shorter than its own
-table says. The server does not replace such a file with new terrain. Once
-stopped, it does not start again until the file is repaired.
+running world and are lost when the server stops.
+
+A log line with `has an invalid entry` or `holds a damaged chunk` names the
+dimension, the folder and the region file, and gives the position of the chunk
+(`chunk_x`, `chunk_z`). A power cut can leave this behind. The server loads
+everything else and never replaces the damaged chunk with new terrain. If the
+whole file cannot be read, a stopped server does not start again until the file
+is repaired.
 
 Repair a region like a player file: save a good copy first, stop the server,
-then replace the file. It is in `region` or `entities` in the folder of its
-dimension, and its name has the region's two numbers. Never replace it while
-the server runs, because the server keeps region files open. One file holds 32
-by 32 chunks. All of them go back to the time of the copy, so take the files of
-`region` and `entities` from the same checkpoint.
+then replace the file. Several files can have the same name, one for each
+dimension in `region` and one in `entities`, so compare all three parts with
+the log line. Never replace a file while the server runs, because the server
+keeps region files open. One file holds 32 by 32 chunks. All of them go back to
+the time of the copy, so take the files of `region` and `entities` from the
+same checkpoint.
 
 ## A restored installation does not start
 
