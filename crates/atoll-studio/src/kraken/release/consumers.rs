@@ -1,6 +1,14 @@
 use super::*;
 
 #[derive(Clone, Deserialize, PartialEq)]
+struct Server {
+    group: String,
+    generation: u64,
+    live: bool,
+    replacement_reason: Option<String>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
 struct Consumer {
     consumer: String,
     desired: u64,
@@ -11,6 +19,7 @@ struct Consumer {
     active_release: Option<String>,
     rejected: Option<u64>,
     reason: Option<String>,
+    server: Option<Server>,
 }
 
 impl Consumer {
@@ -41,6 +50,15 @@ impl Consumer {
                 div { class: "ui-row k-heading",
                     code { "{self.consumer}" }
                     StatusPill { status, label }
+                }
+                if let Some(server) = &self.server {
+                    p { class: "ui-field-help",
+                        "{server.group} · Server generation {server.generation}"
+                        if server.live { " · Live update" }
+                    }
+                    if let Some(reason) = &server.replacement_reason {
+                        p { strong { "Server replacement" } " · {reason}" }
+                    }
                 }
                 dl { class: "k-phases",
                     for (phase, generation) in phases {
@@ -179,6 +197,7 @@ mod tests {
                 active_release: Some("rel-twelve".into()),
                 rejected: Some(13),
                 reason: Some("Missing <binding>".into()),
+                server: None,
             }
             .row()
         });
@@ -201,6 +220,32 @@ mod tests {
     }
 
     #[test]
+    fn server_replacement_explains_the_reason_beside_the_process_generation() {
+        let mut dom = VirtualDom::new(|| {
+            let consumer: Consumer = serde_json::from_value(json!({
+                "consumer":"world-1", "active":7, "desired":8,
+                "server":{
+                    "group":"survival", "generation":3, "live":false,
+                    "replacement_reason":"A custom block changed."
+                }
+            }))
+            .unwrap();
+            consumer.row()
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        for label in [
+            "survival",
+            "Server generation 3",
+            "Server replacement",
+            "A custom block changed.",
+        ] {
+            assert!(html.contains(label), "{html}");
+        }
+        assert!(!html.contains("Live update"));
+    }
+
+    #[test]
     fn activation_counts_each_consumer_against_its_own_target() {
         let html = dioxus::ssr::render_element(activation(&[
             Consumer {
@@ -212,6 +257,7 @@ mod tests {
                 staged: Some(13),
                 rejected: None,
                 reason: None,
+                server: None,
             },
             Consumer {
                 consumer: "edge-2".into(),
@@ -222,6 +268,7 @@ mod tests {
                 staged: Some(14),
                 rejected: None,
                 reason: None,
+                server: None,
             },
         ]));
         for token in [
