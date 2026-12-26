@@ -23,7 +23,7 @@ pub struct ProxyConfig {
     pub compression_threshold: i32,
     /// Ask compatible Atoll backends for the same threshold using signed v4 forwarding.
     pub backend_compression: bool,
-    /// Single deadline from accept through configuration acknowledgement.
+    /// Single deadline from accept until the player stands in the first world.
     pub login_timeout_ms: u64,
     /// Maximum concurrent TCP sessions, including status and pending login.
     pub max_connections: usize,

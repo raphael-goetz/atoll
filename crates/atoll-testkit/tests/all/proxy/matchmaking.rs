@@ -33,16 +33,40 @@ fn apply<C: Change>(store: &Store, scope: Boundary, input: Value) -> Result<C::O
     })?)
 }
 
-struct Node {
+pub(super) struct Node {
     store: Store,
     scope: Boundary,
-    network: NetworkId,
+    pub(super) network: NetworkId,
     id: NodeId,
 }
 
 impl Node {
     fn new(store: Store) -> Result<Self> {
         let game = store.blobs().put(b"game component")?;
+        let node = Self::with_group(
+            store,
+            "duel",
+            "arena",
+            json!({"distro":"arena","game":game,"capacity":{"players":1,"matches":1}}),
+        )?;
+        let group = node.poll()?.assignments.remove(0).assignment.group_id;
+        apply::<SetQueueSettings>(
+            &node.store,
+            Boundary::Installation,
+            json!({
+                "network_id":node.network,"expected_revision":0,"policy":{"rooms":[{
+                    "host":"127.0.0.1","group":group,"minimum":1,"shorten_at":1,"capacity":1,
+                    "countdown_seconds":0,"short_seconds":0,
+                    "matchmaking":{"revision":3,"teams":1,"team_size":1,"prepare_seconds":20,
+                        "max_latency_ms":90,"round_seconds":120,"capabilities":["java","velocity"]}
+                }]}
+            }),
+        )?;
+        Ok(node)
+    }
+
+    /// A node that already runs the only server of its only group.
+    pub(super) fn with_group(store: Store, name: &str, kind: &str, profile: Value) -> Result<Self> {
         let admin = Boundary::Installation;
         let network = apply::<control::CreateNetwork>(
             &store,
@@ -72,43 +96,32 @@ impl Node {
             &store,
             admin,
             json!({
-                "network_id":network,"name":"duel"
+                "network_id":network,"name":name
             }),
         )?
         .id;
+        let mut manifest = json!({
+            "runtime_digest":store.blobs().put(b"runtime")?,
+            "configuration":store.blobs().put(b"config")?,
+            "protocol":atoll_wire::PROTOCOL_VERSION,
+            "resources":{"steady":{"cpu_millis":200,"memory_mib":256},"startup":{"cpu_millis":300,"memory_mib":512}}
+        });
+        if let (Some(manifest), Value::Object(profile)) = (manifest.as_object_mut(), profile) {
+            manifest.extend(profile);
+        }
         apply::<control::PublishTemplate>(
             &store,
             admin,
             json!({
-                "network_id":network,"template_id":template,
-                "manifest":{
-                    "runtime_digest":store.blobs().put(b"runtime")?,
-                    "configuration":store.blobs().put(b"config")?,
-                    "protocol":atoll_wire::PROTOCOL_VERSION,"distro":"arena","game":game,
-                    "capacity":{"players":1,"matches":1},
-                    "resources":{"steady":{"cpu_millis":200,"memory_mib":256},"startup":{"cpu_millis":300,"memory_mib":512}}
-                }
+                "network_id":network,"template_id":template,"manifest":manifest
             }),
         )?;
-        let group = apply::<control::CreateGroup>(
+        apply::<control::CreateGroup>(
             &store,
             admin,
             json!({
-                "network_id":network,"name":"duel","kind":"arena","environment":"dev",
+                "network_id":network,"name":name,"kind":kind,"environment":"dev",
                 "template_id":template,"revision":1,"policy":{"fixed":{"replicas":1}}
-            }),
-        )?
-        .id;
-        apply::<SetQueueSettings>(
-            &store,
-            admin,
-            json!({
-                "network_id":network,"expected_revision":0,"policy":{"rooms":[{
-                    "host":"127.0.0.1","group":group,"minimum":1,"shorten_at":1,"capacity":1,
-                    "countdown_seconds":0,"short_seconds":0,
-                    "matchmaking":{"revision":3,"teams":1,"team_size":1,"prepare_seconds":20,
-                        "max_latency_ms":90,"round_seconds":120,"capabilities":["java","velocity"]}
-                }]}
             }),
         )?;
         let node = Self {
@@ -131,7 +144,7 @@ impl Node {
         Ok(node)
     }
 
-    fn poll(&self) -> Result<control::Assignments> {
+    pub(super) fn poll(&self) -> Result<control::Assignments> {
         Ok(self.store.read(|tx| {
             Ok(control::Poll {
                 network_id: self.network,
@@ -161,9 +174,6 @@ impl Node {
         server: &RunningEngine,
         completed: Option<(u64, Option<MatchId>)>,
     ) -> Result {
-        let snapshot = self.poll()?;
-        let work = &snapshot.assignments[0];
-        let a = &work.assignment;
         let mut runtime = RuntimeReport {
             phase: RuntimePhase::Ready,
             connection_limit: 1,
@@ -201,6 +211,14 @@ impl Node {
                 match_id: id.map(|id| id.0),
             }),
         });
+        self.heartbeat(&runtime)
+    }
+
+    /// Say that the server runs and what it reports.
+    pub(super) fn heartbeat(&self, runtime: &RuntimeReport) -> Result {
+        let snapshot = self.poll()?;
+        let work = &snapshot.assignments[0];
+        let a = &work.assignment;
         apply::<control::Heartbeat>(
             &self.store,
             self.scope,

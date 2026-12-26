@@ -225,6 +225,7 @@ pub trait Storage: Clone + Send + Sync + 'static {
 
     /// Atomically commit the closure's writes and events on success. Propagate
     /// failures with `?` to roll everything back. Never nest write closures.
+    #[track_caller]
     fn write<T>(&self, f: impl FnOnce(&mut Self::Writer) -> Result<T>) -> Result<T>;
 
     /// Apply consecutive steps in one transaction, preserving keys and revisions.
