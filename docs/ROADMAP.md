@@ -47,7 +47,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 25 | Arena distro | Several matches per process, template worlds, instant reset, no saving | 22, 23 | ✅ |
 | 26 | Build distro | Creative, world sessions, saving, builder permissions, physics toggles | 23 | ✅ |
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ✅ |
-| 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ⬜ |
+| 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ✅ |
 | 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ✅ |
 | 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; nightly regression gate | 24–27 | 🔄 |
 
@@ -139,7 +139,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ✅ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 |✅ |
 | 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ✅ |
-| 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | 🔄 |
+| 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | ✅ |
 
 ## Phase 10: Game SDK, AI, release (M10 "v0.1")
 
@@ -151,7 +151,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ✅ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ✅ |
-| 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | 🔄 |
+| 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | ✅ |
 | 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ✅ |
 | 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
 | 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |
