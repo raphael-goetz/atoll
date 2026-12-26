@@ -1055,6 +1055,24 @@ async fn an_older_release_and_another_draft_need_their_own_evidence() {
 }
 
 #[tokio::test]
+async fn a_game_submitted_before_the_upgrade_is_submitted_again_when_it_is_published() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let draft = serde_json::from_value(hill["draft_id"].clone()).unwrap();
+    // Without the check of the host, like an earlier version.
+    let cms = atoll_kraken::Kraken::new(f.store.clone(), f.network())
+        .with_binding_permissions(["cms.write"]);
+    let version = cms.draft(draft).unwrap().edit_version;
+    let old = cms.submit_draft(draft, version).unwrap();
+    assert!(!old.checked);
+    let published = f.change("game.publish", json!({"key": "hill"})).await;
+    assert!(published["release_id"].is_string(), "{published}");
+    let now = cms.draft(draft).unwrap().candidate.unwrap();
+    assert!(cms.candidate(now).unwrap().checked);
+}
+
+#[tokio::test]
 async fn an_unpublished_build_does_not_block_other_releases() {
     let f = Fixture::new().await;
     f.change("game.scaffold", ring()).await;

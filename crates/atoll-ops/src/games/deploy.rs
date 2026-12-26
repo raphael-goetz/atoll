@@ -588,6 +588,17 @@ impl Publish {
             .ok_or_else(|| conflict("This game has no changes to publish"))?;
         cms.draft(id)
     }
+
+    /// Whether the draft has to be submitted first. That includes one that was
+    /// submitted before the upgrade, when nobody checked its files.
+    fn unsubmitted(
+        cms: &atoll_kraken::Kraken,
+        draft: &atoll_kraken::Draft,
+    ) -> Result<bool, ApiError> {
+        let submitted = draft.candidate.map(|id| cms.candidate(id)).transpose()?;
+        let old = submitted.is_some_and(|candidate| !candidate.checked);
+        Ok(draft.status == DraftStatus::Editing || old)
+    }
 }
 
 impl Operation for Publish {
@@ -636,7 +647,7 @@ impl Mutation for Publish {
         });
         let mut warnings =
             vec!["Every entry of the draft is published, not only the game's own.".into()];
-        if draft.status == DraftStatus::Editing {
+        if Self::unsubmitted(&cms, &draft)? {
             let prepared = submission.preview(tx, &cms, kraken::actor(ctx)?)?;
             changes["release"] = prepared.impact.changes;
             warnings.extend(prepared.impact.warnings);
@@ -670,7 +681,7 @@ impl Mutation for Publish {
         let who = attribution(ctx)?;
         let draft = Self::draft(ctx, &known)?;
         let submission = Submission::new(draft.id, draft.edit_version);
-        let approved = if draft.status == DraftStatus::Editing {
+        let approved = if Self::unsubmitted(&cms, &draft)? {
             let summary = submission.preview(tx, &cms, actor)?.commit_audited(
                 tx,
                 &cms,
