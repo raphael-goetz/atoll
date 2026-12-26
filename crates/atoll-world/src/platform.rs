@@ -1,6 +1,8 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
+mod light;
+
 use std::{collections::BTreeMap, io::Write};
 
 use atoll_store::Storage as _;
@@ -131,7 +133,13 @@ pub(crate) fn parse_state(literal: &str) -> Option<BlockState> {
 /// Indices in the platform's state table, with zero reserved for air.
 type Section = Box<[u8; 4096]>;
 
-fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState]) {
+fn section(
+    out: &mut Vec<u8>,
+    y: i32,
+    blocks: &[u8],
+    states: &[BlockState],
+    light: Option<&[u8; 2048]>,
+) {
     named(out, 1, "Y");
     out.extend((y as i8).to_be_bytes());
     named(out, 10, "block_states");
@@ -174,7 +182,13 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState]) {
             out.extend(word.to_be_bytes());
         }
     }
-    out.extend([0, 0]);
+    out.push(0);
+    if let Some(levels) = light {
+        named(out, 7, "BlockLight");
+        out.extend(2048_i32.to_be_bytes());
+        out.extend(levels);
+    }
+    out.push(0);
 }
 
 fn chunk(
@@ -182,6 +196,7 @@ fn chunk(
     z: i32,
     sections: Option<&BTreeMap<i32, Section>>,
     states: &[BlockState],
+    light: Option<&light::ChunkLight>,
 ) -> Vec<u8> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
@@ -197,6 +212,11 @@ fn chunk(
     // Players stand in the section above the highest block.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
+    if let Some(light) = light {
+        for &y in light.keys() {
+            all.entry(y).or_insert(None);
+        }
+    }
     named(&mut nbt, 9, "sections");
     nbt.push(10);
     nbt.extend((all.len() as u32).to_be_bytes());
@@ -206,6 +226,7 @@ fn chunk(
             y,
             blocks.map_or(&[][..], |v| v.as_slice()),
             states,
+            light.and_then(|m| m.get(&y)).map(Box::as_ref),
         );
     }
     nbt.push(0);
@@ -216,6 +237,7 @@ impl MapStore {
     /// Stage a native world made of `platform.blocks`. Built areas are limited
     /// to 16 × 16 chunks and 255 distinct non-air states. A state may have
     /// up to 16 properties and its complete literal must fit in 256 bytes.
+    /// Includes initial block light for candles, lanterns and redstone lamps.
     pub fn stage_platform(&self, platform: &Platform) -> Result<Prepared> {
         let mut low = [i32::MAX; 2];
         let mut high = [i32::MIN; 2];
@@ -277,10 +299,11 @@ impl MapStore {
                 }
             }
         }
+        let lights = light::bake(&chunks, &states);
         let mut regions: BTreeMap<[i32; 2], RegionIndex> = BTreeMap::new();
         for x in low[0] - MARGIN..=high[0] + MARGIN {
             for z in low[1] - MARGIN..=high[1] + MARGIN {
-                let nbt = chunk(x, z, chunks.get(&[x, z]), &states);
+                let nbt = chunk(x, z, chunks.get(&[x, z]), &states, lights.get(&[x, z]));
                 let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
                 frame.extend(xxh64(&nbt, 0).to_be_bytes());
                 frame.extend(
@@ -343,7 +366,7 @@ mod tests {
             blocks[at] = 1;
         }
         let mut bytes = Vec::new();
-        section(&mut bytes, 3, &blocks, &states);
+        section(&mut bytes, 3, &blocks, &states, None);
         let mut expected = b"\x01\0\x01Y\x03\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x02\
             \x08\0\x04Name\0\x0dminecraft:air\0\x08\0\x04Name\0\x0fminecraft:stone\0\
             \x0c\0\x04data\0\0\x01\0"
@@ -375,7 +398,7 @@ mod tests {
             // Reverse the order to exercise the local palette remapping.
             let blocks = Box::new(std::array::from_fn(|i| (count - 1 - i % count) as u8));
             let sections = BTreeMap::from([(0, blocks)]);
-            let bytes = chunk(0, 0, Some(&sections), &states[..count]);
+            let bytes = chunk(0, 0, Some(&sections), &states[..count], None);
             let data = Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Terrain).into_data()?;
             let palette = data.sections[&0].blocks.as_ref().ok_or("no blocks")?;
             assert_eq!(palette.entries.len(), count);
