@@ -478,7 +478,14 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
         let to = publish(&host, &template, config).await;
         let mut request = begin(&f.group, current, to, settings(1, 1));
         request["settings"]["migration"] = json!(migration);
-        op.change(BEGIN, request).await;
+        let plan = op.plan(BEGIN, &request).await;
+        let notice = if migration == "restore_required" {
+            "including an automatic content rollout"
+        } else {
+            "ends the previous checkpoint rollback"
+        };
+        assert!(plan.impact.warnings.iter().any(|w| w.contains(notice)));
+        op.apply(BEGIN, request, &plan).await.unwrap();
         checkpoint_drained(&host, &f.node).await;
         op.change(ADVANCE, f.group.clone()).await;
         serve(&host, &f.node, &f.group, 100_000, None).await;

@@ -171,10 +171,10 @@ impl Change for SetContentPolicy {
             warnings.push(
                 "Every publication stops the servers of this group and starts them again in place. Players are disconnected each time".to_owned(),
             );
-            warnings.push(
-                "No checkpoint is restored on a rollback. World changes made on the new release stay"
-                    .to_owned(),
-            );
+            warnings.push(format!(
+                "A content rollback keeps changes made on the new release. Check group.get for a previous upgrade checkpoint. {}",
+                crate::rollout::CHECKPOINT_LIMIT
+            ));
         }
         let group = s
             .desired

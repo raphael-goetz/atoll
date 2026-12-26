@@ -1120,12 +1120,26 @@ impl Change for BeginRollout {
             ));
         }
         impact.migration = Some(migration_note(strategy, self.settings.migration));
+        if strategy == Strategy::InPlace
+            && self.settings.migration == Some(Migration::RestoreRequired)
+        {
+            impact.warnings.push(CHECKPOINT_LIMIT.into());
+        }
+        if group
+            .rollout
+            .as_ref()
+            .is_some_and(Rollout::completed_irreversible)
+        {
+            impact.warnings.push("Starting this rollout ends the previous checkpoint rollback, even if this rollout fails".into());
+        }
         impact
             .recovery
             .push("Plan group.rollout.rollback to return to the previous revision".into());
         Ok(s.prepare(output, impact))
     }
 }
+
+pub(crate) const CHECKPOINT_LIMIT: &str = "The way back through this checkpoint ends when the next rollout of this group starts, including an automatic content rollout.";
 
 fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
     match (strategy, migration) {
