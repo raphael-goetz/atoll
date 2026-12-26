@@ -179,10 +179,11 @@ fn definition(
     )
 }
 
-/// Whether the entries of a passing game can go into a release.
-fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Check, ApiError> {
+/// Whether the entries of a passing game can go into a release. `None` while
+/// the pack compiler is busy with another draft.
+fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Option<Check>, ApiError> {
     if !below {
-        return Ok(Check::fail("an earlier level did not pass"));
+        return Ok(Some(Check::fail("an earlier level did not pass")));
     }
     let network = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
@@ -191,17 +192,23 @@ fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Check,
             let known = record(tx, network, &input.key)?;
             let own = open_draft(&cms, Some(&known))?;
             let Some(id) = input.draft_id.or(own) else {
-                return Ok(Check::pass("the published entries are unchanged"));
+                return Ok(Some(Check::pass("the published entries are unchanged")));
             };
             let draft = cms.draft(id)?;
-            Ok(
-                match Submission::new(id, draft.edit_version).query(tx, &cms, None) {
-                    Ok(_) => Check::pass("the draft can be submitted"),
-                    Err(error) => Check::fail(format!("the draft cannot be submitted: {error}")),
-                },
-            )
+            let submission = Submission::new(id, draft.edit_version);
+            Ok(verdict(submission.query(tx, &cms, None).map(drop)))
         })
         .map_err(Into::into)
+}
+
+fn verdict(submission: Result<(), ApiError>) -> Option<Check> {
+    match submission {
+        Ok(()) => Some(Check::pass("the draft can be submitted")),
+        Err(error) if error.code == ErrorCode::RateLimited => None,
+        Err(error) => Some(Check::fail(format!(
+            "the draft cannot be submitted: {error}"
+        ))),
+    }
 }
 
 fn level(level: Level, check: Check) -> LevelResult {
@@ -295,7 +302,11 @@ impl JobOperation for Test {
             timeline,
         } = finding;
         let below = run.build.passed && startup.passed && playability.passed && limit.is_none();
-        let release = release_check(ctx, input, below)?;
+        // The run is over and the lab keeps its result. Ask again until the
+        // job's own time is up.
+        let Some(release) = release_check(ctx, input, below)? else {
+            return wait(&run);
+        };
         let report = Report {
             id: run.id,
             suite: run.suite,
@@ -465,4 +476,18 @@ impl ReadOperation for GetReport {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_job(Test)?;
     registry.register_read(GetReport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_compiler_does_not_decide_about_a_game() {
+        assert_eq!(verdict(Ok(())).map(|check| check.passed), Some(true));
+        let refused = |code| verdict(Err(ApiError::new(code, "refused")));
+        let broken = refused(ErrorCode::InvalidInput);
+        assert_eq!(broken.map(|check| check.passed), Some(false));
+        assert_eq!(refused(ErrorCode::RateLimited), None);
+    }
 }
