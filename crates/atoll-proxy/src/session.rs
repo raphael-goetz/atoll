@@ -5,6 +5,7 @@ mod chat;
 mod social;
 
 use std::{
+    collections::VecDeque,
     future::{Future, pending},
     net::IpAddr,
     time::Duration,
@@ -20,7 +21,7 @@ use atoll_wire::{
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -37,6 +38,11 @@ use crate::{
     waiting::Waiting,
 };
 
+/// How long a player in the waiting room waits for a place in the queue while
+/// the authority does not answer. A client gives up after 30 seconds without a
+/// keep-alive, and the first one goes out with that place.
+const AUTHORITY_PATIENCE: Duration = Duration::from_secs(20);
+
 pub(super) struct Session<'a> {
     migrating: bool,
     profile: Profile,
@@ -51,7 +57,13 @@ pub(super) struct Session<'a> {
     since: Instant,
 }
 
+/// Packets held back for a player whose arrival is not confirmed yet. A full
+/// queue leaves the rest in the socket.
+const HELD: usize = 2048;
+
 struct Play<'a> {
+    // What the client sent after its world loaded, in order.
+    held: VecDeque<Vec<u8>>,
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
@@ -62,7 +74,27 @@ struct Play<'a> {
     client: Client,
     target: Target<'a>,
     entered: bool,
+    // Set for good with the first world. The login limit ends there.
+    arrived: watch::Sender<bool>,
     waiting: Option<Waiting<'a>>,
+    // What the proxy does for this player, for the log.
+    step: Step,
+    started: Instant,
+}
+
+/// Where a session stands. The log names it when the proxy ends a connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step {
+    /// The client loads the resources and the registries of a world.
+    Configuring,
+    /// The player stands in the world and the server has not reported it yet.
+    AwaitingServer,
+    /// The server has the player and the control plane writes down the seat.
+    ConfirmingSeat,
+    /// The player plays, or waits in the waiting room.
+    Playing,
+    /// The client leaves one world for another.
+    Leaving,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -85,10 +117,19 @@ impl Relay {
                 | ClientPacket::PackResponse { .. }
                 | ClientPacket::KeepAlive(_)
                 | ClientPacket::ChatAck
-                | ClientPacket::ChatSession => true,
+                | ClientPacket::ChatSession
+                | ClientPacket::Respawn => true,
                 _ => false,
             },
-            Self::AwaitingProof => false,
+            // These act on nobody else. A second "loaded" and a keep-alive
+            // only report the client's state. The server grants a respawn to a
+            // dead player alone, at the place and in the role it chose itself.
+            // Held back, the player would wait for the server and the server
+            // for the player.
+            Self::AwaitingProof => matches!(
+                packet,
+                ClientPacket::PlayerLoaded | ClientPacket::KeepAlive(_) | ClientPacket::Respawn
+            ),
         }
     }
 }
@@ -122,6 +163,7 @@ impl<'a> Session<'a> {
         let mut session = Self {
             migrating: false,
             play: Play {
+                held: VecDeque::new(),
                 chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
@@ -132,7 +174,10 @@ impl<'a> Session<'a> {
                 client,
                 target,
                 entered: false,
+                arrived: watch::Sender::new(false),
                 waiting: None,
+                step: Step::Configuring,
+                started: Instant::now(),
             },
             profile,
             host,
@@ -147,20 +192,30 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Bring the player into the first world, or into a fallback.
+    /// Bring the player into the first world, or into a fallback. The deadline
+    /// is for a client that does not finish its login. Once the player stands
+    /// in a world, the server's proof and the seat take the time they need:
+    /// the claim's own expiry ends them, and then the player moves elsewhere.
     pub(super) async fn begin(&mut self, deadline: Instant) -> Result<(), ProxyError> {
-        let entered = timeout_at(deadline, async {
-            match self.play.enter(&mut self.registration, &self.host).await {
-                Err(ProxyError::Backend) => self.recover(true).await,
-                Ok(()) => {
-                    self.confirm();
-                    Ok(())
+        let arrived = self.play.arrived.subscribe();
+        let entered = {
+            let entering = async {
+                match self.play.enter(&mut self.registration, &self.host).await {
+                    Err(ProxyError::Backend) => self.recover(true).await,
+                    Ok(()) => {
+                        self.confirm();
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
+            };
+            tokio::pin!(entering);
+            match timeout_at(deadline, &mut entering).await {
+                Ok(result) => result,
+                Err(_) if *arrived.borrow() => entering.await,
+                Err(_) => Err(ProxyError::Timeout),
             }
-        })
-        .await
-        .unwrap_or(Err(ProxyError::Timeout));
+        };
         if let Err(error) = &entered {
             self.play.farewell(error).await;
         }
@@ -594,6 +649,7 @@ impl<'a> Session<'a> {
         }
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
+        self.play.step = Step::Leaving;
         tokio::select! {
             biased;
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
@@ -760,6 +816,7 @@ impl<'a> Session<'a> {
                 }
             };
             if self.play.client.link.playing() {
+                self.play.step = Step::Leaving;
                 self.play
                     .client
                     .leave_play(None, &self.play.target.gate)
@@ -828,7 +885,20 @@ impl Play<'_> {
             ProxyError::Wire(WireError::Invalid(reason)) => Some(*reason),
             _ => None,
         };
-        tracing::warn!(%error, cause, "Proxy ends a player's connection");
+        let server = self
+            .target
+            .server
+            .as_ref()
+            .map(|server| server.assignment.backend.replica.as_str());
+        tracing::warn!(
+            %error,
+            cause,
+            step = ?self.step,
+            server,
+            waiting = self.waiting.is_some(),
+            connected_ms = self.started.elapsed().as_millis(),
+            "Proxy ends a player's connection"
+        );
         // A revoked admission has no text for the player. Only the log has it.
         if matches!(error, ProxyError::Denied) {
             return;
@@ -881,18 +951,19 @@ impl Play<'_> {
         registration: &Registration,
         host: &str,
     ) -> Result<(), ProxyError> {
-        let mut waiting = match Waiting::new(
-            self.proxy,
-            self.id,
-            registration.member()?,
-            host,
-            pack_hold,
-        )
-        .await
-        {
-            Ok(waiting) => waiting,
-            Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
-            Err(error) => return Err(error),
+        let member = registration.member()?;
+        let patience = Instant::now() + AUTHORITY_PATIENCE;
+        let mut waiting = loop {
+            match Waiting::new(self.proxy, self.id, member, host, pack_hold).await {
+                Ok(waiting) => break waiting,
+                Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
+                // The player already stands in the waiting room. An authority
+                // that is away for a moment is no reason to end that.
+                Err(ProxyError::Backend) if Instant::now() < patience => {
+                    self.relay(sleep(PAUSE)).await?;
+                }
+                Err(error) => return Err(error),
+            }
         };
         waiting
             .tick(&mut self.client.link, self.client.state.locale())
@@ -903,6 +974,9 @@ impl Play<'_> {
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
+        // They belong to the world being left.
+        self.held.clear();
+        self.step = Step::Configuring;
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
@@ -917,6 +991,7 @@ impl Play<'_> {
             result => result?,
         }
         self.entered = true;
+        self.arrived.send_replace(true);
         if let Some(reason) = self.client.pending_notice.take() {
             self.client.link.send(limbo::status(&reason)?).await?;
         }
@@ -925,10 +1000,12 @@ impl Play<'_> {
             // and the runtime's authenticated proof for the same arrival.
             let mut proof = server.proof.take();
             if let Some(pending) = &mut proof {
+                self.step = Step::AwaitingServer;
                 self.relay_until(pending.arrived(), Relay::Loading)
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
             }
+            self.step = Step::ConfirmingSeat;
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
@@ -940,7 +1017,16 @@ impl Play<'_> {
                     Err(SeatError::Ineligible) if Instant::now() < deadline => {
                         sleep(RECHECK).await;
                     }
-                    result => break result.map_err(|_| ProxyError::Backend)?,
+                    result => {
+                        break result.map_err(|reason| {
+                            tracing::warn!(
+                                ?reason,
+                                server = server.assignment.backend.replica,
+                                "A player's seat could not be confirmed"
+                            );
+                            ProxyError::Backend
+                        })?;
+                    }
                 }
             }
             let server = self.target.server.as_mut().ok_or(ProxyError::Backend)?;
@@ -949,6 +1035,7 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
+        self.step = Step::Playing;
         Ok(())
     }
 
@@ -1004,10 +1091,24 @@ impl Play<'_> {
                         waiting.tick(&mut self.client.link, self.client.state.locale()).await?;
                     }
                 }
-                // After PlayerLoaded, leave subsequent actions in the socket
-                // until the runtime verifies the role and the seat commits.
-                packet = self.client.link.receive(), if mode != Relay::AwaitingProof => {
-                    self.handle_player(packet?, &mut mode).await?;
+                // After PlayerLoaded, hold subsequent actions until the runtime
+                // verifies the role and the seat commits.
+                packet = async {
+                    match self.held.pop_front() {
+                        Some(packet) if mode != Relay::AwaitingProof => Ok(packet),
+                        Some(packet) => {
+                            self.held.push_front(packet);
+                            self.client.link.receive().await
+                        }
+                        None => self.client.link.receive().await,
+                    }
+                }, if mode != Relay::AwaitingProof || self.held.len() < HELD => {
+                    let packet = packet?;
+                    if mode == Relay::AwaitingProof && !ClientState::cannot_wait(&packet) {
+                        self.held.push_back(packet);
+                    } else {
+                        self.handle_player(packet, &mut mode).await?;
+                    }
                 }
                 packet = async {
                     match &mut self.target.server {
@@ -1229,6 +1330,7 @@ mod tests {
             ClientPacket::KeepAlive(1),
             ClientPacket::ChatAck,
             ClientPacket::ChatSession,
+            ClientPacket::Respawn,
         ] {
             assert!(mode.allow(reply));
             assert!(mode == Relay::Loading);
@@ -1244,7 +1346,14 @@ mod tests {
         }
         assert!(mode.allow(ClientPacket::PlayerLoaded));
         assert!(mode == Relay::AwaitingProof);
-        assert!(!mode.allow(ClientPacket::PlayerLoaded));
+        for once in [
+            ClientPacket::PlayerLoaded,
+            ClientPacket::KeepAlive(1),
+            ClientPacket::Respawn,
+        ] {
+            assert!(mode.allow(once));
+            assert!(mode == Relay::AwaitingProof);
+        }
         for action in actions {
             assert!(!mode.allow(action));
             assert!(Relay::Playing.allow(action));

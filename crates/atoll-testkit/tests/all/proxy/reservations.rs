@@ -12,7 +12,7 @@ use std::{
 use atoll_control::admission::Authority;
 use atoll_proxy::{Backend, Proxy, StaticDirectory, SwitchError};
 use atoll_routing::seats::{Limits, SeatError};
-use atoll_testkit::{Bot, BotError, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::Timestamp;
 use atoll_wire::ping;
 use tokio::{
@@ -21,7 +21,7 @@ use tokio::{
 };
 
 use super::{
-    Edge, Result, Sessions, WAIT, chat_echo, forwarded, forwarded_engine, launch, offline,
+    Edge, Result, Sessions, WAIT, chat_echo, forwarded, forwarded_engine, launch, offline, secret,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -81,6 +81,51 @@ async fn authority_loss_preserves_play_and_fences_moves_and_logins_until_reconci
         Ok(())
     })
     .await
+}
+
+/// The server goes away while the authority takes no new seats. The player waits
+/// for both instead of losing the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_without_a_server_waits_until_the_authority_answers_again() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let server = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let directory = StaticDirectory::new(vec![Backend::ready("lobby", 1, server.local_addr(), 2)])?;
+    let authority = Authority::standalone();
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        key,
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Staying")).await?;
+    chat_echo(&mut bot, "ready to play").await?;
+
+    authority.suspend()?;
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+        .await?;
+    // Several attempts to take a place in the queue fail in the meantime.
+    sleep(Duration::from_millis(2500)).await;
+    timeout(WAIT, async {
+        // The place on the lost server is given back first.
+        while authority.resume(&edge.switches.occupied()).is_err() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
