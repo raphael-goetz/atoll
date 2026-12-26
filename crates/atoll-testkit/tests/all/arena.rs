@@ -483,3 +483,135 @@ async fn other_profiles_do_not_host_matches() -> Result {
     timeout(WAIT, server.shutdown()).await??;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -> Result {
+    use atoll_pumpkin::{EMIT_PERMISSION, SceneContent, SceneEvent};
+    use atoll_types::{ContentId, InstanceId, PlayerId};
+    use atoll_wire::hud::HudPacket;
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(root.path().join("arena"))).await?;
+    let slot = server
+        .create_match(MatchTemplate {
+            map: "duel".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    server.start_match(slot)?;
+    let (_menus, _menu_events) = server.install_menus();
+    let (events, mut signals) = tokio::sync::mpsc::channel(1);
+    let id = ContentId::generate();
+    let scene = serde_json::from_value(json!({
+        "duration_ticks": 1200, "cancellation": "runtime_only",
+        "tracks": [
+            {"kind":"event","cues":[{"tick":0,"value":"entered"}]},
+            {"kind":"event","cues":[{"tick":0,"value":"ready"}]},
+            {"kind":"text","cues":[{"tick":0,"value":[{"text":"After signals"}]}]}
+        ]
+    }))?;
+    server.install_scenes(SceneContent {
+        scenes: [(id, ("demo:intro".parse()?, scene))].into(),
+        events: Some(events),
+        ..Default::default()
+    })?;
+    server.place_player(offline_uuid("Contestant"), slot)?;
+    let mut member = join(&server, "Contestant").await?;
+    let mut outside = join(&server, "Visitor").await?;
+    let instance = InstanceId::generate();
+    let play = async |bot: &mut Bot, allowed| -> Result {
+        let player = bot.uuid();
+        timeout(WAIT, async {
+            loop {
+                let ready = server
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.observer_snapshot(player, instance).is_some())?;
+                if ready.wait().await?.1 {
+                    return Result::Ok(());
+                }
+            }
+        })
+        .await??;
+        server.set_player_permission(player, EMIT_PERMISSION, allowed);
+        server.play_scene(player, id)?;
+        // This cue follows both event tracks on the same tick.
+        bot.wait_for(
+            |event| {
+                matches!(event, BotEvent::Hud(HudPacket::Title(text))
+            if text == "After signals")
+            },
+            WAIT,
+        )
+        .await?;
+        assert!(server.stop_scene(player));
+        Ok(())
+    };
+    play(&mut outside, true).await?;
+    assert!(signals.is_empty());
+    // Keep the first cue in the one-entry channel until the tick ends.
+    // The title after the second cue must still arrive, without a duplicate.
+    let drain = async {
+        timeout(WAIT, async {
+            while signals.is_empty() {
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+            Result::Ok(signals.try_recv()?)
+        })
+        .await?
+    };
+    let (played, first) = tokio::join!(play(&mut member, true), drain);
+    played?;
+    let current = server.scene_event_check();
+    let first = first?;
+    for (signal, name) in [(first.clone(), "entered"), (signals.try_recv()?, "ready")] {
+        assert!(current(&signal));
+        assert_eq!(
+            signal,
+            SceneEvent {
+                player: PlayerId(member.uuid()),
+                slot,
+                resets: 0,
+                entity_id: member.entity_id(),
+                name: name.into(),
+            }
+        );
+    }
+    play(&mut member, false).await?;
+    assert!(!current(&first), "permission was revoked after enqueue");
+    assert!(signals.is_empty());
+    drop(signals);
+    server.set_player_permission(member.uuid(), EMIT_PERMISSION, true);
+    server.play_scene(member.uuid(), id)?;
+    timeout(WAIT, async {
+        while server.active_scenes() != 0 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    assert!(!server.stop_scene(member.uuid()));
+    assert!(current(&first));
+    let (fresh, _) = server.reset_match(slot).await?;
+    assert_eq!(fresh.resets, 1);
+    server.start_match(slot)?;
+    let rejoined = join(&server, "Contestant").await?;
+    server.set_player_permission(rejoined.uuid(), EMIT_PERMISSION, true);
+    let mut stale = first;
+    assert!(!current(&stale));
+    stale.entity_id = rejoined.entity_id();
+    assert!(
+        !current(&stale),
+        "old world incarnation passed the dispatch check"
+    );
+    stale.resets = fresh.resets;
+    assert!(current(&stale));
+    rejoined.disconnect().await?;
+    outside.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}

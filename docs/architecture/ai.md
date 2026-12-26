@@ -546,7 +546,8 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
 1. Start the host and sign in to Studio as a staff member of a network with
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
-   `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
+   `atoll.item` and `atoll.mob` with the other
+   [pack schemas](../guide/publish-content.md#publish-a-custom-item).
    `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
    and `atoll.hologram` with the default action catalog. **Install built-in
    types** in the content explorer of Kraken CMS installs both sets and all other types.

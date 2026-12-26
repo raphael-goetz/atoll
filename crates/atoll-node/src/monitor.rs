@@ -140,6 +140,7 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        crate::access::console_files(directory, true);
         self.publish(directory)
     }
 
@@ -641,6 +642,8 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
+                // Also expire lines when the runtime never accepts console commands.
+                crate::access::console_files(self.directory, false);
                 self.sample(child);
                 self.state.logs(self.capture);
                 // A transient status-write failure must not stop a working server.

@@ -104,7 +104,10 @@ fn release() -> ContentSet {
                     {"kind":"sound","cues":[{"tick":2,"value":id(6)}]},
                     {"kind":"particle","cues":[{"tick":4,"value":{
                         "position":[0,1,2],"count":3,"particle":"minecraft:flame"}}]},
-                    {"kind":"text","cues":[{"tick":40,"value":title}]}
+                    {"kind":"text","cues":[{"tick":40,"value":title}]},
+                    {"kind":"fade","cues":[{"tick":30,"value":{
+                        "fade_in_ticks":3,"stay_ticks":4,"fade_out_ticks":3}}]},
+                    {"kind":"event","cues":[{"tick":40,"value":"intro_done"}]}
                 ]}),
             ),
         ],
@@ -113,6 +116,44 @@ fn release() -> ContentSet {
             .map(|a| (a.path, a.hash))
             .collect(),
         retired: BTreeSet::from([id(12)]),
+    }
+}
+
+#[test]
+fn scene_clips_resolve_on_the_actors_rig_and_point_to_the_authored_cue() {
+    let mut set = release();
+    let clips = BTreeMap::from([(id(4), vec!["wave".into()])]);
+    let npc = set.check_scene_clips(&clips);
+    assert_eq!(npc.len(), 1);
+    assert_eq!(npc[0].code, DiagnosticCode::UnsupportedCombination);
+    assert_eq!(
+        npc[0].path,
+        "/entries/10/definition/data/tracks/1/actor/kind"
+    );
+
+    for actor in [SceneActor::Rig(id(4)), SceneActor::Mob(id(5))] {
+        let Definition::Scene(scene) = &mut set.entries[10].definition else {
+            unreachable!()
+        };
+        scene.tracks[1] = Track::Actor {
+            actor,
+            cues: vec![Cue {
+                tick: 2,
+                value: "wave".into(),
+            }],
+        };
+        let (dependencies, diagnostics) = scene.analyze();
+        assert!(diagnostics.is_empty());
+        assert_eq!(dependencies.references[0].path, "/tracks/1/actor/id");
+        assert!(set.validate().is_empty());
+        assert!(set.check_scene_clips(&clips).is_empty());
+        let missing = set.check_scene_clips(&BTreeMap::new());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, DiagnosticCode::UnresolvedReference);
+        assert_eq!(
+            missing[0].path,
+            "/entries/10/definition/data/tracks/1/cues/0/value"
+        );
     }
 }
 

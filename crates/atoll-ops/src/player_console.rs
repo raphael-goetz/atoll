@@ -1,5 +1,5 @@
-//! The shared answer of `hud.show`, `hud.clear`, `menu.open` and `menu.close`:
-//! console lines that concern one player on one running instance.
+//! Shared delivery receipt and seat checks for private HUD, menu and scene
+//! commands on one running instance.
 
 use atoll_control::{Boundary, Change, Prepared, admission};
 use atoll_store::{ReadTransaction, Store};
@@ -30,10 +30,10 @@ pub(crate) struct Receipt {
     rejection: String,
 }
 
-/// Queue the line if the player has a confirmed seat on that instance.
+/// Queue one line only if every viewer has a confirmed seat on that instance.
 pub(crate) fn queue(
     line: ConsoleCommand,
-    player: PlayerId,
+    players: &[PlayerId],
     tx: &impl ReadTransaction,
     store: &Store,
     scope: Boundary,
@@ -41,7 +41,10 @@ pub(crate) fn queue(
 ) -> Result<Prepared<Receipt>, ApiError> {
     let (network, target) = (line.network_id, (line.instance_id, line.generation));
     let prepared = line.preview(tx, store, scope, now)?;
-    if !admission::on_instance(tx, network, player, target, now)? {
+    for &player in players {
+        if admission::on_instance(tx, network, player, target, now)? {
+            continue;
+        }
         // The directory lists a player on the server they are joining. Do not
         // send its reader back there.
         if admission::arriving(tx, network, player, target, now)? {

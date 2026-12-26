@@ -831,7 +831,13 @@ impl Job {
 
 /// Free console text could change authority, whoever approved it.
 fn lendable(operation: &str, capability: &str) -> bool {
-    LENDABLE.contains(&capability) && operation != "instance.console.send"
+    // Fixed scene audiences contain player identities and cannot be bound
+    // to the clicking player by the scalar menu binding.
+    LENDABLE.contains(&capability)
+        && !matches!(
+            operation,
+            "instance.console.send" | "scene.play" | "scene.stop"
+        )
 }
 
 /// A value the control plane takes from the click itself.
@@ -1579,6 +1585,8 @@ mod tests {
             ("node.register", "network.write"),
             ("kraken.release.publish", "content.publish"),
             ("instance.console.send", "instance.console"),
+            ("scene.play", "instance.console"),
+            ("scene.stop", "instance.console"),
         ] {
             let input = json!({"operation":operation,"action":{"capability":capability}});
             let error = host

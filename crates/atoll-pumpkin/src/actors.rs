@@ -18,7 +18,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -311,9 +311,27 @@ impl Metrics {
     }
 }
 
+/// A scene's clock stops while its camera waits for a destination. Bind
+/// the cast to the connection that started it, even across a fast rejoin.
+struct SceneClock {
+    session: ViewerId,
+    frame: Arc<AtomicU32>,
+    sampled: u32,
+}
+
+impl SceneClock {
+    fn advance(&mut self) -> Duration {
+        let frame = self.frame.load(Relaxed);
+        let ticks = frame.saturating_sub(self.sampled);
+        self.sampled = frame;
+        TICK * ticks
+    }
+}
+
 struct Actor {
     instance: RigInstance,
     clock: Driver,
+    scene: Option<SceneClock>,
     program: Arc<Program>,
     chunk: Vector2<i32>,
     /// Set by the first [`Actors::place`]. Every later display update then
@@ -404,6 +422,28 @@ impl Actors {
 
     /// Place an actor in the bind pose. Viewers pair on the next tick.
     pub fn spawn(&self, spec: ActorSpec) -> Result<ActorId, ActorError> {
+        self.spawn_inner(spec, None)
+    }
+
+    pub(crate) fn spawn_in_scene(
+        &self,
+        spec: ActorSpec,
+        viewer: &Player,
+        frame: Arc<AtomicU32>,
+    ) -> Result<ActorId, ActorError> {
+        let scene = SceneClock {
+            session: viewer_id(viewer),
+            sampled: frame.load(Relaxed),
+            frame,
+        };
+        self.spawn_inner(spec, Some(scene))
+    }
+
+    fn spawn_inner(
+        &self,
+        spec: ActorSpec,
+        scene: Option<SceneClock>,
+    ) -> Result<ActorId, ActorError> {
         spec.tracking.validate()?;
         if !spec.position.iter().all(|v| v.is_finite()) || !spec.yaw.is_finite() {
             return Err(ActorError::Invalid("non-finite position or facing"));
@@ -480,6 +520,7 @@ impl Actors {
             Actor {
                 instance,
                 clock,
+                scene,
                 program,
                 chunk,
                 travels: false,
@@ -664,8 +705,8 @@ impl Actors {
         }
     }
 
-    // An instance without actors never pays for the tick callback.
-    fn install(&self, server: &Arc<Server>) {
+    // A scene with a cast needs this callback in the very first tick's handler list.
+    pub(crate) fn install(&self, server: &Arc<Server>) {
         self.inner.installed.get_or_init(|| {
             server.plugin_manager.register_blocking(
                 Arc::new(TickEnd(Arc::downgrade(&self.inner))),
@@ -964,7 +1005,12 @@ struct Step<'a> {
 impl Step<'_> {
     fn run(&self, actor: &mut Actor) -> Result<(TickPlan, Vec<driver::Fired>), ActorError> {
         let (chunk, release) = (actor.chunk, actor.release);
+        let delta = actor.scene.as_mut().map_or(TICK, SceneClock::advance);
+        let session = actor.scene.as_ref().map(|scene| scene.session);
         let ready = |viewer: &Viewer| {
+            if session.is_some_and(|id| id != viewer.id) {
+                return false;
+            }
             self.sessions.get(&viewer.id).is_some_and(|session| {
                 release.is_none_or(|id| session.base == Some(id))
                     && session.player.has_client_loaded()
@@ -978,7 +1024,7 @@ impl Step<'_> {
         // Even a private actor with no eligible viewers must advance markers.
         let sample = actor.instance.has_viewer(self.index, ready);
         let reply = actor.clock.step(Request {
-            delta: TICK,
+            delta,
             sample,
             input: actor.pending.take(),
         })?;
@@ -1051,4 +1097,25 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
         }
     }
     (index, sessions)
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+
+    #[test]
+    fn scene_actor_samples_once_per_visible_frame_even_when_terrain_is_late() {
+        let frame = Arc::new(AtomicU32::new(23));
+        let mut clock = SceneClock {
+            session: ViewerId(4),
+            frame: frame.clone(),
+            sampled: 23,
+        };
+        assert_eq!(clock.advance(), Duration::ZERO);
+        frame.store(24, Relaxed);
+        assert_eq!(clock.advance(), TICK);
+        assert_eq!(clock.advance(), Duration::ZERO);
+        frame.store(26, Relaxed);
+        assert_eq!(clock.advance(), TICK * 2);
+    }
 }

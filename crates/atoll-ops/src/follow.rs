@@ -421,7 +421,7 @@ mod tests {
         DraftEdit,
         builtin::{
             BLOCK, FONT, FURNITURE, GAME, HOLOGRAM, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD,
-            MapImport, NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND,
+            MapImport, NETWORK_SETTINGS, NPC, REWARD, RIG, SCENE, SERVER_LIST, SIDEBAR, SOUND,
             SOUND_EMITTER, TAB_LIST,
         },
         client::{Cache, Client},
@@ -559,6 +559,14 @@ mod tests {
                 {"max_health": 20.0, "movement_speed": 0.2, "attack_damage": 1.0},
                 "drops": [{"item": item, "min": 1, "max": 1, "chance": 1.0}]}),
         );
+        let scene = add(
+            SCENE,
+            json!({"duration_ticks": 40, "cancellation": "skippable", "tracks": [
+                {"kind": "actor", "actor": {"kind": "mob", "id": mob},
+                    "cues": [{"tick": 0, "value": "greet"}]},
+                {"kind": "sound", "cues": [{"tick": 10, "value": sound}]}
+            ]}),
+        );
         let message = add(
             MESSAGE,
             json!({"locales": locales, "placeholders": {}, "text": text("Welcome")}),
@@ -611,7 +619,7 @@ mod tests {
                 "settings_schema": {},
                 "dependencies": [depends("item", item), depends("block", block),
                     depends("font", font), depends("hud", hud), depends("kit", kit),
-                    depends("reward", reward), depends("mob", mob)]}),
+                    depends("reward", reward), depends("mob", mob), depends("scene", scene)]}),
         );
         let menu = add(
             MENU,
@@ -679,6 +687,7 @@ mod tests {
         assert!(client.readiness(Timestamp::now(), None).ready);
         let view = client.view().unwrap();
         assert_eq!(view.release(), Some(release.release));
+        assert_eq!(view.iter::<atoll_content::Scene>().count(), 1);
         for id in snapshot.entries.keys() {
             assert!(view.revision(*id).is_some());
         }
@@ -707,23 +716,34 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
         let cms = author(&store, network);
-        cms.register_builtins(&BindingCatalog::default()).unwrap();
-        let mut rows = everything(&cms, &store, network);
-        let scenes = atoll_kraken::Schema::new("atoll.scene", 1, json!({"type": "object"}));
-        cms.register_schema(scenes).unwrap();
-        let scene = cms
-            .create("demo:scene".parse().unwrap(), "atoll.scene", 1, json!({}))
+        // A later version of a known type can add a dependency that this
+        // server cannot project. Every dependency of the built-ins is known.
+        let custom = "demo.effect";
+        cms.register_schema(atoll_kraken::Schema::new(
+            custom,
+            1,
+            json!({"type":"object"}),
+        ))
+        .unwrap();
+        let mut future = atoll_kraken::Schema::new(SCENE, 2, json!({"type":"object"}));
+        future.references.insert("/effect".into(), custom.into());
+        cms.register_schema(future).unwrap();
+        let effect = cms
+            .create("demo:glow".parse().unwrap(), custom, 1, json!({}))
             .unwrap();
-        let game = rows.iter_mut().find(|row| row.schema == GAME).unwrap();
-        let mut payload = game.payload.clone();
-        payload["dependencies"] = json!([{"kind": "scene", "id": scene.id}]);
-        *game = cms.update(game.id, 1, 1, payload).unwrap();
-        rows.push(scene);
-        let release = publish(&cms, &rows);
+        let scene = cms
+            .create(
+                "demo:scene".parse().unwrap(),
+                SCENE,
+                2,
+                json!({"effect":effect.id}),
+            )
+            .unwrap();
+        let release = publish(&cms, &[scene, effect]);
         let error = project(&cms, "server", &release).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
-        assert!(error.message.contains("demo:game"), "{}", error.message);
-        assert!(error.message.contains("atoll.scene"), "{}", error.message);
+        assert!(error.message.contains("demo:scene"), "{}", error.message);
+        assert!(error.message.contains(custom), "{}", error.message);
     }
 
     #[test]

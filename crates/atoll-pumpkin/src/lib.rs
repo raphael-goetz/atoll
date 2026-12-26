@@ -22,6 +22,7 @@ mod lobby;
 mod menus;
 pub mod mobs;
 mod packs;
+mod scenes;
 mod settings;
 mod sounds;
 mod storage;
@@ -81,6 +82,7 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
+pub use scenes::{SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
@@ -364,6 +366,7 @@ impl Engine {
             blocks,
             furniture,
             mobs,
+            scenes: std::sync::OnceLock::new(),
             arena,
             items,
             outcome: None,
@@ -411,6 +414,7 @@ pub struct RunningEngine {
     blocks: Arc<blocks::Slot>,
     furniture: Arc<furniture::Slot>,
     mobs: Arc<mobs::Slot>,
+    scenes: std::sync::OnceLock<Arc<scenes::Runtime>>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,

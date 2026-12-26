@@ -6,8 +6,8 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot,
+    CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos, CUpdateEntityPosRot,
+    CUpdateEntityRot,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
@@ -74,10 +74,9 @@ impl Player {
         let sneak = input & SPlayerInput::SNEAK != 0;
         if sneak
             && self.gamemode.load() == GameMode::Spectator
-            && self.camera_target_id.load().is_some()
+            && let Some(id) = self.camera_target_id.load()
         {
-            self.camera_target_id.store(None);
-            self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+            self.reset_camera_if(id);
         }
 
         let entity = self.get_entity();
@@ -202,8 +201,14 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
-        // Vanilla `handleMovePlayer` ignores moves while `wonGame`.
-        if self.is_out_of_level() {
+        // P140: movement from the client must not drive the body while
+        // the host controls the view. Server teleports remain authoritative.
+        if self.is_out_of_level()
+            || self
+                .private_camera
+                .load()
+                .is_some_and(|id| self.camera_target_id.load() == Some(id))
+        {
             return ClientMoveOutcome::Ignored;
         }
 

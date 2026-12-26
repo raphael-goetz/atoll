@@ -89,7 +89,7 @@ impl Player {
 }
 
 /// Wait until this many players have a confirmed seat and nobody is moving.
-async fn seated(ready: &Ready, staff: &Client, players: u64) -> Result<Vec<Value>> {
+pub(super) async fn seated(ready: &Ready, staff: &Client, players: u64) -> Result<Vec<Value>> {
     let input = json!({"network_id": ready.network_id});
     let started = Instant::now();
     loop {
