@@ -122,12 +122,21 @@ impl<'a> Script<'a> {
         while let Some(step) = self.steps.get(self.at) {
             if !self.begun {
                 self.begun = true;
-                for bot in &mut *bots {
-                    bot.chosen = step.told.as_ref().is_none_or(|text| bot.ears.told(text));
+                for (index, bot) in bots.iter_mut().enumerate() {
+                    let is_target =
+                        matches!(step.act, Act::Hit { target } if usize::from(target) == index + 1);
+                    bot.chosen =
+                        !is_target && step.told.as_ref().is_none_or(|text| bot.ears.told(text));
                     if let Act::Walk { to } = &step.act {
                         bot.goal = to.position(self.settings).filter(|_| bot.chosen);
                     }
                     bot.listens = bot.chosen && matches!(step.act, Act::Hear { .. });
+                }
+                // The live driver has no work to await on an empty selection.
+                if !bots.iter().any(|bot| bot.chosen) {
+                    self.at += 1;
+                    self.begun = false;
+                    continue;
                 }
                 if let Act::Wait { ticks } = step.act {
                     self.left = ticks;
@@ -457,6 +466,36 @@ pub(super) fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_without_an_actor_do_not_spend_a_virtual_tick() {
+        let steps = [
+            Step {
+                told: Some("guard".into()),
+                act: Act::Wait { ticks: 200 },
+            },
+            Step {
+                told: Some("runner".into()),
+                act: Act::Hit { target: 1 },
+            },
+            Step {
+                told: Some("runner".into()),
+                act: Act::UseItem { slot: 2 },
+            },
+        ];
+        let mut script = Script {
+            steps: &steps,
+            settings: &BTreeMap::new(),
+            at: 0,
+            begun: false,
+            left: 0,
+        };
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        bots[0].ears.push("runner");
+        assert_eq!(script.advance(&mut bots, true), Some(&steps[2].act));
+        assert!(bots[0].chosen);
+        assert!(!bots[1].chosen);
+    }
 
     #[test]
     fn a_message_is_heard_once_and_in_order() {
