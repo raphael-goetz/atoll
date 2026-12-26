@@ -8,20 +8,29 @@
 //! spawn area so players spawn without waiting for terrain. A reset opens a
 //! fresh world from the same snapshot and discards the old one with its changed
 //! chunks, entities, scheduled ticks, scoreboard and players. Unplaced players
-//! wait in the empty primary world, which is isolated as well.
+//! wait in the primary world, which is isolated as well.
+//!
+//! A match plays by the same rules on every profile that hosts one: its players
+//! arrive in Survival.
 
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
     num::NonZeroU16,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
-use pumpkin_core::{server::Server, world::World};
+use pumpkin_core::{
+    entity::player::Player,
+    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    server::Server,
+    world::World,
+};
 use pumpkin_data::{Block, BlockStateId, entity::EntityType};
 use pumpkin_util::{
+    GameMode,
     math::{position::BlockPos, vector3::Vector3},
     text::TextComponent,
 };
@@ -293,6 +302,42 @@ impl Arena {
     }
 }
 
+/// Mode of every match participant, whatever the hosting profile's default is.
+pub(crate) const PARTICIPANT_MODE: GameMode = GameMode::Survival;
+
+/// Gives placed players the participant mode once per login. Later changes, such
+/// as an operator's `/gamemode`, stay until the player connects again.
+struct EntryMode(Weak<Arena>);
+
+impl EventRwHandler<PlayerLoginEvent> for EntryMode {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        let player = &event.player;
+        let placed = self
+            .0
+            .upgrade()
+            .is_some_and(|arena| lock(&arena.placements).contains_key(&player.gameprofile.id));
+        // A staff observer stays hidden. A spectator seat changes on arrival.
+        if placed && !player.is_observing() {
+            enter_as_participant(player);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// The client has not received its play login yet, which carries the mode. So
+/// this sets the state without the packets of a mode change.
+fn enter_as_participant(player: &Player) {
+    player.gamemode.store(PARTICIPANT_MODE);
+    lock(&player.abilities).set_for_gamemode(PARTICIPANT_MODE);
+    let entity = &player.living_entity.entity;
+    entity.invulnerable.store(false, Relaxed);
+    entity.no_physics.store(false, Relaxed);
+}
+
 impl Arena {
     /// Install match placement before the listener accepts players.
     pub(crate) fn install(server: &Server, config: ArenaConfig, root: PathBuf) -> Arc<Self> {
@@ -319,6 +364,11 @@ impl Arena {
                 })
                 .map(|entry| entry.world.uuid)
         }));
+        server.plugin_manager.register_blocking(
+            Arc::new(EntryMode(Arc::downgrade(&arena))),
+            EventPriority::Highest,
+            None,
+        );
         arena
     }
 
@@ -909,6 +959,88 @@ mod tests {
         assert!(lock(board(b)?.as_ref()).get_objective("kills").is_none());
         server.reset_match(a).await?;
         assert!(lock(board(a)?.as_ref()).get_objective("kills").is_none());
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    /// Dev as a managed server runs it when its template has match slots.
+    #[cfg(feature = "full")]
+    fn dev(data_dir: PathBuf) -> crate::EngineConfig {
+        let mut config = Distro::Dev.settings();
+        config.data_dir = data_dir;
+        config.port = 0;
+        config.online_mode = false;
+        config.arena = Some(ArenaConfig::default());
+        config.storage.mode = crate::StorageMode::ReadOnly;
+        config.storage.missing_chunks = crate::MissingChunkPolicy::Empty;
+        config.workers.generation = 0;
+        config.capabilities.chunk_saving = false;
+        config.player_data = false;
+        config
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_matches_admit_participants_in_survival() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let server = Engine::start(dev(root.path().join("dev"))).await?;
+        let template = MatchTemplate {
+            map: "duel".to_owned(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        };
+        let id = server.create_match(template).await?.id;
+        let overworld = Arc::clone(&server.server.worlds.load()[0]);
+        let fight = server.arena()?.world(id)?;
+        let at = Vector3::new(0.5, 64.0, 0.5);
+        // The mode passed here is what the profile or saved data would restore.
+        let join = async |world: &Arc<World>, saved| {
+            server
+                .server
+                .spawn_simulated_player_with_persistence(world, "Fighter", at, saved, true)
+                .await
+        };
+
+        let waiting = join(&overworld, GameMode::Creative).await?;
+        assert_eq!(waiting.gamemode(), GameMode::Creative);
+        assert!(lock(&waiting.player().abilities).allow_flying);
+        // Simulated players have a stable ID per name. Learn it, then place it.
+        let uuid = waiting.player().gameprofile.id;
+        server.place_player(uuid, id)?;
+        waiting.disconnect().await?;
+        drop(waiting);
+
+        for saved in [GameMode::Creative, GameMode::Spectator] {
+            let fighter = join(&fight, saved).await?;
+            assert_eq!(fighter.gamemode(), GameMode::Survival, "saved as {saved:?}");
+            let player = fighter.player();
+            {
+                let abilities = lock(&player.abilities);
+                assert!(!abilities.allow_flying && !abilities.flying);
+                assert!(!abilities.creative && !abilities.invulnerable);
+            }
+            let entity = &player.living_entity.entity;
+            assert!(!entity.invulnerable.load(Relaxed) && !entity.no_physics.load(Relaxed));
+
+            // An operator's choice holds until the next login.
+            server
+                .run_console_command("gamemode creative Fighter")
+                .await?;
+            for _ in 0..5 {
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            assert_eq!(fighter.gamemode(), GameMode::Creative);
+            fighter.disconnect().await?;
+        }
+
+        // Without a match the profile's own mode applies again.
+        server.unplace_player(uuid)?;
+        let waiting = join(&overworld, GameMode::Creative).await?;
+        assert_eq!(waiting.gamemode(), GameMode::Creative);
+        waiting.disconnect().await?;
+        drop((waiting, overworld, fight));
         server.shutdown().await?;
         Ok(())
     }
