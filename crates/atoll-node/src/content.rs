@@ -428,7 +428,7 @@ fn install(
     data: &Path,
     pin: impl FnOnce() -> Result<(), ContentError>,
 ) -> Result<(), ContentError> {
-    let aside = set_aside(data);
+    let aside = set_aside(data).inspect_err(|error| warn!(%error, "content not installed"));
     let moved = aside.is_ok();
     let place = || -> Result<(), ContentError> {
         aside?;
