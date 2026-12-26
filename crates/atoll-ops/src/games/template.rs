@@ -921,6 +921,8 @@ impl Template {
                         all(Act::Hear {
                             text: "go when ready".into(),
                         }),
+                        // A run counts once the start zone has seen the player.
+                        all(Act::Wait { ticks: 5 }),
                         all(Act::Walk {
                             to: Place {
                                 setting: "start".into(),
