@@ -735,7 +735,13 @@ impl BlockRegistry {
         let entity = &player.get_entity();
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
-        if world.level.static_world.is_some() {
+        let denied = || {
+            world
+                .player_policy
+                .get()
+                .is_some_and(|policy| !policy.may_place())
+        };
+        if world.level.static_world.is_some() || denied() {
             return Ok(None);
         }
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -879,7 +885,7 @@ impl BlockRegistry {
             true,
         );
         event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) || denied() {
             return Ok(None);
         }
 

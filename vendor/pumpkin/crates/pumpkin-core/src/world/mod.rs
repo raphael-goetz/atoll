@@ -7929,7 +7929,17 @@ impl World {
         breaker: Option<&dyn EntityBase>,
         mining_tool: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
-        if self.level.static_world.is_some() || self.reject_protected_break(cause, position) {
+        let denied = || {
+            cause.is_some()
+                && self
+                    .player_policy
+                    .get()
+                    .is_some_and(|policy| !policy.may_break())
+        };
+        if self.level.static_world.is_some()
+            || denied()
+            || self.reject_protected_break(cause, position)
+        {
             return None;
         }
 
@@ -7950,6 +7960,9 @@ impl World {
         let state_id = broken_block_state.id;
         let experience =
             self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
+        if denied() {
+            return None;
+        }
         let broken_block_state = self.player_will_destroy(
             position,
             broken_block,
