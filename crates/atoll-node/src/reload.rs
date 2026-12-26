@@ -3,11 +3,11 @@
 //! A transfer that loses that race can write only its own staging directory.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use atoll_control::{RELOAD_CAPABILITY, RuntimeReport, Work};
@@ -129,19 +129,90 @@ impl From<&RuntimeReport> for Ready {
 pub(super) struct Transfer {
     pub(super) target: ReleaseId,
     expected: ReleaseId,
-    worker: JoinHandle<Result<ReloadSource, content::ContentError>>,
+    worker: Worker,
+}
+
+enum Worker {
+    Backoff(Instant),
+    Staging(JoinHandle<Result<ReloadSource, content::ContentError>>),
 }
 
 impl Drop for Transfer {
     fn drop(&mut self) {
-        self.worker.abort();
+        if let Worker::Staging(worker) = &self.worker {
+            worker.abort();
+        }
     }
+}
+
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Return the serving pin only when we may stage an offer. The agent polls
+/// before each pass. A confirmed forward rejection changes that poll back
+/// to the serving pin. If control still asks for the rejected release it is
+/// restoring a previous pin, so withdraw the failed offer and try again.
+fn source_for_transfer(
+    path: &Path,
+    key: (InstanceId, u64),
+    target: ReleaseId,
+    report: &RuntimeReport,
+    confirmed: Option<&Ready>,
+    transfers: &mut HashMap<(InstanceId, u64), Transfer>,
+    now: Instant,
+) -> io::Result<Option<ReleaseId>> {
+    let Some(expected) = report.release else {
+        return Ok(None);
+    };
+    if let Some(request) = Reload::read(path) {
+        if (request.instance, request.generation) == key
+            && request.release == target
+            && request.expected == expected
+        {
+            let rejected = report
+                .reload_failure
+                .as_ref()
+                .is_some_and(|f| f.release == target)
+                && confirmed
+                    .is_some_and(|r| r.release == Some(expected) && r.rejected == Some(target));
+            if !rejected {
+                return Ok(None);
+            }
+            fs::remove_file(path)?;
+            transfers.insert(
+                key,
+                Transfer {
+                    target,
+                    expected,
+                    worker: Worker::Backoff(now + RETRY_DELAY),
+                },
+            );
+            return Ok(None);
+        }
+        fs::remove_file(path)?;
+    }
+    if expected == target {
+        transfers.remove(&key);
+        return Ok(None);
+    }
+    // Let the runtime observe the withdrawal and control acknowledge that
+    // its rejection cleared before offering another copy of the same pin.
+    if report.reload_failure.is_some() || confirmed.is_some_and(|r| r.rejected.is_some()) {
+        return Ok(None);
+    }
+    if let Some(transfer) = transfers.get(&key)
+        && let Worker::Backoff(until) = &transfer.worker
+    {
+        if transfer.target == target && transfer.expected == expected && now < *until {
+            return Ok(None);
+        }
+        transfers.remove(&key);
+    }
+    Ok(Some(expected))
 }
 
 impl Agent {
     pub(super) async fn reload(&mut self, work: &Work, report: &RuntimeReport) {
-        let (Some(expected), Some(release)) = (report.release, work.manifest.content_release)
-        else {
+        let Some(release) = work.manifest.content_release else {
             return;
         };
         if !report.capabilities.contains(RELOAD_CAPABILITY) {
@@ -151,23 +222,22 @@ impl Agent {
         let key = (a.id, a.generation);
         let root = self.processes.directory(work);
         let path = root.join(FILE);
-        if let Some(request) = Reload::read(&path) {
-            if (request.instance, request.generation) == key
-                && request.release == release
-                && request.expected == expected
-            {
-                return;
-            }
-            // Withdraw an obsolete instruction before offering another.
-            if let Err(error) = fs::remove_file(&path) {
+        let expected = match source_for_transfer(
+            &path,
+            key,
+            release,
+            report,
+            self.last_ready.get(&key),
+            &mut self.reloads,
+            Instant::now(),
+        ) {
+            Ok(Some(expected)) => expected,
+            Ok(None) => return,
+            Err(error) => {
                 warn!(instance = %a.id, %error, "could not withdraw content update");
                 return;
             }
-        }
-        if expected == release {
-            self.reloads.remove(&key);
-            return;
-        }
+        };
         let transfer = self.reloads.entry(key).or_insert_with(|| {
             let client = self.client.clone();
             let limit = Duration::from_millis(self.config.supervision.startup_ms);
@@ -178,7 +248,7 @@ impl Agent {
             Transfer {
                 expected,
                 target: release,
-                worker: tokio::spawn(async move {
+                worker: Worker::Staging(tokio::spawn(async move {
                     // A canceled task must not let a later transfer race the
                     // cleanup of its directory, even on a slow filesystem.
                     let permit = filling.lock_owned().await;
@@ -191,17 +261,20 @@ impl Agent {
                     .await
                     .map_err(|_| content::ContentError::Rejected("cache worker stopped".into()))?;
                     content::stage(Control::new(client, limit), network, work, data).await
-                }),
+                })),
             }
         });
         if transfer.expected != expected || transfer.target != release {
             self.reloads.remove(&key);
             return;
         }
-        if !transfer.worker.is_finished() {
+        let Worker::Staging(worker) = &mut transfer.worker else {
+            return;
+        };
+        if !worker.is_finished() {
             return;
         }
-        let source = match (&mut transfer.worker).await {
+        let source = match worker.await {
             Ok(Ok(source)) => Ok(source),
             Ok(Err(error)) => {
                 warn!(instance = %a.id, %release, reason = error.reason(), "live content staging failed");
@@ -237,6 +310,105 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rejection() -> (Reload, RuntimeReport) {
+        let failed = Reload {
+            instance: InstanceId::generate(),
+            generation: 1,
+            expected: ReleaseId::generate(),
+            release: ReleaseId::generate(),
+            source: Err("Could not save this release.".into()),
+        };
+        let report = RuntimeReport {
+            release: Some(failed.expected),
+            reload_failure: Some(atoll_control::ReloadFailure {
+                release: failed.release,
+                message: "Could not save this release.".into(),
+            }),
+            ..Default::default()
+        };
+        (failed, report)
+    }
+
+    #[test]
+    fn a_rejected_forward_offer_is_withdrawn_without_a_retry() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE);
+        let (failed, report) = rejection();
+        let key = (failed.instance, failed.generation);
+        let mut transfers = HashMap::new();
+        let now = Instant::now();
+        local::publish(&path, &failed)?;
+        // Even a restarted agent must first deliver the rejection.
+        assert_eq!(
+            source_for_transfer(
+                &path,
+                key,
+                failed.release,
+                &report,
+                None,
+                &mut transfers,
+                now
+            )?,
+            None
+        );
+        assert_eq!(Reload::read(&path), Some(failed.clone()));
+        // Control has rolled back to the serving pin.
+        let ready = Ready::from(&report);
+        assert_eq!(
+            source_for_transfer(
+                &path,
+                key,
+                failed.expected,
+                &report,
+                Some(&ready),
+                &mut transfers,
+                now
+            )?,
+            None
+        );
+        assert!(!path.exists());
+        assert!(transfers.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_restore_can_retry_after_the_server_and_control_see_the_withdrawal() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE);
+        let (failed, report) = rejection();
+        let key = (failed.instance, failed.generation);
+        let mut transfers = HashMap::new();
+        let now = Instant::now();
+        let later = now + RETRY_DELAY;
+        local::publish(&path, &failed)?;
+        let mut poll = |report: &RuntimeReport, ready: &Ready, at| {
+            source_for_transfer(
+                &path,
+                key,
+                failed.release,
+                report,
+                Some(ready),
+                &mut transfers,
+                at,
+            )
+        };
+        let rejected = Ready::from(&report);
+        assert_eq!(poll(&report, &rejected, now)?, None);
+        assert!(!path.exists());
+        let cleared = RuntimeReport {
+            reload_failure: None,
+            ..report.clone()
+        };
+        let ready = Ready::from(&cleared);
+        assert_eq!(poll(&cleared, &ready, now)?, None);
+        assert_eq!(poll(&report, &rejected, later)?, None);
+        assert_eq!(poll(&cleared, &rejected, later)?, None);
+        assert_eq!(poll(&cleared, &ready, later)?, Some(failed.expected));
+        assert!(transfers.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_restart_uses_the_serving_pin_even_with_an_interrupted_transfer() -> io::Result<()> {
