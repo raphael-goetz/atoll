@@ -184,12 +184,14 @@ impl<'a> Script<'a> {
 }
 
 impl Bot {
+    const SPAWN: [f64; 3] = [0.5, 64.0, 0.5];
+
     fn new(index: usize) -> Self {
         let name = name(index);
         Self {
             uuid: offline_uuid(&name),
             name,
-            at: [0.5, 64.0, 0.5],
+            at: Self::SPAWN,
             body: Body::default(),
             ears: Ears::default(),
             chosen: false,

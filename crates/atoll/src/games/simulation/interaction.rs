@@ -121,15 +121,23 @@ impl Bot {
     }
 
     fn watch(&mut self, enabled: bool) {
-        self.body.down = false;
+        let eliminated = std::mem::take(&mut self.body.down);
         if enabled {
             self.body.watching.get_or_insert(ReturnPoint {
-                at: self.at,
-                look: self.body.look,
+                at: if eliminated { Self::SPAWN } else { self.at },
+                look: if eliminated {
+                    Body::default().look
+                } else {
+                    self.body.look
+                },
             });
         } else if let Some(point) = self.body.watching.take() {
             self.at = point.at;
             self.body.look = point.look;
+            self.goal = None;
+        } else if eliminated {
+            self.at = Self::SPAWN;
+            self.body.look = Body::default().look;
             self.goal = None;
         }
     }
@@ -630,6 +638,30 @@ pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
 mod tests {
     use super::*;
     use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
+
+    #[test]
+    fn virtual_eliminations_return_to_spawn_with_or_without_a_watcher_seat() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        let mut arena = Arena::default();
+        let player = bots[0].uuid;
+        for bot in &mut bots {
+            bot.at = [14.5, 70., 2.5];
+            bot.body.down = true;
+        }
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Watch {
+                player,
+                enabled: true,
+            },
+        );
+        arena.apply(&mut bots, 1, &Effect::RoundEnded).unwrap();
+        for bot in bots {
+            assert_eq!(bot.at, Bot::SPAWN);
+            assert!(bot.active());
+        }
+    }
 
     #[test]
     fn returning_from_watch_restores_the_first_spot_unless_revived_elsewhere() {
