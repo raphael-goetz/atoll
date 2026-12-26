@@ -63,6 +63,27 @@ pub fn update_position(player: &Arc<Player>) {
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
     if old_cylindrical == new_cylindrical {
+        // P143: a server teleport can move just the body under a fixed
+        // view, including straight to the camera. No chunks change hands.
+        if player.view_center.load().is_some() {
+            let mut held = player
+                .held_chunk_tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, _, previous, Some(level))) = held.as_mut()
+                && *previous != body
+            {
+                let mut loading = world
+                    .level
+                    .chunk_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                loading.add_ticket(body, *level);
+                loading.remove_ticket(*previous, *level);
+                *previous = body;
+                loading.send_change();
+            }
+        }
         return;
     }
 
