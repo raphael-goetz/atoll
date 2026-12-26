@@ -13,6 +13,9 @@
 //! and request backups; `backups.manage` (owner only) changes the
 //! repository, the recipient and retention, and requests pruning.
 
+mod binding;
+
+use binding::Target;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -196,6 +199,11 @@ pub struct PruneSummary {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BackupState {
+    /// Requests without a target belong to an older binary and are cancelled.
+    #[serde(default)]
+    queued_for: Option<Target>,
+    #[serde(default)]
+    retention_failure: Option<Failure>,
     requested: bool,
     prune_requested: bool,
     /// The generations the requested prune may delete, as its plan listed.
@@ -211,6 +219,15 @@ struct BackupState {
     /// Every generation created before this was deleted because of an erasure.
     #[serde(default)]
     expired_before: Option<u64>,
+}
+
+impl BackupState {
+    fn cancel_requests(&mut self) {
+        self.queued_for = None;
+        self.requested = false;
+        self.prune_requested = false;
+        self.prune_planned = None;
+    }
 }
 
 fn now() -> u64 {
@@ -242,11 +259,8 @@ fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
 }
 
-fn configured(store: &Store) -> Result<BackupConfig, ApiError> {
-    store
-        .read(|tx| tx.get(CONFIG, &()))?
-        .map(|row| row.value)
-        .ok_or_else(not_configured)
+fn configured(store: &Store) -> Result<(BackupConfig, Target), ApiError> {
+    Ok(store.read(|tx| Ok(binding::checked(tx)?))?)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -263,8 +277,15 @@ fn validate(config: &BackupConfig, data_dir: &Path) -> Result<Recipient, ApiErro
         .parse::<Recipient>()
         .map_err(|error| invalid("/recipient", &error.to_string()))?;
     let repository = Path::new(&config.repository);
-    if !repository.is_absolute() {
-        return Err(invalid("/repository", "Use an absolute repository path"));
+    if !repository.is_absolute()
+        || repository
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(invalid(
+            "/repository",
+            "Use an absolute repository path without ..",
+        ));
     }
     // A repository inside the data directory would back itself up.
     let resolved = repository
@@ -282,7 +303,7 @@ fn validate(config: &BackupConfig, data_dir: &Path) -> Result<Recipient, ApiErro
             "Use an interval of at least one minute",
         ));
     }
-    if config.retention.hourly + config.retention.daily + config.retention.weekly == 0 {
+    if config.retention.hourly == 0 && config.retention.daily == 0 && config.retention.weekly == 0 {
         return Err(invalid(
             "/retention",
             "Keep at least one generation per period",
@@ -344,14 +365,11 @@ fn unsatisfied(config: Option<&BackupConfig>, state: &BackupState, now: u64) -> 
         problems.push("Backups are disabled".into());
     }
     let last_ok = state.last_success.as_ref().map(|g| g.created_at);
-    match (&state.last_failure, last_ok) {
-        (Some(failure), Some(ok)) if failure.at > ok => {
-            problems.push(format!("The latest backup failed: {}", failure.message));
-        }
-        (Some(failure), None) => {
-            problems.push(format!("The latest backup failed: {}", failure.message));
-        }
-        _ => {}
+    if let Some(failure) = &state.last_failure {
+        problems.push(format!("The latest backup failed: {}", failure.message));
+    }
+    if let Some(failure) = &state.retention_failure {
+        problems.push(format!("Retention failed: {}", failure.message));
     }
     let interval = u64::from(config.interval_minutes) * 60;
     match last_ok {
@@ -396,21 +414,32 @@ impl ReadOperation for Status {
         let store = store(ctx)?;
         blocking(move || {
             let now = now();
-            let (config, state, expiring) = store.read(|tx| {
+            let (config, target, state, expiring) = store.read(|tx| {
                 Ok((
                     tx.get(CONFIG, &())?.map(|row| row.value),
+                    binding::current(tx)?,
                     tx.get(STATUS, &())?
                         .map(|row| row.value)
                         .unwrap_or_default(),
                     expire_within(tx, now, ERASURE_NOTICE)?,
                 ))
             })?;
-            let repo = config
-                .as_ref()
-                .and_then(|c| Repository::open(&c.repository).ok());
-            let inventory = repo.as_ref().and_then(|r| r.inventory().ok());
-            let bytes_held = repo.as_ref().and_then(|r| r.usage().ok());
             let mut unsatisfied = unsatisfied(config.as_ref(), &state, now);
+            let mut inventory = None;
+            let mut bytes_held = None;
+            if let Some(config) = &config {
+                let inspection = target.as_ref()
+                    .ok_or(BackupError::NotARepository)
+                    .and_then(|target| target.open(config))
+                    .and_then(|repo| Ok((repo.inventory()?, repo.usage()?)));
+                match inspection {
+                    Ok((list, usage)) => {
+                        inventory = Some(list);
+                        bytes_held = Some(usage);
+                    }
+                    Err(_) => unsatisfied.push("The configured backup repository is unavailable or has changed. Check its mount and recipient".into()),
+                }
+            }
             if let Some(inventory) = &inventory {
                 let expiry = expiring.map(|before| Expiry { before, now });
                 unsatisfied.extend(unrestorable(inventory, &state, expiry));
@@ -487,9 +516,10 @@ impl ListedGeneration {
 
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<Vec<ListedGeneration>, ApiError> {
-        let config = configured(&store(ctx)?)?;
+        let (config, target) = configured(&store(ctx)?)?;
         blocking(move || {
-            let inventory = Repository::open(&config.repository)
+            let inventory = target
+                .open(&config)
                 .and_then(|repo| repo.inventory())
                 .map_err(|e| backup_error(&e))?;
             let mut listed: Vec<_> = inventory
@@ -524,9 +554,9 @@ read_op!(
 
 impl ReadOperation for Verify {
     async fn execute(&self, ctx: &Context, input: VerifyInput) -> Result<VerifyReport, ApiError> {
-        let config = configured(&store(ctx)?)?;
+        let (config, target) = configured(&store(ctx)?)?;
         blocking(move || {
-            let repo = Repository::open(&config.repository).map_err(|e| backup_error(&e))?;
+            let repo = target.open(&config).map_err(|e| backup_error(&e))?;
             let id = match input.generation {
                 Some(id) => id,
                 None => repo.latest().map_err(|e| backup_error(&e))?.id,
@@ -551,11 +581,12 @@ impl Operation for Configure {
     const IDEMPOTENT: bool = true;
 }
 
-struct Initialized(Result<(), ApiError>);
-
 /// The repository as `prepare` read it, so that nothing reads it again inside
 /// the store's only write transaction.
 struct Staged {
+    path: String,
+    id: Option<String>,
+    create: bool,
     inventory: Result<Inventory, ApiError>,
     /// Whether the configured directory holds no repository.
     missing: bool,
@@ -564,21 +595,32 @@ struct Staged {
 
 impl Staged {
     /// `current` is the configuration in force.
-    fn read(repository: &str, current: Option<&BackupConfig>) -> Self {
-        let opened = Repository::open(repository);
+    fn read(config: &BackupConfig, current: Option<&BackupConfig>) -> Self {
+        let repository = &config.repository;
+        let opened = Repository::open(repository).and_then(|repo| {
+            repo.check(&config.recipient.parse()?, repo.id())?;
+            Ok(repo)
+        });
         let missing = matches!(opened, Err(BackupError::NotARepository))
             && current.is_some_and(|c| same_directory(&c.repository, repository));
+        let id = opened.as_ref().ok().and_then(|r| r.id().map(str::to_owned));
+        let create = matches!(opened, Err(BackupError::NotARepository)) && !missing;
         let inventory = match opened {
             // The disk or share is probably not mounted. An empty plan would
             // be approved, and its policy would delete once it is back.
             Err(BackupError::NotARepository) if missing => Err(not_mounted(repository)),
             // Applying a first configuration of this path creates it.
-            Err(BackupError::NotARepository) => Ok(Inventory::default()),
+            Err(BackupError::NotARepository) => Repository::check_empty(Path::new(repository))
+                .map(|()| Inventory::default())
+                .map_err(|e| backup_error(&e)),
             repo => repo
                 .and_then(|repo| repo.inventory())
                 .map_err(|e| backup_error(&e)),
         };
         Self {
+            path: repository.into(),
+            id,
+            create,
             inventory,
             missing,
             now: now(),
@@ -629,13 +671,32 @@ fn with_staged<T>(
     config: &BackupConfig,
     run: impl FnOnce(&Staged) -> Result<T, ApiError>,
 ) -> Result<T, ApiError> {
-    match ctx.service::<Staged>() {
-        Ok(staged) => run(staged),
+    let current = state.get(CONFIG, &())?.map(|row| row.value);
+    let staged = ctx.service::<Staged>();
+    let read;
+    let staged = match staged {
+        Ok(staged) => staged,
         Err(_) => {
-            let current = state.get(CONFIG, &())?.map(|row| row.value);
-            run(&Staged::read(&config.repository, current.as_ref()))
+            read = Staged::read(config, current.as_ref());
+            &read
         }
+    };
+    if staged.path != config.repository {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The backup destination changed. Plan again",
+        ));
     }
+    if !staged.missing
+        && current.is_some_and(|c| same_directory(&c.repository, &config.repository))
+        && let Some(target) = binding::current(state)?
+        && staged.id.as_ref() != Some(&target.id)
+    {
+        return Err(unavailable(
+            "The configured repository has changed. Check its mount",
+        ));
+    }
+    run(staged)
 }
 
 fn retention_plan(
@@ -682,6 +743,7 @@ impl Mutation for Configure {
         let store = store(ctx)?;
         validate(input, store.data_dir())?;
         let current = state.get(CONFIG, &())?;
+        let target = binding::current(state)?;
         let mut warnings =
             vec!["Keep the recovery key offline. Without it no backup can be restored".to_owned()];
         if current
@@ -692,10 +754,17 @@ impl Mutation for Configure {
                 "A new recipient needs a new, empty repository; existing generations stay readable only with the old recovery key".into(),
             );
         }
+        let (candidate, create) = with_staged(ctx, state, input, |s| Ok((s.id.clone(), s.create)))?;
+        let moved = current.as_ref().is_some_and(|row| {
+            !same_directory(&row.value.repository, &input.repository)
+                && !target
+                    .as_ref()
+                    .is_some_and(|t| candidate.as_ref() == Some(&t.id))
+        });
         if let Some(old) = current
             .as_ref()
             .map(|row| &row.value.repository)
-            .filter(|old| **old != input.repository)
+            .filter(|_| moved)
         {
             let mut note = format!(
                 "Atoll no longer looks after {old}. Its generations stay until you delete them by hand"
@@ -710,7 +779,7 @@ impl Mutation for Configure {
         warnings.push(in_words(&input.retention));
         let unchanged = same_policy(current.as_ref().map(|row| &row.value), input);
         let (plan, missing) = with_staged(ctx, state, input, |staged| {
-            if staged.missing && unchanged {
+            if staged.missing && unchanged && !input.enabled {
                 // Nothing is there to delete, and the policy stays as it is.
                 return Ok((Inventory::default().plan(&input.retention, None), true));
             }
@@ -733,7 +802,8 @@ impl Mutation for Configure {
             approvals.push("ops.production".into());
         }
         Ok(Preview {
-            observed: json!({ "revision": current.as_ref().map(|row| row.version) }),
+            observed: json!({ "revision": current.as_ref().map(|row| row.version), "current": target,
+                "destination": candidate, "create": create, "missing": missing }),
             impact: Impact {
                 changes: json!({
                     "before": current.map(|row| row.value),
@@ -752,27 +822,18 @@ impl Mutation for Configure {
 
     fn prepare(&self, ctx: &Context, input: &BackupConfig) -> Result<Context, ApiError> {
         let store = store(ctx)?;
+        validate(input, store.data_dir())?;
+        let guard = binding::guard(&store)?;
         let current = store.read(|tx| tx.get(CONFIG, &()))?.map(|row| row.value);
-        // Before anything creates a repository in an empty mount point. The
-        // preview reports the refusal.
-        let staged = Staged::read(&input.repository, current.as_ref());
-        if staged.missing && same_policy(current.as_ref(), input) {
-            let accepted = Initialized(validate(input, store.data_dir()).map(drop));
-            return Ok(ctx.clone().with_service(accepted).with_service(staged));
+        let staged = Staged::read(input, current.as_ref());
+        Ok(ctx.clone().with_service(guard).with_service(staged))
+    }
+
+    fn committed(&self, ctx: &Context) {
+        // The schedule also retries this after an interruption.
+        if let Err(error) = store(ctx).and_then(|store| binding::activate(&store)) {
+            tracing::warn!(code = ?error.code, "backup repository setup pending");
         }
-        if let Err(error) = &staged.inventory {
-            let refused = Initialized(Err(error.clone()));
-            return Ok(ctx.clone().with_service(refused).with_service(staged));
-        }
-        let result = validate(input, store.data_dir()).and_then(|recipient| {
-            Repository::init(&input.repository, &recipient)
-                .map(drop)
-                .map_err(|e| backup_error(&e))
-        });
-        Ok(ctx
-            .clone()
-            .with_service(Initialized(result))
-            .with_service(staged))
     }
 
     fn apply(
@@ -781,21 +842,25 @@ impl Mutation for Configure {
         input: BackupConfig,
         tx: &mut WriteTx,
     ) -> Result<BackupConfig, ApiError> {
-        ctx.service::<Initialized>()?.0.clone()?;
-        let moved = tx
-            .get(CONFIG, &())?
-            .is_none_or(|row| row.value.repository != input.repository);
-        tx.put(CONFIG, &(), &input, None)?;
-        let mut state = tx
-            .get(STATUS, &())?
-            .map(|row| row.value)
-            .unwrap_or_default();
-        // Apply the new policy on the next tick. What was expired in another
-        // repository says nothing about this one.
+        let staged = ctx.service::<Staged>()?;
+        let old = binding::current(tx)?;
+        let id = if staged.missing {
+            old.as_ref().map(|target| target.id.as_str())
+        } else {
+            staged.id.as_deref()
+        };
+        let moved = old.as_ref().is_none_or(|t| id != Some(&t.id));
+        let revision = tx.put(CONFIG, &(), &input, None)?;
+        binding::bind(tx, &input, revision, id, staged.create)?;
+        let mut state = if moved {
+            BackupState::default()
+        } else {
+            tx.get(STATUS, &())?
+                .map(|row| row.value)
+                .unwrap_or_default()
+        };
+        state.cancel_requests();
         state.next_cleanup = None;
-        if moved {
-            state.expired_before = None;
-        }
         tx.put(STATUS, &(), &state, None)?;
         Ok(input)
     }
@@ -819,6 +884,7 @@ fn request(tx: &mut WriteTx, set: impl FnOnce(&mut BackupState)) -> Result<Reque
         .get(STATUS, &())?
         .map(|row| row.value)
         .unwrap_or_default();
+    state.queued_for = Some(binding::checked(tx)?.1);
     set(&mut state);
     tx.put(STATUS, &(), &state, None)?;
     Ok(Requested { requested: true })
@@ -844,11 +910,14 @@ impl Mutation for Create {
         _: &Empty,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        if state.get(CONFIG, &())?.is_none() {
-            return Err(not_configured());
+        let (config, target) = binding::checked(state)?;
+        if !config.enabled {
+            return Err(unavailable(
+                "Backups are disabled. Enable them before requesting a backup",
+            ));
         }
         Ok(Preview {
-            observed: Value::Null,
+            observed: json!(target),
             impact: Impact {
                 changes: json!({ "requested": true }),
                 resources: vec!["backup:repository".into()],
@@ -898,8 +967,8 @@ fn listed(generations: &[GenerationSummary]) -> Result<Vec<Value>, ApiError> {
 
 impl Mutation for Prune {
     fn prepare(&self, ctx: &Context, _: &Empty) -> Result<Context, ApiError> {
-        let config = configured(&store(ctx)?)?;
-        let staged = Staged::read(&config.repository, Some(&config));
+        let (config, _) = configured(&store(ctx)?)?;
+        let staged = Staged::read(&config, Some(&config));
         Ok(ctx.clone().with_service(staged))
     }
 
@@ -909,7 +978,7 @@ impl Mutation for Prune {
         _: &Empty,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let config = state.get(CONFIG, &())?.ok_or_else(not_configured)?.value;
+        let (config, target) = binding::checked(state)?;
         let plan = retention_plan(ctx, state, &config)?;
         let mut warnings = vec![format!(
             "Deletes {} of {} generations and frees {} bytes. {} generations stay",
@@ -943,6 +1012,7 @@ impl Mutation for Prune {
             // A backup taken in between can change what is deleted. The plan
             // is then stale and has to be made again.
             observed: json!({
+                "target": target,
                 "removed": plan.removed.iter().map(|g| &g.id).collect::<Vec<_>>(),
                 "kept": plan.kept.iter().map(|g| &g.id).collect::<Vec<_>>(),
             }),
@@ -975,8 +1045,13 @@ impl Mutation for Prune {
     }
 }
 
-fn update(store: &Store, change: impl FnOnce(&mut BackupState)) -> Result<(), ApiError> {
+fn update(
+    store: &Store,
+    target: &Target,
+    change: impl FnOnce(&mut BackupState),
+) -> Result<(), ApiError> {
     store.write(|tx| {
+        target.check_result(tx)?;
         let mut state = tx
             .get(STATUS, &())?
             .map(|row| row.value)
@@ -992,6 +1067,7 @@ fn update(store: &Store, change: impl FnOnce(&mut BackupState)) -> Result<(), Ap
 /// `ahead` away.
 fn clean(
     store: &Store,
+    target: &Target,
     config: &BackupConfig,
     repo: &Result<Repository, BackupError>,
     now: u64,
@@ -1000,7 +1076,7 @@ fn clean(
     let cutoff = store.read(|tx| expire_within(tx, now, ahead))?;
     let expiry = cutoff.map(|before| Expiry { before, now });
     let result = attempt(repo, |repo| repo.prune(&config.retention, expiry));
-    record(store, now, &result, |s| {
+    record(store, target, now, &result, |s| {
         s.next_cleanup = Some(
             now + if result.is_ok() {
                 CLEANUP
@@ -1018,13 +1094,14 @@ fn clean(
 /// Delete what an approved prune plan listed and nothing else.
 fn prune_planned(
     store: &Store,
+    target: &Target,
     config: &BackupConfig,
     repo: &Result<Repository, BackupError>,
     planned: &BTreeSet<String>,
     now: u64,
 ) -> Result<(), ApiError> {
     let result = attempt(repo, |repo| repo.remove(planned, &config.retention));
-    record(store, now, &result, |s| {
+    record(store, target, now, &result, |s| {
         s.prune_requested = false;
         s.prune_planned = None;
     })
@@ -1040,6 +1117,7 @@ fn attempt<T>(
 
 fn record(
     store: &Store,
+    target: &Target,
     now: u64,
     result: &Result<PruneReport, String>,
     change: impl FnOnce(&mut BackupState),
@@ -1055,10 +1133,11 @@ fn record(
         }
         Err(error) => tracing::warn!(%error, "backup retention failed"),
     }
-    update(store, |s| {
+    update(store, target, |s| {
         change(s);
         match result {
             Ok(report) => {
+                s.retention_failure = None;
                 s.last_prune = Some(PruneSummary {
                     at: now,
                     removed: report.removed.len(),
@@ -1069,9 +1148,9 @@ fn record(
                 });
             }
             Err(error) => {
-                s.last_failure = Some(Failure {
+                s.retention_failure = Some(Failure {
                     at: now,
-                    message: format!("retention: {error}"),
+                    message: error.clone(),
                 });
             }
         }
@@ -1139,17 +1218,25 @@ fn back_up(
 /// Apply due retention, then take a due or requested backup. Returns whether
 /// anything ran. Public for hosts and tests that drive the schedule.
 pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
-    let (config, state) = store.read(|tx| {
-        Ok((
-            tx.get(CONFIG, &())?.map(|row| row.value),
-            tx.get(STATUS, &())?
-                .map(|row| row.value)
-                .unwrap_or_default(),
-        ))
-    })?;
-    let Some(config) = config else {
+    let _guard = binding::guard(store)?;
+    binding::activate(store)?;
+    let Some((config, target, mut state)) = store.read(|tx| {
+        if tx.get(CONFIG, &())?.is_none() {
+            return Ok(None);
+        }
+        let (config, target) = binding::checked(tx)?;
+        let state = tx
+            .get(STATUS, &())?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        Ok(Some((config, target, state)))
+    })?
+    else {
         return Ok(false);
     };
+    if state.queued_for.as_ref() != Some(&target) {
+        state.cancel_requests();
+    }
     let interval = u64::from(config.interval_minutes) * 60;
     let backup_due = config.enabled
         && (state.requested
@@ -1162,12 +1249,12 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     if !backup_due && !cleanup_due && !state.prune_requested {
         return Ok(false);
     }
-    let repo = Repository::open(&config.repository);
+    let repo = target.open(&config);
     if state.prune_requested {
         // An older version requested a prune without recording its plan. It
         // meant the policy, which the hourly run applies.
         let planned = state.prune_planned.unwrap_or_default();
-        prune_planned(store, &config, &repo, &planned, now)?;
+        prune_planned(store, &target, &config, &repo, &planned, now)?;
     }
     // Expiry must not leave the repository empty while a backup can still
     // replace what goes.
@@ -1186,28 +1273,31 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
         })
     };
     if cleanup_due && !last_ones {
-        clean(store, &config, &repo, now, ERASURE_SLACK)?;
+        clean(store, &target, &config, &repo, now, ERASURE_SLACK)?;
     }
     if !backup_due && !last_ones {
         return Ok(true);
     }
-    update(store, |s| {
+    update(store, &target, |s| {
         s.requested = false;
         s.last_attempt = Some(now);
     })?;
     match back_up(store, &config, &repo, now) {
         Ok(generation) => {
             tracing::info!(generation = %generation.id, objects = generation.objects, "backup completed");
-            update(store, |s| s.last_success = Some(generation))?;
-            clean(store, &config, &repo, now, ERASURE_SLACK)?;
+            update(store, &target, |s| {
+                s.last_failure = None;
+                s.last_success = Some(generation);
+            })?;
+            clean(store, &target, &config, &repo, now, ERASURE_SLACK)?;
         }
         Err(message) => {
             tracing::warn!(error = %message, "backup failed");
-            update(store, |s| {
+            update(store, &target, |s| {
                 s.last_failure = Some(Failure { at: now, message })
             })?;
             if last_ones {
-                clean(store, &config, &repo, now, ERASURE_LAST_CALL)?;
+                clean(store, &target, &config, &repo, now, ERASURE_LAST_CALL)?;
             }
         }
     }

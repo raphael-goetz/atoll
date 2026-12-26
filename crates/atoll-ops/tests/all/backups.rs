@@ -1055,3 +1055,5 @@ async fn backups_can_be_switched_off_while_the_repository_is_missing() {
     let after = Repository::open(&path).unwrap().generations().unwrap();
     assert_eq!(after, before);
 }
+
+mod safety;
