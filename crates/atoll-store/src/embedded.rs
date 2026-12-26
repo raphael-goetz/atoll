@@ -1,4 +1,10 @@
-use std::{ops::Bound, path::Path, sync::Arc};
+use std::{
+    ops::Bound,
+    panic::Location,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{
@@ -128,6 +134,22 @@ impl Store {
     }
 }
 
+/// A writer that keeps every other writer waiting this long is worth a line in
+/// the log. Joins, seats and server reports all need the same writer.
+const SLOW_WRITE: Duration = Duration::from_secs(1);
+
+/// Name the writer and tell its own work from the wait for the disk.
+fn report_slow(caller: &Location<'_>, work: Duration, commit: Duration) {
+    if work + commit >= SLOW_WRITE {
+        tracing::warn!(
+            caller = %format_args!("{}:{}", caller.file(), caller.line()),
+            work_ms = work.as_millis(),
+            commit_ms = commit.as_millis(),
+            "A write kept the store busy"
+        );
+    }
+}
+
 impl Storage for Store {
     type Reader = Snapshot;
     type Writer = WriteTx;
@@ -141,20 +163,30 @@ impl Storage for Store {
         f(&Snapshot(self.db.begin_read()?, self.data.clone()))
     }
 
+    #[track_caller]
     fn write<T>(&self, f: impl FnOnce(&mut WriteTx) -> Result<T>) -> Result<T> {
+        let caller = Location::caller();
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
             data: self.data.clone(),
         };
-        let value = match f(&mut writer) {
+        // The wait for the writer itself is not counted: whoever holds it
+        // reports it.
+        let started = Instant::now();
+        let result = f(&mut writer);
+        let work = started.elapsed();
+        let value = match result {
             Ok(value) => value,
             Err(error) => {
                 writer.tx.abort()?;
+                report_slow(caller, work, Duration::ZERO);
                 return Err(error);
             }
         };
-        writer.tx.commit()?;
+        let committed = writer.tx.commit();
+        report_slow(caller, work, started.elapsed().saturating_sub(work));
+        committed?;
         if writer.appended {
             // Notification order can differ from commit order. Only the durable
             // log establishes order, so a coalesced wake-up is sufficient.
