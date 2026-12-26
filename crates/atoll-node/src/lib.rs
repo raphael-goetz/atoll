@@ -295,7 +295,10 @@ impl Agent {
     /// transition. This final cleanup also works if control has stopped.
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
-        self.transfers.clear();
+        for (key, running) in self.transfers.drain() {
+            running.cancel().await;
+            self.processes.discard_staging(key)?;
+        }
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
@@ -400,6 +403,7 @@ impl Agent {
         for key in withdrawn {
             if let Some(running) = self.transfers.remove(&key) {
                 running.cancel().await;
+                self.processes.discard_staging(key)?;
             }
         }
         self.processes.reap()?;
@@ -822,6 +826,9 @@ impl Agent {
             return Ok(false);
         };
         self.transfers.remove(&key);
+        if result.is_err() {
+            self.processes.discard_staging(key)?;
+        }
         let executable = match result {
             Ok(path) => path,
             Err(transfer::Failure::Agent(error)) => return Err(error),
@@ -833,6 +840,7 @@ impl Agent {
         // A transfer can outlast the original instruction. Recheck the
         // generation, intent and pins before handing off to the monitor.
         if !self.current(work).await? {
+            self.processes.discard_staging(key)?;
             return Ok(false);
         }
         // Fetch last. A completed transfer can sit through a control outage,
@@ -879,6 +887,8 @@ impl Agent {
     }
 
     async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
+        self.processes
+            .discard_staging((work.assignment.id, work.assignment.generation))?;
         // A stop, replacement or monitor claim during the request is not a
         // pre-spawn failure. A claimed generation needs an exit receipt.
         if !self.current(work).await? || self.processes.status(work)?.is_some() {

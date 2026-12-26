@@ -97,9 +97,11 @@ impl Processes {
         fs::create_dir_all(root.join("instances"))?;
         let mut active = BTreeSet::new();
         for (key, directory) in generations(&root)? {
-            if directory.join("launch.json").try_exists()?
-                && monitor::status(&directory)?.is_none_or(|status| status.exit.is_none())
-            {
+            if !directory.join("launch.json").try_exists()? {
+                // A crash may have left an incomplete transfer. The agent
+                // owns the data directory exclusively and can stage it anew.
+                discard_unclaimed(&directory)?;
+            } else if monitor::status(&directory)?.is_none_or(|status| status.exit.is_none()) {
                 active.insert(key);
             }
         }
@@ -206,6 +208,14 @@ impl Processes {
         }
         self.active.insert(key);
         self.ensure_monitor(key, secrets)?;
+        Ok(())
+    }
+
+    /// Called only after the staging task has stopped touching this directory.
+    pub(super) fn discard_staging(&self, key: Key) -> Result<(), Error> {
+        if !self.active.contains(&key) && !self.helpers.contains_key(&key) {
+            discard_unclaimed(&self.path(key))?;
+        }
         Ok(())
     }
 
@@ -435,6 +445,20 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
     }
 }
 
+// A monitor may be between launch and its first receipt. Preserve every
+// sign of a claim, even an incomplete one. World data is a sibling.
+fn discard_unclaimed(directory: &Path) -> io::Result<()> {
+    for name in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
+        if directory.join(name).try_exists()? {
+            return Ok(());
+        }
+    }
+    match fs::remove_dir_all(directory) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 /// Every generation directory under an environment root.
 fn generations(root: &Path) -> Result<Vec<(Key, PathBuf)>, Error> {
     let mut found = Vec::new();
@@ -554,6 +578,29 @@ mod tests {
             supervision: crate::Policy::default(),
         };
         Ok((root, config))
+    }
+
+    #[test]
+    fn reopening_discards_only_unclaimed_staging_and_keeps_world_data() -> Outcome {
+        let (root, config) = node()?;
+        let w = work()?;
+        let (processes, lease) = Processes::open(root.path(), "test", &config)?;
+        let staged = processes.directory(&w);
+        let instance = staged.parent().unwrap();
+        for name in ["1", "2", "3", "data"] {
+            fs::create_dir_all(instance.join(name))?;
+        }
+        fs::write(staged.join("atoll.toml"), [])?;
+        fs::write(instance.join("2/monitor.lock"), [])?;
+        fs::write(instance.join("3/launch.json"), [])?;
+        fs::write(instance.join("data/world"), [])?;
+        drop((processes, lease));
+        let _node = Processes::open(root.path(), "test", &config)?;
+        assert!(!staged.try_exists()?);
+        for name in ["2/monitor.lock", "3/launch.json", "data/world"] {
+            assert!(instance.join(name).try_exists()?);
+        }
+        Ok(())
     }
 
     #[test]

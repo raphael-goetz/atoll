@@ -984,10 +984,10 @@ async fn local_recovery(
         .ok_or("missing transition")?
         .reason;
     assert!(reason.contains("database") && reason.contains("integrated"));
-    let dir = host.dir(failed);
-    for file in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
-        assert!(!dir.join(file).try_exists()?);
-    }
+    assert!(
+        !host.dir(failed).try_exists()?,
+        "unclaimed staging must be reclaimed"
+    );
     agent.shutdown().await?;
     no_plaintext(&host.root, &[&first_value, &second_value])?;
     let mut snapshot = Vec::new();
