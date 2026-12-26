@@ -103,10 +103,11 @@ pub(super) fn record(
     tx: &mut WriteTx,
     who: Target,
     job: JobId,
-    limits: &Retention,
+    limits: &mut Retention,
     reason: Option<Reason>,
 ) -> Result<(), ApiError> {
     let key = store.erasure_key()?;
+    limits.record_holds(&key);
     registry
         .erase(tx, who, limits, job)
         .map_err(|(_, error)| error)?;
@@ -309,6 +310,7 @@ impl Registry {
                             tx,
                             entry.erased_at,
                             rules.policy,
+                            &key,
                             rules.holds,
                             account_only,
                         )?;

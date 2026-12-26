@@ -12,7 +12,7 @@ use atoll_types::{AccountId, ApiError, CaseId, NetworkId, Timestamp, players::Pl
 use serde_json::{Value, json};
 
 use super::{CASES, Case, EventKind, OPEN, QUOTA, REPORT_WINDOW, Reporter, Status, push};
-pub use crate::decisions::privacy::{Protection, Subject};
+pub use crate::decisions::privacy::{ErasureAction, Protection, Subject};
 
 /// Stable case key used for retention exceptions.
 pub type Key = (NetworkId, CaseId);
@@ -265,6 +265,17 @@ pub fn erase(
     now: Timestamp,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Outcome, ApiError> {
+    erase_with(tx, who, now, protection, |_, action| Ok(action))
+}
+
+/// Erase using the recorded action when restoring an earlier snapshot.
+pub fn erase_with(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    now: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+    decide: impl Fn(Key, ErasureAction) -> Result<ErasureAction, ApiError>,
+) -> Result<Outcome, ApiError> {
     let mut outcome = Outcome::default();
     let mut touched = vec![];
     tx.visit(CASES, |key, row| {
@@ -278,19 +289,24 @@ pub fn erase(
         let mut case = row.value;
         let disposition = protection(key)?;
         let held = disposition == Protection::Held;
-        if case.status != Status::Resolved {
+        let proposed = if held || case.status != Status::Resolved {
+            ErasureAction::Keep
+        } else if disposition == Protection::Pending
+            || (key.0 == who.network && case.subject == who.reference)
+        {
+            ErasureAction::Delete
+        } else {
+            ErasureAction::Redact
+        };
+        let action = decide(key, proposed)?;
+        if action == ErasureAction::Keep {
             if !held {
                 outcome.deferred.push(key);
             }
             continue;
         }
-        if held {
-            continue;
-        }
-        // A second person's request cannot cancel an earlier deferred deletion.
-        if disposition == Protection::Pending
-            || (key.0 == who.network && case.subject == who.reference)
-        {
+        if action == ErasureAction::Delete {
+            super::close(tx, key.0, &case)?;
             tx.delete(CASES, &key, Some(row.version))?;
         } else {
             redact(key.0, &mut case, who, now)?;

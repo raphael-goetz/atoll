@@ -60,7 +60,7 @@ fn stage(source: &Store, restored: &Store, who: Target, at: Timestamp) -> JobId 
     let entry = source
         .write(|tx| {
             let mut limits = Retention::load(tx, at)?;
-            limits.record_holds();
+            limits.record_holds(&key);
             let registry = Registry::default();
             registry.erase(tx, who, &limits, job).unwrap();
             Ok(decision(
@@ -289,6 +289,81 @@ fn ban(
             Ok((receipt.id, reviewer))
         })
         .unwrap()
+}
+
+#[test]
+fn replay_removes_a_lifted_ban_its_decided_appeal_and_the_closed_case() {
+    use atoll_moderation::{
+        appeals,
+        decisions::{self, Confirmation},
+        privacy::resume_reference,
+    };
+    use atoll_types::sanctions::Explain;
+
+    let root = tempfile::tempdir().unwrap();
+    let source = Store::open(root.path().join("source")).unwrap();
+    let network = NetworkId::generate();
+    let (who, _) = login(&source, network, 1, "Fixture");
+    let at = Timestamp::now();
+    let (id, reviewer) = ban(&source, who, at);
+    let (appeal, case) = source
+        .write(|tx| {
+            let appeal = appeals::file(
+                tx,
+                network,
+                who.reference,
+                id,
+                "Review",
+                appeals::Via::Web,
+                at,
+            )?;
+            let case = appeals::get(tx, network, appeal.id)?.case_id;
+            Ok((appeal.id, case))
+        })
+        .unwrap();
+    let restored = snapshot(&source, &root);
+    source
+        .write(|tx| {
+            let revision = cases::get(tx, network, case)?.revision;
+            let claimed = cases::edit(tx, network, case, revision, reviewer, Edit::Claim, at)?;
+            appeals::decide(
+                tx,
+                network,
+                Confirmation {
+                    requester: reviewer,
+                    reviewer,
+                    permanent: false,
+                },
+                &appeals::Decide {
+                    id: appeal,
+                    expected_revision: claimed.revision,
+                    outcome: appeals::Outcome::Lift,
+                    reason: "Approved".into(),
+                    response: "Lifted".into(),
+                },
+                at,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    stage(&source, &restored, who, at);
+    let registry = Registry::default();
+    assert_eq!(registry.replay(&restored).unwrap(), 1);
+    restored
+        .write(|tx| {
+            assert!(appeals::get(tx, network, appeal).is_err());
+            assert!(cases::get(tx, network, case).is_err());
+            assert!(decisions::explain(tx, network, Explain { id }).is_err());
+            assert!(resume_reference(tx, network, who.subject.player, at)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        restored
+            .read(|tx| Ok(registry.report(tx, at)?.protected))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

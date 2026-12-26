@@ -46,7 +46,12 @@ pub(super) fn source() -> Source {
         },
         redact: |_, rows| project_rows(rows, &["role", "at", "statement", "outcome"]),
         erase: |tx, who, limits, _| {
-            let outcome = owner::erase(tx, subject(who), |key| protection(limits, key))?;
+            let outcome = owner::erase_with(
+                tx,
+                subject(who),
+                |key| protection(limits, key),
+                |key, proposed| limits.action(NAME, &key, proposed),
+            )?;
             // A pending appeal still needs its statement. Review it monthly.
             for key in outcome.deferred {
                 if limits.disposition(NAME, &key)? != Disposition::Ordinary {

@@ -46,8 +46,13 @@ pub(super) fn source() -> Source {
         },
         redact: |_, rows| project_rows(rows, &["role", "at", "created_at", "status", "reason"]),
         erase: |tx, who, limits, _| {
-            let outcome =
-                owner::erase(tx, subject(who), limits.now, |key| protection(limits, key))?;
+            let outcome = owner::erase_with(
+                tx,
+                subject(who),
+                limits.now,
+                |key| protection(limits, key),
+                |key, proposed| limits.action(NAME, &key, proposed),
+            )?;
             // An unresolved case still needs its record. Review it monthly.
             for key in outcome.deferred {
                 if limits.disposition(NAME, &key)? != Disposition::Ordinary {

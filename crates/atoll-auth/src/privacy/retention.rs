@@ -4,12 +4,14 @@ use std::{
     time::Duration,
 };
 
+use atoll_moderation::privacy::ErasureAction;
 use atoll_ops::{
     Context, Preview, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
     jobs::JobId,
     privacy::{Change, Exception, ExceptionId, Grounds, POLICY, Policy, Reason, Report, Request},
 };
+use atoll_store::backup::ErasureKey;
 use atoll_store::{
     BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction, WriteTx,
 };
@@ -35,10 +37,14 @@ struct Hold {
 // Only exceptions actually consulted or granted by an owner belong to this
 // decision. Use a sequence because a JSON object cannot have tuple keys.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Decisions(Vec<(RecordKey, Hold)>);
+pub(super) struct Decisions {
+    holds: Vec<(RecordKey, Hold)>,
+    actions: BTreeMap<String, ErasureAction>,
+}
 
-#[derive(Default)]
 struct Tracking {
+    key: ErasureKey,
+    actions: RefCell<BTreeMap<String, ErasureAction>>,
     touched: RefCell<BTreeSet<RecordKey>>,
     replay: bool,
     account_only: bool,
@@ -102,8 +108,39 @@ impl Retention {
         })
     }
 
-    pub(super) fn record_holds(&mut self) {
-        self.tracking = Some(Tracking::default());
+    pub(super) fn record_holds(&mut self, key: &ErasureKey) {
+        self.tracking = Some(Tracking {
+            key: key.clone(),
+            actions: RefCell::default(),
+            touched: RefCell::default(),
+            replay: false,
+            account_only: false,
+        });
+    }
+
+    pub(super) fn action(
+        &self,
+        source: &str,
+        record: &impl Serialize,
+        proposed: ErasureAction,
+    ) -> Result<ErasureAction, ApiError> {
+        let Some(tracking) = &self.tracking else {
+            return Ok(proposed);
+        };
+        let tag = tracking
+            .key
+            .digest("record", &format!("{source}/{}", key(record)?));
+        if tracking.replay {
+            // Records unknown at approval still go through their normal owner.
+            return Ok(tracking
+                .actions
+                .borrow()
+                .get(&tag)
+                .copied()
+                .unwrap_or(proposed));
+        }
+        tracking.actions.borrow_mut().insert(tag, proposed);
+        Ok(proposed)
     }
 
     pub(super) fn decisions(&self, tx: &impl ReadTransaction) -> Result<Decisions, ApiError> {
@@ -114,13 +151,17 @@ impl Retention {
                 decisions.push((key.clone(), record.value));
             }
         }
-        Ok(Decisions(decisions))
+        Ok(Decisions {
+            holds: decisions,
+            actions: tracking.actions.borrow().clone(),
+        })
     }
 
     pub(super) fn replay(
         tx: &impl ReadTransaction,
         now: Timestamp,
         policy: Policy,
+        key: &ErasureKey,
         decisions: Decisions,
         account_only: bool,
     ) -> Result<Self, ApiError> {
@@ -131,11 +172,13 @@ impl Retention {
         for hold in limits.holds.values_mut() {
             hold.released = true;
         }
-        limits.holds.extend(decisions.0);
+        limits.holds.extend(decisions.holds);
         limits.tracking = Some(Tracking {
             replay: true,
             account_only,
-            ..Tracking::default()
+            key: key.clone(),
+            actions: RefCell::new(decisions.actions),
+            touched: RefCell::default(),
         });
         Ok(limits)
     }

@@ -94,8 +94,13 @@ pub(super) fn source() -> Source {
             )
         },
         erase: |tx, who, limits, _| {
-            let outcome =
-                owner::erase(tx, subject(who), limits.now, |key| protection(limits, key))?;
+            let outcome = owner::erase_with(
+                tx,
+                subject(who),
+                limits.now,
+                |key| protection(limits, key),
+                |key, proposed| limits.action(NAME, &key, proposed),
+            )?;
             for (key, until) in outcome.deferred {
                 let binding = enforcement(key);
                 if limits.disposition(NAME, &binding)? == Disposition::Protected {

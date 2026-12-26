@@ -10,7 +10,7 @@ use atoll_types::{AccountId, ApiError, AppealId, NetworkId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{APPEALS, Appeal, BY_SANCTION};
-pub use crate::decisions::privacy::{Protection, Subject};
+pub use crate::decisions::privacy::{ErasureAction, Protection, Subject};
 
 /// Stable appeal key used for retention exceptions.
 pub type Key = (NetworkId, AppealId);
@@ -100,6 +100,16 @@ pub fn erase(
     who: Subject,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Outcome, ApiError> {
+    erase_with(tx, who, protection, |_, action| Ok(action))
+}
+
+/// Erase using the recorded action when restoring an earlier snapshot.
+pub fn erase_with(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+    decide: impl Fn(Key, ErasureAction) -> Result<ErasureAction, ApiError>,
+) -> Result<Outcome, ApiError> {
     let mut outcome = Outcome::default();
     let mut touched = vec![];
     tx.visit(APPEALS, |key, row| {
@@ -112,16 +122,21 @@ pub fn erase(
         let row = tx.get(APPEALS, &key)?.ok_or_else(super::missing)?;
         let disposition = protection(key)?;
         let held = disposition == Protection::Held;
-        if row.value.verdict.is_none() {
+        let proposed = if held || row.value.verdict.is_none() {
+            ErasureAction::Keep
+        } else if disposition == Protection::Pending || own(key.0, &row.value, who) {
+            ErasureAction::Delete
+        } else {
+            ErasureAction::Redact
+        };
+        let action = decide(key, proposed)?;
+        if action == ErasureAction::Keep {
             if !held {
                 outcome.deferred.push(key);
             }
             continue;
         }
-        if held {
-            continue;
-        }
-        if disposition == Protection::Pending || own(key.0, &row.value, who) {
+        if action == ErasureAction::Delete {
             delete(tx, key, row.version)?;
         } else {
             let mut appeal = row.value;

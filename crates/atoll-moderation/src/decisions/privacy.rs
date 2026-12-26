@@ -38,6 +38,20 @@ pub enum Protection {
     Pending,
 }
 
+/// The action taken by the owner at approval. A restored record may
+/// still be open or enforceable even though approval came after closure.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErasureAction {
+    /// Remove the record and its indexes.
+    Delete,
+    /// Remove the subject's references from another person's record.
+    Redact,
+    /// Preserve evidence without enforcing a restriction.
+    Keep,
+    /// Preserve evidence and enforce until the approved deadline.
+    Enforce(Option<Timestamp>),
+}
+
 /// Results to record with the erasure, never part of a player archive.
 #[derive(Default)]
 pub struct Outcome {
@@ -312,11 +326,23 @@ pub fn erase(
     now: Timestamp,
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Outcome, ApiError> {
+    erase_with(tx, who, now, protection, |_, action| Ok(action))
+}
+
+/// Erase using the recorded action when restoring an earlier snapshot.
+pub fn erase_with(
+    tx: &mut impl WriteTransaction,
+    who: Subject,
+    now: Timestamp,
+    protection: impl Fn(Key) -> Result<Protection, ApiError>,
+    decide: impl Fn(Key, ErasureAction) -> Result<ErasureAction, ApiError>,
+) -> Result<Outcome, ApiError> {
     let mut result = Outcome::default();
     let mut cleanup = Cleanup::default();
     cleanup.forgotten.insert(who.reference);
     let mut update = vec![];
     let mut required = false;
+    let mut lifted = BTreeSet::new();
     tx.visit(RECORDS, |key, row| {
         let record = &row.value;
         if !related(key.0, record, who) {
@@ -325,14 +351,29 @@ pub fn erase(
         if key.0 == who.network && record.original.subject == who.reference {
             // A legal hold is independent of the enforcement deadline.
             let preservation = protection(key)?;
-            if let Some(terms) = current(record).filter(|r| mandatory(r, now)) {
-                required = true;
-                result.deferred.push((key, terms.expires_at));
-            } else if preservation != Protection::Held {
-                result.removed.push(key);
-                cleanup.removed.insert(key.1);
-                return Ok(());
+            let proposed = match current(record).filter(|r| mandatory(r, now)) {
+                Some(terms) => ErasureAction::Enforce(terms.expires_at),
+                None if preservation == Protection::Held => ErasureAction::Keep,
+                None => ErasureAction::Delete,
+            };
+            match decide(key, proposed)? {
+                ErasureAction::Enforce(end) => {
+                    required = true;
+                    result.deferred.push((key, end));
+                }
+                ErasureAction::Delete => {
+                    result.removed.push(key);
+                    cleanup.removed.insert(key.1);
+                    return Ok(());
+                }
+                ErasureAction::Keep if matches!(proposed, ErasureAction::Enforce(_)) => {
+                    // Preserve independently held evidence, never its stale ban.
+                    lifted.insert(key.1);
+                }
+                ErasureAction::Keep | ErasureAction::Redact => {}
             }
+        } else {
+            decide(key, ErasureAction::Redact)?;
         }
         if actor_matches(record, who)
             || (key.0 == who.network && record.original.address_exemptions.contains(&who.reference))
@@ -359,6 +400,7 @@ pub fn erase(
     } else {
         tx.delete(BINDINGS, &link, None)?;
     }
+    feed::privacy::purge(tx, who.network, &lifted, &BTreeSet::new())?;
     purge(tx, who.network, &cleanup)?;
     Ok(result)
 }
