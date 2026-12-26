@@ -138,8 +138,8 @@ pub(super) fn ready(ctx: &Context) -> Result<(), ApiError> {
 }
 
 /// Refuse network settings that send players to a group that does not exist.
-/// Only for entries that the draft changes: a group can disappear after the
-/// release, and that must not stop an unrelated draft or a restore.
+/// Only for routes that the draft adds or changes: a group can disappear after
+/// the release, and that must not stop another edit or a restore.
 fn check_routes(
     store: &atoll_store::Store,
     network: atoll_types::NetworkId,
@@ -161,23 +161,27 @@ fn check_routes(
         .map(|id| Kraken::new(store.clone(), network).release(id))
         .transpose()?;
     let groups = store.read(|tx| Ok(atoll_control::route_targets(tx, network)?))?;
-    for row in settings {
-        if before
-            .as_ref()
-            .is_some_and(|release| release.content.get(&row.id) == Some(row))
-        {
-            continue;
-        }
+    // The schema check reports a payload that does not decode.
+    let routes = |digest| -> Result<_, ApiError> {
         let payload = store
             .blobs()
-            .get(row.digest)
+            .get(digest)
             .map_err(atoll_store::Error::from)?;
-        // The schema check reports a payload that does not decode.
-        let Ok(settings) = serde_json::from_slice::<NetworkSettings>(&payload) else {
+        Ok(serde_json::from_slice::<NetworkSettings>(&payload)
+            .map(|settings| settings.routes)
+            .unwrap_or_default())
+    };
+    for row in settings {
+        let old = before
+            .as_ref()
+            .and_then(|release| release.content.get(&row.id));
+        if old == Some(row) {
             continue;
-        };
-        for (route, group) in &settings.routes {
-            if !groups.contains_key(group) {
+        }
+        let old = old.map(|old| routes(old.digest)).transpose()?;
+        let old = old.unwrap_or_default();
+        for (route, group) in &routes(row.digest)? {
+            if old.get(route) != Some(group) && !groups.contains_key(group) {
                 let mut error = ApiError::new(
                     ErrorCode::InvalidInput,
                     format!(

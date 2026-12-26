@@ -615,6 +615,57 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
 }
 
 #[tokio::test]
+async fn an_old_route_to_a_missing_group_does_not_stop_another_edit() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    // A release whose group disappeared later. This handle asks for no group.
+    let gone = atoll_types::GroupId::generate();
+    let settings = |routes: Value| json!({"routes": routes, "events": {}, "flags": {}});
+    let row = f
+        .cms
+        .create(
+            "hub:network".parse().unwrap(),
+            builtin::NETWORK_SETTINGS,
+            1,
+            settings(json!({"duel": gone, "race": gone})),
+        )
+        .unwrap();
+    let author = AccountId::generate();
+    let draft = f.cms.create_draft("dev", "Routes", author).unwrap();
+    let edits = [atoll_kraken::DraftEdit::Pin(row.reference())];
+    let draft = f
+        .cms
+        .save_draft(draft.id, draft.edit_version, &edits)
+        .unwrap();
+    let candidate = f.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    f.cms.publish(draft.id, candidate.digest, author).unwrap();
+
+    let opened = staff
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev", "name":"One route less"}),
+        )
+        .await;
+    let id = &opened["draft_id"];
+    let patch = |expected: u64, edits: Value| json!({"draft_id": id, "expected": expected, "id": row.id, "edits": edits});
+    let removed = json!([{"remove": "/routes/race"}]);
+    staff.change("kraken.draft.patch", patch(0, removed)).await;
+    let check = |expected: u64| {
+        let input = json!({"draft_id": id, "expected": expected});
+        staff.inspect("kraken.draft.validate", input)
+    };
+    check(1).await.unwrap();
+    let other = atoll_types::GroupId::generate();
+    let moved = json!([{"path": "/routes/duel", "value": other}]);
+    staff.change("kraken.draft.patch", patch(1, moved)).await;
+    let error = check(2).await.unwrap_err();
+    assert_eq!(error.details["path"], "/routes/duel", "{error:?}");
+}
+
+#[tokio::test]
 async fn a_route_to_an_unknown_group_cannot_enter_review() {
     let f = Fixture::new();
     let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
