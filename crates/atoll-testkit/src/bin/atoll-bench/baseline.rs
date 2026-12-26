@@ -219,6 +219,13 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
             add(name, metric, Class::Work, total.map(|n| n / player_seconds));
         }
     }
+    let host = &record["host"];
+    for (metric, value) in [
+        ("idle_rss_mib", &host["idle"]["total_mib"]),
+        ("rss_mib", &host["total_rss_mib"]),
+    ] {
+        add("all processes", metric, Class::Memory, value.as_f64());
+    }
     for (metric, field) in [
         (PACKETS, "packets"),
         (BYTES, "wire_bytes"),
@@ -255,7 +262,7 @@ const SWITCH_FAILURES: f64 = 0.02;
 const UNDECODED: f64 = 0.001;
 
 /// Slowest tick rate of a server that keeps up. A slower one does less work.
-const TICK_RATE: f64 = 19.5;
+pub(crate) const TICK_RATE: f64 = 19.5;
 
 /// Share of the bots' own ticks that the driver was too late for.
 const SKIPPED: f64 = 0.02;
@@ -300,11 +307,14 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
             found.push(format!("the version of {name} is unknown"));
         }
     }
+    // A step that broke a target is the answer of the host scenario. Lost bots
+    // and slow ticks are what it reports then, and less load follows from them.
+    let broke = record["host"]["broke"].is_string();
     let bots = record["bots"].as_u64().unwrap_or(0);
     let online = record["connected_min"].as_u64().unwrap_or(0);
     let failed = high(&record["failed_joins"]);
     let lost = high(&record["disconnects"]);
-    if bots == 0 || online < bots || failed > 0.0 || lost > 0.0 {
+    if bots == 0 || !broke && (online < bots || failed > 0.0 || lost > 0.0) {
         found.push(format!(
             "at least {online} online, {failed} failed joins, {lost} lost connections"
         ));
@@ -319,7 +329,7 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     for name in ["moves", "attacks", "edits_done", "switches"] {
         let expected = &record["expected"][name];
         let (done, least) = (low(&actions[name]), high(&expected["least"]));
-        if done < least {
+        if done < least && !broke {
             found.push(format!(
                 "{done:.0} {name}, the load should give {:.0} and at least {least:.0}",
                 high(&expected["mean"])
@@ -376,7 +386,7 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         };
         servers += 1;
         match rate.as_f64() {
-            Some(rate) if rate >= TICK_RATE => {}
+            Some(rate) if rate >= TICK_RATE || broke => {}
             Some(rate) => found.push(format!("{name} ran {rate:.1} ticks per second")),
             None => found.push(format!("{name} reported no tick rate")),
         }
@@ -850,6 +860,76 @@ fn load_table(records: &[Value]) -> String {
 
 /// Markdown tables of a run: processes, then traffic, then how far each
 /// metric spread.
+/// What a whole network needed, and which target broke first.
+fn host_tables(records: &[Value]) -> String {
+    let hosts: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["host"].is_object())
+        .collect();
+    if hosts.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "| Round | Bots in arenas, queue, lobby, survival | All processes MiB | Cores | Lowest ticks/s | Worst sampled tick p95 ms | Most late ticks | First broken target |\n\
+         |---|---|---|---|---|---|---|---|\n",
+    );
+    let mut idle = BTreeMap::new();
+    for record in hosts {
+        let host = &record["host"];
+        let places =
+            ["arenas", "queue", "lobby", "survival"].map(|place| host["bots"][place].to_string());
+        let servers = || {
+            record["processes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|process| process["sampled_ticks"].is_object())
+        };
+        let worst = |field: &str| {
+            servers()
+                .filter_map(|server| server["sampled_ticks"][field].as_f64())
+                .fold(f64::NAN, f64::max)
+        };
+        let slowest = servers()
+            .filter_map(|server| server["ticks_per_second"].as_f64())
+            .fold(f64::NAN, f64::min);
+        let value = |field: &str| host[field].as_f64().unwrap_or(f64::NAN);
+        let _ = writeln!(
+            text,
+            "| {} | {} | {:.0} | {:.2} | {slowest:.1} | {:.1} | {:.2} % | {} |",
+            record["round"],
+            places.join(", "),
+            value("total_rss_mib"),
+            value("total_cores"),
+            worst("p95_ms"),
+            worst("missed_share") * 100.0,
+            host["broke"].as_str().unwrap_or("none"),
+        );
+        let processes: Vec<String> = host["idle"]["processes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, mib)| format!("{name} {:.0}", mib.as_f64().unwrap_or(f64::NAN)))
+            .collect();
+        idle.insert(
+            record["round"].as_u64(),
+            format!(
+                "{:.0} MiB after {} s ({}), target below 256 MiB",
+                host["idle"]["total_mib"].as_f64().unwrap_or(f64::NAN),
+                host["idle"]["seconds"],
+                processes.join(", ")
+            ),
+        );
+    }
+    text.push('\n');
+    for (round, line) in idle {
+        let round = round.unwrap_or(0);
+        let _ = writeln!(text, "- Without game servers, round {round}: {line}.");
+    }
+    text.push('\n');
+    text
+}
+
 pub(crate) fn summary(all: &[Value]) -> Result<String> {
     let records = &usable(all)[..];
     let samples = samples(records)?;
@@ -1015,6 +1095,7 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
             ],
         );
     }
+    text.push_str(&host_tables(records));
     text.push_str(&load_table(all));
     let mut metrics: BTreeMap<(Class, &str), Spreads> = BTreeMap::new();
     for (key, (class, runs)) in &samples {
@@ -1538,6 +1619,32 @@ mod tests {
         );
         record["processes"][0]["content"]["ticks"] = json!(200);
         assert!(faults(&record)[0].starts_with("the content time of 200 of 300 ticks"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_target_is_an_answer_and_no_fault() -> Result<()> {
+        let mut record = crate::record::sample::record("a", 1, 2.0, 30_000);
+        record["scenario"] = json!("host");
+        record["processes"][0]["ticks_per_second"] = json!(12.0);
+        record["processes"][0]["sampled_ticks"] = json!({"p95_ms": 61.0, "missed_share": 0.4});
+        record["disconnects"] = json!(1);
+        record["host"] = json!({
+            "bots": {"arenas": 32, "queue": 2, "lobby": 11, "survival": 5},
+            "idle": {"seconds": 300, "total_mib": 201.0, "processes": {"control": 151.0, "node": 50.0}},
+            "total_rss_mib": 900.0, "total_cores": 3.5, "broke": null, "limits": [],
+        });
+        assert_eq!(faults(&record).len(), 2);
+        record["host"]["broke"] = json!("ticks per second of bench-lobby");
+        assert_eq!(faults(&record), Vec::<String>::new());
+        let text = summary(std::slice::from_ref(&record))?;
+        for part in [
+            "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 61.0 | 40.00 % | ticks per second of bench-lobby |",
+            "round 1: 201 MiB after 300 s (control 151, node 50)",
+            "| host | 20 | all processes | 1 | 201 | 900 |",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
         Ok(())
     }
 

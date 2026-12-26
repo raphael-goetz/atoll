@@ -108,7 +108,7 @@ impl Proc {
 
 /// Linux reports CPU time and memory in `/proc`. Its `ps` prints the start time
 /// for `stime`, so the BSD columns below mean something else there.
-fn usage(pid: u32) -> Result<Usage> {
+pub(crate) fn usage(pid: u32) -> Result<Usage> {
     if cfg!(target_os = "linux") {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
         let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;

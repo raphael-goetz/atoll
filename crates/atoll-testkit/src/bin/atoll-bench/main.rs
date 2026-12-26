@@ -17,6 +17,7 @@ mod baseline;
 mod bots;
 mod cpus;
 mod figures;
+mod host;
 mod prepared;
 mod procs;
 mod record;
@@ -52,12 +53,15 @@ Options (defaults in brackets):
   --suite NAME         distros: every server distro and the proxy, with the
                        settings of the committed baseline.
                        figures: 100 animated figures seen by 50 bots, and the
-                       same without figures. Other options override single
-                       settings
+                       same without figures.
+                       host: a whole network started with `atoll up`, first
+                       without game servers, then with 50, 100, 150 and 200
+                       bots until a target breaks.
+                       Other options override single settings
   --scenarios LIST     lobby, arena, build, survival, survival-terrain, dev,
                        atoll, atoll-proxy, paper, velocity, velocity-fast
                        (Velocity at Atoll's compression level), figures,
-                       figures-none
+                       figures-none, host
                        [atoll,atoll-proxy]
   --bots LIST          bot counts, ascending. A suite adds bots to the running
                        processes, other runs start new ones per count [20,100]
@@ -66,13 +70,17 @@ Options (defaults in brackets):
   --repeat N           rounds; each round runs every scenario once, interleaved [3]
   --rounds A-B         run only these rounds, to split a long run
   --run LABEL          names this full run in the results [1]
-  --idle SECS          measure the processes without players first [0, suite 3]
-  --warmup SECS        load before measuring [20, suite 12]
-  --duration SECS      measured window, at least 60 with Paper [60, distros 12]
+  --idle SECS          measure the processes without players first. For host the
+                       wait without game servers [0, distros 3, host 300]
+  --warmup SECS        load before measuring [20, distros 12,
+                       host 30]
+  --duration SECS      measured window, at least 60 with Paper [60, distros 12,
+                       host 120]
   --mix LIST           role weights for the scenarios without their own
                        [walk=30,sprint=15,jump=15,fight=30,idle=10]
   --chat-every SECS    mean seconds between chat messages per bot, 0 = off [30]
-  --switch-every SECS  mean seconds between proxy switches per bot, 0 = off [60]
+  --switch-every SECS  mean seconds between proxy switches per bot, in host
+                       between moves to the other server, 0 = off [60]
   --arena-size N       bots per arena [8]
   --arena-spacing B    blocks between arena centres [24, suite 16]
   --server-cpus LIST   CPUs of the measured processes, for example 0-3. Linux
@@ -83,7 +91,7 @@ Options (defaults in brackets):
   --revision TEXT      commit of the measured build [asked from Git]
   --view-distance N    view and simulation distance of atoll, atoll-proxy, paper
                        and velocity, and what their bots ask for [4]
-  --bin-dir DIR        atoll-server and atoll-proxy [directory of this binary]
+  --bin-dir DIR        atoll-server, atoll-proxy and atoll [directory of this binary]
   --work-dir DIR       runtime directories [target/atoll-bench/work]
   --out DIR            results.jsonl, summary.md and profiles [target/atoll-bench]
   --results LIST       start nothing, read these results.jsonl files instead
@@ -196,8 +204,9 @@ impl Args {
             match words.get(at + 1).map(String::as_str) {
                 Some("distros") => args.distros(),
                 Some("figures") => args.figures(),
+                Some("host") => args.host(),
                 other => bail!(
-                    "unknown suite {}, use distros or figures",
+                    "unknown suite {}, use distros, figures or host",
                     other.unwrap_or("")
                 ),
             }
@@ -282,6 +291,14 @@ impl Args {
         if !(2..=32).contains(&args.view_distance) {
             bail!("use a view distance between 2 and 32");
         }
+        if args.scenarios.iter().any(|name| name == host::SCENARIO)
+            && args.bots.iter().any(|bots| *bots < host::LEAST)
+        {
+            bail!(
+                "use at least {} bots with host, so that both matches start",
+                host::LEAST
+            );
+        }
         if !args.bots.is_sorted() {
             bail!("list the bot counts in ascending order");
         }
@@ -322,6 +339,17 @@ impl Args {
         self.duration = 60;
     }
 
+    /// Settings of the network on one host.
+    fn host(&mut self) {
+        self.suite = true;
+        self.steps = true;
+        self.scenarios = vec![host::SCENARIO.into()];
+        self.bots = vec![50, 100, 150, 200];
+        self.idle = 300;
+        self.warmup = 30;
+        self.duration = 120;
+    }
+
     /// Everything that changes the load or the window. Two runs with different
     /// settings are not comparable. The bot counts are part of every key instead.
     fn settings(&self) -> Value {
@@ -360,7 +388,8 @@ impl Args {
     fn sessions(&self, scenario: &str) -> Vec<Vec<usize>> {
         let most = suite::profile(scenario).map_or(usize::MAX, |profile| profile.max_bots);
         let counts: Vec<usize> = self.bots.iter().copied().filter(|n| *n <= most).collect();
-        if self.steps && !counts.is_empty() {
+        // The network starts once, and its first record holds the idle memory.
+        if (self.steps || scenario == host::SCENARIO) && !counts.is_empty() {
             vec![counts]
         } else {
             counts.into_iter().map(|count| vec![count]).collect()
@@ -850,6 +879,7 @@ async fn steps(
             Some(profile) => profile.view_distance()?,
             None => args.view_distance,
         })?,
+        ..Load::default()
     });
     let mix = match profile {
         Some(profile) => parse_mix(profile.mix)?,
@@ -1117,9 +1147,12 @@ async fn measure_all(args: &Args) -> Result<Vec<Value>> {
                     measured += 1;
                     save(record)
                 };
-                let Err(error) =
+                let result = if scenario == host::SCENARIO {
+                    host::session(args, &counts, round, &mut keep).await
+                } else {
                     session(args, scenario, &counts, round, floor.as_deref(), &mut keep).await
-                else {
+                };
+                let Err(error) = result else {
                     continue;
                 };
                 eprintln!("[bench] {scenario} with {counts:?} bots failed: {error:#}");
@@ -1318,6 +1351,17 @@ mod tests {
         assert_eq!((args.duration, args.repeat), (60, 3));
         assert_eq!(suite::figures("figures"), Some(100));
         assert_eq!(suite::figures("lobby"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_host_suite_adds_bots_to_one_network() -> Result<()> {
+        let args = parse("--suite host --bots 50,100")?;
+        assert_eq!(args.sessions("host"), [vec![50, 100]]);
+        assert_eq!((args.idle, args.duration), (300, 120));
+        let alone = parse("--scenarios host --bots 50,100")?;
+        assert_eq!(alone.sessions("host"), [vec![50, 100]]);
+        assert!(parse("--suite host --bots 20").is_err());
         Ok(())
     }
 

@@ -77,6 +77,33 @@ pub(crate) struct Load {
     pub(crate) ground: Option<f64>,
     /// Chunks the bots ask for, like a client set to the server's own distance.
     pub(crate) view_distance: i8,
+    /// Address the bots connect to, where a proxy chooses the server by it.
+    pub(crate) host: Option<String>,
+    /// The one place all bots gather at, instead of the grid of arenas.
+    pub(crate) center: Option<[f64; 2]>,
+    /// The bots wait in a queue first and play once a server has taken them.
+    pub(crate) queued: bool,
+}
+
+/// What everybody does in the scenarios that only one kind of server serves.
+impl Default for Load {
+    fn default() -> Self {
+        Self {
+            chat_every: 0.0,
+            switch_every: 0.0,
+            servers: Vec::new(),
+            arena_server: None,
+            arena_size: 8,
+            arena_spacing: 16.0,
+            arenas: 1,
+            lenient: false,
+            ground: None,
+            view_distance: 4,
+            host: None,
+            center: None,
+            queued: false,
+        }
+    }
 }
 
 impl Load {
@@ -90,6 +117,12 @@ impl Load {
 #[derive(Default)]
 pub(crate) struct Tally {
     pub(crate) connected: AtomicUsize,
+    /// Bots on their way from one server to another over a new connection.
+    pub(crate) moving: AtomicUsize,
+    /// Such moves that arrived.
+    pub(crate) reconnects: AtomicU64,
+    /// Bots that a queue moved into a match.
+    pub(crate) seated: AtomicUsize,
     pub(crate) failed: AtomicUsize,
     pub(crate) disconnected: AtomicUsize,
     /// Positions from the server that did not decode, so no bot confirmed them.
@@ -124,6 +157,11 @@ type Arenas = HashMap<(String, usize), Vec<(usize, i32)>>;
 pub(crate) type Counts = BTreeMap<&'static str, u64>;
 
 impl Tally {
+    /// Bots that play, or that left one server to join the next.
+    pub(crate) fn online(&self) -> usize {
+        self.connected.load(Relaxed) + self.moving.load(Relaxed)
+    }
+
     pub(crate) fn counts(&self) -> Counts {
         [
             ("moves", &self.moves),
@@ -134,6 +172,7 @@ impl Tally {
             ("chats", &self.chats),
             ("switches", &self.switches),
             ("switch_failures", &self.switch_failures),
+            ("reconnects", &self.reconnects),
             ("corrections", &self.corrections),
             ("deaths", &self.deaths),
             ("ticks", &self.ticks),
@@ -281,6 +320,14 @@ const LOAD_SHARE: f64 = 0.7;
 const DEVIATIONS: f64 = 3.5;
 
 impl Expected {
+    /// Actions of two groups of bots that do not depend on each other.
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            mean: self.mean + other.mean,
+            variance: self.variance + other.variance,
+        }
+    }
+
     /// Actions that do not depend on each other.
     pub(crate) fn independent(mean: f64) -> Self {
         Self {
@@ -350,6 +397,7 @@ pub(crate) async fn connect(
         connect_timeout: Duration::from_secs(30),
         lenient: load.lenient,
         view_distance: load.view_distance,
+        host: load.host.clone(),
         ..BotOptions::named(name)
     };
     let mut attempt = 0;
@@ -443,6 +491,9 @@ pub(crate) async fn play(
     let spawn = bot.position();
     // Arena grids share the world origin, because servers spread spawn points.
     let center = |_: [f64; 3]| {
+        if let Some(center) = load.center {
+            return center;
+        }
         let offset = |cell: usize| (cell as f64 - (side as f64 - 1.0) / 2.0) * load.arena_spacing;
         [offset(arena % side), offset(arena / side)]
     };
@@ -468,13 +519,15 @@ pub(crate) async fn play(
     let mut seen = Reception::default();
     tally.receive(&bot, &mut seen);
     while let Ok(event) = bot.events().try_recv() {
-        if let BotEvent::Disconnect { .. } = event {
+        if let BotEvent::Disconnect { reason } = event {
+            eprintln!("[bench] bot {index} was disconnected: {reason}");
             tally.disconnected.fetch_add(1, Relaxed);
             return;
         }
     }
     tally.connected.fetch_add(1, Relaxed);
-    if role == Role::Fight {
+    let mut waiting = load.queued;
+    if role == Role::Fight && !waiting {
         if let Some(target) = &load.arena_server
             && *target != server
         {
@@ -518,19 +571,28 @@ pub(crate) async fn play(
         }
         tally.receive(&bot, &mut seen);
         // Consume observations so the event buffer never holds the bot back.
+        let mut arrived = false;
         loop {
             match bot.events().try_recv() {
-                Ok(BotEvent::Disconnect { .. }) | Err(TryRecvError::Closed) => {
+                Ok(BotEvent::Disconnect { reason }) => {
+                    eprintln!("[bench] bot {index} was disconnected: {reason}");
+                    tally.disconnected.fetch_add(1, Relaxed);
+                    tally.connected.fetch_sub(1, Relaxed);
+                    return;
+                }
+                Err(TryRecvError::Closed) => {
                     tally.disconnected.fetch_add(1, Relaxed);
                     tally.connected.fetch_sub(1, Relaxed);
                     return;
                 }
                 Ok(BotEvent::PositionSync { position, .. }) => {
                     motion.arrive(position, role, &load);
-                    if !std::mem::take(&mut motion.respawning) {
+                    // The one that belongs to an arrival corrects nothing.
+                    if !std::mem::take(&mut motion.respawning) && !waiting {
                         tally.corrections.fetch_add(1, Relaxed);
                     }
                 }
+                Ok(BotEvent::Reconfigured { .. }) => arrived = true,
                 Ok(BotEvent::Died) => {
                     motion.respawning = true;
                     tally.deaths.fetch_add(1, Relaxed);
@@ -544,6 +606,28 @@ pub(crate) async fn play(
                 Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                 Err(TryRecvError::Empty) => break,
             }
+        }
+        if arrived {
+            if waiting {
+                tally.seated.fetch_add(1, Relaxed);
+            }
+            waiting = false;
+            motion.arrive(bot.position(), role, &load);
+            motion.waypoint = None;
+            // A game moves its players to their places next.
+            motion.respawning = true;
+            if role == Role::Fight {
+                tally.register((server.clone(), arena), index, bot.entity_id());
+            }
+        }
+        if waiting {
+            // Nothing to do in a waiting room but to stay connected.
+            if bot.tick_end().await.is_err() {
+                tally.disconnected.fetch_add(1, Relaxed);
+                tally.connected.fetch_sub(1, Relaxed);
+                return;
+            }
+            continue;
         }
         if let Err(error) = act(
             &mut bot,
@@ -602,6 +686,63 @@ pub(crate) async fn play(
     land(&mut bot, &mut motion, &mut ticker).await;
     tally.connected.fetch_sub(1, Relaxed);
     let _ = timeout(Duration::from_secs(2), bot.disconnect()).await;
+}
+
+/// Play at one place after the other, as players do who leave a server and join
+/// the next. Every move is a new connection. The bot is at the first place.
+pub(crate) async fn wander(
+    index: usize,
+    mut bot: Bot,
+    entry: SocketAddr,
+    places: Vec<(Arc<Load>, Role)>,
+    move_every: f64,
+    tally: Arc<Tally>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut rng = Rng::new(index as u64 + 10_007);
+    let mut place = 0;
+    loop {
+        let (load, role) = places[place].clone();
+        let (leave, left) = watch::channel(false);
+        let playing = play(index, bot, role, load, tally.clone(), left);
+        tokio::pin!(playing);
+        let stay = async {
+            if move_every > 0.0 {
+                sleep(Duration::from_secs_f64(move_every * (0.5 + rng.unit()))).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let halted = tokio::select! {
+            // The connection ended, which `play` has counted.
+            () = &mut playing => return,
+            () = stay => false,
+            _ = stop.changed() => true,
+        };
+        if !halted {
+            tally.moving.fetch_add(1, Relaxed);
+        }
+        let _ = leave.send(true);
+        playing.await;
+        if halted {
+            return;
+        }
+        place = (place + 1) % places.len();
+        let (load, role) = &places[place];
+        match connect(entry, crate::bot_name(index), *role, load).await {
+            Ok(next) => {
+                bot = next;
+                tally.reconnects.fetch_add(1, Relaxed);
+                tally.moving.fetch_sub(1, Relaxed);
+            }
+            Err(error) => {
+                eprintln!("[bench] bot {index} could not come back: {error}");
+                tally.failed.fetch_add(1, Relaxed);
+                tally.moving.fetch_sub(1, Relaxed);
+                return;
+            }
+        }
+    }
 }
 
 /// Finish a jump before leaving a server. It saves the position, and a player
@@ -841,6 +982,7 @@ mod tests {
             lenient: false,
             ground: Some(-60.0),
             view_distance: 6,
+            ..Load::default()
         }
     }
 
