@@ -1843,6 +1843,14 @@ impl RunningEngine {
         Ok(())
     }
 
+    /// Whether the overworld has records of placed furniture, of this run or an
+    /// earlier one.
+    pub fn has_furniture_records(&self) -> bool {
+        self.storage
+            .upgrade()
+            .is_some_and(|storage| storage.root.join(RECORDS).exists())
+    }
+
     /// Let custom blocks and furniture judge every block write of a world.
     pub(crate) fn guard_blocks(&self, world: &World) {
         world.block_guard.get_or_init(|| {

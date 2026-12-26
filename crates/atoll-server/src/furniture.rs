@@ -34,8 +34,9 @@ const MAX_USES: usize = 256;
 /// artifact.
 ///
 /// A server that runs a release always installs this, because its world may
-/// hold pieces of a kind that the release no longer has. The matches of an
-/// arena show the pieces of their `map` instead.
+/// hold pieces of a kind that the release no longer has. Without a release a
+/// world with pieces gets it as well: they stay solid, are listed and can be
+/// removed. The matches of an arena show the pieces of their `map` instead.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
@@ -43,6 +44,11 @@ pub(crate) fn install(
     map: Option<&ArenaMap>,
 ) -> Result<Option<mpsc::Receiver<FurnitureUse>>> {
     let Some((view, release)) = active else {
+        if map.is_none() && engine.has_furniture_records() {
+            engine
+                .install_furniture(FurnitureContent::default(), Arc::new(|_| {}))
+                .context("guarding the furniture of an earlier release")?;
+        }
         return Ok(None);
     };
     let mut models = view
@@ -401,12 +407,17 @@ mod tests {
             .sum())
     }
 
-    /// A release that dropped the kind leaves solid cells behind. Players still
+    /// A server that lost its release leaves solid cells behind. Players still
     /// have a box to click there, so somebody can remove them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-    async fn a_piece_of_a_dropped_kind_can_be_clicked_and_removed() -> Result<()> {
+    async fn pieces_without_a_release_can_be_clicked_listed_and_removed() -> Result<()> {
         let root = tempfile::tempdir()?;
         let pinned = publish(root.path()).await?;
+        // A world that never had any gets nothing.
+        let engine = engine_at(root.path()).await?;
+        assert!(install(&engine, None, None, None)?.is_none());
+        assert_eq!(engine.furniture_changes(), None);
+        engine.shutdown().await?;
         let engine = start(root.path(), &pinned).await?;
         let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
         engine.run_console_command("op Staff").await?;
@@ -423,7 +434,7 @@ mod tests {
         engine.shutdown().await?;
 
         let engine = engine_at(root.path()).await?;
-        engine.install_furniture(FurnitureContent::default(), Arc::new(|_| {}))?;
+        assert!(install(&engine, None, None, None)?.is_none());
         let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
         engine.run_console_command("op Staff").await?;
         let mut shown = BTreeSet::new();
