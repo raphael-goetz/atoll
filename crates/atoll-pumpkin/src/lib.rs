@@ -56,7 +56,8 @@ use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
 pub use arena::{
-    ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
+    ArenaConfig, ArenaError, MAX_MATCHES, MatchActions, MatchId, MatchInfo, MatchSlots, MatchState,
+    MatchTemplate,
 };
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};

@@ -13,6 +13,8 @@
 //! A match plays by the same rules on every profile that hosts one: its players
 //! arrive in Survival, and its world changes only through players and the game.
 
+pub(crate) mod presentation;
+
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
@@ -211,6 +213,7 @@ impl From<CommandError> for ArenaError {
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Entry {
+    presentation: Arc<presentation::GamePresentation>,
     template: MatchTemplate,
     world: Arc<World>,
     root: PathBuf,
@@ -218,6 +221,43 @@ struct Entry {
     resets: u64,
     generation: u32,
     _lease: Option<File>,
+}
+
+/// One world incarnation, borrowed during a tick. The arena index is never
+/// locked while a cue is sent or a release service is consulted.
+pub struct MatchActions<'tick> {
+    world: Arc<World>,
+    presentation: Arc<presentation::GamePresentation>,
+    boundary: std::marker::PhantomData<&'tick ()>,
+}
+
+impl MatchActions<'_> {
+    /// Identity of this world. A successful reset always changes it.
+    pub fn world(&self) -> Uuid {
+        self.world.uuid
+    }
+
+    /// Reject a command captured on another connection, including a fast reconnect.
+    pub fn current(&self, player: Uuid, entity: i32) -> bool {
+        self.world.get_player_by_uuid(player).is_some_and(|p| {
+            !p.is_observing() && p.entity_id() == entity && p.world().uuid == self.world.uuid
+        })
+    }
+
+    /// Send a scoped cue or change the match environment.
+    pub fn present(&self, cue: atoll_types::play::Presentation) -> bool {
+        self.presentation.apply(&self.world, cue)
+    }
+
+    /// Advance transient state once at the game boundary.
+    pub fn tick(&self) {
+        self.presentation.tick(&self.world);
+    }
+
+    /// Release only what the game owns. None ends ownership for the whole round.
+    pub fn clear(&self, player: Option<Uuid>) {
+        self.presentation.clear(&self.world, player);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -228,6 +268,7 @@ struct Destination {
 }
 
 pub(crate) struct Arena {
+    pub(crate) presentation: presentation::Services,
     config: ArenaConfig,
     root: PathBuf,
     staging: Option<Uuid>,
@@ -273,6 +314,16 @@ impl Drop for Placement {
 }
 
 impl Arena {
+    pub(crate) fn game_actions(&self, id: MatchId) -> Option<MatchActions<'_>> {
+        let matches = lock(&self.matches);
+        let entry = matches.get(&id)?;
+        Some(MatchActions {
+            world: Arc::clone(&entry.world),
+            presentation: Arc::clone(&entry.presentation),
+            boundary: std::marker::PhantomData,
+        })
+    }
+
     pub(crate) fn place_managed(
         self: &Arc<Self>,
         player: Uuid,
@@ -342,6 +393,7 @@ impl Arena {
     /// Install match placement before the listener accepts players.
     pub(crate) fn install(server: &Server, config: ArenaConfig, root: PathBuf) -> Arc<Self> {
         let arena = Arc::new(Self {
+            presentation: presentation::Services::default(),
             config,
             root,
             staging: server.worlds.load().first().map(|world| world.uuid),
@@ -697,6 +749,7 @@ impl RunningEngine {
             }
         };
         let entry = Entry {
+            presentation: Arc::new(presentation::GamePresentation::new(&arena.presentation)),
             template,
             world: Arc::clone(&world),
             root: root.clone(),
@@ -763,10 +816,15 @@ impl RunningEngine {
         )
         .await;
         // Swap under the lock. Discard whichever world lost, outside it.
+        let mut retired = None;
         let (stale, stale_root, result) = {
             let mut matches = lock(&arena.matches);
             match (matches.get_mut(&id), fresh) {
                 (Some(entry), Ok(world)) => {
+                    retired = Some(std::mem::replace(
+                        &mut entry.presentation,
+                        Arc::new(presentation::GamePresentation::new(&arena.presentation)),
+                    ));
                     let old = std::mem::replace(&mut entry.world, world);
                     let old_root = std::mem::replace(&mut entry.root, root);
                     entry.state = MatchState::Ready;
@@ -784,6 +842,9 @@ impl RunningEngine {
         };
         let elapsed = started.elapsed();
         if let Some(world) = stale {
+            if let Some(presentation) = retired {
+                presentation.retire(&world);
+            }
             discard(&self.server, &world).await;
         }
         remove_root(&stale_root);
@@ -801,6 +862,7 @@ impl RunningEngine {
         // Preserve the managed guard through teardown. A concurrent login
         // must never fall back to staging after losing the promised world.
         lock(&arena.placements).retain(|_, placed| placed.slot != id || placed.resets.is_some());
+        entry.presentation.retire(&entry.world);
         discard(&self.server, &entry.world).await;
         remove_root(&entry.root);
         tracing::info!(match_id = id.0, "match closed");

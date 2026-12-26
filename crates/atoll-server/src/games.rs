@@ -56,8 +56,16 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 
 #[derive(Default)]
 struct Sample {
+    world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
+}
+
+struct Batch {
+    id: MatchId,
+    world: Option<Uuid>,
+    sessions: BTreeMap<Uuid, i32>,
+    effects: Vec<Effect>,
 }
 
 #[derive(Clone, Copy)]
@@ -234,7 +242,9 @@ pub struct MatchGames {
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
-    pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
+    pending: Mutex<Vec<Batch>>,
+    // A caller may step manually even when the background driver is active.
+    stepping: tokio::sync::Mutex<()>,
     // Guest handles of the players in `matches`. Lock `matches` first.
     handles: Mutex<HashMap<(MatchId, PlayerId), Membership>>,
     figures: OnceLock<FigureSwitch>,
@@ -274,6 +284,7 @@ impl MatchGames {
             results,
             matches: Mutex::default(),
             pending: Mutex::default(),
+            stepping: tokio::sync::Mutex::new(()),
             handles: Mutex::default(),
             figures: OnceLock::new(),
         });
@@ -419,6 +430,7 @@ impl MatchGames {
         }
         if let Some(mut previous) = matches.insert(id, game) {
             previous.close();
+            self.retire(id);
         }
         self.handles().retain(|(of, _), _| *of != id);
     }
@@ -492,8 +504,9 @@ impl MatchGames {
     pub(crate) fn close_all(&self) -> anyhow::Result<()> {
         let mut matches = self.lock();
         let mut waiting = 0;
-        for game in matches.values_mut() {
+        for (&id, game) in matches.iter_mut() {
             game.close();
+            self.retire(id);
             waiting += game.retry_settlement();
         }
         anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
@@ -505,6 +518,7 @@ impl MatchGames {
         let mut matches = self.lock();
         if let Some(mut game) = matches.remove(&id) {
             game.close();
+            self.retire(id);
         }
         self.handles().retain(|(of, _), _| *of != id);
     }
@@ -576,8 +590,21 @@ impl MatchGames {
         self.with(id, |game| game.status().clone())
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<(MatchId, Vec<Effect>)>> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Vec<Batch>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // Called with matches locked. Replace pending writes by a teardown
+    // barrier, even if the departing game was the last attached game.
+    fn retire(&self, id: MatchId) {
+        let mut pending = self.pending();
+        pending.retain(|batch| batch.id != id);
+        pending.push(Batch {
+            id,
+            world: None,
+            sessions: BTreeMap::new(),
+            effects: vec![Effect::Clear(None)],
+        });
     }
 
     /// One game tick for every match: apply the effects of the previous step,
@@ -587,6 +614,7 @@ impl MatchGames {
         self: &Arc<Self>,
         commands: &CommandQueue,
     ) -> Result<Option<StepReport>, CommandError> {
+        let _step = self.stepping.lock().await;
         let ids: Vec<MatchId> = self.lock().keys().copied().collect();
         if ids.is_empty() && self.pending().is_empty() {
             return Ok(None);
@@ -596,14 +624,17 @@ impl MatchGames {
             .try_enqueue(move |ctx| {
                 // Taken here, so a full queue leaves them for the next step.
                 let effects = std::mem::take(&mut *games.pending());
-                let queued: usize = effects.iter().map(|(_, effects)| effects.len()).sum();
+                let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
                 let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
                     .filter_map(|id| {
+                        let actions = ctx.game_actions(id)?;
+                        actions.tick();
                         Some((
                             id,
                             Sample {
+                                world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
                             },
@@ -615,13 +646,9 @@ impl MatchGames {
             .wait()
             .await?;
         let games = Arc::clone(self);
-        let ticked = tokio::task::spawn_blocking(move || {
-            let (ticked, effects) = games.run(&rosters);
-            *games.pending() = effects;
-            ticked
-        })
-        .await
-        .map_err(|_| CommandError::Closed)?;
+        let ticked = tokio::task::spawn_blocking(move || games.run(&rosters))
+            .await
+            .map_err(|_| CommandError::Closed)?;
         Ok(Some(StepReport {
             ticked,
             applied,
@@ -629,12 +656,15 @@ impl MatchGames {
         }))
     }
 
-    fn run(&self, rosters: &HashMap<MatchId, Sample>) -> (usize, Vec<(MatchId, Vec<Effect>)>) {
+    fn run(&self, rosters: &HashMap<MatchId, Sample>) -> usize {
         let mut matches = self.lock();
         let mut ticked = 0;
         let mut effects = Vec::new();
         for (id, game) in matches.iter_mut() {
             if game.status() != &MatchStatus::Running {
+                if !game.take_effects().is_empty() {
+                    self.retire(*id);
+                }
                 continue;
             }
             let sample = rosters.get(id);
@@ -677,9 +707,21 @@ impl MatchGames {
             if let MatchStatus::Ended(reason) = game.status() {
                 warn!(match_id = id.0, %reason, "match game stopped");
             }
-            effects.push((*id, game.take_effects()));
+            let changes = game.take_effects();
+            if !changes.is_empty()
+                && let Some(sample) = sample
+            {
+                effects.push(Batch {
+                    id: *id,
+                    world: Some(sample.world),
+                    sessions,
+                    effects: changes,
+                });
+            }
         }
-        (ticked, effects)
+        // Publish before releasing matches, so detach cannot race a stale batch.
+        self.pending().extend(effects);
+        ticked
     }
 
     /// Step at every tick boundary until the engine's queue closes.
@@ -775,18 +817,77 @@ async fn deliver_scene_events(
     }
 }
 
+fn current_targets(effect: &Effect, current: impl Fn(Uuid) -> bool) -> bool {
+    use atoll_game_host::{PlayerAction as A, Presentation as P};
+    match effect {
+        Effect::Message { player, .. }
+        | Effect::Teleport { player, .. }
+        | Effect::Equip { player, .. } => current(*player),
+        Effect::Player(action) => match action {
+            A::Side { player, .. }
+            | A::Health { player, .. }
+            | A::Heal { player, .. }
+            | A::Hold { player, .. }
+            | A::Push { player, .. }
+            | A::Effect { player, .. }
+            | A::Watch { player, .. }
+            | A::Revive { player, .. }
+            | A::Lock { player, .. }
+            | A::Cooldown { player, .. } => current(*player),
+            A::Hide { player, viewer, .. } => current(*player) && viewer.is_none_or(current),
+            A::Glow { player, viewer, .. } => current(*player) && current(*viewer),
+            A::Allow { .. } | A::Intercept { .. } => true,
+        },
+        Effect::Present(cue) => match cue {
+            P::Play { viewer, .. }
+            | P::Stop { viewer, .. }
+            | P::Title { viewer, .. }
+            | P::ActionBar { viewer, .. }
+            | P::BossBar { viewer, .. }
+            | P::Dust { viewer, .. } => viewer.is_none_or(current),
+            P::Restrict(_) | P::Sky { .. } | P::Lightning { .. } => true,
+        },
+        Effect::Broadcast { .. }
+        | Effect::SetBlock { .. }
+        | Effect::Figure { .. }
+        | Effect::Score { .. }
+        | Effect::Clear(_) => true,
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
-fn apply(
-    ctx: &TickContext<'_>,
-    effects: Vec<(MatchId, Vec<Effect>)>,
-    figures: Option<&FigureSwitch>,
-) -> usize {
+fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwitch>) -> usize {
     let mut applied = 0;
-    for (id, effects) in effects {
+    for Batch {
+        id,
+        world,
+        sessions,
+        effects,
+    } in effects
+    {
+        let Some(actions) = ctx.game_actions(id) else {
+            continue;
+        };
+        if world.is_some_and(|old| actions.world() != old) {
+            continue;
+        }
+        let current = |player: Uuid| {
+            sessions
+                .get(&player)
+                .is_some_and(|entity| actions.current(player, *entity))
+        };
         for effect in effects {
+            if !current_targets(&effect, current) {
+                continue;
+            }
             let done = match effect {
-                Effect::Present(_) | Effect::Player(_) | Effect::Clear(_) => false,
+                Effect::Present(cue) => actions.present(cue),
+                Effect::Player(_) => false,
+                Effect::Clear(player) => {
+                    actions.clear(player);
+                    true
+                }
                 Effect::Broadcast { text } => {
                     ctx.broadcast_to_match(id, text);
                     true

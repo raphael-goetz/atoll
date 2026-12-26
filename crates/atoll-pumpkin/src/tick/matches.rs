@@ -77,6 +77,11 @@ pub fn game_passable(state: u16) -> bool {
 }
 
 impl TickContext<'_> {
+    /// Access the current world and its game-owned state for this boundary.
+    pub fn game_actions(&self, id: MatchId) -> Option<crate::MatchActions<'_>> {
+        self.arena?.game_actions(id)
+    }
+
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
         Some(Arc::new(Loaded(Arc::downgrade(&self.match_world(id)?))))
