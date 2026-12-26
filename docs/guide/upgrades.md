@@ -5,14 +5,18 @@ An all-in-one host keeps all of its state in one data directory:
 [systemd unit](installation.md#install-as-a-systemd-service). It holds the
 store, the audit log, keys, the node root and the lobby. Keep it private.
 
+For the [quickstart](quickstart.md), run the commands from the unpacked
+folder and use `./atoll` wherever the guide says `atoll`. Under systemd use
+the installed executable. Run client commands on the host as your own user.
+
 ## Back up
 
 Atoll takes encrypted backups while it runs. Writers are not stopped: the
 store is copied from one consistent snapshot, and blob collection waits until
 the backup is complete.
 
-1. Create the recovery key once, on the machine or on removable media,
-   outside the data directory:
+1. Choose a private, writable folder on removable media. Substitute its path
+   for `/media/offline` throughout this guide. Create the recovery key once.
 
    ```sh
    atoll backup keygen --out /media/offline/atoll-recovery.key
@@ -25,24 +29,29 @@ the backup is complete.
    cannot recreate it and support cannot help. It refuses to overwrite an
    existing key file or to write one inside the data directory.
 
-2. Configure the repository as the owner. The repository must be outside the
-   data directory, preferably on another disk. Under the systemd units,
-   [allow writing to it](installation.md#allow-a-backup-repository) first.
-   The operations below work
-   through REST, MCP and the CLI alike; the CLI form needs `ATOLL_SERVER` and
-   `ATOLL_TOKEN` for the running host:
+2. With Atoll running, sign in as the owner. Skip the login if already
+   signed in. Replace the sample `recipient` below with the public value
+   printed in step 1. Never paste the contents of the key file.
+
+   The example uses the folder systemd creates. For the quickstart, run
+   `echo "$HOME/.atoll/backups"` and paste the resulting absolute path into
+   `repository` instead. Atoll creates the repository when you apply the
+   plan. Keep it outside the data directory, preferably on a separate disk.
+   To use another folder with systemd, [allow writes to
+   it](installation.md#allow-a-backup-repository) first.
 
    ```sh
-   atoll ops call backup.configure --plan --input '{
-     "repository": "/srv/atoll-backups",
+   atoll auth login --server http://127.0.0.1:8080
+   atoll ops call backup.configure --review --input '{
+     "repository": "/var/lib/atoll/backups",
      "recipient": "atoll-recipient-v1-…",
      "interval_minutes": 15,
      "retention": {"hourly": 24, "daily": 7, "weekly": 4, "max_bytes": 50000000000}
    }'
    ```
 
-   Read the plan, then apply it. The first backup starts within seconds. The
-   plan shows the retention in words, also when you leave `retention` out and
+   Read the plan and type `apply` to confirm. The first backup starts within
+   seconds. The plan describes retention even if you leave `retention` out and
    get the default. If it lists generations under `removed`, applying it
    deletes them and needs the production approval (`ops.production`), as
    `backup.prune` does.
@@ -56,8 +65,11 @@ the backup is complete.
    old one, and the plan names it: delete its generations by hand, before the
    deadline of any open privacy erasure.
 
-3. Watch `atoll ops call backup.status`. Its `unsatisfied` list names every
-   unmet policy:
+3. Run `atoll ops call backup.status` until `last_success` shows the new
+   generation. Run `atoll ops call backup.verify` and check that `generation`
+   matches its ID and `problems` is empty. For a test with the recovery key
+   use [offline verification](#restore). The `unsatisfied` list in
+   `backup.status` names every unmet policy.
 
    | State | What to do |
    | --- | --- |
@@ -163,15 +175,57 @@ restored until a backup succeeds.
 
 ## Restore
 
-Restore needs no running service. Stop Atoll, then restore into an empty or
-new directory:
+Stop Atoll and its game servers. Keep the old data until you have checked
+the restored installation. Use a new or empty target and the recovery key
+for this repository. For a downgrade, use the previous executable and add
+`--generation <id>` to select the verified pre-upgrade backup. Otherwise
+the examples restore the newest readable generation.
+
+For the quickstart, press Ctrl-C and wait for Atoll to exit. If you chose
+another repository, substitute its path below. The first command checks
+the backup without writing any files. Continue only on success.
 
 ```sh
-atoll restore --repository /srv/atoll-backups \
+./atoll restore --repository "$HOME/.atoll/backups" \
+  --recovery-key /media/offline/atoll-recovery.key --verify-only
+./atoll restore --repository "$HOME/.atoll/backups" \
   --recovery-key /media/offline/atoll-recovery.key \
-  --target /var/lib/atoll/control-restored
-atoll up --data-dir /var/lib/atoll/control-restored
+  --target "$HOME/.atoll/control-restored"
 ```
+
+Check the reported generation and world count. Disconnect the key. Start with
+`./atoll up --data-dir "$HOME/.atoll/control-restored"`. Use the same
+`--data-dir` on later starts and with `./atoll status`.
+
+For the all-in-one systemd unit, restore as the service account. On a fresh
+host, [install the unit](installation.md#install-as-a-systemd-service)
+first and return the repository to its configured path, owned by `atoll`.
+The key belongs to the user who created it. Give the service account a
+private copy in `/run` only for this command. Remove it even if restore
+fails.
+
+```sh
+sudo systemctl stop atoll.service
+sudo install -m 0600 -o atoll -g atoll /media/offline/atoll-recovery.key /run/atoll-restore.key
+sudo -u atoll /usr/local/bin/atoll restore --repository /var/lib/atoll/backups \
+  --recovery-key /run/atoll-restore.key \
+  --target /var/lib/atoll/control-restored
+sudo rm /run/atoll-restore.key
+```
+
+After a successful restore, check the generation and world count and
+disconnect the key. If `control` exists, move it aside with the first
+command below, choosing an unused name. Skip that command on a fresh host
+without `control`. Stop if any move fails. The unit always opens `control`.
+
+```sh
+sudo mv -T /var/lib/atoll/control /var/lib/atoll/control-before-restore
+sudo mv -T /var/lib/atoll/control-restored /var/lib/atoll/control
+sudo systemctl enable --now atoll.service
+```
+
+Wait for the ready message in `journalctl -u atoll.service -f`. Then check
+`sudo -u atoll /usr/local/bin/atoll status --data-dir /var/lib/atoll/control`.
 
 Without `--generation`, the newest generation that can be read is restored.
 The report names manifests that cannot be read under `unreadable`; one of them

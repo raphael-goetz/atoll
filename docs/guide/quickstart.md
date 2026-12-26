@@ -8,9 +8,10 @@ Replace the archive name with the one for your platform from
 
 1. Download the archive for your platform and its `.sha256` file from the
    release page, or build both from source with `cargo xtask dist`
-   ([Installation](installation.md#build-an-archive-from-source)). Verify the
-   checksum, then unpack. On macOS use `shasum -a 256 -c` instead of
-   `sha256sum -c`.
+   ([Installation](installation.md#build-an-archive-from-source)). In the
+   folder with both files (`target/dist` after a build), verify the checksum.
+   Continue only if it passes. On macOS use `shasum -a 256 -c` in place of
+   `sha256sum -c`. Replace the version and target in all three commands.
 
    ```sh
    sha256sum -c atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz.sha256
@@ -18,8 +19,12 @@ Replace the archive name with the one for your platform from
    cd atoll-0.0.0-x86_64-unknown-linux-gnu
    ```
 
-2. Create the owner account once, while Atoll is stopped. Enter a password at
-   the hidden prompt and confirm it. The command prints the new
+   If macOS blocks the verified executable, see
+   [Troubleshooting](troubleshooting.md).
+
+2. Create the owner account once, while Atoll is stopped. Enter at least 12
+   characters (at most 1024 bytes) at the hidden password prompt and confirm
+   the password. The command prints the new
    `account_id`. To script it, pipe the password as one line on stdin.
 
    ```sh
@@ -41,14 +46,15 @@ Replace the archive name with the one for your platform from
    Connect with Minecraft Java 26.4.1 at 127.0.0.1:25565.
    ```
 
-4. In a second terminal, show the live endpoints, process IDs and the lobby.
+4. Open a second terminal in the **same unpacked folder**. Show the live
+   endpoints, process IDs and the lobby.
 
    ```sh
    ./atoll status
    ```
 
    Once the lobby has started, the output lists the lobby instance with
-   `"phase": "ready"` and ends with `ready true`. Add `--json` for
+   `"phase": "ready"` and reports `ready` as `true`. Add `--json` for
    machine-readable output.
 
 5. Open [Studio](http://127.0.0.1:8080/) and sign in as `owner`. Connect a
@@ -72,21 +78,28 @@ Replace the archive name with the one for your platform from
    ./atoll ops list
    ```
 
-7. Press Ctrl-C in the first terminal. Atoll drains the lobby, saves it and
-   stops; `./atoll status` then reports `unavailable: Atoll is not running in
-   this data directory`. Starting it again reuses the network, its keys and
-   the saved lobby target.
+7. While Atoll is running, you can [set up encrypted backups](upgrades.md#back-up)
+   and check the first generation. Keep the recovery key offline. You need
+   it to [restore the network](upgrades.md#restore).
+
+8. Press Ctrl-C in the first terminal. Atoll drains the lobby and stops.
+   `./atoll status` then reports that Atoll is no longer running. Starting
+   it again reuses the network, its keys and the saved lobby target.
 
 Atoll keeps its data in `~/.atoll/control`. Pass the same `--data-dir DIR` to
 `auth bootstrap`, `up` and `status` to use another directory. If port 8080 or
 25565 is taken, add `--listen-api 127.0.0.1:PORT` or
-`--listen-public 127.0.0.1:PORT` to `atoll up`. For isolated tests on one
-machine, `atoll up --offline-dev` skips Mojang account verification and
+`--listen-public 127.0.0.1:PORT` to `./atoll up`. Use the printed addresses
+for Studio and Minecraft. With another API port, sign in with
+`./atoll auth login --server http://127.0.0.1:PORT`. For isolated tests on one
+machine, `./atoll up --offline-dev` skips Mojang account verification and
 accepts only loopback players. [Test bots](test-bots.md) can join such a
 network and be steered from a file.
 
 Next steps:
 
+- [Upgrade and go back if needed](upgrades.md#upgrade). Save and check a
+  backup before replacing the executable.
 - Point an agent at the printed MCP address as described in
   [Connect an agent](../architecture/ai.md).
 - Install Atoll as a service with the [systemd units](installation.md#install-as-a-systemd-service).
