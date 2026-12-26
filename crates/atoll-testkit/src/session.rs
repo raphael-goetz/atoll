@@ -104,7 +104,9 @@ async fn login(
             serverbound::transfer_handshake(transfer.host, addr.port(), options.protocol)?
         }
         None => {
-            serverbound::login_handshake(&addr.ip().to_string(), addr.port(), options.protocol)?
+            let address = addr.ip().to_string();
+            let host = options.host.as_deref().unwrap_or(&address);
+            serverbound::login_handshake(host, addr.port(), options.protocol)?
         }
     };
     writer.write(handshake).await?;

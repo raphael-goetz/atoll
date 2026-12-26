@@ -78,6 +78,9 @@ pub struct BotOptions {
     pub name: String,
     /// Language of the client, such as `de_de`.
     pub locale: String,
+    /// Address that the client says it connects to, by which a proxy chooses
+    /// where to send it. `None` names the IP address of the connection.
+    pub host: Option<String>,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
     /// Report effects and absolute entity moves, including camera targets.
@@ -132,6 +135,7 @@ impl Default for BotOptions {
         Self {
             name: "AtollBot".into(),
             locale: "en_us".into(),
+            host: None,
             protocol: PROTOCOL_VERSION,
             observe_effects: false,
             connect_timeout: Duration::from_secs(10),
