@@ -7,6 +7,19 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Backups that hold up (97, part)**. Two reviews had found ways to lose a backup and ways to get one
+  that does not restore. A backup now lists its files after the database snapshot, and it is published
+  only when every world has a finished checkpoint and every asset, map preview and key file that the
+  database refers to is there. A repository has an identity: clean-up deletes only what Atoll wrote into
+  the configured repository, a swapped or missing disk stops it, and a clock that was set back no longer
+  lets it delete the newest generation. A damaged generation cannot push out a sound one, and a check of
+  the newest backup names what is damaged before it falls back to an older one. A restored installation
+  starts with its backups suspended, so that it cannot delete generations newer than itself, until an
+  owner connects a repository again. The next restore cleans up after one that was interrupted. Changes
+  that can delete backups need the confirmation of a staff member, and a role that is limited to one
+  project cannot touch them. A server that pauses for an announced save is no longer taken for a hung
+  one. `atoll` lists the recovery points of a repository without a running installation. Checked by tests
+  only. [What is still open](#data-loss-and-recovery).
 - **Insights (90, part)**. A page in Studio shows the players of a network by hour or day, an estimate of
   how many different people came each day, waits and abandoned tickets of managed queues, unresolved
   cases, and how long support takes to answer and to resolve. A second board for administrators and
@@ -39,8 +52,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   longer stops the other generations, and a clock that was ahead once no longer stops the schedule.
   `backup.configure` lists what a new retention deletes and then needs the production approval. Checked by
   tests only: a block that was placed on a running server stood in the restored backup although the
-  server's process had been killed. Two reviews found further faults, most of them older than this work:
-  [what is still open](#data-loss-and-recovery).
+  server's process had been killed. Two reviews found further faults, most of them older than this work;
+  the entry above says what was fixed.
 - **Furniture that players place, sit on, turn and take back (38)**. A furniture kind from Kraken
   (`atoll.furniture`: an item, a model, solid boxes, clickable boxes, seats and a rule for turning)
   can now be placed in the world of a server with writable terrain. A player places a piece with the
@@ -616,20 +629,23 @@ the problem.
 - **A bucket can still be emptied into a custom block from afar.** A bucket is no longer emptied into the
   cell of a custom slab or tripwire block, by hand or by a dispenser. A player whose reach is raised above
   4.5 blocks still loses the content when the block is further away than that.
-- **Backups: found by two reviews of the code on 26 December (97).** Fixes are being written.
-  - Give backups an empty folder. `backup.configure` accepts a folder that already holds one named
-    `objects`, and the first clean-up deletes files in it that Atoll did not write.
-  - A restored installation keeps the schedule and the retention of the old one and writes to the same
-    repository. It can delete generations that are newer than itself. Unmount the repository, or restore
-    from a copy of it, before you start a restored installation.
-  - A world has no checkpoint in its first minute. A backup in that minute copies its live files, and that
-    generation may not restore the world.
-  - A backup reports success although a template, a release or a key file that the database refers to is
-    missing in the data folder.
-  - After the clock was set back, retention can delete the newest backup and keep the one before it.
-  - A restore that is interrupted leaves a partial folder. Delete the folder and restore again.
-  - `backups.manage` in a role that is limited to one project still changes the backups of the whole
-    installation. Give it only to people who may do that.
+- **Backups: what the reviews left open (97).**
+  - Start a new repository for this version and keep the old one for recovery. A generation from an earlier
+    version cannot show its own damage without the key, an interrupted change-over of an old repository
+    can hold up a recovery, and an older Atoll program that is started on a restored installation ignores
+    that its backups are suspended. The [guide](guide/upgrades.md) says what to do.
+  - A backup checks that the identity key and the service key exist and have the right length, not that
+    they are the right ones.
+  - After a move to another repository, nothing follows the deadlines of later privacy erasures on the old
+    disk. Check that disk by hand.
+  - After the disk reported an error for a folder, a later backup can rely on a file that a power cut then
+    loses. Verify the repository after such an error.
+  - A backup that was asked for by hand can run twice when the process is killed right after it finished.
+  - A restore into another path of the repository's own folder, through a bind mount or through other
+    capitals on a disk that ignores them, can write readable data into the repository.
+  - Damaged or very large files of the repository's own lists are read whole and can use up the memory.
+  - Leftover temporary files in a repository are neither counted nor removed.
+  - The hourly clean-up reads the whole repository, also when there is nothing to delete.
 - **A server that is killed while it saves can lose or double an item.** It writes the player's file first
   and the chest's region after it. An item that a player holds on the cursor is missing in a checkpoint.
 - **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
