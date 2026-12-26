@@ -48,8 +48,8 @@ a limit ended the test, the report names it.
 
 The test runs in a world of its own that is deleted afterwards. It gives no
 rewards and stores no results. Games on a development server store their
-results as `dev.<key>`, apart from the released game. Atoll does not pay out rewards yet, on any
-server.
+results as `dev.<key>`, apart from the released game. Atoll does not pay out
+rewards yet, on any server.
 
 ## On the command line
 
@@ -88,6 +88,7 @@ is marked as production, it refuses.
 
 A second deployment and a rollback start the new server beside the old one.
 On a local network give it a free port: `atoll up --game-ports 25600-25631`.
+Until the old server has stopped, the next one answers `Placement blocked`.
 
 ## With your own code
 
