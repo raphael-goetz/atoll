@@ -99,6 +99,44 @@ fn provider(pack: &CompiledPack, y: i16) -> Value {
 }
 
 #[test]
+fn only_scenes_with_a_fade_need_the_solid_title_glyph() {
+    let mut set: ContentSet = serde_json::from_value(json!({"entries":[{
+        "id":font_id(),"key":"demo:arrival","schema_version":1,
+        "definition":{"kind":"scene","data":{
+            "duration_ticks":10,"cancellation":"skippable","tracks":[
+                {"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]},
+                {"kind":"fade","cues":[{"tick":2,"value":{
+                    "fade_in_ticks":3,"stay_ticks":2,"fade_out_ticks":3}}]}
+            ]
+        }}
+    }]}))
+    .unwrap();
+    let build =
+        |set: &ContentSet| compile(set, &Blobs::new(), CompileOptions::new(CURRENT)).unwrap();
+    let pack = build(&set);
+    pack.verify().unwrap();
+    let path = "assets/atoll/font/scene/fade.json";
+    let font: Value = serde_json::from_slice(&member(&pack, path)).unwrap();
+    assert_eq!(
+        font["providers"][0],
+        json!({
+            "type":"bitmap", "file":"atoll:scene/fade.png", "chars":["\u{e000}"],
+            "height":2048, "ascent":1024
+        })
+    );
+    let texture = member(&pack, "assets/atoll/textures/scene/fade.png");
+    let mut reader = png::Decoder::new(Cursor::new(texture)).read_info().unwrap();
+    let mut pixel = [0; 4];
+    reader.next_frame(&mut pixel).unwrap();
+    assert_eq!(pixel, [0, 0, 0, 255]);
+    let Definition::Scene(scene) = &mut set.entries[0].definition else {
+        panic!()
+    };
+    scene.tracks.pop();
+    assert!(!build(&set).manifest.files.contains_key(path));
+}
+
+#[test]
 fn the_alpha_scan_ignores_authored_advances_and_preserves_raised_icons() {
     let (mut set, blobs) = fixture();
     for target in [CURRENT, FIXTURE] {

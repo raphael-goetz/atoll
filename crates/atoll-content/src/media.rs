@@ -353,6 +353,11 @@ pub enum Track {
     },
 }
 
+/// Pack font used only by the viewer's title during a fade.
+pub const SCENE_FADE_FONT: &str = "atoll:scene/fade";
+/// A solid black square, centered by the client's title renderer.
+pub const SCENE_FADE_GLYPH: char = '\u{e000}';
+
 /// One fade must have positive total duration and end within the scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

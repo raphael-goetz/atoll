@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, io::Cursor};
 
 use atoll_content::{
-    AssetRef, ContentId, Definition, Entry, Font, Glyph, HudRegistry, Key, SPACE_FONT,
-    bitmap_advance, shifted_font, space_advances,
+    AssetRef, ContentId, Definition, Entry, Font, Glyph, HudRegistry, Key, SCENE_FADE_FONT,
+    SCENE_FADE_GLYPH, SPACE_FONT, Track, bitmap_advance, shifted_font, space_advances,
 };
 use atoll_store::BlobId;
 use serde_json::json;
@@ -202,6 +202,12 @@ impl Renderer<'_> {
         &mut self,
         entries: &BTreeMap<ContentId, (usize, &Entry)>,
     ) -> Result<(), Diagnostic> {
+        if entries.values().any(|(_, entry)| {
+            matches!(&entry.definition, Definition::Scene(scene)
+                if scene.tracks.iter().any(|track| matches!(track, Track::Fade { .. })))
+        }) {
+            self.fade_font()?;
+        }
         let mut shifts = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut needs_space = false;
         for (index, entry) in entries.values() {
@@ -261,6 +267,29 @@ impl Renderer<'_> {
             }
         }
         Ok(())
+    }
+
+    // The pinned client draws titles at 4x scale. One opaque pixel enlarged
+    // by the bitmap provider covers up to 8192 GUI pixels without shaders.
+    fn fade_font(&mut self) -> Result<(), Diagnostic> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().map_err(super::archive::packaging)?;
+        writer
+            .write_image_data(&[0, 0, 0, 255])
+            .map_err(super::archive::packaging)?;
+        writer.finish().map_err(super::archive::packaging)?;
+        let name = file(SCENE_FADE_FONT, "textures", ".png");
+        let bitmap = measure(&bytes, "/entries")?;
+        self.put(name.clone(), bytes, "/entries")?;
+        self.font_textures.insert(name, bitmap);
+        self.json(
+            file(SCENE_FADE_FONT, "font", ".json"),
+            &json!({"providers":[{"type":"bitmap","file":format!("{SCENE_FADE_FONT}.png"),
+                "chars":[SCENE_FADE_GLYPH], "height":2048, "ascent":1024}]}),
+            "/entries",
+        )
     }
 
     // Java rejects ascent > height. Pad below the image by whole cells, scaling
