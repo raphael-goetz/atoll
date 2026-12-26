@@ -59,7 +59,8 @@ pub struct MapPolicy {
     pub policy: Option<MapAccess>,
 }
 
-const POLICIES: Table<(String, MapId), Option<MapAccess>> = Table::new("world.access", 1);
+pub(crate) const POLICIES: Table<(String, MapId), Option<MapAccess>> =
+    Table::new("world.access", 1);
 
 fn policy(tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<MapPolicy> {
     let (version, policy) = tx
@@ -116,7 +117,7 @@ impl MapAccess {
         Ok(())
     }
 
-    fn administers(&self, actor: &str) -> bool {
+    pub(crate) fn administers(&self, actor: &str) -> bool {
         granted(&self.world, actor, MapAction::Admin)
             && self
                 .regions

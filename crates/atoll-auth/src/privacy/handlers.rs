@@ -211,6 +211,7 @@ pub(super) fn builtins() -> Vec<Source> {
         },
         files::source(),
         super::webhooks::source(),
+        super::maps::source(),
         super::uploads::source(),
         super::edits::source(),
         Source {

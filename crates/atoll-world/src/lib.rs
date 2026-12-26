@@ -13,6 +13,7 @@ mod comparison;
 mod delivery;
 mod metadata;
 mod platform;
+pub mod privacy;
 mod region;
 mod release;
 mod review;

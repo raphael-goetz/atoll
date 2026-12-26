@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::hooks::privacy as webhooks;
+pub use atoll_world::privacy as maps;
 
 use crate::{
     Context, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,

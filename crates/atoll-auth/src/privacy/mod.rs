@@ -13,6 +13,7 @@ mod edits;
 mod files;
 mod handlers;
 mod integrations;
+mod maps;
 mod results;
 mod retention;
 mod sanctions;
@@ -91,6 +92,7 @@ impl Default for Registry {
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
             privacy::webhooks::TABLES,
+            privacy::maps::TABLES,
             atoll_ops::uploads::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
@@ -217,11 +219,15 @@ fn target(
             accounts::privacy::erasable(tx, id)?;
         }
     }
-    Ok(Target {
+    let who = Target {
         subject,
         reference,
         account,
-    })
+    };
+    if erase {
+        maps::erasable(tx, who)?;
+    }
+    Ok(who)
 }
 
 impl privacy::Service for Engine {
