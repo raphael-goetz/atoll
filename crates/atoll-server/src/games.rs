@@ -57,6 +57,8 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 #[derive(Default)]
 pub struct ResultFiles {
     target: Mutex<Option<Target>>,
+    #[cfg(test)]
+    pub(crate) before_write: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Where records go and which process seals them.
@@ -150,6 +152,10 @@ impl ResultFiles {
 
 impl ProgressSink for ResultFiles {
     fn commit(&self, round: &RoundRecord) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(before_write) = self.before_write.get() {
+            before_write();
+        }
         let Target {
             dir,
             instance,
@@ -237,9 +243,7 @@ impl Results {
 impl ProgressSink for Results {
     fn commit(&self, round: &RoundRecord) -> Result<(), String> {
         self.waiting().push_back(Arc::new(round.clone()));
-        if self.flush() != 0 {
-            self.wake.notify_one();
-        }
+        self.wake.notify_one();
         Ok(())
     }
 }

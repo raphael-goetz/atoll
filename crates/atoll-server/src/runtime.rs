@@ -901,6 +901,56 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sibling_keeps_ticking_during_a_slow_write() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        let sibling = engine.create_match(match_template(None, 1)).await?.id;
+        games.attach(sibling, 2, "fixture")?;
+        games.start_round(id);
+        let writing = Arc::new(tokio::sync::Notify::new());
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let started = writing.clone();
+        let limit = Duration::from_secs(10);
+        assert!(
+            games
+                .results()
+                .before_write
+                .set(Box::new(move || {
+                    started.notify_one();
+                    let _ = wait.lock().unwrap().recv_timeout(limit * 2);
+                }))
+                .is_ok()
+        );
+        let driver = games.spawn(engine.commands());
+        let finisher = games.clone();
+        let ended = tokio::task::spawn_blocking(move || {
+            finisher.end_round(id, atoll_game_host::RoundOutcome::Finished)
+        });
+        time::timeout(limit, writing.notified()).await?;
+        let observer = games.clone();
+        let tick = tokio::task::spawn_blocking(move || {
+            let ticks = || observer.with(sibling, |game| game.tick_count());
+            let before = ticks();
+            let deadline = std::time::Instant::now() + limit;
+            while ticks() == before && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_ne!(ticks(), before);
+        });
+        let progressed = time::timeout(limit, tick).await;
+        release.send(())?;
+        ended.await?;
+        progressed.context("storage stopped the sibling match")??;
+        games.flush_results().await?;
+        assert_eq!(games.pending_results(), 0);
+        driver.abort();
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     fn rendered_static(distro: Distro) -> EngineConfig {
         // See crates/atoll-node/src/artifacts.rs, render().
         let mut config = distro.settings();

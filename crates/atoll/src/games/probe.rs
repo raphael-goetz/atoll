@@ -389,10 +389,11 @@ async fn host_round(
             let limit = (expected * 2 + Duration::from_secs(60)).min(PLAY);
             let deadline = Instant::now() + limit;
             let steps = play(&mut players, scenario, manifest, deadline).await;
-            // The last message can arrive before the round is sealed.
+            // The last message can arrive before the round is sealed and saved.
             while steps.is_ok()
                 && status() == MatchStatus::Running
-                && games.with(id, |game| game.round_active()) == Some(true)
+                && (games.with(id, |game| game.round_active()) == Some(true)
+                    || games.pending_results() != 0)
                 && Instant::now() < deadline
             {
                 sleep(POLL).await;

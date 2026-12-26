@@ -338,6 +338,7 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
     assert_eq!(captures, Some(Some(3)));
 
     // The sealed round is in the durable outbox, with winner and statistics.
+    games.flush_results().await?;
     let files: Vec<_> = fs::read_dir(&results)?.collect::<std::result::Result<_, _>>()?;
     assert_eq!(files.len(), 1);
     let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(files[0].path())?)?;
@@ -395,6 +396,7 @@ async fn a_game_assigned_again_after_a_failure_does_not_repeat_result_keys() -> 
     games.end_round(id, RoundOutcome::Finished);
     assert_eq!(games.with(id, |game| game.unsettled().count()), Some(0));
 
+    games.flush_results().await?;
     let mut keys = Vec::new();
     for entry in fs::read_dir(&results)? {
         let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(entry?.path())?)?;

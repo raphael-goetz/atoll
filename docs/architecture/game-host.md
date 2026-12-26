@@ -234,7 +234,8 @@ build at startup and fails the start if one is rejected, so a generation
 never opens without the game it was assigned. `arena.match.game` runs the
 build in a match by its digest.
 
-The arena owns a queue across all matches. Replacing or closing a game leaves
+The arena owns a queue across all matches. A blocking worker writes files
+without holding the match lock. Replacing or closing a game leaves
 its sealed records in that queue. A storage failure logs a warning and the
 driver retries even with no matches. At 128 waiting records the arena pauses
 new rounds across the server. Records wait in memory until the file and
