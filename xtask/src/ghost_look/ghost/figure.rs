@@ -25,12 +25,10 @@ pub(super) fn sculpt() -> Model {
     arm(&mut m, -1., 0.);
     arm(&mut m, 1., 3.);
     for part in &mut m.cubes {
-        part.light = match part.tile {
-            EYE => 11,
-            VOID | LINING | NAIL => 0,
-            EDGE | THREAD => 5,
-            _ => 3,
-        };
+        // The shroud takes the light of the room, even on a human ghost.
+        if part.tile == EYE {
+            part.light = 11;
+        }
     }
     m
 }

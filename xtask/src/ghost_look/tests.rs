@@ -204,7 +204,7 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
         }
         pins.push(DraftEdit::Pin(row.reference()));
     }
-    assert_eq!(pins.len(), 30);
+    assert_eq!(pins.len(), 31);
     // A real HUD needs the font ID issued by this installation of Kraken.
     let font = face.context("missing font")?;
     let panel = json!({
@@ -223,7 +223,7 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
     let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))
         .map_err(|e| anyhow::anyhow!("{:?}", e.diagnostics))?;
     pack.verify()?;
-    assert_eq!(pack.manifest.allocations.item_models.len(), 18);
+    assert_eq!(pack.manifest.allocations.item_models.len(), 19);
     let hud = pack.manifest.hud_registry(&pack.registry)?;
     let line = hud.preview(title.id, "en-US", &Default::default())?;
     assert_eq!(line.runs.len(), 1);
@@ -233,6 +233,21 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
         |name: &str| -> Result<Value> { Ok(serde_json::from_reader(zip.by_name(name)?)?) };
     let ghost = read("assets/ghost_house/models/item/ghost.json")?;
     assert_eq!(ghost["display"]["head"], ghost::display()["head"]);
+    let eyes = read("assets/ghost_house/models/item/eyes.json")?;
+    assert_eq!(eyes["display"]["head"], ghost["display"]["head"]);
+    let glimmers = eyes["elements"].as_array().context("missing eyes")?;
+    assert_eq!(glimmers.len(), 2);
+    let figure = ghost["elements"].as_array().context("missing ghost")?;
+    let luminous: Vec<_> = figure
+        .iter()
+        .filter(|e| e.get("light_emission").is_some())
+        .collect();
+    assert_eq!(luminous.len(), 2);
+    for (eye, worn) in glimmers.iter().zip(luminous) {
+        assert_eq!(eye["to"], worn["to"]);
+        assert_eq!(eye["rotation"], worn["rotation"]);
+        assert_eq!(eye["faces"], worn["faces"]);
+    }
     let sounds = read("assets/ghost_house/sounds.json")?;
     for cue in sound::CUES {
         let event = &sounds[format!("sound/{}", cue.key)];

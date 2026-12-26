@@ -38,11 +38,14 @@ pub(super) fn bind(files: &mut Files) -> Result<()> {
     };
 
     let mut entries = Vec::new();
-    let items = [("ghost", "The mourner", "paper")]
-        .into_iter()
-        .chain(KEYS.iter().map(|&(key, name)| (key, name, "paper")))
-        .chain(TOOLS.iter().copied())
-        .chain(ICONS.iter().map(|&(key, name)| (key, name, "paper")));
+    let items = [
+        ("ghost", "The mourner", "paper"),
+        ("eyes", "Watching eyes", "paper"),
+    ]
+    .into_iter()
+    .chain(KEYS.iter().map(|&(key, name)| (key, name, "paper")))
+    .chain(TOOLS.iter().copied())
+    .chain(ICONS.iter().map(|&(key, name)| (key, name, "paper")));
     for (key, name, material) in items {
         let mut components = json!({"max_stack_size":1});
         if key == "ghost" {

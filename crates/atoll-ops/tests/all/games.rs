@@ -389,9 +389,10 @@ async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
     let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
     let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
     let files = plan["changes"]["assets"].as_object().unwrap();
-    assert_eq!(files.len(), 42);
+    assert_eq!(files.len(), 43);
     for path in [
         "models/ghost.json",
+        "models/eyes.json",
         "textures/item/shroud.png",
         "sounds/hunt.ogg",
         "textures/font/face.png",
@@ -417,7 +418,7 @@ async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
         f.entry(draft, &mask).await["payload"]["display_name"][0]["text"],
         "The visitor"
     );
-    assert_eq!(f.read("asset.list", json!({})).await["total"], 42);
+    assert_eq!(f.read("asset.list", json!({})).await["total"], 43);
     let game = json!({"key":"hall"});
     assert_eq!(f.test("hall").await["passed"], true);
     let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();

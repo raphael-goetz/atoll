@@ -55,6 +55,10 @@ fn pictures() -> Result<Files> {
         "models/ghost.json".into(),
         serde_json::to_vec(&ghost.java("shroud", ghost::display()))?,
     );
+    files.insert(
+        "models/eyes.json".into(),
+        serde_json::to_vec(&ghost::eyes().java("shroud", ghost::display()))?,
+    );
     files.insert("textures/item/shroud.png".into(), shroud);
     files.insert("textures/font/face.png".into(), face::face().png()?);
     files.insert("textures/item/ironwork.png".into(), props::atlas().png()?);

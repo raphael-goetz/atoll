@@ -76,6 +76,17 @@ pub(super) fn display() -> Value {
 
 mod figure;
 
+/// Use the same atlas and head transform. Bring each front face just clear
+/// of its twin on the worn model to avoid flicker at equal depth.
+pub(super) fn eyes() -> Model {
+    let mut eyes = mourner();
+    eyes.cubes.retain(|part| part.tile == EYE);
+    for part in &mut eyes.cubes {
+        part.from[2] -= 0.04;
+    }
+    eyes
+}
+
 pub(super) fn mourner() -> Model {
     figure::sculpt()
 }
