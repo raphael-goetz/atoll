@@ -163,8 +163,8 @@ pub enum RolloutStatus {
     Completed,
     /// The previous revision was restored.
     RolledBack,
-    /// A failed writer upgrade needs its checkpoint restored. Scaling stays
-    /// paused until an operator confirms the restore with a rollback.
+    /// A writer needs a checkpoint restore or a capacity restoration failed.
+    /// Scaling stays paused until an operator requests rollback again.
     Halted,
 }
 
@@ -215,6 +215,18 @@ pub struct RolloutFailure {
     pub lifetime: Option<Lifetime>,
 }
 
+/// One attempt to restore lost serving capacity during a surge rollback.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Restoration {
+    /// The latest replacement on the original revision.
+    pub lifetime: Lifetime,
+    /// Consecutive starts without a healthy replica.
+    pub attempts: u8,
+    /// The node's public failure reason, if this attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A rollout of one group from its serving revision to another retained
 /// revision of the same template.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -238,6 +250,9 @@ pub struct Rollout {
     /// Cause of a rollback or halt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<RolloutFailure>,
+    /// Current or paused attempt to restore the previous capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoration: Option<Restoration>,
 }
 
 impl Rollout {
@@ -279,7 +294,12 @@ impl Rollout {
 /// rolls back instead.
 pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
-        r.replacement(a) || (r.status == RolloutStatus::RollingBack && a.revision == r.to)
+        r.replacement(a)
+            || (r.status == RolloutStatus::RollingBack
+                && (a.revision == r.to
+                    || r.restoration
+                        .as_ref()
+                        .is_some_and(|p| p.lifetime.matches(a))))
     })
 }
 
@@ -870,7 +890,27 @@ pub(crate) fn check_report(
     a: &Assignment,
     phase: Phase,
     not_started: bool,
+    retry: bool,
 ) -> Result<Option<Value>, ApiError> {
+    if phase.terminal()
+        && let Some(r) = s
+            .desired
+            .groups
+            .get_mut(&a.group_id)
+            .and_then(|g| g.rollout.as_mut())
+        && r.status == RolloutStatus::RollingBack
+        && let Some(attempt) = &mut r.restoration
+        && attempt.lifetime.matches(a)
+    {
+        attempt.reason = s.observed.get(&a.id).map(|t| t.reason.clone());
+        // The controller owns retries for this exact lifetime. Never let
+        // repeated placement reset the node's retry budget.
+        if !retry || attempt.attempts >= 3 {
+            r.status = RolloutStatus::Halted;
+        }
+        s.dirty = true;
+        return Ok(Some(json!({"status": r.status, "restoration": attempt})));
+    }
     let replacement = s
         .desired
         .groups
@@ -991,6 +1031,7 @@ impl Change for BeginRollout {
             batch: 0,
             status: RolloutStatus::Running,
             failure: None,
+            restoration: None,
         };
         let mut effects = Effects::new(&s, &group)?;
         let env = Env { tx, store, now };
@@ -1446,6 +1487,20 @@ impl Change for RollbackRollout {
             Some(RolloutStatus::Running) => {
                 let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
                 effects.events.push(json!({"rollback": summary}));
+            }
+            Some(RolloutStatus::Halted)
+                if group
+                    .rollout
+                    .as_ref()
+                    .is_some_and(|r| r.restoration.is_some()) =>
+            {
+                if let Some(r) = &mut group_mut(&mut s, self.group_id)?.rollout {
+                    r.status = RolloutStatus::RollingBack;
+                    effects
+                        .events
+                        .push(json!({"retry_restoration": r.restoration.take()}));
+                    s.dirty = true;
+                }
             }
             Some(RolloutStatus::Halted) => {
                 if group

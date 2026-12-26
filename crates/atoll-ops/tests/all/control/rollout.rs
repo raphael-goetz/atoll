@@ -102,7 +102,8 @@ pub(super) async fn serve(
         }
         rows.push(row);
     }
-    node.inventory(host, json!({"instances": rows})).await;
+    node.inventory(host, json!({"instances": rows, "service_secrets":true}))
+        .await;
 }
 
 /// Confirm the exit of every draining lifetime on this node.
@@ -280,6 +281,82 @@ async fn a_failed_canary_gate_rolls_back_without_operator_action() {
 }
 
 #[tokio::test]
+async fn rollback_pauses_on_missing_credentials_and_can_resume_after_repair() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let admin = super::secrets::manager(&host);
+    let mut revision = f.template.clone();
+    revision["manifest"]["secrets"] = json!(["database"]);
+    admin.change("template.publish", revision).await;
+    let key =
+        json!({"network_id": f.network, "environment":"dev", "service":"scores","name":"database"});
+    let mut set = key.clone();
+    set["value"] = json!("synthetic-database");
+    admin.change("secret.set", set.clone()).await;
+    f.node
+        .inventory(&host, json!({"service_secrets":true}))
+        .await;
+    let created = admin.change("group.create", json!({
+        "network_id":f.network, "name":"scores", "environment":"dev", "kind":"lobby",
+        "template_id":f.template["template_id"], "revision":2, "policy":{"fixed":{"replicas":1}}
+    })).await;
+    let group = json!({"network_id": f.network, "group_id":created["id"]});
+    serve(&host, &f.node, &group, 100_000, None).await;
+    admin
+        .change(BEGIN, begin(&group, 2, 1, settings(1, 1)))
+        .await;
+    serve(&host, &f.node, &group, 100_000, None).await;
+    admin.change(ADVANCE, group.clone()).await;
+    admin.change("secret.delete", key).await;
+    admin.change(ROLLBACK, group.clone()).await;
+    assert_eq!(exit_drained(&host, &f.node).await, 1);
+    let restoring = admin.change(ADVANCE, group.clone()).await;
+    let attempt = &restoring["rollout"]["restoration"];
+    let snapshot = f.node.poll(&host).await;
+    let a = snapshot["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == attempt["lifetime"]["instance"])
+        .unwrap();
+    f.node.report(&host, a, "preparing").await;
+    let node = f.node.client(&host);
+    let request = json!({"network_id": f.network, "node_id":f.node.id, "instance_id":a["id"], "generation":a["generation"]});
+    assert_eq!(
+        node.preview(control::NODE_SECRETS, request)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    let mut failed = f.node.observation(a, "failed");
+    failed["reason"] = json!("missing_secret_0");
+    node.change(control::NODE_REPORT, failed).await;
+    let paused = admin.read("group.get", group.clone()).await;
+    assert_eq!(paused["rollout"]["status"], "halted");
+    assert_eq!(paused["rollout"]["restoration"]["attempts"], 1);
+    assert!(
+        paused["rollout"]["restoration"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("database")
+    );
+    assert!(admin.preview(ADVANCE, group.clone()).await.is_err());
+    assert_eq!(admitting(&host, &group).await.len(), 1);
+    admin.change("secret.set", set).await;
+    admin.change(ROLLBACK, group.clone()).await;
+    let retry = admin.change(ADVANCE, group.clone()).await;
+    assert_eq!(retry["rollout"]["status"], "rolling_back");
+    assert_ne!(
+        retry["rollout"]["restoration"]["lifetime"],
+        attempt["lifetime"]
+    );
+    serve(&host, &f.node, &group, 100_000, None).await;
+    assert_eq!(admitting(&host, &group).await.len(), 2);
+}
+
+#[tokio::test]
 async fn rollback_after_drain_rebuilds_capacity_before_withdrawing_the_last_lobby() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
@@ -433,6 +510,12 @@ async fn a_writer_stays_online_until_its_node_and_secrets_are_ready() {
     let mut input = begin(&group, from, to, settings(1, 1));
     input["settings"]["migration"] = json!("restore_required");
     let original = f.node.poll(&host).await;
+    let mut legacy = f.node.ready_heartbeat(&original);
+    legacy["service_secrets"] = json!(false);
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, legacy)
+        .await;
     let error = admin.preview(BEGIN, input.clone()).await.unwrap_err();
     assert!(error.message.contains("service secret support"));
     let mut sample = f.node.ready_heartbeat(&original);

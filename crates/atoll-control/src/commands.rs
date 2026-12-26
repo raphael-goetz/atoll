@@ -1094,6 +1094,7 @@ impl Change for Report {
             &reported,
             self.phase,
             self.failed_before_start(phase),
+            self.restart,
         )? {
             effects.changes["rollout_rolled_back"] = rollback;
         }

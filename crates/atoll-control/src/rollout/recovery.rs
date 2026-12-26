@@ -47,6 +47,13 @@ pub(super) fn advance(
     if ready < previous.len() {
         return Ok(());
     }
+    if rollout.restoration.as_ref().is_some_and(|attempt| {
+        previous
+            .iter()
+            .any(|i| attempt.lifetime.matches(&i.assignment))
+    }) {
+        rollout.restoration = None;
+    }
     let retained = rollout
         .slots
         .iter()
@@ -82,6 +89,17 @@ pub(super) fn advance(
         restore.old = slot.new.unwrap_or(slot.old);
         restore.new = None;
         start_replacement(s, env, (group.id, rollout.from), &mut restore, effects)?;
+        if let Some(lifetime) = restore.new {
+            let attempts = rollout
+                .restoration
+                .as_ref()
+                .map_or(1, |r| r.attempts.saturating_add(1));
+            rollout.restoration = Some(Restoration {
+                lifetime,
+                attempts,
+                reason: None,
+            });
+        }
     }
     Ok(())
 }
