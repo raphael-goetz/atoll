@@ -84,7 +84,8 @@ A checkpoint that fails with `Entities were not saved` names chunks whose
 stored entities cannot be read. The entities that are there now stay in the
 running world and are lost when the server stops. A log line with `Pump region`
 and `has an invalid entry` names a region file that is shorter than its own
-table says. The server does not replace such a file with new terrain.
+table says. The server does not replace such a file with new terrain. Once
+stopped, it does not start again until the file is repaired.
 
 Repair a region like a player file: save a good copy first, stop the server,
 then replace the file. It is in `region` or `entities` in the folder of its
