@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
@@ -103,7 +103,7 @@ pub struct PackManifest {
     pub compiler_revision: u32,
     /// Version of the authored definitions.
     pub schema_version: u32,
-    /// Canonical snapshot digest, including all asset bindings and tombstones.
+    /// Canonical snapshot digest, including the files it uses and tombstones.
     pub source_revision: BlobId,
     /// Per-document revision IDs derived from the canonical frozen entries.
     pub content_revisions: BTreeMap<ContentId, BlobId>,
@@ -155,6 +155,10 @@ pub struct CompiledPack {
     pub manifest: PackManifest,
     /// Non-blocking diagnostics.
     pub warnings: Vec<Diagnostic>,
+    /// Every path that the build looked up in the snapshot's assets. Another
+    /// file under one of them, or a file under one that had none, can change
+    /// the pack. Any other path cannot.
+    pub consulted: BTreeSet<Key>,
 }
 
 /// What a server needs of an animated model besides its baked graph, so that
@@ -330,6 +334,13 @@ pub(super) fn package(
 
     let mut snapshot = renderer.content.clone();
     snapshot.entries.sort_by_key(|entry| entry.id);
+    // The caller may offer a whole library. Servers read the registry, so it
+    // names only what this content uses.
+    let mut consulted = renderer.consulted.into_inner();
+    for node in snapshot.analyze().0.nodes.into_values() {
+        consulted.extend(node.assets.into_iter().map(|asset| asset.path));
+    }
+    snapshot.assets.retain(|path, _| consulted.contains(path));
     // Selectors are sets. Preserve order in model layers, sound variants, HUDs, etc.
     for entry in &mut snapshot.entries {
         if let Definition::Block(block) = &mut entry.definition {
@@ -396,6 +407,7 @@ pub(super) fn package(
         registry,
         manifest,
         warnings,
+        consulted,
     })
 }
 

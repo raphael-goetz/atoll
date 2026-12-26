@@ -172,6 +172,28 @@ fn profiles_match_their_archived_resource_snapshots_and_hashes() {
 }
 
 #[test]
+fn a_file_that_nothing_uses_is_not_in_the_registry() {
+    let (mut set, blobs) = fixture();
+    let first = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap();
+    let used = set.assets[&"demo:bell.json".parse().unwrap()].clone();
+    let secret = "demo:models/surprise.json"
+        .parse::<atoll_content::Key>()
+        .unwrap();
+    // The same bytes as a used file, so only the path tells them apart.
+    set.assets.insert(secret.clone(), used);
+    let pack = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap();
+    assert_eq!(pack, first);
+    let text = std::str::from_utf8(&pack.registry).unwrap();
+    assert!(text.contains("demo:bell.json") && !text.contains("surprise"));
+    assert!(!pack.consulted.contains(&secret));
+    // A look at a path without a file counts too.
+    let sidecar = "trim:item/bell.mcmeta"
+        .parse::<atoll_content::Key>()
+        .unwrap();
+    assert!(pack.consulted.contains(&sidecar));
+}
+
+#[test]
 fn pin_matches_vendored_profile_data() {
     let pin: Value = serde_json::from_str(include_str!(
         "../../../../vendor/pumpkin/assets/game_version.json"
