@@ -12,7 +12,7 @@
       "material": "minecraft:paper",
       "model": {
         "path": "ghost_house:models/ghost.json",
-        "hash": "9bc99c70ddb56e79be96a6a4d712b662213a6f6f7307ae40a6b0cb631ecd6231"
+        "hash": "d57f602f9f54cd84e985f79a84b45527f04c15146d1abceac5b1d039e575b525"
       },
       "components": {
         "max_stack_size": 1,
@@ -23,6 +23,30 @@
       "fallback": {
         "material": "minecraft:paper",
         "label": "The mourner"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:eyes",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Watching eyes"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/eyes.json",
+        "hash": "b466003b1b32382333e227e8f2a389971085ffdfbe5c6cb1c6e6e89ac1535412"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Watching eyes"
       }
     }
   },

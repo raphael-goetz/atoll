@@ -1,7 +1,8 @@
 {
   "ghost_house:models/axe.json": "9e473bbcd8ec436560e75c663012a2faa3a70035d9aad77ee5dfeae5c92ade33",
+  "ghost_house:models/eyes.json": "b466003b1b32382333e227e8f2a389971085ffdfbe5c6cb1c6e6e89ac1535412",
   "ghost_house:models/frenzy.json": "015ce616f9d564c1d9a5532df1b04f8b9f640fd930fd4a058f8b3d8a9b5e0f33",
-  "ghost_house:models/ghost.json": "9bc99c70ddb56e79be96a6a4d712b662213a6f6f7307ae40a6b0cb631ecd6231",
+  "ghost_house:models/ghost.json": "d57f602f9f54cd84e985f79a84b45527f04c15146d1abceac5b1d039e575b525",
   "ghost_house:models/key_blue.json": "fc5fdec2ddcf4e1331b22229c32370d7e181e19e460cfcd3d9b655e025599aaa",
   "ghost_house:models/key_green.json": "fffd02fbe3ecb21b6d47ad5baa00ac052fd889ec59b6037c28f8e924f7978d41",
   "ghost_house:models/key_red.json": "48f6e6cd638e8de6d4409ad79960b7d02f73a19e746d53a2ca4983f8d05e8086",
