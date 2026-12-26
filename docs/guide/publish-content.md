@@ -42,8 +42,8 @@ and cooldown group.
 
 Update the control plane, nodes and game servers together.
 
-On a compatible release players stay connected to the same server. They
-keep their position and inventory. Keep the same explicit cooldown group
+On a compatible release players who load the new pack stay on the same
+server. They keep their position and inventory. Keep the same explicit cooldown group
 to preserve a running cooldown across model changes. The server changes all its
 definitions together between ticks. Each player gets an offer in play if
 the pack changed. A balance change with the same pack needs no download.
@@ -65,8 +65,15 @@ Players can finish loading at different times.
   A long sound triggered by a block can keep playing after the switch.
   You can repaint a rig by changing its texture bindings while the same
   actor keeps moving.
-- Another player can see a new model on your equipment or on a dropped
-  item a moment before their own pack is ready.
+- Only your own inventory waits for your pack. What other players hold,
+  wear or drop changes at the switch, so until your pack is ready you can see
+  a missing model on their equipment or on the ground.
+- If the new definition has a lower stack limit or durability, stacks that are
+  larger or more worn become inactive. They keep their count and wear, and
+  work again once a release allows them.
+- A running scene ends at the switch. Its viewer gets their camera, title and
+  sound back and can start it again from the new release. A change to a scene
+  itself needs a new server.
 
 Kraken packs are required. If a player declines, the download fails or
 it times out during play, the proxy moves that player to the waiting room

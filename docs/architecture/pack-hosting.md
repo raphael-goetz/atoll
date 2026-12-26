@@ -64,7 +64,9 @@ reach. Forward only `/packs/` from that address to the loopback API's
 With a prefix such as `https://assets.example.org/game`, remove `/game`
 when forwarding. No request header selects a pack host. A non-loopback
 Java listener without a configured base has no embedded pack offers and
-rejects an explicit lobby selection.
+rejects an explicit lobby selection. Nobody can load a pack there, so saved
+items with a model stay in the inventory as “Waiting for resource pack” and
+cannot be used. Items without a model work.
 
 ## Managed content and standalone proxies
 

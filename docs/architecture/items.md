@@ -161,7 +161,8 @@ unchanged, and a later pickup is checked as above.
 Wear and the load of a crossbow are the only mutable state of a custom stack.
 The adapter accepts one arrow or firework rocket that the server loaded into
 an item built on a crossbow. Loading and shooting are two uses. A refresh
-keeps the load while the definition is active; a retired crossbow loses it.
+keeps the load, also on a retired crossbow and on one that waits for a pack.
+Neither can shoot.
 The engine accepts a
 `minecraft:damage` value below the stack's durability that the server itself
 recorded. Clients cannot write one, because creative input of custom stacks

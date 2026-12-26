@@ -50,6 +50,7 @@ whole revision goes through the usual surge or writer restart.
 | NPCs and holograms | Existing NPCs can change names, translations, dialogue and click actions. Non-clickable holograms can change text and translations. Clickable ones can change their action. Geometry, skins and placements stay fixed. |
 | Resource pack from a compatible edit | Per player after application. Previously applied, identical pack bytes require no new offer. |
 | Block definitions or state allocations, rig geometry or clips, spawn rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. There is no separate live registry for recipes or standalone action rules. |
+| Scenes | Replacement when a scene changes. A live switch of other content ends every running scene and gives the viewer camera, title and sound back. Playback then uses the new release. |
 | Match servers, game components and map bindings | Use the existing deployment and match boundaries. A running match retains its release and pack. |
 
 First deployment, manual pin changes, schema changes, altered compatibility

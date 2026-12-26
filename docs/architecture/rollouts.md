@@ -59,7 +59,21 @@ report of the target release from that generation, then for the usual
 health gates. The time limit starts with the batch. A rejection or failed
 gate requests the previous pin on every started slot. A canceled update
 can already be queued on a server, so the rollback also waits for fresh
-confirmation. The replacement procedures below apply to the other strategies.
+confirmation. A switch hands over no secrets, because the process keeps the
+ones it started with. The replacement procedures below apply to the other
+strategies.
+
+A server that waits for its batch and stops or restarts ends the rollout as
+`interrupted`. That says nothing about the release, so a following group
+starts it again.
+
+Sometimes a server cannot apply the previous release either. The status then
+stays `rolling_back` until `settings.limits.max_startup_seconds` have passed
+since the rollback began. Control drains that server, and the status becomes
+`restore_failed`. After it has exited, `group.reconcile` starts a new one on
+the previous revision. To end the wait sooner, plan `instance.drain` for the
+server. A second `group.rollout.rollback` is refused in both states and names
+the next step.
 
 ## Batches
 
