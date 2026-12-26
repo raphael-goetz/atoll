@@ -165,11 +165,19 @@ impl Frame {
             for (&[x, z], &[u, w]) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
                 let start = |y| Point::new(f64::from(x), y, f64::from(z));
                 let end = |y| Point::new(f64::from(u), y, f64::from(w));
+                // A region may span the whole build height. Mark a nearby
+                // wall even if neither its floor nor ceiling is in range.
+                let y = self.eye.y.floor();
+                let slice = (bottom < y - REGION_RANGE && top > y + REGION_RANGE)
+                    .then(|| (start(y), end(y)));
                 for (a, b) in [
                     (start(bottom), start(top)),
                     (start(bottom), end(bottom)),
                     (start(top), end(top)),
-                ] {
+                ]
+                .into_iter()
+                .chain(slice)
+                {
                     if let Some(line) = clip(self.eye, a, b) {
                         self.lines.push(line);
                         if self.lines.len() == limit {
@@ -213,6 +221,8 @@ fn clip(eye: Point, from: Point, to: Point) -> Option<Line> {
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_util::math::position::BlockPos;
+
     use super::*;
 
     #[test]
@@ -220,9 +230,7 @@ mod tests {
         let mut frame = Frame::new(Point::default());
         let mut candidates = Nearby::new(frame.eye);
         for x in (0..100).rev() {
-            candidates.add(BoundingBox::from_block(&super::super::BlockPos::new(
-                x, 0, 0,
-            )));
+            candidates.add(BoundingBox::from_block(&BlockPos::new(x, 0, 0)));
         }
         frame.boxes(candidates, Layer::Collision);
         assert_eq!(frame.lines.len(), NEAREST * 12);
@@ -243,6 +251,22 @@ mod tests {
         assert_eq!(region.len(), 12);
         assert!(region.iter().all(|edge| edge.layer == Layer::Region));
         assert!(region.iter().any(|edge| edge.to == Point::new(3., 2., 1.)));
+    }
+
+    #[test]
+    fn a_tall_region_has_a_visible_boundary_between_distant_corners() {
+        let mut frame = Frame::new(Point::new(0., 64., 0.));
+        frame.regions(
+            "overworld",
+            &[DebugRegion::Cuboid {
+                dimension: "overworld",
+                min: [-100, -64, 1],
+                max: [100, 319, 200],
+            }],
+        );
+        assert_eq!(frame.lines.len(), 1);
+        assert_eq!(frame.lines[0].from, Point::new(-24., 64., 1.));
+        assert_eq!(frame.lines[0].to, Point::new(24., 64., 1.));
     }
 
     #[test]
