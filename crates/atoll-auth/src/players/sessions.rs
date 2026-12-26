@@ -144,9 +144,6 @@ fn start(
     if world.trim().is_empty() || world.len() > 256 || world.contains(char::is_control) {
         return Err(invalid("Invalid world identifier"));
     }
-    if let Some(previous) = previous {
-        archive(tx, subject, previous, now)?;
-    }
     let session = Session {
         epoch: SessionEpoch::generate(),
         destination,
@@ -156,6 +153,10 @@ fn start(
         started_at: now,
         ended_at: None,
     };
+    super::insights::transition(tx, subject, previous.as_ref(), Some(&session), now)?;
+    if let Some(previous) = previous {
+        archive(tx, subject, previous, now)?;
+    }
     tx.put(LIVE, &subject, &session, None)?;
     social(
         tx,
@@ -256,6 +257,7 @@ impl Authenticator {
             .write(|tx| {
                 let active = current(tx, subject, epoch)?;
                 let now = Timestamp::now();
+                super::insights::transition(tx, subject, Some(&active), None, now)?;
                 archive(tx, subject, active, now)?;
                 tx.delete(LIVE, &subject, None)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
@@ -376,6 +378,107 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn insights_replay_does_not_count_a_move_or_reconnect_as_another_player() {
+        use crate::players::{backfill, privacy::PrivacyRegistry};
+        use atoll_store::insights::activity;
+        use atoll_types::insights::Range;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = login(&auth, subject);
+        let mut next = first.session().destination.clone();
+        next.backend = InstanceId::generate();
+        let moved = auth.player_transfer(&first, next).unwrap();
+        let current = login(&auth, subject);
+        assert!(
+            auth.player_disconnect(subject, moved.session().epoch)
+                .is_err()
+        );
+        let now = current.session().started_at;
+        let report = || {
+            auth.store
+                .read(|tx| activity(tx, subject.network, None, Range::Hours24, now))
+                .unwrap()
+        };
+        let before = report();
+        assert_eq!(
+            (before.online, before.peak, before.unique[0].estimated),
+            (1, 1, 1)
+        );
+        auth.store
+            .write(|tx| {
+                backfill(tx, subject.network, now)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report(), before);
+        auth.store
+            .write(|tx| {
+                PrivacyRegistry::default().erase(tx, subject)?;
+                Ok(())
+            })
+            .unwrap();
+        let after = auth
+            .store
+            .read(|tx| activity(tx, subject.network, None, Range::Hours24, Timestamp::now()))
+            .unwrap();
+        assert_eq!((after.online, after.peak), (0, 1));
+    }
+
+    #[test]
+    fn insights_imports_retained_sessions_without_crossing_networks() {
+        use atoll_store::insights::activity;
+        use atoll_types::insights::Range;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let local = subject();
+        let other = subject();
+        let now = Timestamp::now();
+        let start = now.checked_sub(Duration::from_secs(1800)).unwrap();
+        let session = Session {
+            epoch: SessionEpoch::generate(),
+            destination: Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "synthetic".into(),
+            },
+            proxy_confirmed_at: start,
+            backend_confirmed_at: start,
+            world_confirmed_at: start,
+            started_at: start,
+            ended_at: Some(now),
+        };
+        store
+            .write(|tx| {
+                tx.put(SESSIONS, &local, &vec![session.clone()], None)?;
+                tx.put(
+                    LIVE,
+                    &other,
+                    &Session {
+                        ended_at: None,
+                        ..session
+                    },
+                    None,
+                )?;
+                crate::players::backfill(tx, local.network, now)?;
+                crate::players::backfill(tx, local.network, now)?;
+                Ok(())
+            })
+            .unwrap();
+        let report = |key| {
+            store
+                .read(|tx| activity(tx, key, None, Range::Hours24, now))
+                .unwrap()
+        };
+        let imported = report(local.network);
+        assert_eq!((imported.online, imported.peak), (0, 1));
+        assert_eq!(report(other.network).peak, 0);
     }
 
     #[test]

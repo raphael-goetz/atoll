@@ -42,6 +42,7 @@
 pub mod console;
 pub mod discord;
 pub mod game;
+mod insights;
 mod links;
 pub mod menus;
 mod operations;
@@ -63,6 +64,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Authenticator, audit, conflict, invalid};
 
+pub(crate) use insights::backfill;
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
 pub(super) fn register(

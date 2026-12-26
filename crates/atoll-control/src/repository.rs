@@ -18,6 +18,23 @@ const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
 pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
     Table::new("control.transitions", 1);
 
+/// Parent group of each managed replica, including stopped instances.
+/// A replica keeps its group across restarts and generation changes.
+pub fn instance_groups(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> atoll_store::Result<BTreeMap<InstanceId, GroupId>> {
+    let Some(desired) = tx.get(DESIRED, &network)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(desired
+        .value
+        .assignments
+        .into_iter()
+        .map(|(instance, placement)| (instance, placement.group_id))
+        .collect())
+}
+
 /// All direct template pins, including prior revisions. Union with Kraken's
 /// retained releases and other domains' roots before collecting blobs.
 pub fn retained_blobs(tx: &impl ReadTransaction) -> Result<HashSet<BlobId>, ApiError> {
