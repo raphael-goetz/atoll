@@ -310,7 +310,11 @@ impl Wolf {
         Ok(Self { at, hitbox })
     }
 
-    async fn collect(self, bot: &mut Bot, fang: &Value) -> Result<()> {
+    async fn collect(self, bot: &mut Bot, other: &mut Bot, fang: &Value) -> Result<()> {
+        // The bots share a spawn. Drops bounce in a random direction, so the
+        // bystander must leave pickup range before the hunter strikes.
+        let [ox, oy, oz] = other.position();
+        other.move_to(ox - 4., oy, oz).await?;
         let start = bot.position();
         aim(bot, self.at.map(|p| p.floor() as i32)).await?;
         let mut seen = bot.events().resubscribe();
@@ -331,6 +335,10 @@ impl Wolf {
         .context("killing the mob that was spawned before the edit")??;
         let [x, y, z] = self.at;
         bot.move_to(x, y, z).await?;
+        // Cover the edges as well as the center of the drop area.
+        for (dx, dz) in [(-0.75, -0.75), (0.75, -0.75), (0.75, 0.75), (-0.75, 0.75)] {
+            bot.move_to(x + dx, y, z + dz).await?;
+        }
         let id = fang.as_str().context("missing fang ID")?;
         let two = |stack: &SlotStack| {
             stack.material == "minecraft:bone"
@@ -361,6 +369,7 @@ impl Wolf {
         .await
         .context("picking up two fangs instead of one")?;
         bot.move_to(start[0], start[1], start[2]).await?;
+        other.move_to(ox, oy, oz).await?;
         Ok(())
     }
 }
@@ -527,8 +536,8 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     check_live(&world, &staff, &initial, &changed).await?;
     stool.check(&mut fast, 0.75, Some(&visuals)).await?;
     stool.check(&mut slow, 0.75, None).await?;
-    north.collect(&mut fast.bot, fang).await?;
-    south.collect(&mut slow.bot, fang).await?;
+    north.collect(&mut fast.bot, &mut slow.bot, fang).await?;
+    south.collect(&mut slow.bot, &mut fast.bot, fang).await?;
     for viewer in [&mut fast, &mut slow] {
         viewer.open(&staff, &server, menu, "Pier").await?;
     }
