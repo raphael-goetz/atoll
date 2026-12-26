@@ -35,6 +35,38 @@ Notifications in Discord and linked Discord accounts are optional. See
 Moderators read, assign and escalate [support conversations](support.md). To
 answer players as well, they need the role `supporter` in addition.
 
+## Read network Insights
+
+Select a network in Studio and open **Insights**. Choose 24 hours, 7 days,
+30 days or 90 days. The last point includes the current hour or day so far,
+in UTC. Choose **View data** for the chart values in a table. **Refresh**
+updates the counts. A group selection changes only players and queues.
+
+- **Activity** shows players online now, peak concurrency and estimated
+  unique players per day. A transfer within the network counts the same
+  player once. Queue waits cover admitted tickets. Abandoned tickets have
+  their own count. First reply and resolution times cover completed
+  observations. “No sample” means there was no recorded duration. The
+  median and 90th percentile are [upper estimates](../architecture/moderation-integrations.md#dashboards).
+- **Unresolved cases** includes all open and claimed cases, even older
+  ones. **View unresolved cases** requests the 100 oldest and their links
+  to Support. This separate read requires `moderation.read` and is audited.
+- **Oversight** shows repeat reports, appeal decisions, reversed sanctions,
+  explicit chat filter exceptions, failed deliveries and authorized economy
+  adjustments. Atoll has no built-in economy ledger. Completed queue waits
+  and filter exceptions start when Insights is installed.
+
+The CLI, REST and MCP use the same network reads. Use `insights.activity`
+with `{"range":"7d"}` and optionally a `group` ID, `insights.oversight` with
+the same range, or `insights.cases` with `{}`. Range values are `24h` (the
+default), `7d`, `30d` and `90d`. Supporters, moderators, administrators and
+the audit duty can see activity. Administrators and the audit duty can see
+oversight. The owner has all three reads.
+
+With Tern configured, open **Ask** on Insights and choose **Add activity**
+or **Add oversight**. Review the figures and edit your question before
+choosing **Send**. Only the text you send goes to the provider.
+
 ## When a moderator leaves
 
 Remove their role (`role.assign` with `remove: true`). Another moderator can

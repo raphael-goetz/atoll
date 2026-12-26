@@ -335,8 +335,73 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 | `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Also open conversations, longest wait, first reply and resolution times of [live support](../guide/support.md), read from counters. |
 | `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. |
 | `/queues` | `queue.inspect`, `reservation.inspect` | Waiting players, oldest wait, rooms and matches (step 53). |
+| `/insights` | `insights.activity` (`insights.read`) | Player peaks and daily unique estimates, admitted waits, abandoned tickets, unresolved cases and support times. |
+| `/insights` | `insights.oversight` (`insights.oversight`) | Network outcomes and exceptions, without case material. |
+| `/insights` | `insights.cases` (`moderation.read`) | Up to 100 unresolved case IDs, opening times and claim states, oldest first. |
 
-All three return numbers only.
+### Reading Insights
+
+All three Insights operations require an exact network scope. The registry
+checks and audits each read. Opening the dashboard does not request case
+IDs. Expanding the case list reads a separate ordered index and checks the
+current cases. `moderation.case.get` still controls the timeline and
+`moderation.evidence` controls preserved evidence. A group ID narrows player
+and queue results within that network. Only Studio looks up group names.
+
+The 24-hour view combines this UTC hour and the previous 23. Longer views
+combine today so far and the preceding 6, 29 or 89 UTC days. The
+[history policy](privacy.md#configure-and-enforce-retention) may shorten a
+range. Online players and unresolved cases are current at the read.
+
+### How counts are maintained
+
+Source writers update hourly and daily buckets in the same store transaction
+as the change. A receipt hashes the network, event kind and stable source
+key. Retries reuse it. Late events update their original bucket. The first
+read per network imports retained sessions, cases, appeals, decisions,
+support transitions and relevant audit entries under the same writer lock.
+The import marker commits with the counts. An interrupted import can retry.
+Later reads use the buckets, current group totals and the open-case index.
+
+- Session starts and ends at the same instant cancel in the network total.
+  Each interval stores its population change and peak relative to its start.
+  A late boundary recomputes the affected second, minute, hour and day.
+  Reading backwards from the live population gives the peak in each bucket.
+  Unassigned sessions count toward the network only.
+- Daily distinct players use 16,384 HyperLogLog registers per network or
+  group and UTC day, allocated in pages. The hash includes the scope and
+  date. Small counts use linear counting. Typical relative standard error
+  is about 0.81%, without a guaranteed bound. Players online continuously
+  since midnight come from the opening count minus overnight departures.
+  An overnight player who leaves after midnight enters that day's sketch,
+  so a later return still counts once. No daily roster is stored.
+- A ticket contributes once on leaving a managed queue. Admission records
+  its wait. Cancellation and expiry count as abandonment. A support ticket
+  contributes its first staff reply once and a resolution for each finished
+  cycle. Closing a resolved conversation adds no second resolution. Older
+  cycles can be recovered only when their boundaries survive in the ticket.
+- An additional accepted report on a case is a repeat. Appeal outcomes say
+  whether the sanction was upheld, reduced or lifted. Each reduction or
+  revocation also counts as a reversal. A webhook failure counts after
+  retries end. A successful audited `economy.adjust` change with a plan ID
+  counts once. Atoll has no built-in ledger that issues these changes.
+- A filter publication counts once if an explicit allow rule's text was
+  previously restricted and is now allowed. Removing rules alone does not
+  count. This check can miss exceptions that affect only other matching
+  texts. Old publications have no timestamps and closed queue tickets were
+  not archived, so those two histories begin at installation.
+
+### Timing accuracy
+
+Merge the histograms before selecting the nearest rank, rounded up. The
+result is the inclusive upper bound of that bin in whole seconds. The
+bounds are 0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300,
+600, 900, 1,800, 3,600, 7,200, 14,400, 43,200, 86,400, 259,200, 604,800
+and 2,592,000. Zero is exact. Each other bound can overstate the ranked
+whole-second sample by at most the gap from the preceding bound minus one
+second. For example, 16 through 20 seconds all display as 20 seconds.
+Above 30 days the result is the observed maximum and the error is at most
+that maximum minus 2,592,001 seconds. A missing percentile means no samples.
 
 ## Built-in roles
 
@@ -349,6 +414,8 @@ All three return numbers only.
 | `support.read` | supporter, moderator, admin | Reads [support conversations](../guide/support.md). |
 | `support.respond`, `support.notes` | supporter | Answering players is a duty of its own. |
 | `support.assign` | moderator, admin | Assigns and escalates conversations. |
+| `insights.read` | supporter, moderator, admin, duty.audit | Reads aggregate activity without opening case files. |
+| `insights.oversight` | admin, duty.audit | Reads aggregate decisions and exceptions. |
 | `players.read` | supporter, moderator and every duty | Reads the player summary. |
 
 The owner holds every grant.
