@@ -338,6 +338,7 @@ async fn serve(
     .await;
     if let Some(driver) = driver {
         driver.abort();
+        let _ = driver.await;
     }
     engine.close_admission();
     if let Some(sounds) = &sounds {
@@ -386,10 +387,18 @@ async fn serve(
     if connected {
         connected = link.report(report).await.is_ok();
     }
+    let settlement = if dev_game && let Some(games) = services.games {
+        tokio::task::spawn_blocking(move || games.close_all())
+            .await
+            .context("closing development games")?
+    } else {
+        Ok(())
+    };
     let outcome = engine
         .drain(Duration::ZERO)
         .await
         .context("final checkpoint")?;
+    settlement?;
     report.phase = RuntimePhase::Stopped;
     report.outcome = Some(match outcome {
         SaveOutcome::Saved { generation, digest } => RuntimeOutcome::Saved { generation, digest },

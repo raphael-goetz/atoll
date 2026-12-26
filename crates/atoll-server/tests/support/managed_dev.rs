@@ -83,6 +83,7 @@ async fn publish(host: &Host, runtime: BlobId) -> Result<(Value, BlobId, BlobId)
         "production must refuse the development distro: {refused:?}"
     );
     group["environment"] = json!("dev");
+    group["dev_idle_seconds"] = json!(10);
     Ok((group, first, second))
 }
 
@@ -387,5 +388,40 @@ pub(super) async fn session() -> Result<()> {
         "{full:?}"
     );
     players.extend([viewer, other]);
-    host.finish(players, &assignment).await
+    for bot in players {
+        bot.disconnect().await?;
+    }
+    wait_for_runtime(&mut host, |runtime| {
+        runtime.connections == Some(0)
+            && runtime
+                .arena
+                .as_ref()
+                .is_some_and(|a| a.matches.iter().all(|m| m.players == 0))
+    })
+    .await?;
+    let expired = Timestamp::now()
+        .checked_add(Duration::from_secs(11))
+        .context("idle deadline")?;
+    let errors = atoll_control::scaling::run_once(&host.store, expired)?;
+    ensure!(errors.is_empty(), "idle expiration failed: {errors:?}");
+    host.wait_stopped(&assignment).await?;
+    host.tick().await?;
+    let rows: Vec<StoredResult> = host
+        .reader()
+        .read("game.results.list", &json!({"network_id":host.network}))
+        .await?
+        .output;
+    let last = rows
+        .iter()
+        .find(|row| row.record.match_id == id)
+        .context("missing result at idle shutdown")?;
+    ensure!(last.development);
+    // Simulate a lost receipt. The next relay has no running assignment.
+    let late = host
+        .instance_root(&assignment)
+        .join("data/results/late.json");
+    fs::write(&late, serde_json::to_vec(&last.record)?)?;
+    host.agent.results().await?;
+    ensure!(!late.try_exists()?, "stopped instance outbox was stranded");
+    Ok(())
 }

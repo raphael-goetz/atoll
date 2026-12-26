@@ -50,7 +50,6 @@ pub use monitor::MONITOR_LOST;
 use monitor::Survivor;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
-use outbox::Outbox;
 
 // A dev assignment can point at an earlier lifetime's files until transfer
 // has checked the workspace. Do not relay, remove or publish anything there
@@ -482,25 +481,13 @@ impl Agent {
         Ok(())
     }
 
-    /// Submit sealed game rounds from each running arena's `data/results`,
+    /// Submit sealed game rounds from each local instance's `data/results`,
     /// one bounded report per instance and tick, and delete each file once
     /// control stored it. A record refused as invalid moves to `data/refused`.
     /// After any other error the files stay for the next tick; the remaining
     /// instances still report. Returns the first such error.
     pub async fn results(&mut self) -> Result<(), ApiError> {
-        let Some(snapshot) = &self.snapshot else {
-            return Ok(());
-        };
-        let outboxes: Vec<_> = snapshot
-            .assignments
-            .iter()
-            .filter(|w| relay_enabled(w) && w.manifest.game.is_some())
-            .map(|w| Outbox {
-                instance: w.assignment.id,
-                generation: w.assignment.generation,
-                dir: artifacts::data_dir(&self.processes.directory(w)).join("results"),
-            })
-            .collect();
+        let outboxes = self.processes.result_outboxes();
         let (network_id, node_id) = (self.config.network_id, self.config.node_id);
         outbox::drain(&outboxes, |instance_id, generation, records| {
             let client = self.client.clone();

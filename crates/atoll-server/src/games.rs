@@ -373,6 +373,18 @@ impl MatchGames {
         Ok(activated)
     }
 
+    /// Seal every open round before acknowledging a development shutdown.
+    pub(crate) fn close_all(&self) -> anyhow::Result<()> {
+        let mut matches = self.lock();
+        let mut waiting = 0;
+        for game in matches.values_mut() {
+            game.close();
+            waiting += game.retry_settlement();
+        }
+        anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
+        Ok(())
+    }
+
     /// Close the game of a match, for example when the arena closes it.
     pub fn detach(&self, id: MatchId) {
         let mut matches = self.lock();

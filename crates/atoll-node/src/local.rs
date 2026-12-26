@@ -31,6 +31,9 @@ pub(super) struct Stopping {
 pub(super) struct Processes {
     pub(super) root: PathBuf,
     active: BTreeSet<Key>,
+    // Data and sealed results survive the process and are shared across
+    // generations. Remember just the latest launch per instance.
+    result_sources: BTreeMap<InstanceId, u64>,
     helpers: BTreeMap<Key, Child>,
     retiring: bool,
     cursor: u64,
@@ -95,10 +98,14 @@ impl Processes {
         };
         fs::create_dir_all(root.join("instances"))?;
         let mut active = BTreeSet::new();
+        let mut result_sources = BTreeMap::new();
         for (key, directory) in generations(&root)? {
-            if directory.join("launch.json").try_exists()?
-                && monitor::status(&directory)?.is_none_or(|status| status.exit.is_none())
-            {
+            if !directory.join("launch.json").try_exists()? {
+                continue;
+            }
+            let latest = result_sources.entry(key.0).or_insert(key.1);
+            *latest = (*latest).max(key.1);
+            if monitor::status(&directory)?.is_none_or(|status| status.exit.is_none()) {
                 active.insert(key);
             }
         }
@@ -107,6 +114,7 @@ impl Processes {
             Self {
                 root,
                 active,
+                result_sources,
                 helpers: BTreeMap::new(),
                 retiring: false,
                 cursor,
@@ -141,6 +149,17 @@ impl Processes {
 
     pub(super) fn directory(&self, work: &Work) -> PathBuf {
         self.path((work.assignment.id, work.assignment.generation))
+    }
+
+    pub(super) fn result_outboxes(&self) -> Vec<crate::outbox::Outbox> {
+        self.result_sources
+            .iter()
+            .map(|(&instance, &generation)| crate::outbox::Outbox {
+                instance,
+                generation,
+                dir: crate::artifacts::data_dir(&self.path((instance, generation))).join("results"),
+            })
+            .collect()
     }
 
     pub(super) fn status(&self, work: &Work) -> Result<Option<Status>, Error> {
@@ -209,6 +228,9 @@ impl Processes {
             }
         }
         self.active.insert(key);
+        if work.manifest.game.is_some() {
+            self.result_sources.insert(key.0, key.1);
+        }
         self.ensure_monitor(key)?;
         Ok(())
     }

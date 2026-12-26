@@ -551,6 +551,10 @@ impl Host {
             bot.disconnect().await?;
         }
         apply(&self.owner, "instance.drain", self.target(assignment)).await?;
+        self.wait_stopped(assignment).await
+    }
+
+    async fn wait_stopped(&mut self, assignment: &Assignment) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             self.tick().await?;
