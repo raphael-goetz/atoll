@@ -21,6 +21,19 @@ use crate::{
 pub(super) struct Maps {
     revisions: Vec<BlobId>,
     registries: HashSet<BlobId>,
+    previews: HashSet<BlobId>,
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    thumbnail: BlobId,
+    isometric: Option<BlobId>,
+    tiles: Vec<Tile>,
+}
+
+#[derive(Deserialize)]
+struct Tile {
+    blob: BlobId,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +132,9 @@ impl Maps {
         blobs: &mut HashSet<BlobId>,
     ) -> crate::Result<bool> {
         match table {
+            "ops.map_render_roots" | "ops.map_builds" => self
+                .previews
+                .extend(serde_json::from_slice::<Vec<BlobId>>(bytes)?),
             "world.maps" => self
                 .revisions
                 .extend(serde_json::from_slice::<Map>(bytes)?.branches.into_values()),
@@ -169,6 +185,13 @@ impl Maps {
         data: &Path,
         blobs: &mut HashSet<BlobId>,
     ) -> Result<(), BackupError> {
+        // Follow the same published reports as mark_render_roots in atoll-ops.
+        for id in self.previews.drain() {
+            let report: Preview = document(data, id)?;
+            blobs.extend([id, report.thumbnail]);
+            blobs.extend(report.isometric);
+            blobs.extend(report.tiles.into_iter().map(|tile| tile.blob));
+        }
         let mut visited = HashSet::new();
         let mut regions = HashSet::new();
         let mut metadata = HashSet::new();

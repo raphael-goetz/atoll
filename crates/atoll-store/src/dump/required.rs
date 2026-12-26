@@ -77,6 +77,18 @@ struct Archive {
 }
 
 #[derive(Deserialize)]
+struct Asset {
+    hash: BlobId,
+    #[serde(default)]
+    textures: Vec<Texture>,
+}
+
+#[derive(Deserialize)]
+struct Texture {
+    hash: BlobId,
+}
+
+#[derive(Deserialize)]
 struct Destination {
     sealed_url: Option<IgnoredAny>,
 }
@@ -152,6 +164,12 @@ impl Required {
             "packs.archives" => self
                 .blobs
                 .extend(serde_json::from_slice::<Archive>(bytes)?.chunks),
+            "assets.entries" => {
+                let asset: Asset = serde_json::from_slice(bytes)?;
+                self.blobs.insert(asset.hash);
+                self.blobs
+                    .extend(asset.textures.into_iter().map(|t| t.hash));
+            }
             "secrets.values" => {
                 self.keys.insert("secrets.key");
             }

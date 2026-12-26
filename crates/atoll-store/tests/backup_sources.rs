@@ -302,3 +302,46 @@ fn delivered_commands_and_accepted_rounds_can_disappear_during_backup() -> TestR
     assert_eq!(repo.generations()?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn asset_and_render_roots_require_their_payloads() -> TestResult {
+    use atoll_store::{Table, WriteTransaction};
+    use serde_json::{Value, json};
+    const ASSETS: Table<str, Value> = Table::new("assets.entries", 1);
+    const PREVIEWS: Table<(), Value> = Table::new("ops.map_render_roots", 1);
+    let root = tempfile::tempdir()?;
+    let (store, repo, options, _) = fixture(root.path())?;
+    let asset = store.blobs().put(b"schematic")?;
+    let texture = store.blobs().put(b"embedded")?;
+    let tile = store.blobs().put(b"tile")?;
+    let thumb = store.blobs().put(b"thumbnail")?;
+    let iso = store.blobs().put(b"isometric")?;
+    let report = store.blobs().put(&serde_json::to_vec(&json!({
+        "thumbnail":thumb, "isometric":iso, "tiles":[{"blob":tile}]
+    }))?)?;
+    store.write(|tx| {
+        tx.put(
+            ASSETS,
+            "asset",
+            &json!({"hash":asset, "textures":[{"hash":texture}]}),
+            None,
+        )?;
+        tx.put(PREVIEWS, &(), &json!([report]), None)?;
+        Ok(())
+    })?;
+    let generation = store.backup(&repo, &options)?;
+    for id in [asset, texture, report, tile, thumb, iso] {
+        let hash = id.to_string();
+        let path = store
+            .data_dir()
+            .join("blobs")
+            .join(&hash[..2])
+            .join(&hash[2..]);
+        let aside = root.path().join("missing");
+        fs::rename(&path, &aside)?;
+        assert!(store.backup(&repo, &options).is_err(), "omitted {hash}");
+        fs::rename(&aside, &path)?;
+    }
+    assert_eq!(repo.generations()?, [generation]);
+    Ok(())
+}
