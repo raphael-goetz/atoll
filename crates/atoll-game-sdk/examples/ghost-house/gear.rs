@@ -134,6 +134,6 @@ impl Gear {
             check(ctx, ctx.lock_slot(s.id, slot, true));
         }
         s.equipped = self.equip(ctx, s, phase);
-        screen::role(ctx, s);
+        screen::role(ctx, s, phase);
     }
 }

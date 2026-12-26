@@ -464,3 +464,9 @@ pub(super) fn tick(ctx: &Ctx, seats: &mut [Seat]) {
         }
     }
 }
+
+pub(super) fn lights_on(seat: &mut Seat) {
+    if seat.kind == Some(Kind::Locksmith) {
+        seat.power.hint_until = 0;
+    }
+}

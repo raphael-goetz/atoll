@@ -6,14 +6,19 @@ use super::{
 };
 use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard};
 
-pub(super) fn role(ctx: &Ctx, s: &Seat) {
+pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
     if s.ghost {
         let names = abilities::POWERS.map(|p| p.0).join(" · ");
+        let task = if phase == Phase::Hiding {
+            "Wait for the hunt."
+        } else {
+            "Stop the escape."
+        };
         check(
             ctx,
             ctx.send(
                 s.id,
-                &format!("You are a ghost. Wait for the hunt. Slots 2–5 · {names}"),
+                &format!("You are a ghost. {task} Slots 2–5 · {names}"),
             ),
         );
     } else {
@@ -109,15 +114,31 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
         let percent = 100 * (now - lock.start) / (lock.due - lock.start);
         format!("Opening · {percent}% · {}.{}s", tenths / 10, tenths % 10)
     } else if round.phase == Phase::Hunt && s.near_key() {
-        "Key nearby · Right-click with your gift".into()
+        "Key nearby · Right-click the floor under the glint".into()
     } else if round.phase == Phase::Hunt && s.has_key() && ctx.look(s.id).is_ok_and(|v| s.aiming(v))
     {
         "Lock in reach · Use the key in slot 9".into()
-    } else if round.phase == Phase::Hiding && !s.ghost && s.kind.is_none() {
-        format!(
-            "Choose a gift · {}s",
-            round.choice_end.saturating_sub(now).div_ceil(SECOND)
-        )
+    } else if round.phase == Phase::Hiding {
+        if s.ghost {
+            "The hunt will set you free".into()
+        } else if let Some(kind) = s.kind {
+            format!(
+                "{} · {} · Find somewhere to hide",
+                kind.name(),
+                COLOURS[s.colour].0
+            )
+        } else {
+            format!(
+                "Choose a gift · {}s",
+                round.choice_end.saturating_sub(now).div_ceil(SECOND)
+            )
+        }
+    } else if s.kind == Some(abilities::Kind::Locksmith) && (round.lights || s.opened) {
+        if round.lights {
+            "Run to the garden gate or the cellar tunnel".into()
+        } else {
+            "Lock open · Help the others".into()
+        }
     } else {
         let mut line = abilities::status(s, now);
         if !s.ghost && round.phase != Phase::Escape {

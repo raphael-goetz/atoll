@@ -112,13 +112,12 @@ pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) ->
     gear.equip(ctx, s, round.phase);
     watch(ctx, s.id);
     check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
-    check(
-        ctx,
-        ctx.send(
-            s.id,
-            "Lost soul · Look straight down for one second to knock.",
-        ),
-    );
+    let message = if ghost {
+        "Your hunt is over. You can watch."
+    } else {
+        "Lost soul · Look straight down for one second to knock."
+    };
+    check(ctx, ctx.send(s.id, message));
     !ghost
 }
 

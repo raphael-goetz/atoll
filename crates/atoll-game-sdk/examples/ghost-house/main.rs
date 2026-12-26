@@ -128,7 +128,11 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             }
         }
         Phase::Escape => {
-            for s in r.seats.iter_mut().filter(|s| !s.ghost && s.active()) {
+            for s in r.seats.iter_mut().filter(|s| !s.ghost) {
+                abilities::lights_on(s);
+                if !s.active() {
+                    continue;
+                }
                 check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
                 s.equipped = gear.equip(ctx, s, r.phase);
             }

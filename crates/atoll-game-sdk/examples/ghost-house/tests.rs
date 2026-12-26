@@ -631,6 +631,46 @@ fn an_invalid_map_is_rejected_before_play() {
 }
 
 #[test]
+fn the_screen_only_prompts_for_available_actions() {
+    let mut g = with_options(3, &[("keys", "carried"), ("quota", "50")]);
+    use_item(&mut g, 1, Kind::Locksmith.item(), Kind::Locksmith as u8);
+    g.tick(20);
+    g.tick(21);
+    let hiding = g.mock().take();
+    assert!(
+        hiding
+            .iter()
+            .any(|a| matches!(a,Action::ActionBar(_, text) if text.contains("Locksmith")))
+    );
+    assert!(
+        !hiding
+            .iter()
+            .any(|a| matches!(a,Action::ActionBar(_, text) if text.contains("ready")))
+    );
+    aim(&mut g, 2);
+    begin_hunt(&mut g);
+    turn_key(&mut g, 2);
+    g.tick(960);
+    assert_eq!(state(&g).phase, Phase::Escape);
+    use_item(&mut g, 1, Kind::Locksmith.item(), 0);
+    g.tick(961);
+    let calls = g.mock().take();
+    assert!(!calls.iter().any(|a| matches!(a, Action::ItemCooldown(..))));
+    assert!(
+        calls
+            .iter()
+            .any(|a| matches!(a, Action::ActionBar(_, text) if text.contains("garden gate")))
+    );
+    down(&mut g, 0, 1);
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Message(_, text) if text.contains("knock")))
+    );
+}
+
+#[test]
 fn a_catch_has_one_private_scare_and_respects_the_switch() {
     for face in [false, true] {
         let mut g = with_options(3, &[("face", if face { "true" } else { "false" })]);

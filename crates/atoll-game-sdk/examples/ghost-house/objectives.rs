@@ -61,6 +61,9 @@ pub(super) fn use_item(
     if !s.sample_position(ctx) {
         return;
     }
+    if round.lights && s.kind == Some(abilities::Kind::Locksmith) {
+        return;
+    }
     if round.phase == Phase::Hunt && !s.ghost {
         if used.slot == KEY_SLOT && used.item == assets::KEY[s.colour] && s.has_key() {
             if let Ok(look) = ctx.look(s.id) {
