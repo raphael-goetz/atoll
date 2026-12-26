@@ -77,8 +77,8 @@ hide anything itself, so a `chat` line shows that the server sent it.
 | `NAME use` | Use the held item, without a target block. |
 | `NAME use-on X Y Z` | Turn to the upper side of this block and use the held item on it. |
 | `NAME sneak on\|off` | Hold or release the sneak key. |
-| `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob or a piece of furniture, first turn to it with `look`: the view decides which box is hit. |
-| `NAME interact ENTITY` | Use an NPC, hologram or piece of furniture by its ID, see `npc`, `hologram` and `mob`. Look at it first. |
+| `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For an ID from a `mob` line, the bot first turns to the middle of that box, because the view decides which box is hit. |
+| `NAME interact ENTITY` | Use an NPC, hologram or piece of furniture by its ID, see `npc`, `hologram` and `mob`. For an ID from a `mob` line, the bot turns to that box by itself. Look at an NPC or hologram first. |
 | `NAME answer NUMBER` | Press a button of the open dialogue, counted from 0. |
 | `NAME respawn` | Leave the death screen. |
 | `NAME leave`, `NAME join` | Disconnect, or connect again to `--host`. |
@@ -134,13 +134,13 @@ Text is plain, without colors.
 ## Place and use furniture
 
 `use-on` places a piece on a block, and the `mob` line names its boxes. The bot
-then still looks at the block below the piece, so the piece is in its view. A
-turned piece is a new `mob`.
+turns to a box before it clicks it, so this needs no `look`. If something stands
+between them, move the bot first. A turned piece is a new `mob` with new IDs.
 
 ```sh
 echo 'Player1 use-on 3 63 0' >> commands.txt    # slot, mob
-echo 'Player1 interact 1042' >> commands.txt    # seat, if the piece has one
-echo 'Player1 sneak on' >> commands.txt         # stands up: seat
+echo 'Player1 interact 1042' >> commands.txt    # moved, seat, if the piece has one
+echo 'Player1 sneak on' >> commands.txt         # stands up: seat, moved
 echo 'wait 1' >> commands.txt
 echo 'Player1 interact 1042' >> commands.txt    # turns it: mob_gone, mob
 echo 'Player1 sneak off' >> commands.txt
@@ -148,8 +148,9 @@ echo 'Player1 attack 1044' >> commands.txt      # removes it: mob_gone, slot
 ```
 
 To turn a piece, the bot must sneak with an empty hand; select a free slot with
-`hotbar`. The server takes uses of one piece within a quarter of a second for
-one press, which is what the `wait` is for. A refused click prints its reason as `system`.
+`hotbar`. The `wait` lets the bot arrive where it stood before, and the server
+takes uses of one piece within a quarter of a second for one press. A refused
+click prints its reason as `system`.
 
 ## Check the floor
 
