@@ -371,6 +371,39 @@ async fn network_scopes_and_unbound_installation_credentials_are_isolated() {
     );
 }
 
+#[tokio::test]
+async fn secret_values_are_bounded_in_bytes_and_preserve_interior_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let admin = manager(&host);
+    let input = |value: &str| json!({"environment":"dev","service":"scores","name":"database","value":value});
+    for value in [
+        " ",
+        "1234567",
+        " 12345678",
+        "12345678\n",
+        "\u{2003}12345678",
+        &"x".repeat(8193),
+    ] {
+        let err = admin.preview("secret.set", input(value)).await.unwrap_err();
+        assert_eq!(err.details["path"], "/value");
+        assert!(err.message.contains("8 bytes") && err.message.contains("whitespace"));
+    }
+    for value in ["12345678", "éééé", "first\nsecond", &"x".repeat(8192)] {
+        admin.change("secret.set", input(value)).await;
+        let scope = atoll_ops::secrets::SecretScope {
+            environment: "dev".into(),
+            service: "scores".into(),
+        };
+        assert!(
+            atoll_ops::secrets::reveal(&host.store, &scope, "database")
+                .unwrap()
+                .as_str()
+                == value
+        );
+    }
+}
+
 #[test]
 fn credential_fields_are_masked_even_if_the_value_looks_like_an_opaque_identifier() {
     let registry = Registry::standard().unwrap();

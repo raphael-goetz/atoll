@@ -314,7 +314,7 @@ struct SetInput {
     service: String,
     /// Secret name within the service.
     name: String,
-    /// The new value. Setting an existing secret rotates it.
+    /// Use 8 bytes to 8 KiB with no leading or trailing whitespace. Setting an existing secret rotates it.
     #[schemars(with = "String", extend("writeOnly" = true, "format" = "password"))]
     value: SecretValue,
 }
@@ -357,7 +357,7 @@ impl Operation for Set {
     type Output = Changed;
     const NAME: &'static str = "secret.set";
     const SUMMARY: &'static str = "Create or rotate a service secret";
-    const DESCRIPTION: &'static str = "Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies.";
+    const DESCRIPTION: &'static str = "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies.";
     const CAPABILITY: &'static str = "secrets.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -381,8 +381,12 @@ impl Mutation for Set {
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let key = input.key(ctx, state)?;
-        if !(1..=MAX_SECRET_BYTES).contains(&input.value.expose().len()) {
-            return Err(invalid("/value", "Use a value of 1 byte to 8 KiB"));
+        let value = input.value.expose();
+        if !(8..=MAX_SECRET_BYTES).contains(&value.len()) || value.trim() != value {
+            return Err(invalid(
+                "/value",
+                "Use 8 bytes to 8 KiB with no leading or trailing whitespace",
+            ));
         }
         let current = state.get(SECRETS, &key)?;
         let version = next_version(current.as_ref())?;
