@@ -91,6 +91,7 @@ impl Default for Registry {
             privacy::DERIVED_TABLES,
             files::TABLES,
             atoll_store::edits::TABLES,
+            atoll_store::insights::TABLES,
         ]
         .into_iter()
         .flatten()

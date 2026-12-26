@@ -80,6 +80,32 @@ async fn serving(host: &Host, f: &Fixture, revision: u64) -> Replica {
 }
 
 #[tokio::test]
+async fn promotion_reviews_the_candidate_grants_again_but_cancellation_needs_none() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, mut begin) = setup(&host).await;
+    let admin = super::secrets::manager(&host);
+    let mut revision = f.template.clone();
+    revision["manifest"]["secrets"] = json!(["database"]);
+    begin["revision"] = admin.change("template.publish", revision).await["revision"].clone();
+    let mut sample = f.node.ready_heartbeat(&f.node.poll(&host).await);
+    sample["service_secrets"] = json!(true);
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, sample)
+        .await;
+    let group = admin.change(START, begin).await;
+    let finish = decision(&f, &group);
+    ready(&host, &f, &finish).await;
+    host.operator().denied(PROMOTE, finish.clone()).await;
+    let plan = admin.plan(PROMOTE, &finish).await;
+    assert_eq!(plan.impact.changes["secrets"], json!(["database"]));
+    let cancelled = host.operator().change(CANCEL, finish).await;
+    assert_eq!(cancelled["revision"], 1);
+    assert!(cancelled["canary"].is_null());
+}
+
+#[tokio::test]
 async fn candidate_isolated_across_restart_and_scale_then_promoted_and_reversed() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

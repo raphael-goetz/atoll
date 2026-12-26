@@ -5,7 +5,7 @@ use std::io::{Cursor, Read, Write};
 use atoll_content::{
     AssetHash, BlockRegistry, ContentId, ContentSet, Definition, Furniture, GlyphAdvances,
     HudRegistry, ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION,
-    Severity, SoundArea, SoundError, SoundRegistry,
+    Scene, Severity, SoundArea, SoundError, SoundRegistry,
 };
 use atoll_model::{AnimationClip, RigNode, RuntimeDisplay, RuntimeRig};
 use atoll_store::BlobId;
@@ -176,13 +176,15 @@ pub struct ReleaseRig {
     pub motion: RigMotion,
 }
 
-/// The mobs of a release with everything they refer to.
+/// A release's animated actors and the scenes that use them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReleaseMobs {
     /// Rigs by permanent ID, including those that no mob uses.
     pub rigs: BTreeMap<ContentId, ReleaseRig>,
     /// Mobs by permanent ID with their keys.
     pub mobs: BTreeMap<ContentId, (Key, Mob)>,
+    /// Private timelines by permanent ID with their keys.
+    pub scenes: BTreeMap<ContentId, (Key, Scene)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -709,7 +711,7 @@ pub fn release_hud_registry(registry: &[u8]) -> Result<HudRegistry, Diagnostic> 
     .map_err(|_| integrity("/registry/glyph_advances"))
 }
 
-/// Load the rigs and mobs from a release's private registry artifact whose
+/// Load the rigs, mobs and scenes from a release's private registry artifact whose
 /// digest the caller already verified. Checks the target and that every mob's
 /// rig, bones and clips are present.
 pub fn release_mobs(registry: &[u8]) -> Result<ReleaseMobs, Diagnostic> {
@@ -737,6 +739,9 @@ pub fn release_mobs(registry: &[u8]) -> Result<ReleaseMobs, Diagnostic> {
             }
             Definition::Mob(mob) => {
                 release.mobs.insert(entry.id, (entry.key, mob));
+            }
+            Definition::Scene(scene) => {
+                release.scenes.insert(entry.id, (entry.key, scene));
             }
             _ => {}
         }

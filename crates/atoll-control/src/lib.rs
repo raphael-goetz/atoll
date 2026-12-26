@@ -26,6 +26,7 @@ mod rollout;
 mod routing;
 mod runtime;
 pub mod scaling;
+mod secrets;
 
 pub use access::*;
 pub use arena::*;
@@ -40,11 +41,12 @@ pub use maps::*;
 pub use model::*;
 pub use planner::*;
 pub use queries::*;
-pub use repository::{Boundary, Change, Prepared, Query, retained_blobs};
+pub use repository::{Boundary, Change, Prepared, Query, instance_groups, retained_blobs};
 pub use results::*;
 pub use rollout::*;
 pub use routing::*;
 pub use runtime::*;
+pub use secrets::*;
 
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;

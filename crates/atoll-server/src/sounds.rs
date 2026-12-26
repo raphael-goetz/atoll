@@ -76,16 +76,12 @@ fn load(
 
 /// Prepare the indexed schedule off the tick. The existing sound handle
 /// keeps its template, hooks and clock through the switch.
-pub(crate) fn reload(
-    sounds: &Sounds,
+pub(crate) fn prepare(
     active: &(View, ReleaseId),
     staged: Option<&[u8]>,
     template: Option<TemplateId>,
-) -> Result<impl FnOnce() + Send + 'static> {
-    let content = load(Some(active), staged, template)?.context("missing sound release")?;
-    let sounds = sounds.clone();
-    let release = active.1;
-    Ok(move || sounds.replace(release, content.registry, content.seed))
+) -> Result<SoundContent> {
+    load(Some(active), staged, template)?.context("missing sound release")
 }
 
 #[cfg(test)]

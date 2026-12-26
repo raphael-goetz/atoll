@@ -729,7 +729,9 @@ async fn a_banned_player_who_stalled_never_reads_a_general_reason() -> Result {
         let text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let commands = server.commands();
         let mut stalled = false;
-        for _ in 0..16 {
+        // Linux can buffer more than sixteen rounds before applying
+        // backpressure. Stop as soon as the server queue grows.
+        for _ in 0..128 {
             let message = text.clone();
             commands
                 .try_enqueue(move |ctx| {

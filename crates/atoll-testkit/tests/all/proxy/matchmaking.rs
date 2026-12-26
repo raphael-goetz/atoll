@@ -137,6 +137,7 @@ impl Node {
                 network_id: self.network,
                 node_id: self.id,
                 after: 0,
+                world_recovery: true,
             }
             .query(tx, self.scope)?)
         })?)

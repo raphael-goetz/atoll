@@ -149,7 +149,12 @@ enum Source {
 }
 
 enum Context<'a> {
-    Managed(&'a mut WriteTx, NetworkId, &'a Cache),
+    Managed(
+        &'a mut WriteTx,
+        NetworkId,
+        &'a Cache,
+        &'a mut Option<queues::Pending>,
+    ),
     Standalone(&'a mut Inputs),
 }
 
@@ -255,8 +260,7 @@ impl Authority {
         &self,
         action: impl FnOnce(&mut Ledger, Context<'_>, Timestamp) -> ResultSeat<T>,
     ) -> ResultSeat<T> {
-        let run = |ledger: &mut Ledger, context: Context<'_>| {
-            let now = (self.clock)();
+        let run = |ledger: &mut Ledger, context: Context<'_>, now| {
             ledger.expire(now);
             let result = action(ledger, context, now);
             if let Some(metrics) = &self.metrics {
@@ -268,13 +272,22 @@ impl Authority {
             Source::Standalone(state) => {
                 let mut state = state.lock().map_err(|_| SeatError::Unavailable)?;
                 let Local { ledger, inputs } = &mut *state;
-                run(ledger, Context::Standalone(inputs))
+                run(ledger, Context::Standalone(inputs), (self.clock)())
             }
             Source::Managed(store, network) => store
                 .write(|tx| {
                     let mut ledger = load(tx, *network)?;
-                    let result = run(&mut ledger, Context::Managed(tx, *network, &self.cache));
+                    let mut pending = None;
+                    let now = (self.clock)();
+                    let result = run(
+                        &mut ledger,
+                        Context::Managed(tx, *network, &self.cache, &mut pending),
+                        now,
+                    );
                     if result.is_ok() {
+                        if let Some(queues) = pending {
+                            queues.commit(tx, *network, now)?;
+                        }
                         tx.put(LEDGER, network, &ledger, None)?;
                     } else if matches!(result, Err(SeatError::Unavailable))
                         && ledger.available().is_ok()
@@ -509,7 +522,7 @@ impl Authority {
             let occupied = ledger.status(claim, now) == Status::Occupied;
             ledger.edge_lost(claim, context.limits()?, lost_at.min(now))?;
             ledger.expire(now);
-            if occupied && let Context::Managed(tx, network, _) = context {
+            if occupied && let Context::Managed(tx, network, ..) = context {
                 losses::record(tx, network, &claim.target).map_err(|_| SeatError::Unavailable)?;
             }
             Ok(())
@@ -553,7 +566,7 @@ impl Context<'_> {
     fn last_seen(&self) -> ResultSeat<Option<Timestamp>> {
         match self {
             Self::Standalone(inputs) => Ok(inputs.edge_seen),
-            Self::Managed(tx, network, _) => tx
+            Self::Managed(tx, network, ..) => tx
                 .get(EDGE_SEEN, network)
                 .map(|r| r.map(|row| row.value))
                 .map_err(|_| SeatError::Unavailable),
@@ -563,7 +576,7 @@ impl Context<'_> {
     fn seen(&mut self, now: Timestamp) -> ResultSeat<()> {
         match self {
             Self::Standalone(inputs) => inputs.edge_seen = Some(now),
-            Self::Managed(tx, network, _) => {
+            Self::Managed(tx, network, ..) => {
                 tx.put(EDGE_SEEN, network, &now, None)
                     .map_err(|_| SeatError::Unavailable)?;
             }
@@ -574,7 +587,7 @@ impl Context<'_> {
     fn limits(&self) -> ResultSeat<Limits> {
         match self {
             Self::Standalone(inputs) => Ok(inputs.limits),
-            Self::Managed(tx, network, _) => limits::load(&**tx, *network)
+            Self::Managed(tx, network, ..) => limits::load(&**tx, *network)
                 .map(|r| r.limits)
                 .map_err(|_| SeatError::Unavailable),
         }
@@ -590,7 +603,7 @@ impl Context<'_> {
     ) -> ResultSeat<Option<[u8; 32]>> {
         match self {
             Self::Standalone(inputs) => inputs.receipts.get(id, limits, now),
-            Self::Managed(tx, network, _) => receipts::get(&**tx, *network, id, limits, now),
+            Self::Managed(tx, network, ..) => receipts::get(&**tx, *network, id, limits, now),
         }
     }
 
@@ -604,7 +617,7 @@ impl Context<'_> {
     ) -> ResultSeat<()> {
         match self {
             Self::Standalone(inputs) => inputs.receipts.insert(id, fingerprint, limits, now),
-            Self::Managed(tx, network, _) => {
+            Self::Managed(tx, network, ..) => {
                 receipts::insert(tx, *network, id, fingerprint, limits, now)
             }
         }
@@ -614,7 +627,7 @@ impl Context<'_> {
         let target = &claim.target;
         let replica = match self {
             Self::Standalone(local) => local.directory.get(&target.replica).map(|(r, _)| r.clone()),
-            Self::Managed(tx, network, cache) => cache
+            Self::Managed(tx, network, cache, _) => cache
                 .get(&**tx, *network, now)?
                 .replicas
                 .get(&target.replica)
@@ -635,7 +648,7 @@ impl Context<'_> {
         {
             return Err(SeatError::Stale);
         }
-        if let Self::Managed(tx, network, _) = self {
+        if let Self::Managed(tx, network, ..) = self {
             let (purpose, epoch) = ledger.binding(claim, now)?;
             verify_session(
                 &**tx,
@@ -661,7 +674,7 @@ impl Context<'_> {
     ) -> ResultSeat<()> {
         let dest = self.destination(claim, now)?;
         let revision = match self {
-            Self::Managed(tx, network, cache) => {
+            Self::Managed(tx, network, cache, _) => {
                 if claim.placement.is_some()
                     && !crate::queues::load(&**tx, *network)
                         .map_err(|_| SeatError::Unavailable)?

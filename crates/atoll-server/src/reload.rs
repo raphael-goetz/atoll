@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use atoll_control::{ReloadFailure, RuntimeReport};
 use atoll_node::{Reload, RuntimeLink};
 use atoll_pumpkin::{
-    RunningEngine, Sounds,
+    PreparedScenes, RunningEngine, Sounds,
     furniture::{FurnitureContent, FurnitureSwitch},
     items::PreparedItems,
 };
@@ -17,7 +17,7 @@ use atoll_types::TemplateId;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::{actors, content, furniture, hud, items, menus, mobs, sounds};
+use crate::{actors, content, furniture, hud, items, menus, mobs, scenes, sounds};
 
 type Switch = Box<dyn FnOnce() + Send>;
 
@@ -29,6 +29,7 @@ struct Snapshot {
     furniture: FurnitureContent,
     hud: Switch,
     sounds: Switch,
+    scenes: Option<PreparedScenes>,
 }
 
 #[derive(Clone)]
@@ -76,6 +77,17 @@ async fn prepare(
         let pinned = (active.view, active.release);
         let actors =
             mobs::load(Some(&pinned), bytes).context("The mob or rig registry is invalid.")?;
+        let layout = hud::load(&pinned, bytes).context("The HUD registry is invalid.")?;
+        let schedule =
+            sounds::prepare(&pinned, bytes, template).context("The sound registry is invalid.")?;
+        let scenes = scenes::reload(
+            actors.as_deref(),
+            &layout.registry,
+            &schedule.registry,
+            hud.huds().cloned().context("HUD runtime not installed")?,
+            sounds.clone(),
+        )
+        .context("The scene registry is invalid.")?;
         Ok(Snapshot {
             items: items::encode(active.release, prepared, &locale)
                 .context("An item cannot be represented by this server.")?,
@@ -87,14 +99,11 @@ async fn prepare(
                     .context("The mob definitions changed beyond their drops.")?,
             ),
             actors,
-            hud: Box::new(
-                hud.reload(&pinned, bytes)
-                    .context("The HUD registry is invalid.")?,
-            ),
-            sounds: Box::new(
-                sounds::reload(&sounds, &pinned, bytes, template)
-                    .context("The sound registry is invalid.")?,
-            ),
+            hud: Box::new(hud.reload(layout)?),
+            sounds: Box::new(move || {
+                sounds.replace(active.release, schedule.registry, schedule.seed);
+            }),
+            scenes,
         })
     })
     .await
@@ -121,7 +130,11 @@ impl Activation {
         let items = engine.switch_items(next.items);
         let actors = engine.actors();
         let (previous, release) = (request.expected, request.release);
+        let (end_scenes, offer_scenes) = engine.switch_scenes(next.scenes);
+        // Scenes end first, while their sounds, titles and actors still are
+        // those they started with, and the new ones are offered last.
         let actions: Vec<Switch> = vec![
+            Box::new(end_scenes),
             Box::new(move || {
                 items();
             }),
@@ -130,6 +143,7 @@ impl Activation {
             Box::new(move || actors.repin(previous, release)),
             next.hud,
             next.sounds,
+            Box::new(offer_scenes),
         ];
         Self {
             request,

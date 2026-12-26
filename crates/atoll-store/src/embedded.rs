@@ -249,12 +249,13 @@ fn visit_rows<K: DeserializeOwned, V: DeserializeOwned>(
 fn visit_group_rows<A: Serialize, B: DeserializeOwned, V: DeserializeOwned>(
     rows: &impl ReadableTable<&'static [u8], (u64, &'static [u8])>,
     first: &A,
+    limit: usize,
     mut visit: impl FnMut(B, Record<V>) -> Result<()>,
 ) -> Result<()> {
     let mut prefix = b"[".to_vec();
     serde_json::to_writer(&mut prefix, first)?;
     prefix.push(b',');
-    for pair in rows.range(prefix.as_slice()..)? {
+    for pair in rows.range(prefix.as_slice()..)?.take(limit) {
         let (key, row) = pair?;
         if !key.value().starts_with(&prefix) {
             break;
@@ -288,10 +289,11 @@ impl ReadTransaction for Snapshot {
         Ok(())
     }
 
-    fn visit_group<A, B, V>(
+    fn visit_group_prefix<A, B, V>(
         &self,
         table: Table<(A, B), V>,
         first: &A,
+        limit: usize,
         visit: impl FnMut(B, Record<V>) -> Result<()>,
     ) -> Result<()>
     where
@@ -301,7 +303,7 @@ impl ReadTransaction for Snapshot {
     {
         let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
-            visit_group_rows(&self.0.open_table(definition)?, first, visit)?;
+            visit_group_rows(&self.0.open_table(definition)?, first, limit, visit)?;
         }
         Ok(())
     }
@@ -351,10 +353,11 @@ impl ReadTransaction for WriteTx {
         Ok(())
     }
 
-    fn visit_group<A, B, V>(
+    fn visit_group_prefix<A, B, V>(
         &self,
         table: Table<(A, B), V>,
         first: &A,
+        limit: usize,
         visit: impl FnMut(B, Record<V>) -> Result<()>,
     ) -> Result<()>
     where
@@ -364,7 +367,7 @@ impl ReadTransaction for WriteTx {
     {
         let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
-            visit_group_rows(&self.tx.open_table(definition)?, first, visit)?;
+            visit_group_rows(&self.tx.open_table(definition)?, first, limit, visit)?;
         }
         Ok(())
     }

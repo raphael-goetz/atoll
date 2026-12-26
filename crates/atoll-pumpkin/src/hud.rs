@@ -313,17 +313,8 @@ impl Viewer {
             .top(&[HudSurface::Subtitle])
             .map(|s| s.component.clone());
         if force || title != self.sent.title || subtitle != self.sent.subtitle {
-            if title.is_none() && subtitle.is_none() {
-                send(player, &CClearTitle::new(false));
-            } else {
-                send(player, &CTitleAnimation::new(0, TITLE_STAY, 0));
-                if let Some(line) = &subtitle {
-                    send(player, &CSubtitle::new(line));
-                }
-                // The client shows a subtitle only together with a title.
-                let line = title.clone().unwrap_or_else(empty);
-                send(player, &CTitleText::new(&line));
-            }
+            let _owner = player.take_title();
+            write_title(player, title.as_ref(), subtitle.as_ref());
             self.sent.title = title;
             self.sent.subtitle = subtitle;
         }
@@ -429,6 +420,51 @@ impl Viewer {
     }
 }
 
+fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<&TextComponent>) {
+    if title.is_none() && subtitle.is_none() {
+        send(player, &CClearTitle::new(false));
+    } else {
+        send(player, &CTitleAnimation::new(0, TITLE_STAY, 0));
+        if let Some(line) = subtitle {
+            send(player, &CSubtitle::new(line));
+        }
+        // The client shows a subtitle only together with a title.
+        let line = title.cloned().unwrap_or_else(empty);
+        send(player, &CTitleText::new(&line));
+    }
+}
+
+// Keep the same lock order as Viewer::flush. Read live HUD state instead
+// of replaying a snapshot which may have expired while the scene ran.
+pub(crate) fn restore_scene_title(
+    huds: Option<&Huds>,
+    player: &Player,
+    owner: Uuid,
+    keep_claim: bool,
+) {
+    let viewers = huds.map(Huds::viewers);
+    let mut current = player
+        .title_owner
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *current != Some(owner) {
+        return;
+    }
+    if !keep_claim {
+        *current = None;
+    }
+    send(player, &CClearTitle::new(true));
+    if let Some(viewer) = viewers.as_ref().and_then(|v| v.get(&player.gameprofile.id))
+        && (viewer.sent.title.is_some() || viewer.sent.subtitle.is_some())
+    {
+        write_title(
+            player,
+            viewer.sent.title.as_ref(),
+            viewer.sent.subtitle.as_ref(),
+        );
+    }
+}
+
 fn remove_sidebar() -> CUpdateObjectives {
     CUpdateObjectives::new(
         SIDEBAR.into(),
@@ -448,6 +484,11 @@ impl Huds {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Snapshot of the installed fonts and layouts.
+    pub fn registry(&self) -> Arc<HudRegistry> {
+        self.snapshot().registry
     }
 
     /// Switch the prepared fonts and layouts at a content boundary. Existing

@@ -6,8 +6,11 @@
 //! console lines, each as a `CONSOLE` byte, a big-endian `u16` length and the
 //! UTF-8 line, before that instruction byte. Accepting arena runtimes may
 //! receive one bounded ARENA frame containing a generation-fenced operation.
+//! A monitor offering link 2 also accepts a CHECKPOINT byte before a normal
+//! report frame. Registration and the report itself stay unchanged.
 //! A live-capable generation can also receive one bounded RELOAD frame with
 //! the expected and proposed release and their trusted staging parameters.
+//! It carries no secrets: the process keeps the ones it started with.
 
 use std::{
     collections::VecDeque,
@@ -18,29 +21,37 @@ use std::{
 };
 
 use atoll_control::{
-    ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
+    ARENA_CAPABILITY, ArenaCommand, MAX_SECRET_BYTES, MAX_SERVICE_SECRETS, RuntimePhase,
+    RuntimeReport, RuntimeRequirements, ServiceSecrets,
 };
 use atoll_types::{
     InstanceId, TemplateId,
     instances::{MAX_COMMAND, console_command},
 };
 use atoll_world::MapId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
+use zeroize::Zeroizing;
 
 use crate::{Reload, monitor::Launch, reload};
 
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 8192;
+// The two one-shot stdin messages may carry JSON-escaped values (up to
+// six bytes per byte), names, and punctuation. Report frames stay small.
+const MAX_BOOTSTRAP: usize = MAX_FRAME + MAX_SERVICE_SECRETS * (6 * MAX_SECRET_BYTES + 128);
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
 const CONSOLE: u8 = 3;
 const ARENA: u8 = 4;
-const RELOAD: u8 = 5;
+const CHECKPOINT: u8 = 5;
+// The byte 6 belongs to development commands.
+const RELOAD: u8 = 7;
+pub(crate) const CHECKPOINT_LINK: &str = "2";
 pub(crate) const ARENA_FILE: &str = "arena.json";
 const MAX_ARENA_COMMAND: usize = 512;
 
@@ -54,6 +65,9 @@ pub(crate) fn arena_command(path: &std::path::Path) -> Option<ArenaCommand> {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+// The engine can block a tick in a required flush. Reports announcing a
+// periodic save can defer a restart, but only real ticks renew this budget.
+const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Most console lines before one instruction byte.
 pub(crate) const CONSOLE_BATCH: usize = 8;
 /// Undrained console lines a runtime keeps. Older lines are dropped first.
@@ -74,6 +88,43 @@ struct Bootstrap {
     endpoint: u16,
     key: [u8; 32],
     requirements: RuntimeRequirements,
+    #[serde(default, skip_serializing_if = "ServiceSecrets::is_empty")]
+    secrets: ServiceSecrets,
+}
+
+pub(crate) fn complete(names: &[String], values: &ServiceSecrets) -> bool {
+    names.len() <= MAX_SERVICE_SECRETS
+        && names.len() == values.len()
+        && values.iter().all(|(name, value)| {
+            names.contains(name) && (1..=MAX_SECRET_BYTES).contains(&value.expose().len())
+        })
+}
+
+// Neither the agent's other assignments nor a monitor's startup deadline
+// may block on a message larger than the OS pipe buffer. The receiving end
+// requires a complete message and EOF before it can proceed.
+pub(crate) fn start_pipe(value: &impl Serialize) -> io::Result<io::PipeReader> {
+    let bytes = Zeroizing::new(encode(value)?);
+    if bytes.len() > MAX_BOOTSTRAP {
+        return Err(refused());
+    }
+    let (reader, mut writer) = io::pipe()?;
+    std::thread::Builder::new().spawn(move || {
+        if writer.write_all(&bytes).is_err() {
+            tracing::warn!("process closed its startup pipe early");
+        }
+    })?;
+    Ok(reader)
+}
+
+pub(crate) fn read_start<T: DeserializeOwned>(pipe: impl Read) -> io::Result<T> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    pipe.take(MAX_BOOTSTRAP as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BOOTSTRAP {
+        return Err(refused());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| refused())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,7 +161,10 @@ pub struct RuntimeLink {
     template: Option<TemplateId>,
     map: Option<MapId>,
     requirements: RuntimeRequirements,
+    secrets: ServiceSecrets,
     draining: bool,
+    checkpoint_frames: bool,
+    checkpointing: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
     reload: Option<reload::Instruction>,
@@ -120,12 +174,10 @@ impl RuntimeLink {
     /// Authenticate a managed launch using its inherited input pipe and the
     /// actual Java port. Standalone launches never read standard input.
     pub async fn register(port: u16) -> io::Result<Option<Self>> {
-        if env::var_os("ATOLL_RUNTIME_LINK").is_none() {
+        let Some(link_version) = env::var_os("ATOLL_RUNTIME_LINK") else {
             return Ok(None);
-        }
-        let bootstrap: Bootstrap =
-            serde_json::from_reader(io::stdin().lock().take(MAX_FRAME as u64))
-                .map_err(|_| refused())?;
+        };
+        let bootstrap: Bootstrap = read_start(io::stdin().lock())?;
         let identity = |name| env::var(name).map_err(|_| refused());
         let registration = Register {
             version: VERSION,
@@ -151,7 +203,10 @@ impl RuntimeLink {
             template,
             map,
             requirements: bootstrap.requirements,
+            secrets: bootstrap.secrets,
             draining: false,
+            checkpoint_frames: link_version == CHECKPOINT_LINK,
+            checkpointing: false,
             console: VecDeque::new(),
             arena: None,
             reload: None,
@@ -181,16 +236,28 @@ impl RuntimeLink {
         &self.requirements
     }
 
+    /// Move this generation's credentials to the server once. They never
+    /// enter the runtime requirements, reports, or reconnect records.
+    pub fn take_secrets(&mut self) -> ServiceSecrets {
+        std::mem::take(&mut self.secrets)
+    }
+
     /// A shutdown request is sticky for the remainder of this process.
     pub fn draining(&self) -> bool {
         self.draining
+    }
+
+    /// Mark reports while a periodic world save can interrupt ticks. Announce
+    /// it before starting the save, so even the first flush is covered.
+    pub fn set_checkpointing(&mut self, running: bool) {
+        self.checkpointing = running && self.checkpoint_frames && self.requirements.writable;
     }
 
     /// Send one sample and receive the current instruction. A timeout or any
     /// transport error invalidates this stream. Do not retry on a new socket.
     /// Leaves the mobs out when the sample would not fit into a frame with them.
     pub async fn report(&mut self, report: &RuntimeReport) -> io::Result<()> {
-        let bytes = report_bytes(report)?;
+        let bytes = report_bytes(report, self.checkpointing && report.phase.accepting())?;
         self.exchange(bytes).await
     }
 
@@ -335,6 +402,7 @@ pub(crate) struct MonitorLink {
     used: usize,
     connected: Instant,
     last_tick: Option<Instant>,
+    checkpoint_until: Option<Instant>,
 }
 
 impl MonitorLink {
@@ -360,21 +428,23 @@ impl MonitorLink {
             used: 0,
             connected: now,
             last_tick: None,
+            checkpoint_until: None,
         })
     }
 
-    pub(crate) fn bootstrap(&self, mut pipe: impl Write, launch: &Launch) -> io::Result<()> {
+    pub(crate) fn bootstrap(
+        &self,
+        launch: &Launch,
+        secrets: ServiceSecrets,
+    ) -> io::Result<io::PipeReader> {
         let pending = self.pending.as_ref().ok_or_else(refused)?;
         let grant = Bootstrap {
             endpoint: pending.listener.local_addr()?.port(),
             key: pending.key,
             requirements: launch.requirements.clone().ok_or_else(refused)?,
+            secrets,
         };
-        let bytes = serde_json::to_vec(&grant).map_err(|_| refused())?;
-        if bytes.len() >= MAX_FRAME {
-            return Err(refused());
-        }
-        pipe.write_all(&bytes)
+        start_pipe(&grant)
     }
 
     pub(crate) fn fresh(&self, now: Instant) -> bool {
@@ -382,6 +452,25 @@ impl MonitorLink {
             && self
                 .last_tick
                 .is_some_and(|t| now.duration_since(t) < TIMEOUT)
+    }
+
+    /// The process may still finish a checkpoint. Stalled ticks still close
+    /// admission and a disconnected runtime gets no extra time.
+    pub(crate) fn saving(&self, now: Instant) -> bool {
+        self.peer.is_some() && self.checkpoint_until.is_some_and(|until| now < until)
+    }
+
+    fn observe_tick(&mut self, now: Instant, advanced: bool, checkpoint: bool) {
+        if advanced {
+            self.last_tick = Some(now);
+            self.checkpoint_until = None;
+        }
+        if checkpoint {
+            self.checkpoint_until = self.last_tick.map(|last| last + CHECKPOINT_TIMEOUT);
+        } else if let Some(until) = &mut self.checkpoint_until {
+            // The save may have finished just before its tick was sampled.
+            *until = (*until).min(now + TIMEOUT);
+        }
     }
 
     /// Read at most one frame and answer it. Console lines are offered only
@@ -435,6 +524,7 @@ impl MonitorLink {
             return Ok(None);
         }
         self.used = 0;
+        let mut tick = None;
         let report = if let Some(pending) = &self.pending {
             if !serde_json::from_slice::<Register>(frame)
                 .is_ok_and(|r| pending.accepts(&r, launch, now))
@@ -446,6 +536,10 @@ impl MonitorLink {
             self.pending = None;
             RuntimeReport::default()
         } else {
+            let (checkpoint, frame) = match frame.strip_prefix(&[CHECKPOINT]) {
+                Some(frame) => (true, frame),
+                None => (false, frame),
+            };
             let report: RuntimeReport = serde_json::from_slice(frame).map_err(|_| refused())?;
             let old = previous.ok_or_else(refused)?;
             let mut requirements = launch.requirements.clone().ok_or_else(refused)?;
@@ -454,15 +548,17 @@ impl MonitorLink {
                 self.active = self.offered;
             }
             requirements.release = self.active;
-            if !can_follow(old.phase, report.phase)
+            if (checkpoint && (!requirements.writable || !report.phase.accepting()))
+                || !can_follow(old.phase, report.phase)
                 || report.metrics.tick_count < old.metrics.tick_count
                 || report.validate(&requirements).is_err()
             {
                 return Err(refused());
             }
-            if report.metrics.tick_count > old.metrics.tick_count {
-                self.last_tick = Some(now);
-            }
+            tick = Some((
+                report.metrics.tick_count > old.metrics.tick_count,
+                checkpoint,
+            ));
             report
         };
         let mut reply = Vec::new();
@@ -534,6 +630,9 @@ impl MonitorLink {
         } else {
             console.drain(..offered);
         }
+        if let Some((advanced, checkpoint)) = tick {
+            self.observe_tick(now, advanced, checkpoint);
+        }
         Ok(Some(report))
     }
 }
@@ -544,15 +643,18 @@ fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
 
 // A failed report ends the server. The mobs are only a display, so a server
 // with many kinds reports without them instead.
-fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
-    let bytes = encode(report)?;
-    if bytes.len() < MAX_FRAME || report.mobs.is_none() {
-        return Ok(bytes);
+fn report_bytes(report: &RuntimeReport, checkpoint: bool) -> io::Result<Vec<u8>> {
+    let mut bytes = encode(report)?;
+    if bytes.len() + usize::from(checkpoint) >= MAX_FRAME && report.mobs.is_some() {
+        bytes = encode(&RuntimeReport {
+            mobs: None,
+            ..report.clone()
+        })?;
     }
-    encode(&RuntimeReport {
-        mobs: None,
-        ..report.clone()
-    })
+    if checkpoint {
+        bytes.insert(0, CHECKPOINT);
+    }
+    Ok(bytes)
 }
 
 fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {
@@ -571,10 +673,47 @@ mod tests {
     use super::*;
     use crate::monitor::tests::launch;
 
+    #[test]
+    fn both_start_pipes_carry_the_largest_escaped_grant() -> io::Result<()> {
+        let mut launch = launch()?;
+        launch.secret_names = (0..MAX_SERVICE_SECRETS)
+            .map(|i| format!("{i:064}"))
+            .collect();
+        let value = "\0".repeat(MAX_SECRET_BYTES);
+        let secrets: ServiceSecrets = launch
+            .secret_names
+            .iter()
+            .map(|name| (name.clone(), atoll_control::SecretValue::new(value.clone())))
+            .collect();
+        let handoff: ServiceSecrets = read_start(start_pipe(&secrets)?)?;
+        assert!(complete(&launch.secret_names, &handoff));
+        let link = MonitorLink::bind(&launch)?;
+        let grant: Bootstrap = read_start(link.bootstrap(&launch, handoff)?)?;
+        assert!(complete(&launch.secret_names, &grant.secrets));
+        assert!(
+            grant
+                .secrets
+                .values()
+                .all(|secret| secret.expose() == value)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_or_mismatched_secret_handoff_fails_closed() {
+        let names = ["assigned".into()];
+        let unexpected = ServiceSecrets::from([(
+            "other".into(),
+            atoll_control::SecretValue::new("synthetic".into()),
+        )]);
+        assert!(!complete(&names, &unexpected));
+        assert!(!complete(&names, &ServiceSecrets::new()));
+        assert!(read_start::<ServiceSecrets>(&b"{\"assigned\":\"unfinished"[..]).is_err());
+        assert!(read_start::<ServiceSecrets>(io::repeat(b' ')).is_err());
+    }
+
     fn register(launch: &Launch, link: &MonitorLink) -> io::Result<(u16, Register)> {
-        let mut bytes = vec![];
-        link.bootstrap(&mut bytes, launch)?;
-        let grant: Bootstrap = serde_json::from_slice(&bytes)?;
+        let grant: Bootstrap = read_start(link.bootstrap(launch, ServiceSecrets::new())?)?;
         Ok((
             grant.endpoint,
             Register {
@@ -748,7 +887,7 @@ mod tests {
             )
         };
         let sent = |report: &RuntimeReport| -> io::Result<RuntimeReport> {
-            let bytes = report_bytes(report)?;
+            let bytes = report_bytes(report, false)?;
             assert!(bytes.len() < MAX_FRAME, "{} bytes", bytes.len());
             serde_json::from_slice(&bytes).map_err(|_| refused())
         };
@@ -830,7 +969,10 @@ mod tests {
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,
+            secrets: ServiceSecrets::new(),
             draining: false,
+            checkpoint_frames: true,
+            checkpointing: false,
             console: VecDeque::new(),
             arena: None,
             reload: None,
@@ -919,6 +1061,59 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_legacy_monitor_gets_an_ordinary_report_during_a_save() -> io::Result<()> {
+        let (mut launch, mut link, mut runtime, report) = linked_pair()?;
+        launch.requirements.as_mut().ok_or_else(refused)?.writable = true;
+        runtime.requirements.writable = true;
+        runtime.checkpoint_frames = false;
+        runtime.set_checkpointing(true);
+        let now = Instant::now();
+        link.observe_tick(now, true, false);
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &report,
+            false,
+            &mut Vec::new(),
+        )
+        .await?;
+        assert!(!link.saving(now));
+        assert_eq!(report_bytes(&report, false)?, encode(&report)?);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_save_cannot_renew_its_own_stalled_tick_deadline() -> io::Result<()> {
+        let (mut launch, mut link, mut runtime, mut report) = linked_pair()?;
+        // The marker is private to the link and consumes no capability slot.
+        report.capabilities = (0..32).map(|id| format!("feature-{id}")).collect();
+        let first = Instant::now();
+        link.observe_tick(first, true, false);
+        let mut lines = Vec::new();
+        runtime.set_checkpointing(true);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(!link.saving(first), "this launch has no world writer");
+        launch.requirements.as_mut().ok_or_else(refused)?.writable = true;
+        runtime.requirements.writable = true;
+        runtime.set_checkpointing(true);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(link.saving(first));
+        let slow = first + Duration::from_secs(8);
+        link.observe_tick(slow, false, true);
+        assert!(link.saving(slow));
+        assert!(!link.fresh(slow));
+        let limit = first + CHECKPOINT_TIMEOUT;
+        link.observe_tick(limit, false, true);
+        assert!(!link.saving(limit));
+        link.observe_tick(limit, true, true);
+        assert!(link.saving(limit) && link.fresh(limit));
+        link.observe_tick(limit, false, false);
+        assert!(!link.saving(limit + TIMEOUT));
         Ok(())
     }
 

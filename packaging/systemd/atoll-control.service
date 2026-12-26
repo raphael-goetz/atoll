@@ -17,12 +17,13 @@ ExecStart=/usr/local/bin/atoll api serve --data-dir /var/lib/atoll/control $ATOL
 TimeoutStopSec=30
 Restart=on-failure
 RestartSec=5
-StateDirectory=atoll atoll/control
+# Keep the writable backup repository outside the control data directory.
+StateDirectory=atoll atoll/control atoll/backups
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/atoll
 UMask=0077
 
-# Hardening. The data directory is the only writable path.
+# Hardening
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

@@ -5,7 +5,10 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use atoll_store::{ReadTransaction, Table, WriteTransaction};
+use atoll_store::{
+    ReadTransaction, Table, WriteTransaction,
+    insights::{self, Fact},
+};
 use atoll_types::{
     AccountId, ApiError, AppealId, CaseId, ErrorCode, NetworkId, Timestamp,
     chat::{CaseSnapshot, MessageId, Outcome},
@@ -378,6 +381,28 @@ pub(crate) fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<()
     Ok(())
 }
 
+// All lifecycle changes, including appeals, update the unresolved count in
+// the same transaction. Privacy edits only redact already resolved cases.
+pub(crate) fn save(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    case: &Case,
+    version: Option<u64>,
+    at: Timestamp,
+) -> Result<(), ApiError> {
+    tx.put(CASES, &(network, case.id), case, version)?;
+    insights::case(
+        tx,
+        network,
+        case.id,
+        case.revision,
+        case.created_at,
+        case.status != Status::Resolved,
+        at,
+    )?;
+    Ok(())
+}
+
 fn charge(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
@@ -526,6 +551,15 @@ fn file(
             evidence,
         },
     )?;
+    if statements > 0 {
+        insights::record(
+            tx,
+            network,
+            (case.id, case.revision),
+            filing.at,
+            Fact::RepeatReport,
+        )?;
+    }
     for reference in references {
         push(
             &mut case,
@@ -592,7 +626,7 @@ fn file(
         };
         crate::notify::case(tx, network, &case, change, filing.at)?;
     }
-    tx.put(CASES, &(network, case.id), &case, version)?;
+    save(tx, network, &case, version, filing.at)?;
     Ok(Filed {
         case_id: case.id,
         created,
@@ -740,7 +774,7 @@ pub fn edit(
             close(tx, network, &case)?;
         }
     }
-    tx.put(CASES, &(network, id), &case, Some(row.version))?;
+    save(tx, network, &case, Some(row.version), at)?;
     Ok(case)
 }
 
@@ -811,7 +845,7 @@ pub fn reassign(
     }
     check_reassign(tx, network, &case, to)?;
     hand_over(&mut case, by, to, at)?;
-    tx.put(CASES, &(network, id), &case, Some(row.version))?;
+    save(tx, network, &case, Some(row.version), at)?;
     Ok(case)
 }
 
@@ -833,7 +867,7 @@ pub fn release_claims(
         let row = tx.get(CASES, &(network, *id))?.ok_or_else(missing)?;
         let mut case = row.value;
         hand_over(&mut case, by, None, at)?;
-        tx.put(CASES, &(network, *id), &case, Some(row.version))?;
+        save(tx, network, &case, Some(row.version), at)?;
     }
     Ok(held)
 }

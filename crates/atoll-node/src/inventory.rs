@@ -79,9 +79,11 @@ impl Inventory {
                 .map(|d| d.available_space())
         });
         Ok(Heartbeat {
+            world_recovery: true,
             network_id: config.network_id,
             node_id: config.node_id,
             generation: snapshot.generation,
+            service_secrets: true,
             labels: config.labels.clone(),
             architecture: std::env::consts::ARCH.into(),
             physical_cpus: System::physical_core_count().ok().map(|n| n as u32),

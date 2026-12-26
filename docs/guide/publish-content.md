@@ -6,10 +6,13 @@ lobby on its own. You never type a release ID or a hash.
 
 ## Publish a custom item
 
-Once per network, install the schemas: `kraken.schema.install_packs` for
-items, blocks, furniture, fonts, HUDs, mobs and sounds, and
-`kraken.schema.install_interactions` for menus, NPCs and holograms. Repeating a call is
-safe.
+`atoll up` installs the built-in schemas in its network at startup. In
+another network, a staff member with `content.read` and `cms.review` can
+choose **Install built-in types** in Kraken CMS. To install just the pack
+schemas, plan and apply `kraken.schema.install_packs` with `{}` in the
+network's scope. It includes items, blocks, furniture, fonts, HUDs, rigs, mobs, sounds, sound
+emitters and [scenes](#publish-a-scene). Menus, NPCs and holograms use
+`kraken.schema.install_interactions`. Repeating a call is safe.
 
 1. In Studio, open Kraken and create a draft in `dev`, or call
    `kraken.draft.create`.
@@ -129,8 +132,8 @@ The answer says `queued`, not opened: a refusal by the server is a warning in
 
 ### Find the player's UUID
 
-`player.lookup` returns a reference (`pref_…`), which these two operations
-do not accept. `player.resolve` returns the UUID in the field `player`, for
+`player.lookup` returns a reference (`pref_…`). Item delivery, menus and
+scenes need the UUID. `player.resolve` returns it in the field `player` for
 anyone who has joined the network:
 
 ```sh
@@ -225,6 +228,119 @@ Mobs can also appear by themselves with `spawn_rules`, but only on the
 survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the
 rules, the damage and the limits.
 
+## Publish a scene
+
+A scene plays privately for each viewer. Try this short camera move with
+a title, a burst of particles and a fade. In a Kraken draft, add an
+`atoll.scene` entry, version 1, with the key `demo:welcome`. Use the entry
+form in Studio or `kraken.draft.add`. Use this as the entry's `payload`.
+
+```json
+{
+  "duration_ticks": 120,
+  "cancellation": "skippable",
+  "tracks": [
+    {"kind": "camera", "cues": [
+      {"tick": 0, "value": {"position": [2, 2, 0], "yaw": 90, "pitch": 10}},
+      {"tick": 20, "value": {"position": [1, 3, 2], "yaw": 135, "pitch": 20}},
+      {"tick": 100, "value": {"position": [-3, 2, 0], "yaw": 270, "pitch": 10}}
+    ]},
+    {"kind": "text", "cues": [
+      {"tick": 0, "value": [{"text": "Welcome aboard!"}]}
+    ]},
+    {"kind": "particle", "cues": [
+      {"tick": 20, "value": {"particle": "minecraft:flame", "position": [0, 1, 0], "count": 7}}
+    ]},
+    {"kind": "fade", "cues": [
+      {"tick": 95, "value": {"fade_in_ticks": 5, "stay_ticks": 5, "fade_out_ticks": 10}}
+    ]}
+  ]
+}
+```
+
+Positions are offsets in blocks from the viewer's feet at the start, along
+the world axes. Angles are in degrees. At 20 ticks per second this takes
+about six seconds. The camera waits for chunks before moving, so later
+cues can take longer. The server splits long moves into windows of at
+most 59 ticks for the client to interpolate. Allow at least one tick for
+every 16 blocks horizontally, 16 vertically or 170 degrees of yaw. A wait
+of 30 seconds at 20 ticks per second ends the scene. The viewer's body
+stays in the world.
+
+Use up to 32 tracks, including at most one camera. Give each track 1 to
+4,096 cues with strictly increasing ticks from 0 through `duration_ticks`.
+At the same tick, the first track in the list goes first. A cancellation
+between cues prevents the next one, even at the same tick.
+
+The Java client shows the fade as a black glyph from the pack, enlarged
+on the title layer. The three times cover the screen, hold it and uncover
+it. Their sum must be positive and the fade must end within the scene.
+A title can use up to 80 characters across 32 spans, including translation
+keys. The latest scene text returns after the fade. A later title from a HUD or
+command takes precedence. Use particles with default options such as
+`minecraft:flame`, with 1 to 1,024 particles per burst.
+
+### Add a performer, sound or game event
+
+Append any of these tracks to `tracks`. Replace the IDs with the
+`entry_id` of a [rig](#publish-a-custom-mob) with a clip named `wave` and
+of a [sound](../development/sounds.md) in the same release.
+
+```json
+[
+  {"kind": "actor", "actor": {"kind": "rig", "id": "<rig entry_id>"},
+   "cues": [{"tick": 0, "value": "wave"}]},
+  {"kind": "sound", "cues": [{"tick": 5, "value": "<sound entry_id>"}]},
+  {"kind": "event", "cues": [{"tick": 100, "value": "intro_done"}]}
+]
+```
+
+Start each clip before the last tick so the actor has time to appear.
+Each actor track creates a private model at the scene origin. Use
+`"kind": "mob"` inside `actor` with a mob's ID to play a clip on its rig.
+The model has no combat or drops. NPCs have no clips.
+
+An event can signal the viewer's current match. Declare `intro_done` in
+the [game's `events`](../development/kraken-games.md#lobby-parkour). If
+several games in the release use the same component, all must declare it.
+The viewer needs `atoll:menu.emit`. A cue outside a match or without
+permission has no effect. Events cannot call operations or commands.
+
+### Play or stop a scene
+
+Run `pack.check` on the draft to catch missing clips. Review and publish
+as for an item. Wait for the instance to run the release and the viewer
+to apply its pack.
+
+Both operations require `instance.console` and `players.read`. An owner
+has both. An admin needs a role with `players.read` as well. Plan and
+apply `scene.play`. Take the instance and generation from `instance.list`,
+use the scene's permanent `entry_id` and supply one to four distinct
+[player UUIDs](#find-the-players-uuid) on that instance. Replace the
+sample generation and IDs below.
+
+```sh
+atoll ops call scene.play --plan --input '{
+  "network_id": "<network>", "group_id": "<group>",
+  "instance_id": "<instance>", "generation": 1,
+  "scene": "<scene entry_id>", "viewers": ["<player UUID>"]
+}'
+```
+
+Repeat the call with `--apply <plan ID>` in place of `--plan`. To end the
+current scene for those viewers, plan and apply `scene.stop` with the same
+input minus `scene`. Both operations check every viewer before queuing the
+request. After a `queued` receipt, check `instance.logs` for a later rejection.
+
+Press sneak to skip a `skippable` scene. Use `runtime_only` to disable
+skipping. Starting another scene replaces the current one for that viewer.
+Finishing, skipping, stopping, disconnecting, dying, transferring or
+reloading the content releases the camera, actors, audio and title. A
+scene does not resume when the viewer reconnects.
+
+Each viewer has a separate camera. Shared cameras, recording, branching
+and a visual timeline editor in Studio are unavailable.
+
 ## Roll back
 
 Restore an earlier release in Kraken (`kraken.release.restore`), then
@@ -300,5 +416,5 @@ drop a port that a running instance uses.
 
 Servers run with the settings of their template's
 [distro](../architecture/distros.md). The lobby and arena distros register
-no built-in game commands. Their console still answers `list` and
-`say <message>`; any other command is unknown there.
+no built-in game commands. The console answers `list` and `say <message>`.
+Use [scene operations](#play-or-stop-a-scene) to control playback.

@@ -173,10 +173,10 @@ impl Change for SetContentPolicy {
             warnings.push(
                 "Incompatible releases restart the servers of this group in place. Players leave the world during a restart".to_owned(),
             );
-            warnings.push(
-                "No checkpoint is restored on a rollback. World changes made on the new release stay"
-                    .to_owned(),
-            );
+            warnings.push(format!(
+                "A content rollback keeps changes made on the new release. Check group.get for a previous upgrade checkpoint. {}",
+                crate::rollout::CHECKPOINT_LIMIT
+            ));
         }
         let group = s
             .desired

@@ -16,6 +16,7 @@ mod observe;
 pub mod packs;
 mod reload;
 mod runtime;
+mod scenes;
 mod sounds;
 
 use std::{

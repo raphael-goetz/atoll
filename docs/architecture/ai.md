@@ -38,9 +38,10 @@ credential, the command exits without exposing even the demo tools.
    script [reviews in two steps](#review-from-a-script) instead.
    Put only the returned credential in `ATOLL_BUILD_AGENT` in the client
    environment. Keep it out of command arguments, configuration, logs and
-   source control. Rotate by issuing a replacement and revoking the old
-   reference through `token.revoke` with `--review`. Use `token.list` to
-   find the reference. See [credential lifecycle](../../crates/atoll-auth/README.md#credential-lifecycle).
+   source control. Use `token.list` to find its reference, then confirm
+   `token.rotate` with that `token_id` in the issuing staff session. Update
+   the client immediately. The old bearer stops working on apply. See
+   [credential lifecycle](../../crates/atoll-auth/README.md#credential-lifecycle).
 
 3. Save the following TOML as `~/.atoll/profiles/build.toml`, readable only
    by the operator. Named profiles resolve under this directory. An absolute
@@ -546,7 +547,8 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
 1. Start the host and sign in to Studio as a staff member of a network with
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
-   `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
+   `atoll.item` and `atoll.mob` with the other
+   [pack schemas](../guide/publish-content.md#publish-a-custom-item).
    `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
    and `atoll.hologram` with the default action catalog. **Install built-in
    types** in the content explorer of Kraken CMS installs both sets and all other types.

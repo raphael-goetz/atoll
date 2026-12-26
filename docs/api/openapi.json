@@ -7152,7 +7152,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7185,7 +7185,7 @@
           },
           "interval_minutes": {
             "default": 15,
-            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -7235,7 +7235,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7269,7 +7269,7 @@
           },
           "interval_minutes": {
             "default": 15,
-            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -7338,12 +7338,27 @@
                 "type": "integer"
               },
               "id": {
-                "description": "Sortable generation identifier.",
+                "description": "Stable generation identifier.",
                 "type": "string"
               },
               "objects": {
-                "description": "Distinct objects the generation references; zero if unknown.",
+                "description": "Distinct objects the generation references, zero if unknown.",
                 "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_checkpoint": {
+                "description": "Oldest captured world checkpoint in Unix seconds, if available.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "description": "Publication sequence, zero for legacy or unreadable generations.",
+                "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -7364,6 +7379,8 @@
             "required": [
               "id",
               "created_at",
+              "sequence",
+              "oldest_checkpoint",
               "objects",
               "stored_bytes"
             ],
@@ -7412,7 +7429,7 @@
               },
               "interval_minutes": {
                 "default": 15,
-                "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+                "description": "Minutes between scheduled attempts. Completion also depends on the\ntime needed to save and verify the data.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -7475,12 +7492,29 @@
                 "type": "integer"
               },
               "id": {
-                "description": "Sortable generation identifier.",
+                "description": "Generation identifier.",
                 "type": "string"
               },
               "objects": {
                 "description": "Distinct objects the generation references.",
                 "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_checkpoint": {
+                "default": null,
+                "description": "Oldest captured world checkpoint publication in Unix seconds, if known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sequence": {
+                "default": 0,
+                "description": "Publication order. Legacy generations have sequence zero.",
+                "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -7494,6 +7528,8 @@
             "required": [
               "id",
               "created_at",
+              "sequence",
+              "oldest_checkpoint",
               "objects",
               "stored_bytes"
             ],
@@ -7532,7 +7568,7 @@
               },
               "unreadable": {
                 "default": [],
-                "description": "File names of the manifests that cannot be read. Retention leaves them\nalone and frees no space until they are repaired or removed by hand.",
+                "description": "Manifests whose generations could not be checked. Retention preserves\nthem and skips object collection. Check access to the files and objects.",
                 "items": {
                   "type": "string"
                 },
@@ -7566,7 +7602,7 @@
                 "type": "integer"
               },
               "max_bytes": {
-                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "description": "Maximum bytes for manifests and objects. Retention can reclaim space\nwhen a verified generation stays and the incoming snapshot will fit.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [
@@ -7611,9 +7647,13 @@
             ]
           },
           "generations": {
+            "description": "Readable generations, unknown while the repository cannot be inspected.",
             "format": "uint",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "last_failure": {
             "anyOf": [
@@ -7648,6 +7688,26 @@
           "pending": {
             "type": "boolean"
           },
+          "repository_id": {
+            "description": "Public identity pinned to this installation, once configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings_revision": {
+            "description": "Revision of the settings bound to this repository.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "suspended": {
+            "description": "Writing, pruning and erasure expiry wait for reattachment after restore.",
+            "type": "boolean"
+          },
           "unsatisfied": {
             "description": "Empty when the policy is met.",
             "items": {
@@ -7658,12 +7718,15 @@
         },
         "required": [
           "config",
+          "repository_id",
+          "settings_revision",
           "generations",
           "bytes_held",
           "last_success",
           "last_failure",
           "last_prune",
           "pending",
+          "suspended",
           "unsatisfied"
         ],
         "title": "StatusOutput",
@@ -14195,6 +14258,13 @@
             "default": null,
             "description": "The author's own suite. The one of the template if absent."
           },
+          "secrets": {
+            "description": "Names requested by the game. Requires the secrets capability.\nNo credentials are available in a test or granted by a push.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "upload": {
             "$ref": "#/components/schemas/game.build.push.Input/$defs/FileUploadId",
             "description": "Finished asset upload with the component's bytes."
@@ -14280,17 +14350,23 @@
       },
       "game.deploy.Input": {
         "additionalProperties": false,
-        "description": "Name an existing game.",
         "properties": {
           "key": {
             "description": "Key given to `game.scaffold`.",
             "type": "string"
+          },
+          "secrets": {
+            "description": "Secret names to grant to this revision in dev. Each must be requested\nby the build. Omit to grant none, even on a replacement deployment.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "key"
         ],
-        "title": "GameRef",
+        "title": "DeployInput",
         "type": "object"
       },
       "game.deploy.Output": {
@@ -14320,6 +14396,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "secrets": {
+            "description": "Secret names explicitly granted to this template revision.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -14368,6 +14451,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "secrets": {
+                "description": "Secret names explicitly granted to this template revision.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -15953,6 +16043,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "secrets": {
+            "description": "Secret names explicitly granted to this template revision.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -16377,6 +16474,13 @@
               "game": {
                 "description": "Identifier under which results are stored.",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Names this game requests. A server template separately grants access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "settings": {
                 "additionalProperties": {
@@ -17379,6 +17483,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -17620,6 +17729,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -17667,12 +17804,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutSettings",
@@ -17825,7 +17990,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -17862,6 +18032,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.content.set.Output/$defs/SlotState",
@@ -17906,6 +18087,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -18763,6 +18964,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -19004,6 +19210,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -19051,12 +19285,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/RolloutSettings",
@@ -19209,7 +19471,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -19246,6 +19513,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.create.Output/$defs/SlotState",
@@ -19290,6 +19568,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -19943,6 +20241,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -20184,6 +20487,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -20231,12 +20562,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/RolloutSettings",
@@ -20389,7 +20748,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -20426,6 +20790,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/SlotState",
@@ -20470,6 +20845,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -21083,6 +21478,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -21324,6 +21724,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -21371,12 +21799,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/RolloutSettings",
@@ -21529,7 +21985,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -21566,6 +22027,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/SlotState",
@@ -21610,6 +22082,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -22223,6 +22715,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -22464,6 +22961,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -22511,12 +23036,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/RolloutSettings",
@@ -22669,7 +23222,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -22706,6 +23264,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/SlotState",
@@ -22750,6 +23319,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -23347,6 +23936,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -23588,6 +24182,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -23635,12 +24257,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/RolloutSettings",
@@ -23793,7 +24443,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -23830,6 +24485,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.get.Output/$defs/SlotState",
@@ -23874,6 +24540,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -24462,6 +25148,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -24827,6 +25518,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -24874,12 +25593,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/RolloutSettings",
@@ -25032,7 +25779,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -25069,6 +25821,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/SlotState",
@@ -25113,6 +25876,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -25599,6 +26382,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -25840,6 +26628,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -25887,12 +26703,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/RolloutSettings",
@@ -26045,7 +26889,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -26082,6 +26931,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.reconcile.Output/$defs/SlotState",
@@ -26126,6 +26986,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -26723,6 +27603,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -26964,6 +27849,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -27011,12 +27924,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/RolloutSettings",
@@ -27169,7 +28110,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -27206,6 +28152,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/SlotState",
@@ -27250,6 +28207,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -27973,6 +28950,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -28214,6 +29196,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -28261,12 +29271,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/RolloutSettings",
@@ -28419,7 +29457,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -28456,6 +29499,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/SlotState",
@@ -28500,6 +29554,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -28689,11 +29763,11 @@
           }
         },
         "additionalProperties": false,
-        "description": "Restore the previous revision of a running rollout, or confirm the\ncheckpoint restore of a halted writer upgrade.",
+        "description": "Roll back a deployment. On a halted world rollout, restore the recorded\ncheckpoints and start the previous template. Later world changes are lost.",
         "properties": {
           "group_id": {
             "$ref": "#/components/schemas/group.rollout.rollback.Input/$defs/GroupId",
-            "description": "Group with a running or halted rollout."
+            "description": "Group with a running, halted or completed irreversible rollout."
           },
           "network_id": {
             "$ref": "#/components/schemas/group.rollout.rollback.Input/$defs/NetworkId",
@@ -29097,6 +30171,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -29338,6 +30417,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -29385,12 +30492,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/RolloutSettings",
@@ -29543,7 +30678,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -29580,6 +30720,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/SlotState",
@@ -29624,6 +30775,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -30244,6 +31415,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -30485,6 +31661,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -30532,12 +31736,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/RolloutSettings",
@@ -30690,7 +31922,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -30727,6 +31964,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.scale.Output/$defs/SlotState",
@@ -30771,6 +32019,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -32144,6 +33412,11 @@
                 "const": "requested",
                 "description": "An operator requested the rollback.",
                 "type": "string"
+              },
+              {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
               }
             ]
           },
@@ -32385,6 +33658,34 @@
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Restoration": {
+            "description": "One attempt to restore lost serving capacity during a surge rollback.",
+            "properties": {
+              "attempts": {
+                "description": "Consecutive starts without a healthy replica.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lifetime": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime",
+                "description": "The latest replacement on the original revision."
+              },
+              "reason": {
+                "description": "The node's public failure reason, if this attempt failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "lifetime",
+              "attempts"
+            ],
+            "type": "object"
+          },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
             "properties": {
@@ -32432,12 +33733,40 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "incompatible_revisions": {
+                "description": "Earlier irreversible upgrades left these revisions unable to open the\nworld. Their checkpoint rollback is no longer the current rollout.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
               "reason": {
                 "description": "Why an automatic update needs replacement or failed to activate.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "recovery": {
+                "description": "What to do when a world upgrade cannot roll back automatically.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "restoration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Restoration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or paused attempt to restore the previous capacity."
               },
               "settings": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/RolloutSettings",
@@ -32590,7 +33919,12 @@
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
@@ -32627,6 +33961,17 @@
               "old": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime",
                 "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "restore": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only this lifetime may put the recorded checkpoint back."
               },
               "state": {
                 "$ref": "#/components/schemas/group.scaling.set.Output/$defs/SlotState",
@@ -32671,6 +34016,26 @@
               {
                 "const": "done",
                 "description": "Upgraded.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_capacity",
+                "description": "The original host or network lacks room for this startup peak.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The node is putting back the recorded save and launching its writer.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "The previous template did not report ready. A retry needs approval.",
+                "type": "string"
+              },
+              {
+                "const": "restored",
+                "description": "The previous template started from the restored checkpoint.",
                 "type": "string"
               }
             ]
@@ -33945,6 +35310,429 @@
           "rejection"
         ],
         "title": "Receipt",
+        "type": "object"
+      },
+      "insights.activity.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Range": {
+            "description": "UTC calendar buckets, including the current partial hour or day.",
+            "oneOf": [
+              {
+                "const": "24h",
+                "description": "Current hour and 23 preceding hours.",
+                "type": "string"
+              },
+              {
+                "const": "7d",
+                "description": "Today and six preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "30d",
+                "description": "Today and 29 preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "90d",
+                "description": "Today and 89 preceding days.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/insights.activity.Input/$defs/GroupId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional group for players and queues. Cases and support stay network-wide."
+          },
+          "range": {
+            "$ref": "#/components/schemas/insights.activity.Input/$defs/Range",
+            "default": "24h",
+            "description": "Calendar buckets including the current hour or day. Defaults to 24h."
+          }
+        },
+        "title": "ActivityInput",
+        "type": "object"
+      },
+      "insights.activity.Output": {
+        "$defs": {
+          "DailyPlayers": {
+            "description": "Distinct players online during one UTC day, including overnight stays.",
+            "properties": {
+              "estimated": {
+                "description": "Cardinality estimated from a fixed-size sketch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+                "description": "Midnight UTC."
+              }
+            },
+            "required": [
+              "start",
+              "estimated"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerPoint": {
+            "description": "Concurrent players in one hour or day.",
+            "properties": {
+              "peak": {
+                "description": "Highest concurrent count in the bucket.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+                "description": "Inclusive UTC bucket start."
+              }
+            },
+            "required": [
+              "start",
+              "peak"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Timing": {
+            "description": "Percentiles of completed durations. Null means no observations.",
+            "properties": {
+              "median_seconds": {
+                "description": "Upper bound of the bucket containing the middle observation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "p90_seconds": {
+                "description": "Upper bound of the bucket containing the 90th percentile.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "samples": {
+                "description": "Number of completed observations.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "samples",
+              "median_seconds",
+              "p90_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Network workload. A group selection affects only players and queues.",
+        "properties": {
+          "abandoned": {
+            "description": "Tickets abandoned before admission.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "as_of": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Time of this snapshot."
+          },
+          "counted_since": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Start of collection for this network, even if older data has expired."
+          },
+          "first_reply": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Time to a first staff response."
+          },
+          "from": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "First instant covered after collection and retention limits."
+          },
+          "groups": {
+            "description": "Groups with retained observations in this network.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/GroupId"
+            },
+            "type": "array"
+          },
+          "oldest_seconds": {
+            "description": "Age of the oldest such case, or null when none are open.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "online": {
+            "description": "Players connected now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peak": {
+            "description": "Highest concurrency across the selected buckets.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "players": {
+            "description": "Hourly or daily peaks, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/PlayerPoint"
+            },
+            "type": "array"
+          },
+          "queue": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Waits for admitted tickets."
+          },
+          "requested_from": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Beginning of the first calendar bucket requested."
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Time until a support conversation ended."
+          },
+          "unique": {
+            "description": "Daily estimates, today only for the hourly view.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/DailyPlayers"
+            },
+            "type": "array"
+          },
+          "unresolved": {
+            "description": "Currently open or claimed cases across the network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counted_since",
+          "requested_from",
+          "from",
+          "as_of",
+          "online",
+          "peak",
+          "players",
+          "unique",
+          "groups",
+          "queue",
+          "abandoned",
+          "unresolved",
+          "oldest_seconds",
+          "first_reply",
+          "resolution"
+        ],
+        "title": "Activity",
+        "type": "object"
+      },
+      "insights.cases.Input": {
+        "additionalProperties": false,
+        "title": "OpenInput",
+        "type": "object"
+      },
+      "insights.cases.Output": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseRow": {
+            "description": "One unresolved case, available only to case readers.",
+            "properties": {
+              "claimed": {
+                "description": "Whether a moderator owns the case.",
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/components/schemas/insights.cases.Output/$defs/CaseId",
+                "description": "Use with moderation.case.get for the separately audited timeline."
+              },
+              "opened": {
+                "$ref": "#/components/schemas/insights.cases.Output/$defs/Timestamp",
+                "description": "Original opening time."
+              }
+            },
+            "required": [
+              "id",
+              "opened",
+              "claimed"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/insights.cases.Output/$defs/CaseRow"
+        },
+        "title": "Array_of_CaseRow",
+        "type": "array"
+      },
+      "insights.oversight.Input": {
+        "$defs": {
+          "Range": {
+            "description": "UTC calendar buckets, including the current partial hour or day.",
+            "oneOf": [
+              {
+                "const": "24h",
+                "description": "Current hour and 23 preceding hours.",
+                "type": "string"
+              },
+              {
+                "const": "7d",
+                "description": "Today and six preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "30d",
+                "description": "Today and 29 preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "90d",
+                "description": "Today and 89 preceding days.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/insights.oversight.Input/$defs/Range",
+            "default": "24h",
+            "description": "Calendar buckets including the current hour or day. Defaults to 24h."
+          }
+        },
+        "title": "OversightInput",
+        "type": "object"
+      },
+      "insights.oversight.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Privileged dashboard with its own coverage, independent of activity access.",
+        "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Time of this snapshot."
+          },
+          "counted_since": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Start of collection for this network, even if older data has expired."
+          },
+          "delivery_failures": {
+            "description": "Deliveries that exhausted retries.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "economy_adjustments": {
+            "description": "Authorized adjustments to the economy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "filter_overrides": {
+            "description": "Authorized filter overrides.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "First instant covered after collection and retention limits."
+          },
+          "lifted": {
+            "description": "Appeals that lifted the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reduced": {
+            "description": "Appeals that reduced the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeat_reports": {
+            "description": "Additional reports on an existing case.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requested_from": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Beginning of the first calendar bucket requested."
+          },
+          "reversals": {
+            "description": "Reductions and revocations, including appeal outcomes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upheld": {
+            "description": "Appeals that left the sanction unchanged.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counted_since",
+          "requested_from",
+          "from",
+          "as_of",
+          "repeat_reports",
+          "upheld",
+          "reduced",
+          "lifted",
+          "reversals",
+          "filter_overrides",
+          "delivery_failures",
+          "economy_adjustments"
+        ],
+        "title": "OversightReport",
         "type": "object"
       },
       "instance.console.send.Input": {
@@ -57497,6 +59285,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/map.template.get.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -57859,6 +59654,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/map.template.publish.Input/$defs/WorldPolicy",
@@ -58224,6 +60026,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/map.template.publish.Output/$defs/WorldPolicy",
@@ -68578,6 +70387,11 @@
           "node_id": {
             "$ref": "#/components/schemas/node.assignments.Input/$defs/NodeId",
             "description": "Must be bound to the calling node credential."
+          },
+          "world_recovery": {
+            "default": false,
+            "description": "The agent understands and enforces checkpoint instructions before launch.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -68802,6 +70616,26 @@
             ],
             "type": "object"
           },
+          "Checkpoint": {
+            "description": "Final checkpoint of an old writer generation.",
+            "properties": {
+              "digest": {
+                "description": "BLAKE3 digest of the checkpoint manifest.",
+                "type": "string"
+              },
+              "generation": {
+                "description": "World writer generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "generation",
+              "digest"
+            ],
+            "type": "object"
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -68913,6 +70747,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/WorldPolicy",
@@ -69256,6 +71097,17 @@
                   "integer",
                   "null"
                 ]
+              },
+              "world_change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/WorldChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Mandatory world verification or restore, bound to this assignment."
               }
             },
             "required": [
@@ -69274,6 +71126,55 @@
               "observed_at"
             ],
             "type": "object"
+          },
+          "WorldChange": {
+            "description": "Work the owning node must finish before launching this exact generation.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Check the stopped world against the previous writer's final save.",
+                "properties": {
+                  "verify": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "verify"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Also keep a separate copy that survives normal checkpoint rotation.",
+                "properties": {
+                  "preserve": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "preserve"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Replace the world with this verified checkpoint before starting.",
+                "properties": {
+                  "restore": {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/Checkpoint"
+                  }
+                },
+                "required": [
+                  "restore"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "restore_latest",
+                "description": "The original writer stopped without a final save. Verify and restore\nits last published checkpoint. No upgraded writer has started.",
+                "type": "string"
+              }
+            ]
           },
           "WorldPolicy": {
             "description": "World writes allowed by a template.",
@@ -70011,16 +71912,26 @@
                   "null"
                 ]
               },
+              "service_secrets": {
+                "description": "This agent can fetch assigned service secrets and pass them through stdin.",
+                "type": "boolean"
+              },
               "total_memory_bytes": {
                 "description": "Host memory in bytes.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "world_recovery": {
+                "default": false,
+                "description": "Can verify, retain and restore a world checkpoint before launch.",
+                "type": "boolean"
               }
             },
             "required": [
               "network_id",
               "node_id",
+              "world_recovery",
               "generation",
               "labels",
               "architecture",
@@ -71330,11 +73241,20 @@
               "null"
             ]
           },
+          "service_secrets": {
+            "description": "This agent can fetch assigned service secrets and pass them through stdin.",
+            "type": "boolean"
+          },
           "total_memory_bytes": {
             "description": "Host memory in bytes.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "world_recovery": {
+            "default": false,
+            "description": "Can verify, retain and restore a world checkpoint before launch.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -73069,6 +74989,65 @@
           "duplicates"
         ],
         "title": "ResultsReceipt",
+        "type": "object"
+      },
+      "node.secrets.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A node can name only the placement, never a service, environment or secret.",
+        "properties": {
+          "generation": {
+            "description": "Exact preparing process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/InstanceId",
+            "description": "Assigned instance."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.secrets.Input/$defs/NodeId",
+            "description": "Enrolled host."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "SecretRequest",
+        "type": "object"
+      },
+      "node.secrets.Output": {
+        "$defs": {
+          "SecretValue": {
+            "description": "One UTF-8 credential. Serialize only on the private node and startup links.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/components/schemas/node.secrets.Output/$defs/SecretValue"
+        },
+        "title": "Map_of_SecretValue",
         "type": "object"
       },
       "observe.get.Input": {
@@ -83356,20 +85335,292 @@
         "title": "SanctionPage",
         "type": "object"
       },
+      "scene.play.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/NetworkId"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/ContentId",
+            "description": "Permanent scene ID in the instance's release."
+          },
+          "viewers": {
+            "description": "Distinct online players on this instance. One command fits four viewers.",
+            "items": {
+              "$ref": "#/components/schemas/scene.play.Input/$defs/PlayerId"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "viewers",
+          "scene"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "scene.play.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at",
+          "state",
+          "rejection"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "scene.stop.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/NetworkId"
+          },
+          "viewers": {
+            "description": "Distinct online players on this instance. One command fits four viewers.",
+            "items": {
+              "$ref": "#/components/schemas/scene.stop.Input/$defs/PlayerId"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "viewers"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "scene.stop.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at",
+          "state",
+          "rejection"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
       "secret.delete.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "description": "Environment such as `dev` or `production`.",
             "type": "string"
           },
           "name": {
-            "description": "Secret name within the service.",
             "type": "string"
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.delete.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to the selected or only network."
+          },
           "service": {
-            "description": "Service such as a group or game name.",
             "type": "string"
+          },
+          "unbound": {
+            "default": false,
+            "description": "Delete an older credential which was never bound to a network.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -83381,12 +85632,28 @@
         "type": "object"
       },
       "secret.delete.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "properties": {
           "environment": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.delete.Output/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "service": {
             "type": "string"
@@ -83398,6 +85665,7 @@
           }
         },
         "required": [
+          "network_id",
           "environment",
           "service",
           "name",
@@ -83407,19 +85675,32 @@
         "type": "object"
       },
       "secret.list.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "default": null,
-            "description": "Only this environment.",
             "type": [
               "string",
               "null"
             ]
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.list.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Limit to one network within the current scope."
+          },
           "service": {
-            "default": null,
-            "description": "Only this service.",
             "type": [
               "string",
               "null"
@@ -83431,34 +85712,93 @@
       },
       "secret.list.Output": {
         "$defs": {
-          "Summary": {
-            "description": "One secret without its value.",
+          "Generation": {
             "properties": {
-              "environment": {
-                "type": "string"
+              "generation": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
-              "name": {
-                "type": "string"
+              "instance_id": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/InstanceId"
               },
-              "service": {
-                "type": "string"
-              },
-              "updated_at": {
-                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              "network_id": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/NetworkId"
               },
               "version": {
-                "description": "Increases with every rotation.",
+                "description": "Version delivered to this process before it started.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               }
             },
             "required": [
+              "network_id",
+              "instance_id",
+              "generation",
+              "version"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Summary": {
+            "properties": {
+              "deleted": {
+                "description": "A deleted secret stays visible until its last user exits.",
+                "type": "boolean"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "network_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/secret.list.Output/$defs/NetworkId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an unbound credential, which no server can fetch."
+              },
+              "service": {
+                "type": "string"
+              },
+              "stale_generations": {
+                "description": "Running lifetimes to replace after a rotation or deletion.",
+                "items": {
+                  "$ref": "#/components/schemas/secret.list.Output/$defs/Generation"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              },
+              "version": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "network_id",
               "environment",
               "service",
               "name",
               "version",
-              "updated_at"
+              "updated_at",
+              "deleted",
+              "stale_generations"
             ],
             "type": "object"
           },
@@ -83475,23 +85815,42 @@
         "type": "array"
       },
       "secret.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "environment": {
-            "description": "Environment such as `dev` or `production`.",
+            "description": "Deployment environment such as dev or production.",
             "type": "string"
           },
           "name": {
             "description": "Secret name within the service.",
             "type": "string"
           },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.set.Input/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to the selected or only network."
+          },
           "service": {
-            "description": "Service such as a group or game name.",
+            "description": "Name of the group that will use this secret.",
             "type": "string"
           },
           "value": {
-            "description": "The new value. Setting an existing secret rotates it.",
-            "type": "string"
+            "description": "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Setting an existing secret rotates it.",
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
@@ -83504,12 +85863,28 @@
         "type": "object"
       },
       "secret.set.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
         "properties": {
           "environment": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "network_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/secret.set.Output/$defs/NetworkId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "service": {
             "type": "string"
@@ -83521,6 +85896,7 @@
           }
         },
         "required": [
+          "network_id",
           "environment",
           "service",
           "name",
@@ -86950,6 +89326,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.create.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -87223,6 +89606,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.list.Output/$defs/WorldPolicy",
                 "default": "read_only",
@@ -87475,6 +89865,13 @@
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
               },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "world": {
                 "$ref": "#/components/schemas/template.publish.Input/$defs/WorldPolicy",
                 "default": "read_only",
@@ -87719,6 +90116,13 @@
                 "description": "Executable digest.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": "string"
+              },
+              "secrets": {
+                "description": "Up to 16 distinct secret names. The group supplies the service and environment.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "world": {
                 "$ref": "#/components/schemas/template.publish.Output/$defs/WorldPolicy",
@@ -88606,6 +91010,71 @@
         "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "title": "TokenId",
         "type": "string"
+      },
+      "token.rotate.Input": {
+        "$defs": {
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the bearer of an active delegation without changing its identity.",
+        "properties": {
+          "token_id": {
+            "$ref": "#/components/schemas/token.rotate.Input/$defs/TokenId",
+            "description": "Non-secret credential reference from the issuer's token list."
+          }
+        },
+        "required": [
+          "token_id"
+        ],
+        "title": "RotateToken",
+        "type": "object"
+      },
+      "token.rotate.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/token.rotate.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Bearer secret. Never log or cache in a receipt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "token",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
       },
       "upload.abort.Input": {
         "$defs": {
@@ -94155,7 +96624,7 @@
     },
     "/v1/operations/backup.configure": {
       "post": {
-        "description": "This can delete backups: when the new retention does not keep every existing generation, the plan names each one it deletes and applying it needs the production approval (ops.production), like backup.prune. Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled.",
+        "description": "This can delete backups. Setting or changing the destination or recipient, reducing retention or the limit, deleting generations and reattaching after restore need staff confirmation with ops.production. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient. Retention runs even when creation is disabled.",
         "operationId": "backup.configure",
         "parameters": [
           {
@@ -94288,7 +96757,7 @@
     },
     "/v1/operations/backup.create": {
       "post": {
-        "description": "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.",
+        "description": "Requests a backup on the next scheduler pass while backups are enabled. A settings change cancels pending requests. Follow the result with backup.status.",
         "operationId": "backup.create",
         "parameters": [
           {
@@ -94418,7 +96887,7 @@
     },
     "/v1/operations/backup.list": {
       "post": {
-        "description": "Reads only the repository manifests' public parts; no key is needed. A generation whose manifest cannot be read is listed with that file name in `unreadable`; it cannot be restored.",
+        "description": "Lists readable generations in publication order. Damaged manifests and incomplete generations appear first with their manifest name in `unreadable`. Use backup.verify to check object contents.",
         "operationId": "backup.list",
         "parameters": [
           {
@@ -100770,7 +103239,7 @@
     },
     "/v1/operations/group.rollout.rollback": {
       "post": {
-        "description": "Restore the previous revision of a running rollout or confirm a halted writer restore",
+        "description": "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template",
         "operationId": "group.rollout.rollback",
         "parameters": [
           {
@@ -100893,7 +103362,7 @@
             "session": []
           }
         ],
-        "summary": "Restore the previous revision of a running rollout or confirm a halted writer restore",
+        "summary": "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template",
         "x-capability": "network.write",
         "x-idempotent": false,
         "x-risk": "write",
@@ -101774,6 +104243,255 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.activity": {
+      "post": {
+        "description": "Network totals and UTC series. Unique players are estimates. Waits, first replies and resolutions use histogram upper bounds in seconds. Group filters apply only to players and queues. Open cases and connected players are current.",
+        "operationId": "insights.activity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.activity.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.activity.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show player peaks, queue waits, open cases and support times",
+        "x-capability": "insights.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.cases": {
+      "post": {
+        "description": "Open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.",
+        "operationId": "insights.cases",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.cases.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.cases.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect unresolved cases",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.oversight": {
+      "post": {
+        "description": "Network counts for repeat reports, appeal outcomes, sanction reversals, filter overrides, terminal delivery failures and authorized economy adjustments. No case text or identities.",
+        "operationId": "insights.oversight",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.oversight.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.oversight.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Review moderation outcomes and operational exceptions",
+        "x-capability": "insights.oversight",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -108700,7 +111418,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -108820,7 +111538,7 @@
             "session": []
           }
         ],
-        "summary": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them",
+        "summary": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -117843,6 +120561,98 @@
         "x-version": 1
       }
     },
+    "/v1/operations/node.secrets": {
+      "post": {
+        "description": "Node only. Resolves the template's names for this exact placement. Send the response only through the server's private startup pipe.",
+        "operationId": "node.secrets",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.secrets.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.secrets.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Deliver a preparing server's private startup credentials to its enrolled node",
+        "x-capability": "node.assignments",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/observe.get": {
       "post": {
         "description": "Stage of your observation. Success means stage active, never before the destination acknowledged.",
@@ -123005,9 +125815,275 @@
         "x-version": 1
       }
     },
+    "/v1/operations/scene.play": {
+      "post": {
+        "description": "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection",
+        "operationId": "scene.play",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/scene.play.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/scene.play.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection",
+        "x-capability": "instance.console",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/scene.stop": {
+      "post": {
+        "description": "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected",
+        "operationId": "scene.stop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/scene.stop.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/scene.stop.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected",
+        "x-capability": "instance.console",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/secret.delete": {
       "post": {
-        "description": "The service loses access at once. Older backups still hold the sealed value until they expire.",
+        "description": "Block starts that need this secret. Running servers retain their copies until exit. Older backups hold the sealed value until they expire.",
         "operationId": "secret.delete",
         "parameters": [
           {
@@ -123140,7 +126216,7 @@
     },
     "/v1/operations/secret.list": {
       "post": {
-        "description": "Values are never returned. Versions show when a secret was last rotated.",
+        "description": "Returns names, versions and running generations to replace after rotation or deletion. Values are never returned.",
         "operationId": "secret.list",
         "parameters": [
           {
@@ -123213,7 +126289,7 @@
             "session": []
           }
         ],
-        "summary": "List service secrets by environment and service, without values",
+        "summary": "List service secrets and servers still using old versions",
         "x-capability": "secrets.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -123223,7 +126299,7 @@
     },
     "/v1/operations/secret.set": {
       "post": {
-        "description": "Seals the value for one environment and service. Rotating replaces the value at once; the previous value stops working. The value never appears in plans, outputs, audit records or logs.",
+        "description": "Use 8 bytes to 8 KiB with no leading or trailing whitespace. Seal the value for a network, deployment environment and group. New servers get the new value. Restart existing servers to replace their copies. Replacing a production value requires staff confirmation with ops.production.",
         "operationId": "secret.set",
         "parameters": [
           {
@@ -126977,6 +130053,139 @@
           }
         ],
         "summary": "Revoke one of your credentials immediately",
+        "x-capability": "auth.tokens",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/token.rotate": {
+      "post": {
+        "description": "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
+        "operationId": "token.rotate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/token.rotate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/token.rotate.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
         "x-capability": "auth.tokens",
         "x-idempotent": false,
         "x-risk": "write",

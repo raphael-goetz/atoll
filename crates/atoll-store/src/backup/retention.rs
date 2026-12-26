@@ -16,8 +16,8 @@ pub struct Retention {
     pub daily: u32,
     /// Weeks with one retained generation each.
     pub weekly: u32,
-    /// Maximum bytes the repository may hold. A backup that would exceed it
-    /// fails and leaves every existing generation intact.
+    /// Maximum bytes for manifests and objects. Retention can reclaim space
+    /// when a verified generation stays and the incoming snapshot will fit.
     pub max_bytes: Option<u64>,
 }
 
@@ -37,13 +37,10 @@ type Period = fn(u64) -> u64;
 
 impl Retention {
     /// Select the generations to keep from `(id, created_at)` pairs, where
-    /// `created_at` is in Unix seconds.
+    /// `created_at` is in Unix seconds. Supply the oldest publication first.
     pub fn keep<'a>(&self, generations: &[(&'a str, u64)]) -> BTreeSet<&'a str> {
-        let mut sorted = generations.to_vec();
-        // Newest first; ties broken by ID so the choice is deterministic.
-        sorted.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(a.0)));
         let mut keep = BTreeSet::new();
-        if let Some((id, _)) = sorted.first() {
+        if let Some((id, _)) = generations.last() {
             keep.insert(*id);
         }
         // Weeks start on Monday; 1970-01-01 was a Thursday.
@@ -54,7 +51,7 @@ impl Retention {
         ];
         for (count, period) in buckets {
             let mut seen = BTreeSet::new();
-            for (id, created) in &sorted {
+            for (id, created) in generations.iter().rev() {
                 if seen.len() as u32 >= count {
                     break;
                 }

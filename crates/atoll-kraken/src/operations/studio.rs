@@ -453,6 +453,7 @@ impl Change for RegisterSchema {
                     | builtin::RIG
                     | builtin::SOUND
                     | builtin::SOUND_EMITTER
+                    | builtin::SCENE
             )
         {
             let mut error = invalid("choose a custom schema ID outside the built-in families");

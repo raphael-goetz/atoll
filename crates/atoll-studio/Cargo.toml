@@ -33,6 +33,7 @@ web-sys = { workspace = true, features = [
     "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "Storage",
     "Request", "RequestInit", "Response", "Headers", "MediaQueryList", "DomRect",
     "CanvasRenderingContext2d", "ImageBitmap", "Blob", "ImageData", "File",
+    "ClipboardEvent", "DataTransfer",
     "KeyboardEvent", "MouseEvent", "WheelEvent", "PointerEvent", "Event", "EventTarget",
 ] }
 

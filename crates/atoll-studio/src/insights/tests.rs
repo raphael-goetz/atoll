@@ -1,0 +1,359 @@
+use std::rc::Rc;
+
+use atoll_api::Limits;
+use atoll_auth::{Authenticator, players::Subject};
+use atoll_store::{Storage, Store};
+use atoll_types::{
+    AccountId, InstanceId,
+    insights::{DailyPlayers, PlayerPoint, Timing},
+    players::{Destination, PlayerRef, Profile},
+};
+use dioxus_history::{History, MemoryHistory};
+
+use super::*;
+use crate::{
+    App,
+    route_tests::{interact, member, open, sample_network, serve_raw, settle},
+};
+
+#[test]
+fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
+    let start = "2026-02-01T00:00:00Z".parse().unwrap();
+    let next = "2026-02-02T00:00:00Z".parse().unwrap();
+    let mut data = Activity {
+        coverage: Coverage {
+            counted_since: start,
+            requested_from: start,
+            from: start,
+            as_of: next,
+        },
+        online: 42,
+        peak: 93,
+        players: vec![
+            PlayerPoint { start, peak: 93 },
+            PlayerPoint {
+                start: next,
+                peak: 47,
+            },
+        ],
+        unique: vec![
+            DailyPlayers {
+                start,
+                estimated: 153,
+            },
+            DailyPlayers {
+                start: next,
+                estimated: 88,
+            },
+        ],
+        groups: vec![],
+        queue: Timing {
+            samples: 19,
+            median_seconds: Some(0),
+            p90_seconds: Some(130),
+        },
+        abandoned: 7,
+        unresolved: 5,
+        oldest_seconds: Some(7200),
+        first_reply: Timing {
+            samples: 6,
+            median_seconds: Some(4),
+            p90_seconds: Some(61),
+        },
+        resolution: Timing::default(),
+    };
+    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[1], false));
+    for label in [
+        "Players over time · 7 days · Daily · players",
+        "aria-label=\"Players over time by time in UTC\"",
+        "02 Feb UTC · Peak online 47 players · Unique players (estimate) 88 players",
+        "View data",
+        "<table",
+        "Time (UTC)",
+        "01 Feb",
+        ">93</td>",
+        ">153</td>",
+        ">47</td>",
+        ">88</td>",
+        "Admitted tickets",
+        "Abandoned tickets",
+        "90th percentile",
+        ">0s<",
+        "2m 10s",
+        "2h 0m",
+        "1m 1s",
+        "No sample",
+    ] {
+        assert!(html.contains(label), "missing {label}");
+    }
+    assert!(!html.contains("View unresolved cases"));
+    data.players[0].start = "2026-02-01T23:00:00Z".parse().unwrap();
+    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], true));
+    for label in [
+        "01 Feb 23:00",
+        "02 Feb 00:00",
+        "24 hours · Hourly · players",
+        "Estimate since midnight UTC",
+        "View unresolved cases",
+    ] {
+        assert!(html.contains(label), "missing {label}");
+    }
+    assert!(!html.contains("Unique players (estimate)"));
+    let limited = Coverage {
+        requested_from: "2025-11-05T00:00:00Z".parse().unwrap(),
+        ..data.coverage
+    };
+    let review = OversightReport {
+        coverage: limited,
+        counts: Default::default(),
+    };
+    let html = dioxus::ssr::render_element(board::oversight(&review, PERIODS[3]));
+    assert!(html.contains("Entire network · Since 2026-02-01 00:00:00 UTC"));
+    assert!(html.contains("selected range (90 days) starts before available data"));
+    assert!(html.contains("Counting since 2026-02-01"));
+    data.players.clear();
+    data.unique.clear();
+    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));
+    assert!(html.contains("No player activity in 24 hours"));
+    assert!(!html.contains("role=\"slider\""));
+}
+
+#[test]
+fn a_retired_group_remains_selectable_without_its_name() {
+    let (active, retired) = (GroupId::generate(), GroupId::generate());
+    let choices = group_choices(
+        &[Group {
+            id: active,
+            name: "Harbor".into(),
+        }],
+        &[active, retired],
+        Some(retired),
+    );
+    assert_eq!(choices.len(), 3);
+    assert_eq!(choices[0].label, "Entire network");
+    assert!(choices.contains(&Choice::new(active.to_string(), "Harbor")));
+    assert!(choices.contains(&Choice::new(retired.to_string(), retired.to_string())));
+}
+
+#[tokio::test]
+async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let supporter = member(&owner, &store, &base, network, "supporter").await;
+    let groups = control::list::<Group>(
+        &owner
+            .clone()
+            .with_scope(atoll_types::Scope::Network(network)),
+        "group.list",
+        json!({"network_id":network}),
+    )
+    .await
+    .unwrap();
+    let profile = Profile {
+        name: "Guest41".into(),
+        skin: None,
+    };
+    let subject = Subject {
+        network,
+        player: "00000000-0000-4000-8000-000000000041".parse().unwrap(),
+    };
+    Authenticator::new(store.clone())
+        .player_login(
+            subject,
+            profile,
+            Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "hub".into(),
+            },
+        )
+        .unwrap();
+    let subject = PlayerRef::generate();
+    let id = store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                AccountId::generate(),
+                subject,
+                "Private statement".into(),
+                &[],
+                Timestamp::now(),
+            )?
+            .case_id)
+        })
+        .unwrap()
+        .to_string();
+
+    open(
+        &owner,
+        "/insights",
+        &["Select a network to see its insights."],
+    )
+    .await;
+    let path = format!("/insights?network={network}");
+    let other = NetworkId::generate();
+    assert_eq!(
+        path.parse::<Route>().unwrap().with_network(Some(other)),
+        Route::insights(Some(other))
+    );
+    let mount = |client| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client);
+        dom.rebuild_in_place();
+        dom
+    };
+    let mut staff = mount(supporter);
+    let html = settle(&mut staff, "staff activity", |html| {
+        html.contains("Queue waits · Since") && html.contains("Players over time")
+    })
+    .await;
+    assert!(html.contains("Unresolved cases now"));
+    assert!(!html.contains("View unresolved cases") && !html.contains("Appeal outcomes"));
+    assert!(!html.contains(&id));
+    drop(staff);
+
+    let mut dom = mount(owner);
+    let html = settle(&mut dom, "the owner’s dashboard", |html| {
+        html.contains("View unresolved cases")
+            && html.contains("Appeal outcomes")
+            && html.contains("harbor")
+    })
+    .await;
+    assert!(
+        !html.contains(&id),
+        "no case is requested on opening the page"
+    );
+    for p in &PERIODS[1..] {
+        interact(&mut dom, &format!("insights-range-option-{}", p.id), None);
+        settle(&mut dom, p.label, |html| {
+            html.contains("Queue waits · Since")
+                && html.contains("Entire network · Since")
+                && html
+                    .matches(&format!(
+                        "selected range ({}) starts before available data",
+                        p.label
+                    ))
+                    .count()
+                    == 2
+        })
+        .await;
+    }
+    interact(&mut dom, "insights-cases", None);
+    let html = settle(&mut dom, "the scoped case link", |html| html.contains(&id)).await;
+    assert!(
+        html.contains(&format!("/support?network={network}"))
+            && html.contains(&format!("case={id}"))
+    );
+    for private in ["Private statement", "Guest41", &subject.to_string()] {
+        assert!(!html.contains(private));
+    }
+    interact(&mut dom, "insights-cases", None);
+    assert!(!dioxus::ssr::render(&dom).contains(&id));
+    interact(&mut dom, "insights-group", Some(&groups[0].id.to_string()));
+    let html = settle(&mut dom, "the empty server group", |html| {
+        html.contains("No player activity since")
+    })
+    .await;
+    assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn insights_loads_all_open_cases_across_api_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            page_size: 25,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = sample_network(&owner, &store).await;
+    store
+        .write(|tx| {
+            let staff = AccountId::generate();
+            for _ in 0..101 {
+                atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Private report".into(),
+                    &[],
+                    Timestamp::now(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/insights?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the case disclosure", |html| {
+        html.contains("View unresolved cases")
+    })
+    .await;
+    interact(&mut dom, "insights-cases", None);
+    let html = settle(&mut dom, "all 101 cases in the paged table", |html| {
+        html.contains("1–25 of 101")
+    })
+    .await;
+    assert!(!html.contains("Private report"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn insights_case_reader_without_assist_gets_the_audited_timeline_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    crate::route_tests::change(&owner, "role.create", json!({
+        "name":"reviewer", "capabilities":["system.read", "network.read", "moderation.read", "insights.read"]
+    })).await;
+    let reader = member(&owner, &store, &base, network, "reviewer").await;
+    let id = store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                AccountId::generate(),
+                PlayerRef::generate(),
+                "Case statement".into(),
+                &["Private evidence".into()],
+                Timestamp::now(),
+            )?
+            .case_id)
+        })
+        .unwrap();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/support?network={network}&case={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(reader);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the case timeline without assist", |html| {
+        html.contains("Case statement")
+    })
+    .await;
+    assert!(
+        html.contains("Case timeline")
+            && html.contains("Preserved evidence requires separate access")
+    );
+    assert!(
+        !html.contains("Private evidence") && !html.contains("AI moderation assist unavailable")
+    );
+    server.abort();
+}

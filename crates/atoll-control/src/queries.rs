@@ -317,6 +317,9 @@ pub struct Poll {
     /// Last applied snapshot. Omit on restart for a complete resync.
     #[serde(default)]
     pub after: u64,
+    /// The agent understands and enforces checkpoint instructions before launch.
+    #[serde(default)]
+    pub world_recovery: bool,
 }
 
 /// Everything required to adopt or launch this lifetime.
@@ -328,6 +331,9 @@ pub struct Work {
     /// Cancellation cursor to echo only after earlier live offers have settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<u64>,
+    /// Mandatory world verification or restore, bound to this assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_change: Option<crate::WorldChange>,
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
@@ -376,15 +382,28 @@ impl Query for Poll {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
+                    let group = s.desired.group(a.group_id)?;
+                    let world_change = group
+                        .rollout
+                        .as_ref()
+                        .map(|r| r.world_change(a))
+                        .transpose()?
+                        .flatten();
+                    // Older agents ignore unrecognized Work fields. Never
+                    // give one a launch it cannot execute safely.
+                    if world_change.is_some() && !self.world_recovery {
+                        continue;
+                    }
                     assignments.push(Work {
                         withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
+                        world_change,
                         arena_command: s.desired.arena_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
                         assignment: instruction,
                         map_id: crate::maps::assigned_map(tx, a)?,
-                        environment: s.desired.group(a.group_id)?.environment.clone(),
+                        environment: group.environment.clone(),
                     });
                 }
             }

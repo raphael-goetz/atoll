@@ -120,6 +120,27 @@ fn proxy_error(error: atoll_proxy::ProxyError) -> ApiError {
     ApiError::new(ErrorCode::Unavailable, error.to_string())
 }
 
+// Only the bundled listener has proof that all of its previous sockets
+// are gone. Run before serving either listener. Each epoch closes through
+// the normal disconnect transaction, so an interrupted restart can resume.
+fn recover_local_edge(
+    store: atoll_store::Store,
+    network: atoll_types::NetworkId,
+    proxy: InstanceId,
+) -> Result<atoll_control::admission::Authority, ApiError> {
+    let seats = atoll_control::admission::Authority::managed(store.clone(), network);
+    seats
+        .recover_local_edge()
+        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
+    let auth = Authenticator::new(store.clone());
+    for stale in atoll_auth::players::recover_edge_sessions(&store, network)? {
+        if stale.session().destination.proxy == proxy {
+            auth.player_disconnect(stale.subject(), stale.session().epoch)?;
+        }
+    }
+    Ok(seats)
+}
+
 pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
     let address = |name, port| {
         args.get_one::<SocketAddr>(name)
@@ -208,12 +229,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
     let (publisher, directory) =
         DirectoryPublisher::new(Snapshot::new(0, vec![]).map_err(proxy_error)?);
-    let seats = atoll_control::admission::Authority::managed(store.clone(), seed.network_id);
-    let recovery = seats.clone();
-    tokio::task::spawn_blocking(move || recovery.recover_local_edge())
-        .await
-        .map_err(|_| unavailable("Seat recovery worker stopped"))?
-        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
+    let recovery_store = store.clone();
+    let network = seed.network_id;
+    let seats =
+        tokio::task::spawn_blocking(move || recover_local_edge(recovery_store, network, proxy_id))
+            .await
+            .map_err(|_| unavailable("Seat recovery worker stopped"))??;
     let proxy = Proxy::new(
         ProxyConfig {
             listen: public,
@@ -627,6 +648,64 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insights_close_disconnected_local_players_after_a_bundled_restart() -> anyhow::Result<()> {
+        use atoll_auth::players::{Subject, recover_edge_sessions};
+        use atoll_store::{Store, insights};
+        use atoll_types::{
+            NetworkId,
+            insights::Range,
+            players::{Destination, Profile},
+        };
+
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let proxy = InstanceId::generate();
+        {
+            let store = Store::open(dir.path())?;
+            store.write(|tx| insights::start(tx, network, Timestamp::now()))?;
+            let auth = Authenticator::new(store.clone());
+            auth.player_login(
+                Subject {
+                    network,
+                    player: "00000000-0000-4000-8000-000000000033".parse()?,
+                },
+                Profile {
+                    name: "Guest33".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy,
+                    backend: InstanceId::generate(),
+                    world: "hub".into(),
+                },
+            )?;
+            let view = store
+                .read(|tx| insights::activity(tx, network, None, Range::Days7, Timestamp::now()))?;
+            assert_eq!(view.online, 1);
+            // Drop the host and its durable store without a disconnect.
+        }
+        let store = Store::open(dir.path())?;
+        assert_eq!(recover_edge_sessions(&store, network)?.len(), 1);
+        recover_local_edge(store.clone(), network, proxy)?;
+        recover_local_edge(store.clone(), network, proxy)?;
+        assert!(recover_edge_sessions(&store, network)?.is_empty());
+        let now = Timestamp::now();
+        let tomorrow = now.checked_add(Duration::from_secs(86_400)).unwrap();
+        store.read(|tx| {
+            assert_eq!(
+                insights::activity(tx, network, None, Range::Days7, now)?.online,
+                0
+            );
+            let view = insights::activity(tx, network, None, Range::Days7, tomorrow)?;
+            assert_eq!(view.online, 0);
+            assert_eq!(view.players.last().unwrap().peak, 0);
+            assert_eq!(view.unique.last().unwrap().estimated, 0);
+            Ok(())
+        })?;
+        Ok(())
+    }
 
     #[test]
     fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {

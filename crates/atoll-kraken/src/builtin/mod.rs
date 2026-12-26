@@ -79,6 +79,8 @@ pub const HUD: &str = "atoll.hud";
 pub const SOUND: &str = "atoll.sound";
 /// Placed sound with an area and a schedule.
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
+/// A private, cancellable timeline with references to released actors and sounds.
+pub const SCENE: &str = "atoll.scene";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
@@ -86,7 +88,17 @@ pub const RIG: &str = "atoll.rig";
 /// Schemas whose definitions become part of a Java pack. See [in_pack] for
 /// NPCs and furniture, which only join it since [NPC_VERSION] and
 /// [FURNITURE_VERSION].
-pub const PACK_SCHEMAS: [&str; 8] = [FONT, HUD, BLOCK, ITEM, RIG, MOB, SOUND, SOUND_EMITTER];
+pub const PACK_SCHEMAS: [&str; 9] = [
+    FONT,
+    HUD,
+    BLOCK,
+    ITEM,
+    RIG,
+    MOB,
+    SOUND,
+    SOUND_EMITTER,
+    SCENE,
+];
 /// Whether an entry of this schema and version becomes part of a Java pack.
 /// A release without any of them needs no pack.
 pub fn in_pack(schema: &str, version: u32) -> bool {
@@ -250,6 +262,7 @@ impl BindingCatalog {
             mob_schema(),
             sound_schema(),
             sound_emitter_schema(),
+            scene_schema(),
             furniture_schema(&self.actions),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
@@ -328,7 +341,7 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pack_schemas() -> [Schema; 9] {
+pub(crate) fn pack_schemas() -> [Schema; 10] {
     [
         item_schema(),
         block_schema(),
@@ -338,6 +351,7 @@ pub(crate) fn pack_schemas() -> [Schema; 9] {
         mob_schema(),
         sound_schema(),
         sound_emitter_schema(),
+        scene_schema(),
         furniture_schema(&ActionCatalog::default()),
     ]
 }
@@ -355,6 +369,10 @@ fn sound_schema() -> Schema {
 
 fn sound_emitter_schema() -> Schema {
     definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
+}
+
+fn scene_schema() -> Schema {
+    definition::<atoll_content::Scene>(SCENE, "Scene")
 }
 
 /// Does a stored built-in schema have the fields this build installs? A
@@ -607,6 +625,12 @@ pub(crate) fn validate(
             MOB => return mob::mob_dependencies(id, payload),
             SOUND => return sound::dependencies(id, payload),
             SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
+            SCENE => {
+                let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
+                    crate::schema::field_error(id, "", "use the fields in the scene schema")
+                })?;
+                return content::dependencies(id, scene.analyze());
+            }
             _ => {}
         }
     }

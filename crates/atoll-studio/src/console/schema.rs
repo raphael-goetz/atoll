@@ -243,9 +243,38 @@ impl Form {
     }
 }
 
+// Password inputs silently remove CR and LF. Inspect the native clipboard
+// event before the browser updates the field. Fail closed if access is denied.
+fn pasted_text(_event: &ClipboardEvent) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use dioxus::web::WebEventExt;
+        use web_sys::wasm_bindgen::JsCast;
+        _event
+            .try_as_web_event()?
+            .dyn_into::<web_sys::ClipboardEvent>()
+            .ok()?
+            .clipboard_data()?
+            .get_data("text/plain")
+            .ok()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+pub(super) fn check_secret_paste(text: Option<&str>) -> Result<(), &'static str> {
+    match text {
+        Some(text) if !text.contains(['\r', '\n']) => Ok(()),
+        _ => Err(
+            "Paste a single line. For multiline secrets, pipe the JSON input to the CLI with atoll ops call secret.set --plan --input - and apply the same input from stdin.",
+        ),
+    }
+}
+
 #[component]
 pub(super) fn Control(
     field: Field,
+    #[props(default)] service_secret: bool,
     disabled: bool,
     on_edit: EventHandler<String>,
     on_validate: EventHandler<()>,
@@ -258,6 +287,7 @@ pub(super) fn Control(
         required,
         hint,
     } = field;
+    let mut paste_error = use_signal(|| None::<&'static str>);
     let id = format!("op-{name}");
     let hint = (!hint.is_empty()).then_some(hint);
     if matches!(kind, Kind::Boolean | Kind::Choice(_)) {
@@ -282,6 +312,28 @@ pub(super) fn Control(
         Kind::Json => TextKind::Multiline,
         _ => TextKind::Text,
     };
+    if service_secret && kind == TextKind::Password {
+        return rsx! {
+            div {
+                onpaste: move |event: ClipboardEvent| {
+                    if let Err(message) = check_secret_paste(pasted_text(&event).as_deref()) {
+                        event.prevent_default();
+                        on_edit.call(String::new());
+                        paste_error.set(Some(message));
+                    }
+                },
+                TextField { id, label: name, value: raw, kind, required, disabled, hint,
+                    error: paste_error().map(str::to_owned).or(error),
+                    autocomplete: "off",
+                    on_edit: move |value| {
+                        paste_error.set(None);
+                        on_edit.call(value);
+                    },
+                    on_validate: move |_| on_validate.call(())
+                }
+            }
+        };
+    }
     rsx! {
         TextField { id, label: name, value: raw, kind, required, disabled, hint, error,
             autocomplete: "off", on_edit, on_validate: move |_| on_validate.call(()) }

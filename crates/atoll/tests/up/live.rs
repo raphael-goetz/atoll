@@ -294,6 +294,11 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let sound = json!({"variants": [{"source": {"kind": "file",
         "asset": asset("port:sounds/bell.ogg")}}]});
     let sound = add("port:bell", "atoll.sound", sound).await?;
+    let scene = json!({"duration_ticks": 40, "cancellation": "skippable", "tracks": [
+        {"kind": "sound", "cues": [{"tick": 0, "value": sound}]},
+        {"kind": "text", "cues": [{"tick": 10, "value": [{"text": "Welcome ashore"}]}]}
+    ]});
+    add("port:arrival", "atoll.scene", scene).await?;
     let emitter = json!({"sound": sound, "area": {"kind": "everywhere"},
         "place": {"kind": "template", "template": atoll_types::TemplateId::generate()}});
     add("port:harbor", "atoll.sound_emitter", emitter).await?;

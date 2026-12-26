@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, error::Error, fs, path::Path, sync::Arc};
 
 use atoll_game_host::{
     Budget, BuildError, Capability, Effect, EndReason, GameHost, GameManifest, HostPolicy,
-    MatchStatus, ReloadPolicy, RoundOutcome, testing,
+    MatchStatus, ReloadPolicy, RoundOutcome, SecretSource, testing,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,81 @@ fn manifest(game: &str, version: &str) -> GameManifest {
 
 fn host() -> Result<GameHost> {
     Ok(GameHost::new(HostPolicy::default())?)
+}
+
+struct Credentials;
+
+impl SecretSource for Credentials {
+    fn expose(&self, name: &str) -> Option<&str> {
+        match name {
+            "signing" => Some("synthetic-value-for-this-test"),
+            "another" => Some("another-test-value"),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn a_build_reads_only_names_both_it_and_the_template_grant() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let requested = manifest("fixture", "1")
+        .with_setting("required_secret", "signing")
+        .with_secret("signing");
+    let offline = host()?;
+    let denied = offline.activate(requested.clone(), &bytes).unwrap_err();
+    assert!(matches!(denied, BuildError::Trial(ref s) if s.contains("credential denied")));
+
+    let host = host()?.with_secrets(Arc::new(Credentials));
+    host.activate(requested.clone(), &bytes)?;
+    let mut game = host.create_match(1, 0, "fixture")?;
+    assert_eq!(&game.log()[..2], ["[redacted]", "credential received"]);
+    assert!(game.take_effects().is_empty());
+    game.signal("secret", "another");
+    game.signal("secret", "missing");
+    game.signal("secret", "signing");
+    assert_eq!(game.refusals().len(), 2);
+    assert!(
+        game.refusals()
+            .iter()
+            .all(|r| r.capability == Capability::Secrets)
+    );
+    assert_eq!(game.log().last().map(String::as_str), Some("secret ok"));
+
+    let rejected = host
+        .activate(requested.with_setting("mode", "reject-secret"), &bytes)
+        .unwrap_err();
+    assert!(matches!(rejected, BuildError::Trial(ref s) if s.contains("[redacted]")));
+
+    // A replacement loses the grant even when the old instance had it.
+    let (replacement, _) = host.activate(manifest("fixture", "2"), &bytes)?;
+    game.assign(replacement);
+    game.signal("secret", "signing");
+    assert_eq!(game.log().last().map(String::as_str), Some("secret denied"));
+    Ok(())
+}
+
+#[test]
+fn invalid_secret_requests_are_rejected_before_loading_the_component() -> Result {
+    let host = host()?;
+    let valid = manifest("fixture", "1").with_secret("signing");
+    let mut no_capability = valid.clone();
+    no_capability.capabilities.remove(&Capability::Secrets);
+    for bad in [
+        no_capability,
+        valid.clone().with_secret("signing"),
+        valid.clone().with_secret("../another"),
+        valid.with_secret(""),
+    ] {
+        assert!(matches!(host.load(bad, &[]), Err(BuildError::Manifest(_))));
+    }
+    let mut policy = HostPolicy::default();
+    policy.permitted.remove(&Capability::Secrets);
+    let strict = GameHost::new(policy)?;
+    assert!(matches!(
+        strict.load(manifest("fixture", "1").with_secret("signing"), &[]),
+        Err(BuildError::NotPermitted(Capability::Secrets))
+    ));
+    Ok(())
 }
 
 #[test]
@@ -370,7 +445,7 @@ fn invalid_builds_fail_before_play_and_keep_the_previous_build() -> Result {
         matches!(
             imported,
             Err(BuildError::NotPermitted(
-                Capability::Teleport | Capability::Blocks
+                Capability::Teleport | Capability::Blocks | Capability::Secrets
             ))
         ),
         "{imported:?}"

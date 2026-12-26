@@ -79,7 +79,7 @@ mod tests {
             })
             .unwrap();
         let ran = store.run_migrations(crate::STORE_MIGRATIONS).unwrap();
-        assert_eq!(ran, [DROP_UNVERIFIED.id]);
+        assert_eq!(ran.first(), Some(&DROP_UNVERIFIED.id));
         store
             .read(|tx| {
                 assert!(tx.scan(CODES)?.is_empty());

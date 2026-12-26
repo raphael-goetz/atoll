@@ -44,7 +44,10 @@ pub(crate) fn install(
     })
 }
 
-fn load((view, release): &(View, ReleaseId), staged: Option<&[u8]>) -> Result<HudContent> {
+pub(crate) fn load(
+    (view, release): &(View, ReleaseId),
+    staged: Option<&[u8]>,
+) -> Result<HudContent> {
     let registry = view
         .artifact(REGISTRY_ARTIFACT)
         .or(staged)
@@ -62,18 +65,12 @@ fn load((view, release): &(View, ReleaseId), staged: Option<&[u8]>) -> Result<Hu
 impl Commands {
     /// Validate the complete registry away from the tick. The relay and its
     /// scopes and slot handles stay in place when the boundary runs.
-    pub(crate) fn reload(
-        &self,
-        active: &(View, ReleaseId),
-        staged: Option<&[u8]>,
-    ) -> Result<impl FnOnce() + Send + 'static> {
+    pub(crate) fn reload(&self, content: HudContent) -> Result<impl FnOnce() + Send + 'static> {
         let huds = self.huds.clone().context("HUD runtime not installed")?;
-        let content = load(active, staged)?;
         Ok(move || huds.replace(content))
     }
 
-    /// The installed runtime, for inspection.
-    #[cfg(test)]
+    /// The installed runtime shared with scene titles.
     pub(crate) fn huds(&self) -> Option<&Huds> {
         self.huds.as_ref()
     }

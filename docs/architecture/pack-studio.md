@@ -1,8 +1,8 @@
 # Checking and publishing packs in Studio
 
-Choose a network. On a fresh installation use **Kraken CMS → Explorer →
-Install built-in types** as a staff reviewer. This installs the item, block,
-font, HUD and mob definitions together with all other built-in types.
+Choose a network. The network of `atoll up` already has all built-in
+types. In another network use **Kraken CMS → Explorer → Install built-in
+types** as a staff reviewer. This includes [scenes](../guide/publish-content.md#publish-a-scene).
 Open **Kraken CMS → Packs**. Pick a saved draft or a
 retained deployment in the current environment. Java 26.4.1 is the playable
 target. Java 1.21.4 is a compiler compatibility profile. Selecting a target

@@ -150,6 +150,65 @@ fn modes_are_mutually_exclusive() {
 }
 
 #[test]
+fn offline_restore_lists_recovery_candidates_without_a_key_or_host() -> anyhow::Result<()> {
+    use atoll_store::{
+        Store,
+        backup::{BackupOptions, RecoveryKey, Repository},
+    };
+
+    let data = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
+    let mut options = BackupOptions {
+        dedup_key: [7; 32].into(),
+        max_bytes: None,
+        created_at: Some(1_000),
+    };
+    let first = store.backup(&repo, &options)?;
+    options.created_at = Some(2_000);
+    let damaged = store.backup(&repo, &options)?;
+    drop(store);
+    data.close()?;
+    let broken = format!("{}.json", damaged.id);
+    std::fs::write(root.path().join("generations").join(&broken), b"{")?;
+    let restore = |args: &[&str]| {
+        command()
+            .args(["--json", "restore", "--repository"])
+            .arg(root.path())
+            .args(args)
+            .output()
+    };
+    let listed = restore(&["--list"])?;
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout)?,
+        json!({"generations": [first], "unreadable": [broken]})
+    );
+    assert_eq!(
+        restore(&["--list", "--verify-only"])?.status.code(),
+        Some(2)
+    );
+    assert_eq!(restore(&["--verify-only"])?.status.code(), Some(2));
+    let key_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(key_file.path(), key.encode().as_bytes())?;
+    let check = restore(&[
+        "--verify-only",
+        "--recovery-key",
+        key_file.path().to_str().unwrap(),
+    ])?;
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        message.contains(&broken) && message.contains(&first.id),
+        "{check:?}"
+    );
+    assert_eq!(restore(&["--target", "unused"])?.status.code(), Some(2));
+    Ok(())
+}
+
+#[test]
 fn owner_bootstrap_is_local_single_use_and_redacts_credentials() {
     let data = tempfile::tempdir().unwrap();
     let bootstrap = |handle: &str| {
@@ -594,7 +653,7 @@ fn stdio_session(path: &std::path::Path, token: &str) {
 }
 
 #[tokio::test]
-async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
+async fn local_mcp_migrates_the_store_and_checks_newer_migrations_for_compatibility() {
     use atoll_ops::STORE_MIGRATIONS;
     use atoll_store::{Reversibility, Store, StoreMigration};
 
@@ -613,6 +672,18 @@ async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
     assert!(states.iter().all(|state| state.done));
 
     let mut plan = STORE_MIGRATIONS.to_vec();
+    plan.push(StoreMigration {
+        id: "test.compatible-upgrade",
+        summary: "Synthetic compatible migration",
+        reversibility: Reversibility::Rollback,
+        batch: |_, _| Ok(None),
+    });
+    store.run_migrations(&plan).unwrap();
+    drop(store);
+    // The real binary can still open the newer store with its own plan.
+    stdio_session(&profile, &token);
+    let store = Store::open(data).unwrap();
+    assert!(store.run_migrations(&plan).unwrap().is_empty());
     plan.push(StoreMigration {
         id: "test.from-a-newer-version",
         summary: "Synthetic",

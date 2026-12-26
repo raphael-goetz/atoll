@@ -71,7 +71,7 @@ pub fn managed_content_dir(data: &Path, pin: Option<ReleaseId>) -> PathBuf {
 
 // Keep the serving cache and the candidate. A canceled or interrupted
 // transfer can leave a partial directory. Only prune our own typed names
-// and only while holding the node's single transfer permit.
+// and only while holding the permit of this server's cache.
 fn prune(data: &Path, active: ReleaseId, candidate: ReleaseId) -> io::Result<()> {
     let directory = data.join(LIVE_CACHE);
     fs::create_dir_all(&directory)?;
@@ -345,14 +345,16 @@ impl Agent {
             let network = self.config.network_id;
             let data = root.join(stage_path(release));
             let work = work.clone();
-            let filling = self.filling.clone();
+            // Only this server waits for its own cache. A slow or canceled
+            // offer never holds up another server's start or update.
+            let writing = self.staging.entry(key).or_default().clone();
             Transfer {
                 expected,
                 target: release,
                 worker: Worker::Staging(tokio::spawn(async move {
                     // A canceled task must not let a later transfer race the
                     // cleanup of its directory, even on a slow filesystem.
-                    let permit = filling.lock_owned().await;
+                    let permit = writing.lock_owned().await;
                     let _one = tokio::task::spawn_blocking(move || {
                         if let Err(error) = prune(&content::data_dir(&root), expected, release) {
                             warn!(%error, "could not prune previous content caches");

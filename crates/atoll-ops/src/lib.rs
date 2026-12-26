@@ -28,6 +28,7 @@ pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
+pub mod insights;
 pub mod instances;
 pub mod item_delivery;
 mod items;
@@ -45,6 +46,7 @@ mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod scene_live;
 mod sealing;
 pub mod secrets;
 pub mod social;
@@ -70,7 +72,17 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
+    discord::DROP_UNVERIFIED,
+    // Existing networks need no rewrite. Before storing a restored slot or
+    // incompatible reader history, fence binaries that could drop either.
+    atoll_store::StoreMigration {
+        id: "control.world-recovery-v1",
+        summary: "Record world recovery states and incompatible server revisions",
+        reversibility: atoll_store::Reversibility::RequiresRestore,
+        batch: |_, _| Ok(None),
+    },
+];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -259,6 +271,7 @@ impl Registry {
         moderation_staff::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
+        insights::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
         support::register(&mut registry)?;
@@ -532,8 +545,16 @@ impl Registry {
         // data either. What a click runs has an audit row of its own.
         // Studio asks for the step of a running turn every second. The turn
         // itself is recorded when it ends, unless its connection broke before.
+        // A successful secret handoff already committed its audit row in the
+        // transaction that checked the current assignment and pinned versions.
         if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
-            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
+            || ([
+                control::NODE_LIVE,
+                control::NODE_SECRETS,
+                assistant::PROGRESS,
+            ]
+            .contains(&name)
+                && result.is_ok())
         {
             return result.map_err(|error| ctx.annotate(error));
         }
@@ -592,7 +613,9 @@ fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiE
         error.with_guidance(
             "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
         )
-    } else if !principal.scope.starts_with("network:") && grant(&["players.", "privacy."]) {
+    } else if !principal.scope.starts_with("network:")
+        && grant(&["players.", "privacy.", "insights."])
+    {
         error.with_guidance(context::NETWORK_ADVICE)
     } else {
         error

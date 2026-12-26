@@ -214,6 +214,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         content_release: None,
         game: None,
         game_manifest: None,
+        secrets: Vec::new(),
         pack: None,
         map: None,
         world: WorldPolicy::ReadOnly,
@@ -796,7 +797,8 @@ mod tests {
         assert_eq!(next.group_id, first.group_id);
         let lobby: Group = read(&registry, &next.context, "group.get", group).await?;
         assert!(lobby.content.is_none());
-        assert!(next.forwarding == first.forwarding && next.node_token == first.node_token);
+        assert!(next.forwarding == first.forwarding);
+        assert!(next.node_token != first.node_token);
         let templates: Vec<Template> =
             read(&registry, &next.context, "template.list", scope).await?;
         assert_eq!(templates.len(), 1);

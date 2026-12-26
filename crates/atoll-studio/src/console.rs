@@ -280,6 +280,7 @@ fn Operation(
                     }
                     for (i, field) in state.form.fields.iter().enumerate().filter(|(i, _)| state.form.variant.is_none_or(|v| v == *i)) {
                         Control { key: "{field.name}", field: field.clone(), disabled: busy,
+                            service_secret: op.name == "secret.set" && field.name == "value",
                             on_edit: move |value| run.write().edit(i, value),
                             on_validate: move |_| run.write().form.fields[i].validate() }
                     }

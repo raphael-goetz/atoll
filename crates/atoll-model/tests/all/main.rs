@@ -8,3 +8,4 @@ mod hitbox;
 mod import;
 mod java;
 mod rig;
+mod scene;

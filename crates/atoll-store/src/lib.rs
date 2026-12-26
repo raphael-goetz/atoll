@@ -33,6 +33,7 @@ mod dump;
 pub mod edits;
 mod embedded;
 mod error;
+pub mod insights;
 mod migrations;
 mod outbox;
 
@@ -116,6 +117,23 @@ pub trait ReadTransaction {
         &self,
         table: Table<(A, B), V>,
         first: &A,
+        visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        self.visit_group_prefix(table, first, usize::MAX, visit)
+    }
+
+    /// Get at most the first `limit` rows of a group in encoded key order.
+    /// The embedded adapter stops reading as soon as the limit is reached.
+    fn visit_group_prefix<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        limit: usize,
         mut visit: impl FnMut(B, Record<V>) -> Result<()>,
     ) -> Result<()>
     where
@@ -124,9 +142,11 @@ pub trait ReadTransaction {
         V: DeserializeOwned,
     {
         let wanted = serde_json::to_vec(first)?;
+        let mut count = 0;
         self.visit(table, |(group, key): (A, B), row| {
-            if serde_json::to_vec(&group)? == wanted {
+            if count < limit && serde_json::to_vec(&group)? == wanted {
                 visit(key, row)?;
+                count += 1;
             }
             Ok(())
         })

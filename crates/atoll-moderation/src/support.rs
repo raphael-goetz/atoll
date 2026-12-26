@@ -22,7 +22,10 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use atoll_store::{ReadTransaction, Record, Storage, Table, WriteTransaction};
+use atoll_store::{
+    ReadTransaction, Record, Storage, Table, WriteTransaction,
+    insights::{self, Fact},
+};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, OperationId, TicketId, Timestamp, players::PlayerRef,
 };
@@ -680,6 +683,24 @@ fn save(
                 counters.resolution.add(seconds(after.started_at, at));
             }
         })?;
+    }
+    if let Some(at) = replied {
+        insights::record(
+            tx,
+            network,
+            after.id,
+            at,
+            Fact::FirstReply(seconds(after.opened_at, at)),
+        )?;
+    }
+    if let Some(at) = ended {
+        insights::record(
+            tx,
+            network,
+            (after.id, after.revision),
+            at,
+            Fact::Resolution(seconds(after.started_at, at)),
+        )?;
     }
     match after.waiting_since {
         Some(at) => {

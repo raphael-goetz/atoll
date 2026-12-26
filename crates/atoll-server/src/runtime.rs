@@ -214,7 +214,8 @@ async fn serve(
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
-        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+        let games = MatchGames::with_secrets(HostPolicy::default(), link.take_secrets())
+            .context("starting the game host")?;
         let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
@@ -298,6 +299,17 @@ async fn serve(
     } else {
         None
     };
+    if let (Some(content), Some(huds)) = (actors.content(), actors.hud.huds())
+        && !content.mobs.scenes.is_empty()
+    {
+        crate::scenes::install(
+            &engine,
+            content,
+            huds,
+            sounds.clone(),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -439,11 +451,21 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
+                let checkpoint = checkpoints.active_or_due();
+                link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
-                if let Some(reload) = reload && report.phase.accepting() && !link.draining() {
+                // A receipt waits for the next tick. While a save holds that
+                // tick, the reports have to go on, so the switch comes after.
+                if !checkpoint
+                    && let Some(reload) = reload
+                    && report.phase.accepting()
+                    && !link.draining()
+                {
                     reload.poll(engine, link, report, actors).await;
                 }
-                checkpoints.poll(engine).await;
+                if checkpoint && !link.draining() && report.phase.accepting() {
+                    checkpoints.poll(engine).await;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
