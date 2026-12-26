@@ -23,7 +23,11 @@ impl Game for Scene {
                 &[at(50.5), at(70.5)],
                 &[at(10.5), at(1.5), at(4.5)],
                 &[at(30.5)],
-                &[at(40.5)],
+                &Sounds {
+                    outside: vec![at(40.5)],
+                    upstairs: vec![Vec3 { y: 70.0, ..at(5.5) }],
+                    cellar: vec![Vec3 { y: 60.0, ..at(9.5) }],
+                },
             ),
             fixtures_only: false,
             lit: false,
@@ -186,6 +190,18 @@ fn an_unseen_approach_cuts_the_sound_before_the_crossing() -> Result<(), String>
             assert_eq!(pulses(&mut game).len(), 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn distant_noises_use_only_audible_markers_behind_the_listener() -> Result<(), String> {
+    let game = scene(&[])?;
+    let house = &game.game().house;
+    assert_eq!(house.source(at(0.5), at(2.0), 1), house.sounds.upstairs[0]);
+    assert_eq!(house.source(at(0.5), at(8.0), 3), house.sounds.cellar[0]);
+    assert_eq!(house.source(at(0.5), at(-3.0), 1), at(-3.0));
+    assert_eq!(house.source(at(-24.0), at(-15.0), 3), at(-15.0));
+    assert_eq!(house.source(at(0.5), at(1.3), 0), at(1.3));
     Ok(())
 }
 

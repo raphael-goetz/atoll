@@ -435,6 +435,8 @@ async fn every_template_makes_a_definition_without_problems() {
         ("door", 1),
         ("candle", 1),
         ("sound", 1),
+        ("sound_upstairs", 1),
+        ("sound_cellar", 1),
     ] {
         assert!(
             settings[name].split(';').count() >= minimum,

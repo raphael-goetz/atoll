@@ -392,6 +392,8 @@ pub(super) fn settings(
         ("candle", 1),
         ("door", 1),
         ("sound", 1),
+        ("sound_upstairs", 1),
+        ("sound_cellar", 1),
     ] {
         let mut points = Vec::new();
         let mut ids = sites(map, group);

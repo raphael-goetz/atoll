@@ -10,7 +10,10 @@ use atoll_game_sdk::{
     Category, Ctx, Dust, HostError, PlayerId, Rng, Sound, TitleCard, Vec3, Weather,
 };
 
-use super::{assets, manor::distance2};
+use super::{
+    assets,
+    manor::{Sounds, distance2},
+};
 use fixtures::Fixtures;
 
 #[derive(Clone, Copy)]
@@ -112,7 +115,7 @@ pub(super) struct Haunting {
     rng: Rng,
     tuning: Tuning,
     fixtures: Fixtures,
-    outside: Vec<Vec3>,
+    sounds: Sounds,
     next_flash: u64,
     thunder: Option<u64>,
     next_whisper: u64,
@@ -127,7 +130,7 @@ impl Haunting {
         candles: &[Vec3],
         lamps: &[Vec3],
         doors: &[Vec3],
-        sounds: &[Vec3],
+        sounds: &Sounds,
     ) -> Self {
         let mut ranges = ctx.setting("ranges").unwrap_or_default().split_whitespace();
         let mut range = |default: u32, min, max| {
@@ -169,7 +172,7 @@ impl Haunting {
             rng,
             tuning,
             fixtures: Fixtures::new(candles, lamps, doors, candle, delay),
-            outside: sounds.to_vec(),
+            sounds: sounds.clone(),
             pursuit: Vec::with_capacity(3),
             pulses: Vec::with_capacity(16),
         }
@@ -289,8 +292,9 @@ impl Haunting {
             frame.sound(None, assets::THUNDER, None, 0.68, 0.74);
             self.thunder = None;
         }
-        if now >= self.next_flash && !self.outside.is_empty() {
-            let at = self.outside[self.rng.below(self.outside.len() as u64) as usize];
+        let outside = &self.sounds.outside;
+        if now >= self.next_flash && !outside.is_empty() {
+            let at = outside[self.rng.below(outside.len() as u64) as usize];
             if frame.emit(|ctx| ctx.lightning(at)) {
                 self.thunder = Some(now + 12 + self.rng.below(32));
             }
@@ -319,7 +323,8 @@ impl Haunting {
 
         let variation = self.rng.below(assets::BEHIND.len() as u64) as usize;
         let (back, above) = [(0.8, 1.5), (1.3, 5.0), (4.0, 0.8), (9.0, 2.5)][variation];
-        let at = offset(frame, p, -back, above);
+        let behind = offset(frame, p, -back, above);
+        let at = self.source(p.at, behind, variation);
         frame.sound(Some(p.id), assets::BEHIND[variation], Some(at), 0.65, 0.65);
 
         let mut spread = self.tuning.whisper_max - self.tuning.whisper_min;
@@ -328,6 +333,34 @@ impl Haunting {
             spread = spread * end.saturating_sub(now).min(duration) / duration;
         }
         self.next_whisper = now + self.tuning.whisper_min + self.rng.below(spread + 1);
+    }
+
+    // Anchor footsteps to the gallery and the distant chime to the cellar
+    // when an audible marker lies behind the listener. Never use a pursuer's
+    // position. Out in the garden the local offset still works.
+    fn source(&self, listener: Vec3, behind: Vec3, variation: usize) -> Vec3 {
+        let sites = match variation {
+            1 => &self.sounds.upstairs,
+            3 => &self.sounds.cellar,
+            _ => return behind,
+        };
+        sites
+            .iter()
+            .copied()
+            .filter(|p| {
+                let away = (p.x - listener.x) * (behind.x - listener.x)
+                    + (p.z - listener.z) * (behind.z - listener.z);
+                let d2 = distance2(listener, *p);
+                away > 0.0
+                    && d2 <= 196.0
+                    && if variation == 1 {
+                        p.y >= listener.y + 3.0
+                    } else {
+                        d2 >= 49.0
+                    }
+            })
+            .min_by(|a, b| distance2(*a, behind).total_cmp(&distance2(*b, behind)))
+            .unwrap_or(behind)
     }
 
     fn breath(&self, frame: &mut Frame<'_>, players: &[Presence]) {

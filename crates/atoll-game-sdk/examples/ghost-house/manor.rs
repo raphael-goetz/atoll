@@ -3,6 +3,13 @@
 
 use atoll_game_sdk::{Ctx, Vec3};
 
+#[derive(Clone, Default)]
+pub(super) struct Sounds {
+    pub(super) outside: Vec<Vec3>,
+    pub(super) upstairs: Vec<Vec3>,
+    pub(super) cellar: Vec<Vec3>,
+}
+
 pub(super) struct Manor {
     pub(super) ghosts: Vec<Vec3>,
     pub(super) haunted: Vec<Vec3>,
@@ -12,7 +19,7 @@ pub(super) struct Manor {
     pub(super) candles: Vec<Vec3>,
     pub(super) lamps: Vec<Vec3>,
     pub(super) doors: Vec<Vec3>,
-    pub(super) sounds: Vec<Vec3>,
+    pub(super) sounds: Sounds,
 }
 
 fn points(ctx: &Ctx, key: &str, minimum: usize, fixture: bool) -> Result<Vec<Vec3>, String> {
@@ -70,7 +77,11 @@ impl Manor {
             candles: points(ctx, "candle", 0, true)?,
             lamps: points(ctx, "lamp", 0, true)?,
             doors: points(ctx, "door", 0, true)?,
-            sounds: points(ctx, "sound", 0, false)?,
+            sounds: Sounds {
+                outside: points(ctx, "sound", 0, false)?,
+                upstairs: points(ctx, "sound_upstairs", 0, false)?,
+                cellar: points(ctx, "sound_cellar", 0, false)?,
+            },
         })
     }
 
