@@ -16,11 +16,13 @@ async fn a_private_scene_rechecks_every_seat_and_queues_one_reviewed_line() {
     let host = Host::open(&dir);
     let f = Fixture::create(&host).await;
     let replica = f.ready_replica(&host).await;
-    let staff = host.client(Principal::new("tester", [CONSOLE_GRANT]).authenticated(
-        PrincipalKind::Staff,
-        TokenId::generate(),
-        TestAuthority,
-    ));
+    let staff = host.client(
+        Principal::new("tester", [CONSOLE_GRANT, "players.read"]).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            TestAuthority,
+        ),
+    );
     let seats = admission::Authority::managed(host.store.clone(), f.network);
     let claims = ["First", "Second", "Third", "Fourth"].map(|name| {
         let member = host.login(f.network, name);
@@ -48,6 +50,39 @@ async fn a_private_scene_rechecks_every_seat_and_queues_one_reviewed_line() {
     play["scene"] = json!(scene);
     host.operator().denied("scene.play", play.clone()).await;
     host.operator().denied("scene.stop", stop.clone()).await;
+    let blind = host.client(Principal::new("console", [CONSOLE_GRANT]).authenticated(
+        PrincipalKind::Api,
+        TokenId::generate(),
+        TestAuthority,
+    ));
+    for (name, request) in [("scene.play", &play), ("scene.stop", &stop)] {
+        for mode in [Mode::DryRun, Mode::Plan] {
+            let denied = async |input| {
+                blind
+                    .registry
+                    .dispatch(
+                        &blind.ctx.fresh(),
+                        name,
+                        Call {
+                            input,
+                            mode,
+                            plan_id: None,
+                        },
+                    )
+                    .await
+                    .unwrap_err()
+            };
+            let mut absent = request.clone();
+            absent["viewers"] = json!([atoll_types::PlayerId(uuid::Uuid::new_v4())]);
+            let online = denied(request.clone()).await;
+            let offline = denied(absent).await;
+            assert_eq!(online.code, ErrorCode::Forbidden);
+            assert_eq!(
+                serde_json::to_value(online).unwrap(),
+                serde_json::to_value(offline).unwrap()
+            );
+        }
+    }
     for bad in [
         json!([]),
         json!([viewers[0], viewers[0]]),

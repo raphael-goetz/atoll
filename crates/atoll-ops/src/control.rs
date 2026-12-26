@@ -260,6 +260,14 @@ where
         Ok(value)
     }
 
+    fn related_grants(_: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(if matches!(Self::NAME, "scene.play" | "scene.stop") {
+            vec!["players.read".into()]
+        } else {
+            Vec::new()
+        })
+    }
+
     fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
         Ok(ctx
             .clone()
@@ -272,6 +280,11 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        // Check before looking up any seat, including on dry runs. The
+        // registry also checks related grants under the writer on apply.
+        for grant in Self::related_grants(input, tx)? {
+            ctx.principal.authorize(&grant, None)?;
+        }
         let prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,

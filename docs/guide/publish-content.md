@@ -274,8 +274,9 @@ Run `pack.check` on the draft to catch missing clips. Review and publish
 as for an item. Wait for the instance to run the release and the viewer
 to apply its pack.
 
-With the `instance.console` grant (admin and owner), plan and apply
-`scene.play`. Take the instance and generation from `instance.list`,
+Both operations require `instance.console` and `players.read`. An owner
+has both. An admin needs a role with `players.read` as well. Plan and
+apply `scene.play`. Take the instance and generation from `instance.list`,
 use the scene's permanent `entry_id` and supply one to four distinct
 [player UUIDs](#find-the-players-uuid) on that instance. Replace the
 sample generation and IDs below.
