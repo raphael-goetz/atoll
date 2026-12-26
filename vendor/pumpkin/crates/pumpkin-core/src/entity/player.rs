@@ -721,6 +721,8 @@ pub struct Player {
     // P140: a host-paired camera exists on this connection only. Never
     // move the character to it or look it up in the world's entity table.
     private_camera: AtomicCell<Option<i32>>,
+    // Keep ownership changes and the corresponding packets in the same order.
+    camera_change: Mutex<()>,
     /// P144: an embedding host may temporarily own the title surface.
     /// Serialize its compare-and-clear with writes from vanilla commands.
     pub title_owner: Mutex<Option<Uuid>>,
@@ -1138,6 +1140,7 @@ impl Player {
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
             private_camera: AtomicCell::new(None),
+            camera_change: Mutex::new(()),
             title_owner: Mutex::new(None),
             kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
@@ -3909,7 +3912,7 @@ impl Player {
             && self.private_camera.load() != Some(camera_id)
         {
             if camera_id == self.entity_id() {
-                self.camera_target_id.store(None);
+                self.reset_camera_if(camera_id);
             } else {
                 let world = self.world();
                 if let Some(target) = world.get_entity_or_part(camera_id) {
@@ -3923,8 +3926,7 @@ impl Player {
                     }
                 } else {
                     // Target no longer exists, reset camera back to player
-                    self.camera_target_id.store(None);
-                    self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+                    self.reset_camera_if(camera_id);
                 }
             }
         }
@@ -4778,44 +4780,62 @@ impl Player {
     /// Attach to a display already paired by the host. A spectator already
     /// following another target keeps it. The host owns the display lifetime.
     pub fn attach_private_camera(&self, id: i32) -> bool {
-        if id == self.entity_id() || self.private_camera.compare_exchange(None, Some(id)).is_err() {
+        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(java) = self.client.java() else {
+            return false;
+        };
+        if id == self.entity_id()
+            || java.connection_state.load() != pumpkin_protocol::ConnectionState::Play
+            || self.private_camera.load().is_some()
+            || self.camera_target_id.load().is_some()
+        {
             return false;
         }
-        if self.camera_target_id.compare_exchange(None, Some(id)).is_err() {
+        self.private_camera.store(Some(id));
+        self.camera_target_id.store(Some(id));
+        if !java.try_send_packet(&CSetCamera::new(id.into())) {
+            self.camera_target_id.store(None);
             self.private_camera.store(None);
             return false;
         }
-        self.try_send_client_packet(&CSetCamera::new(id.into()));
         true
     }
 
     /// Return the camera only if the host still owns it. A later spectator
     /// command or game mode change takes precedence.
     pub fn release_private_camera(&self, id: i32) {
+        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.private_camera.load() == Some(id) {
-            if self.camera_target_id.compare_exchange(Some(id), None).is_ok() {
+            if self.camera_target_id.compare_exchange(Some(id), None).is_ok()
+                && self.client.java().is_some_and(|java| {
+                    !java.is_closed()
+                        && java.connection_state.load() == pumpkin_protocol::ConnectionState::Play
+                })
+            {
                 self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
             }
-            let _ = self.private_camera.compare_exchange(Some(id), None);
+            self.private_camera.store(None);
         }
     }
 
     /// Sets the player's camera target entity ID.
     /// If `target_id` matches the player's own entity ID, resets the camera back to the player.
     pub fn set_camera_entity_id(&self, target_id: i32) {
-        if target_id == self.entity_id() {
-            self.camera_target_id.store(None);
+        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.camera_target_id.store((target_id != self.entity_id()).then_some(target_id));
+        self.try_send_client_packet(&CSetCamera::new(target_id.into()));
+    }
+
+    fn reset_camera_if(&self, expected: i32) {
+        let _guard = self.camera_change.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.camera_target_id.compare_exchange(Some(expected), None).is_ok() {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
-        } else {
-            self.camera_target_id.store(Some(target_id));
-            self.try_send_client_packet(&CSetCamera::new(target_id.into()));
         }
     }
 
     /// Resets the player's camera back to their own perspective.
     pub fn reset_camera(&self) {
-        self.camera_target_id.store(None);
-        self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        self.set_camera_entity_id(self.entity_id());
     }
 
     /// Gets the entity ID of the entity that the player's camera is currently attached to,
@@ -7573,9 +7593,8 @@ impl Player {
             crate::enchantment::EnchantmentHelper::run_location_changed_effects(&**self);
         }
 
-        if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
-            self.camera_target_id.store(None);
-            self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        if gamemode != GameMode::Spectator && let Some(id) = self.camera_target_id.load() {
+            self.reset_camera_if(id);
         }
 
         self.living_entity.entity.invulnerable.store(

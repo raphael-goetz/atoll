@@ -6,7 +6,7 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CSetCamera, CUpdateEntityPos,
+    CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos,
     CUpdateEntityPosRot, CUpdateEntityRot,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
@@ -74,10 +74,9 @@ impl Player {
         let sneak = input & SPlayerInput::SNEAK != 0;
         if sneak
             && self.gamemode.load() == GameMode::Spectator
-            && self.camera_target_id.load().is_some()
+            && let Some(id) = self.camera_target_id.load()
         {
-            self.camera_target_id.store(None);
-            self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+            self.reset_camera_if(id);
         }
 
         let entity = self.get_entity();
