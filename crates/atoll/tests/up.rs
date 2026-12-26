@@ -3754,6 +3754,7 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     let digest = atoll_store::backup::checkpoint_digest(&staging)?;
     let checkpoint = world.join(".atoll/checkpoints").join(&digest);
     fs::rename(&staging, &checkpoint)?;
+    fs::write(world.join(".atoll/generation"), "3")?;
     fs::write(
         world.join(".atoll/CURRENT"),
         format!("generation = 3\ndigest = \"{digest}\"\n"),
