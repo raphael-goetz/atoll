@@ -584,12 +584,13 @@ impl world_view::Host for MatchState {
             direction.z / length,
         ];
         let mut previous = start;
+        let mut checked = None;
         // Test the whole swept player box, including both ends of each
         // quarter-block interval. Even clipping a diagonal corner stops us.
         for step in 1..=128 {
             let d = (f64::from(step) / 4.0).min(distance);
             let next = std::array::from_fn(|i| start[i] + d * unit[i]);
-            if !clear(world.as_ref(), previous, next) {
+            if !clear(world.as_ref(), previous, next, &mut checked) {
                 break;
             }
             previous = next;
@@ -601,16 +602,29 @@ impl world_view::Host for MatchState {
     }
 }
 
-fn clear(world: &dyn WorldView, a: [f64; 3], b: [f64; 3]) -> bool {
+fn clear(
+    world: &dyn WorldView,
+    a: [f64; 3],
+    b: [f64; 3],
+    checked: &mut Option<[std::ops::Range<i32>; 3]>,
+) -> bool {
     let span = |i: usize, below: f64, above: f64| {
         let low = (a[i].min(b[i]) - below).floor() as i32;
         // An exact face touching the next block does not intersect it.
         let high = (a[i].max(b[i]) + above).ceil() as i32;
         low..high
     };
-    for x in span(0, 0.3, 0.3) {
-        for y in span(1, 0.0, 1.8) {
-            for z in span(2, 0.3, 0.3) {
+    let bounds = [span(0, 0.3, 0.3), span(1, 0.0, 1.8), span(2, 0.3, 0.3)];
+    for x in bounds[0].clone() {
+        for y in bounds[1].clone() {
+            for z in bounds[2].clone() {
+                // A straight sweep is monotone on every axis. The overlap
+                // with the last box has already been checked on this call.
+                if checked.as_ref().is_some_and(|[xs, ys, zs]| {
+                    xs.contains(&x) && ys.contains(&y) && zs.contains(&z)
+                }) {
+                    continue;
+                }
                 if !(-64..320).contains(&y)
                     || x.unsigned_abs() > 29_999_984
                     || z.unsigned_abs() > 29_999_984
@@ -621,6 +635,7 @@ fn clear(world: &dyn WorldView, a: [f64; 3], b: [f64; 3]) -> bool {
             }
         }
     }
+    *checked = Some(bounds);
     true
 }
 
@@ -892,6 +907,36 @@ mod tests {
         assert!(game.data.play.cooldowns.is_empty());
         assert!(game.data.effects.is_empty());
         assert!(items::Host::cooldown(&mut game, 1, "minecraft:stick".into(), 5).is_ok());
+    }
+
+    #[test]
+    fn a_maximum_length_step_reads_each_block_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Open(AtomicUsize);
+        impl WorldView for Open {
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some((0, true))
+            }
+        }
+        let mut game = interactive();
+        let view = Arc::new(Open(AtomicUsize::new(0)));
+        game.data.play.view = Some(view.clone());
+        let end = world_view::Host::free_way(
+            &mut game,
+            vector([0.5, 64.0, 0.5]),
+            vector([0.0, 0.0, 1.0]),
+            32.0,
+        )
+        .unwrap();
+        assert_eq!(end.z, 32.5);
+        assert_eq!(view.0.load(Ordering::Relaxed), 33 * 2);
     }
 
     #[test]
