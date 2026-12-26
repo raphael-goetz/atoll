@@ -7,6 +7,17 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Content changes without a restart (50, part)**. Publish a change to an item, a menu, a HUD, a sound, an
+  NPC, a piece of furniture or a mob, and a running server takes it over between two ticks. Everybody stays
+  where they are and keeps their inventory. Each player sees a new look as soon as their client has the new
+  pack; a change without new files needs no download. A release whose pack cannot be built is refused, and
+  the one before stays. What cannot change on a running world, such as a custom block or a scene, starts a
+  new server, and the group and the Releases page say why. The way back to an older release works the same.
+  An item whose definition was deleted stays as a placeholder and comes back with it. In the test two bots,
+  one of them slow to load packs, stayed on their survival server through two changes, a refused release and
+  the way back. Checked by tests only.
+  [What players see](guide/publish-content.md#what-players-see-during-a-live-update).
+  [Limits](#other-limits-and-follow-ups).
 - **An erasure survives a restore (97, part)**. A backup repository keeps a sealed list of the erasures that
   came after its older generations. When such a generation is restored, Atoll repeats them in the database
   and in the worlds before a server starts or a player can join. Evidence of an open case stays with its
@@ -660,6 +671,9 @@ the problem.
 
 ### Access and privacy
 
+- **Who may change a network can learn whether a game exists there.** The dry run of `game.rollback` and an
+  invented plan for `game.build.push` or `game.scaffold` answer differently when the game exists, also to
+  somebody who may not read games. Other networks stay hidden.
 - **A Discord link proves control of both accounts at one moment.** It does not prove that one person
   owns both, see [what is not proved](guide/discord.md#what-is-not-proved). Do not treat a link as
   proof of identity.
@@ -786,6 +800,16 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Content hot reload (50): update the control plane, the nodes and the servers together, because an older node
+  loses menu clicks of a newer server. What others hold, wear or drop changes at the switch, so a player whose
+  pack is not ready yet sees a missing model on them for a moment. A vanilla block that shares its state with
+  a custom block can look wrong until its chunk is sent again. Give an item with a cooldown an explicit
+  group: without one, a new release can let a player skip a running cooldown. The work of a switch grows with
+  players and figures, and the proxy keeps every pack of a connection in memory. The Releases page can name
+  the wrong generation of a server. Items in imported maps lose Atoll's marks, but a command block in such a
+  map can still hand out a marked item. A dev server with matches gets a new server for every release, and a
+  game that was tried there with `game.reload` is not carried over. Nobody has watched a live change with two
+  stock clients yet.
 - Dev distro (28): do not put it on a host that also runs production, unless that host separates files and
   limits memory for each server in the kernel. A group of kind `dev` from an earlier version that combines
   matches with a saved world, or has a game without its manifest, can no longer be changed or taken away:
