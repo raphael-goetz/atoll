@@ -1121,7 +1121,7 @@ impl Play<'_> {
     async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
         let (proxy, id) = (self.proxy, self.id);
         let patience = Instant::now() + AUTHORITY_PATIENCE;
-        let mut lobby = false;
+        let (mut lobby, mut told) = (false, false);
         loop {
             match self.relay(enqueue(proxy, id, member, host, lobby)).await? {
                 Ok(place) => {
@@ -1153,7 +1153,18 @@ impl Play<'_> {
                     };
                     return self.disconnect(reason).await;
                 }
-                Err(_) if Instant::now() < patience => self.relay(sleep(PAUSE)).await?,
+                Err(_) if Instant::now() < patience => {
+                    if !told {
+                        told = true;
+                        let line = if self.german() {
+                            "Das Netzwerk antwortet gerade nicht. Du bleibst verbunden."
+                        } else {
+                            "The network does not answer at the moment. You stay connected."
+                        };
+                        self.client.link.send(limbo::status(line)?).await?;
+                    }
+                    self.relay(sleep(PAUSE)).await?;
+                }
                 Err(_) => return Err(ProxyError::Backend),
             }
         }
