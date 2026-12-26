@@ -29,6 +29,7 @@ use atoll_game_host::{
     RoundOutcome, RoundRecord,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
+use atoll_store::BlobId;
 use atoll_types::{InstanceId, PlayerId};
 use tracing::warn;
 use uuid::Uuid;
@@ -173,6 +174,9 @@ pub(crate) type FigureSwitch = Box<dyn Fn(Uuid, &str, bool) -> bool + Send + Syn
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
+    /// The template pin remains stable even when the host evicts retired
+    /// builds. Queues use it to start new matches on the active replacement.
+    pin: OnceLock<(String, String)>,
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
@@ -199,6 +203,7 @@ impl MatchGames {
         let results = Arc::new(ResultFiles::default());
         let games = Arc::new(Self {
             host: GameHost::new(policy)?.with_progress(results.clone()),
+            pin: OnceLock::new(),
             results,
             matches: Mutex::default(),
             pending: Mutex::default(),
@@ -223,6 +228,50 @@ impl MatchGames {
     /// The host that validates and activates builds.
     pub fn host(&self) -> &GameHost {
         &self.host
+    }
+
+    /// The build that a newly allocated match will receive.
+    pub fn active_build(&self) -> Option<String> {
+        let (_, game) = self.pin.get()?;
+        Some(self.host.active(game)?.digest())
+    }
+
+    /// Skip a viewer's sample if a roster update or guest is still running.
+    pub(crate) fn match_build(&self, id: MatchId) -> Option<String> {
+        self.matches
+            .try_lock()
+            .ok()?
+            .get(&id)
+            .map(|game| game.build().digest())
+    }
+
+    /// Load the verified pair delivered to the current process directory.
+    /// Compilation runs off the engine thread and outside the roster lock.
+    pub async fn reload(
+        self: &Arc<Self>,
+        build: BlobId,
+        manifest: BlobId,
+        match_id: Option<u32>,
+    ) -> anyhow::Result<()> {
+        let games = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let (component, json) =
+                atoll_node::read_game_reload(&std::env::current_dir()?, build, manifest)?;
+            let candidate: GameManifest = serde_json::from_slice(&json)?;
+            let (_, name) = games.pin.get().context("no game is staged")?;
+            anyhow::ensure!(
+                &candidate.game == name,
+                "choose a build of the assigned game"
+            );
+            let staged = games.host.stage_reload(candidate, &component)?;
+            let mut matches = games.lock();
+            let running = match_id
+                .map(|id| matches.get_mut(&MatchId(id)).context("unknown game match"))
+                .transpose()?;
+            staged.activate(running)?;
+            Ok(())
+        })
+        .await?
     }
 
     fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
@@ -263,11 +312,12 @@ impl MatchGames {
     /// starts it at once. A running game switches at its next safe point. A
     /// game that ended is replaced, and the new one continues its round number.
     pub fn assign(&self, id: MatchId, seed: u64, digest: &str) -> Result<(), MatchError> {
-        let build = self
-            .host
-            .find(digest)
-            .ok_or_else(|| MatchError::UnknownGame(digest.to_owned()))?;
         let mut matches = self.lock();
+        let build = match self.pin.get() {
+            Some((pin, game)) if pin == digest => self.host.active(game),
+            _ => self.host.find(digest),
+        }
+        .ok_or_else(|| MatchError::UnknownGame(digest.to_owned()))?;
         if let Some(game) = matches.get_mut(&id)
             && game.status() == &MatchStatus::Running
         {
@@ -304,9 +354,13 @@ impl MatchGames {
             )
             .context("parsing a game manifest")?;
             let bytes = fs::read(&path).context("reading a game component")?;
-            self.host
+            let (build, _) = self
+                .host
                 .activate(manifest, &bytes)
                 .with_context(|| format!("activating staged game build {}", path.display()))?;
+            let _ = self
+                .pin
+                .set((build.digest(), build.manifest().game.clone()));
             activated += 1;
         }
         Ok(activated)

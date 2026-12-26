@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
-    ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
+    ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, DEV_CAPABILITY, DevAction,
+    DevReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -56,11 +56,18 @@ fn capabilities(
         "runtime connection limit differs from assignment"
     );
     ensure!(!required.pack, "pack activation is unavailable");
-    let names: BTreeSet<String> = config
+    let mut names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
         .map(str::to_owned)
         .collect();
+    if required.development {
+        names.insert(DEV_CAPABILITY.into());
+        names.insert("hot_reload".into());
+        if config.arena.is_some() {
+            names.insert("games".into());
+        }
+    }
     let missing: Vec<_> = required
         .required_capabilities
         .difference(&names)
@@ -86,7 +93,8 @@ fn capabilities(
 // their normal validation, as do requests to generate or persist terrain.
 fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequirements) {
     let storage = &mut config.storage;
-    if matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
+    if (matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
+        || (config.distro == Some(Distro::Dev) && config.arena.is_some()))
         && !required.writable
         && storage.mode == StorageMode::Writable
         && storage.directory.as_deref() == Some(Path::new("world"))
@@ -163,6 +171,9 @@ async fn serve(
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required, items.is_some())?;
+    if required.development {
+        report.dev = Some(DevReport::default());
+    }
     crate::console::announce(&mut report.capabilities);
     if let Some(distro) = server.distro {
         // The applied runtime profile, visible in the instance status.
@@ -228,8 +239,17 @@ async fn serve(
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
-        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let activated = games.load_dir(&staged, link.assignment())?;
+        let assignment = link.assignment();
+        let (games, activated) = preparing(link, report, async move {
+            tokio::task::spawn_blocking(move || {
+                let games =
+                    MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+                let activated = games.load_dir(&staged, assignment)?;
+                Ok((games, activated))
+            })
+            .await?
+        })
+        .await?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {
@@ -432,7 +452,47 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
+                if let Some(dev) = &mut report.dev {
+                    dev.build = games.and_then(|g| g.active_build());
+                    dev.profile = engine.profile();
+                }
                 sample(engine, link, report, console, actors).await?;
+                if report.dev.is_some() {
+                    crate::dev::render(engine, report, map, games.map(Arc::as_ref));
+                }
+                if let Some(command) = link.take_dev_command()
+                    && report.phase.accepting()
+                    && let Some(dev) = &report.dev
+                    && dev.sequence.checked_add(1) == Some(command.sequence)
+                {
+                    let accepted = match command.action {
+                        DevAction::Overlay { player, enabled } => engine.toggle_debug(player, enabled),
+                        DevAction::Start { seconds } => engine.start_profile(seconds),
+                        DevAction::Stop => engine.stop_profile(),
+                        DevAction::Reload { build, manifest, match_id } => {
+                            let operation = async {
+                                games.context("no development game")?.reload(build, manifest, match_id).await
+                            };
+                            tokio::pin!(operation);
+                            // Compilation and the trial start can span many heartbeats.
+                            loop {
+                                tokio::select! {
+                                    result = &mut operation => break result.is_ok(),
+                                    _ = interval.tick() => sample(engine, link, report, console, actors).await?,
+                                }
+                            }
+                        }
+                    };
+                    if !accepted {
+                        warn!(sequence = command.sequence, "Development command refused");
+                    }
+                    if let Some(dev) = &mut report.dev {
+                        dev.sequence = command.sequence;
+                        dev.accepted = accepted;
+                        dev.build = games.and_then(|g| g.active_build());
+                        dev.profile = engine.profile();
+                    }
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
