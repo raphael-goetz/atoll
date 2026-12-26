@@ -262,6 +262,11 @@ async fn serve(
     }
     .context("starting server")?;
     let staged = prepared.as_ref().map(items::Prepared::source);
+    let locale = prepared
+        .as_ref()
+        .map_or("en", items::Prepared::locale)
+        .to_owned();
+    let manifest = prepared.as_ref().map(items::Prepared::manifest);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
     // Before custom blocks, so furniture sees the use of its item first.
@@ -292,6 +297,17 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    let reload = if let Some(sounds) = &sounds
+        && map.is_none()
+        && games.is_none()
+    {
+        report
+            .capabilities
+            .insert(atoll_control::RELOAD_CAPABILITY.into());
+        Some(crate::reload::Driver::new(locale, manifest, sounds.clone()))
+    } else {
+        None
+    };
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -299,6 +315,7 @@ async fn serve(
         console,
         actors,
         games,
+        reload,
     };
     let serving = supervise(
         &mut engine,
@@ -383,6 +400,8 @@ async fn serve(
 
 /// Per-server runtime parts the supervisor drives beside the engine.
 struct Services {
+    /// One off-tick preparation at a time for this generation.
+    reload: Option<crate::reload::Driver>,
     /// Console lines, including reserved item grants.
     console: Console,
     /// Generation-local actor commands on the pinned release.
@@ -403,6 +422,7 @@ async fn supervise(
         console,
         actors,
         games,
+        reload,
     } = services;
     let games = games.as_ref();
     if let Some(map) = map {
@@ -429,6 +449,9 @@ async fn supervise(
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
                 sample(engine, link, report, console, actors).await?;
+                if let Some(reload) = reload && report.phase.accepting() && !link.draining() {
+                    reload.poll(engine, link, report, actors).await;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()

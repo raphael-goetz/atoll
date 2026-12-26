@@ -22,6 +22,12 @@ pub(crate) struct Commands {
 }
 
 impl Commands {
+    /// Keep aliases of living actors. Subsequent commands must name the
+    /// registry verified at the most recent content boundary.
+    pub(crate) fn repin(&mut self, content: Option<Arc<Content>>) {
+        self.content = content;
+    }
+
     /// `content` is absent for a server without a content release.
     pub(crate) fn new(content: Option<Arc<Content>>) -> Self {
         Self {

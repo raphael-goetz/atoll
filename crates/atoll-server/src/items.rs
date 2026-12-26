@@ -44,10 +44,46 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn manifest(&self) -> BlobId {
+        self.manifest
+    }
+
+    pub(super) fn locale(&self) -> &str {
+        &self.locale
+    }
+
     /// The verified private registry artifact, which also holds the blocks.
     pub(super) fn source(&self) -> Arc<[u8]> {
         self.source.clone()
     }
+}
+
+/// Reuse the startup verification, including the binding between a Kraken
+/// artifact, the assigned release and the private Java registry.
+pub(super) async fn reload(
+    active: &Active,
+    data: &Path,
+    manifest: Option<BlobId>,
+    locale: &str,
+) -> Result<Option<Prepared>> {
+    let settings = manifest.map(|manifest| Settings {
+        release: active.release,
+        manifest,
+        locale: locale.to_owned(),
+    });
+    load(settings, data, Source::Managed(Some(active))).await
+}
+
+pub(super) fn encode(
+    release: ReleaseId,
+    prepared: Option<Prepared>,
+    locale: &str,
+) -> Result<atoll_pumpkin::items::PreparedItems> {
+    Ok(atoll_pumpkin::items::PreparedItems::prepare(
+        Some(release),
+        prepared.map(|items| items.registry),
+        locale,
+    )?)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {

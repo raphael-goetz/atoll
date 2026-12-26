@@ -121,18 +121,27 @@ struct Source {
 /// request leaves the engine's network task before anything is rendered.
 struct ItemUse {
     menus: Menus,
+    bindings: Arc<Mutex<Bindings>>,
+    requests: mpsc::Sender<(PlayerId, ContentId, Option<ReleaseId>)>,
+}
+
+#[derive(Default)]
+struct Bindings {
+    release: Option<ReleaseId>,
     by_item: BTreeMap<ContentId, ContentId>,
-    requests: mpsc::UnboundedSender<(PlayerId, ContentId)>,
 }
 
 impl ItemListener for ItemUse {
     fn on_item(&self, event: &ItemEvent) {
         if event.action == ItemActionKind::Use
             && event.refused.is_none()
-            && let Some(menu) = self.by_item.get(&event.item)
+            && let Ok(bindings) = self.bindings.lock()
+            && let Some(menu) = bindings.by_item.get(&event.item)
             && self.menus.admit(PlayerId(event.player))
         {
-            let _ = self.requests.send((PlayerId(event.player), *menu));
+            let _ = self
+                .requests
+                .try_send((PlayerId(event.player), *menu, bindings.release));
         }
     }
 }
@@ -177,6 +186,7 @@ fn affected(used: Option<&BTreeSet<String>>, old: &Values, new: &Values) -> bool
 
 struct State {
     content: Content,
+    bindings: Arc<Mutex<Bindings>>,
     /// Bindings of each page, so a refresh renders only what can change.
     used: BTreeMap<(ContentId, usize), BTreeSet<String>>,
     items: Option<ItemRegistry>,
@@ -190,7 +200,7 @@ struct State {
 }
 
 /// Menu runtime of one managed generation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Commands {
     runtime: Option<(Menus, Arc<Mutex<State>>)>,
 }
@@ -393,7 +403,15 @@ impl State {
         network: Network,
     ) -> Self {
         let mut bindings = BTreeMap::new();
+        let mut by_item = BTreeMap::new();
         for (id, menu) in &content.menus {
+            // Iteration is ordered. The oldest menu wins a duplicate binding.
+            for item in &menu.opened_by {
+                if let Some(first) = by_item.insert(*item, *id) {
+                    warn!(%item, menu = %first, ignored = %id, "item already opens another menu");
+                    by_item.insert(*item, first);
+                }
+            }
             for (index, page) in menu.pages.iter().enumerate() {
                 if let Some(names) = used(page) {
                     bindings.insert((*id, index), names);
@@ -402,6 +420,7 @@ impl State {
         }
         Self {
             content,
+            bindings: Arc::new(Mutex::new(Bindings { release, by_item })),
             used: bindings,
             items,
             huds,
@@ -816,6 +835,19 @@ pub(crate) fn install(
     let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
+    let mut state = definitions(view, *release, staged, network)?;
+    let furniture = site.furniture.take();
+    let (cast, clicks) = cast::install(engine, view, *release, site)?;
+    state.cast = cast;
+    Ok(start(engine, state, games, clicks, furniture))
+}
+
+fn definitions(
+    view: &View,
+    release: ReleaseId,
+    staged: Option<&[u8]>,
+    network: Network,
+) -> Result<State> {
     let registry = view.artifact(REGISTRY_ARTIFACT).or(staged);
     let items = registry
         .map(release_registries)
@@ -848,11 +880,64 @@ pub(crate) fn install(
             .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
             .collect(),
     };
-    let mut state = State::new(content, items, huds, Some(*release), network);
-    let furniture = site.furniture.take();
-    let (cast, clicks) = cast::install(engine, view, *release, site)?;
-    state.cast = cast;
-    Ok(start(engine, state, games, clicks, furniture))
+    Ok(State::new(content, items, huds, Some(release), network))
+}
+
+/// A precomputed replacement. No new listeners or event pumps are installed.
+pub(crate) struct Prepared(State);
+
+pub(crate) fn prepare(
+    (view, release): &(View, ReleaseId),
+    staged: Option<&[u8]>,
+) -> Result<Prepared> {
+    definitions(view, *release, staged, Network::default()).map(Prepared)
+}
+
+impl Commands {
+    /// Try once at a tick boundary. A menu worker doing network file I/O
+    /// must never hold up simulation. Retry intact on the following tick.
+    pub(crate) fn switch(
+        &self,
+        expected: ReleaseId,
+        prepared: &mut Prepared,
+        activate: impl FnOnce(),
+    ) -> Result<bool> {
+        let (menus, shared) = self.runtime.as_ref().context("no menu runtime")?;
+        let mut state = match shared.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => bail!("menu runtime stopped"),
+        };
+        ensure!(
+            state.release == Some(expected),
+            "content release changed during preparation"
+        );
+        let next = &mut prepared.0;
+        let release = next.release.context("release missing from menu snapshot")?;
+        // All fallible checks precede the first change. Never interpret a
+        // queued event for an old window against the new slot actions.
+        for &player in state.open.keys() {
+            let _ = menus.close(player);
+        }
+        // Keep the click spool, cooldowns, cast and listener. Return retired
+        // maps to the supervisor for destruction outside the tick.
+        std::mem::swap(&mut state.open, &mut next.open);
+        std::mem::swap(&mut state.content, &mut next.content);
+        std::mem::swap(&mut state.items, &mut next.items);
+        std::mem::swap(&mut state.huds, &mut next.huds);
+        std::mem::swap(&mut state.used, &mut next.used);
+        std::mem::swap(&mut state.release, &mut next.release);
+        std::mem::swap(
+            &mut *state
+                .bindings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            &mut *next.bindings.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        state.cast.repin(release);
+        activate();
+        Ok(true)
+    }
 }
 
 fn start(
@@ -869,20 +954,10 @@ fn start(
     let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
     let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
-    let (requests, mut uses) = mpsc::unbounded_channel();
-    // The map is ordered, so the oldest of two menus with the same item wins.
-    let mut by_item = BTreeMap::new();
-    for (id, menu) in &state.content.menus {
-        for item in &menu.opened_by {
-            if let Some(first) = by_item.insert(*item, *id) {
-                warn!(%item, menu = %first, ignored = %id, "item already opens another menu");
-                by_item.insert(*item, first);
-            }
-        }
-    }
+    let (requests, mut uses) = mpsc::channel(256);
     engine.subscribe_items(Arc::new(ItemUse {
         menus: menus.clone(),
-        by_item,
+        bindings: Arc::clone(&state.bindings),
         requests,
     }));
     let giver = engine.item_giver();
@@ -921,8 +996,12 @@ fn start(
                     let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
                     (used.player, result.context("furniture action"))
                 }
-                Some((player, menu)) = uses.recv() => {
-                    let result = lock(&shared).open_for(&pump, player, menu);
+                Some((player, menu, release)) = uses.recv() => {
+                    let mut state = lock(&shared);
+                    if state.release != release {
+                        continue;
+                    }
+                    let result = state.open_for(&pump, player, menu);
                     (player, result.context("menu item"))
                 }
                 _ = refresh.tick() => {
@@ -1624,10 +1703,13 @@ mod tests {
         assert_eq!(next_window(&mut denied).await?, 1);
 
         // Fast uses of an item without a cooldown stay within the allowance.
-        let (requests, mut queued) = mpsc::unbounded_channel();
+        let (requests, mut queued) = mpsc::channel(256);
         let uses = ItemUse {
             menus: engine.install_menus().0,
-            by_item: BTreeMap::from([(compass, shop)]),
+            bindings: Arc::new(Mutex::new(Bindings {
+                by_item: BTreeMap::from([(compass, shop)]),
+                release: None,
+            })),
             requests,
         };
         let started = Instant::now();
@@ -1661,6 +1743,74 @@ mod tests {
 
     fn state(content: Content) -> State {
         State::new(content, None, None, None, Network::default())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_first_snapshot_based_on_the_current_release_reaches_a_tick() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (old, first, second) = (
+            ReleaseId::generate(),
+            ReleaseId::generate(),
+            ReleaseId::generate(),
+        );
+        let (item, shop) = (ContentId::generate(), ContentId::generate());
+        let player = PlayerId(offline_uuid("Viewer"));
+        let cooldown = (player, ContentId::generate());
+        let prepared = |release, name: &str| -> Result<Prepared> {
+            let mut menu = menu(
+                json!([{"title":{"translations": {}, "packaged":name}, "rows":1,
+                "slots":[{"index":0,"item":item,"label":{"translations":{},"packaged":name}}]}]),
+            )?;
+            menu.opened_by = vec![item];
+            Ok(Prepared(State::new(
+                only(BTreeMap::from([(shop, menu)])),
+                None,
+                None,
+                Some(release),
+                Network::default(),
+            )))
+        };
+        let mut initial = prepared(old, "Old")?.0;
+        initial.given.insert(cooldown, std::time::Instant::now());
+        let commands = Commands {
+            runtime: Some((engine.install_menus().0, Arc::new(Mutex::new(initial)))),
+        };
+        let (_, shared) = commands.runtime.as_ref().context("missing menus")?;
+        let mut candidate = prepared(first, "First")?;
+        {
+            let guard = lock(shared);
+            assert!(!commands.switch(old, &mut candidate, || panic!("busy switch"))?);
+            assert_eq!(guard.release, Some(old));
+        }
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let offer = |base, mut next: Prepared| {
+            let commands = commands.clone();
+            let changes = Arc::clone(&changes);
+            let pin = next.0.release;
+            engine.commands().try_enqueue_content(move |ctx| {
+                commands.switch(base, &mut next, || {
+                    changes.lock().unwrap().push((ctx.tick, pin))
+                })
+            })
+        };
+        let win = offer(old, candidate)?;
+        let late = offer(old, prepared(second, "Stale")?)?;
+        let (tick, won) = win.wait().await?;
+        assert!(won?);
+        assert!(late.wait().await?.1.is_err());
+        assert_eq!(*changes.lock().unwrap(), [(tick, Some(first))]);
+        let retry = offer(first, prepared(second, "Second")?)?;
+        assert!(retry.wait().await?.1?);
+        {
+            let state = lock(shared);
+            assert_eq!(state.release, Some(second));
+            assert_eq!(state.menu(shop)?.pages[0].title.packaged, "Second");
+            assert_eq!(state.bindings.lock().unwrap().release, Some(second));
+            assert!(state.given.contains_key(&cooldown));
+        }
+        engine.shutdown().await?;
+        Ok(())
     }
 
     fn offline_uuid(name: &str) -> uuid::Uuid {

@@ -107,6 +107,12 @@ pub(super) fn install(
 }
 
 impl Cast {
+    pub(super) fn repin(&self, release: ReleaseId) {
+        if let Some(figures) = &self.figures {
+            figures.repin(release);
+        }
+    }
+
     /// Place the entries. One that cannot be shown is left out and logged: a
     /// release must not keep a server from starting.
     fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Self {
