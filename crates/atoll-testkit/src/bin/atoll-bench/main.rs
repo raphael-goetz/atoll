@@ -15,6 +15,7 @@
 
 mod baseline;
 mod bots;
+mod cpus;
 mod prepared;
 mod procs;
 mod record;
@@ -33,6 +34,7 @@ use anyhow::{Context, Result, bail};
 use atoll_wire::stats;
 use baseline::{Baseline, Class};
 use bots::{Load, Role, Tally};
+use cpus::Cpus;
 use procs::Proc;
 use record::{Idle, Observation, Players, Process, Snapshot, Step, Ticks};
 use serde_json::{Value, json};
@@ -69,6 +71,9 @@ Options (defaults in brackets):
   --switch-every SECS  mean seconds between proxy switches per bot, 0 = off [60]
   --arena-size N       bots per arena [8]
   --arena-spacing B    blocks between arena centres [24, suite 16]
+  --server-cpus LIST   CPUs of the measured processes, for example 0-3. Linux
+                       only, together with --bot-cpus
+  --bot-cpus LIST      CPUs of the bots, none of them in --server-cpus
   --profile            also profile every process with macOS `sample`, or `perf`
                        on Linux where it is installed and works without root
   --revision TEXT      commit of the measured build [asked from Git]
@@ -124,6 +129,8 @@ struct Args {
     velocity_dir: Option<PathBuf>,
     paper_heap: String,
     rcon_password: String,
+    /// Separate CPUs for the measured processes and the bots.
+    cpus: Option<Cpus>,
     /// Commit of the measured Atoll build.
     revision: String,
     /// View and simulation distance of `atoll`, `atoll-proxy`, `paper` and `velocity`.
@@ -174,9 +181,11 @@ impl Args {
             velocity_dir: None,
             paper_heap: "2G".into(),
             rcon_password: String::new(),
+            cpus: None,
             revision: String::new(),
             view_distance: 4,
         };
+        let (mut server_cpus, mut bot_cpus) = (None, None);
         let mut words: Vec<String> = input.collect();
         // The suite sets defaults, so it applies first wherever it stands.
         if let Some(at) = words.iter().position(|word| word == "--suite") {
@@ -237,6 +246,8 @@ impl Args {
                 "--velocity-dir" => args.velocity_dir = Some(value.into()),
                 "--paper-heap" => args.paper_heap = value,
                 "--view-distance" => args.view_distance = value.parse()?,
+                "--server-cpus" => server_cpus = Some(value),
+                "--bot-cpus" => bot_cpus = Some(value),
                 "--revision" => args.revision = value,
                 // A file, because every local user can read an argument list.
                 "--rcon-password-file" => {
@@ -248,6 +259,7 @@ impl Args {
                 _ => bail!("unknown option {flag}, see --help"),
             }
         }
+        args.cpus = Cpus::new(server_cpus.as_deref(), bot_cpus.as_deref())?;
         if args.duration < 10 || args.bots.contains(&0) || args.arena_size == 0 {
             bail!("use at least 10 measured seconds, one bot and one bot per arena");
         }
@@ -315,7 +327,16 @@ impl Args {
             "arena_spacing": self.arena_spacing,
             // The distros keep their own, see `suite_version`.
             "view_distance": self.view_distance,
+            "server_cpus": self.cpus.as_ref().map(|cpus| cpus::text(&cpus.server)),
+            "bot_cpus": self.cpus.as_ref().map(|cpus| cpus::text(&cpus.bots)),
         })
+    }
+
+    /// Threads that run the bots. More than they have CPUs would only wait.
+    fn driver_threads(&self) -> usize {
+        self.cpus
+            .as_ref()
+            .map_or(DRIVER_THREADS, |cpus| cpus.bots.len().min(DRIVER_THREADS))
     }
 
     /// Bot counts of one session of a scenario: all of them on the same
@@ -978,6 +999,7 @@ async fn measure(
         first: &first,
         last: &last,
         idle,
+        driver_threads: args.driver_threads(),
         players,
         expected: bots::expected(roles, load, seconds).to_vec(),
         reports,
@@ -1080,20 +1102,25 @@ async fn measure_all(args: &Args) -> Result<Vec<Value>> {
     Ok(records)
 }
 
-/// Threads that run the bots. A record holds how busy they were.
+/// Most threads that run the bots. A record holds how busy they were.
 const DRIVER_THREADS: usize = 4;
 
 fn main() -> Result<()> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    if let Some(cpus) = args.cpus.as_ref().filter(|_| args.results.is_empty()) {
+        // Afterwards this process sees only the CPUs of the bots.
+        procs::machine();
+        cpus::place(cpus)?;
+    }
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(DRIVER_THREADS)
+        .worker_threads(args.driver_threads())
         .enable_all()
         .build()
         .context("starting the driver")?
-        .block_on(run())
+        .block_on(run(args))
 }
 
-async fn run() -> Result<()> {
-    let mut args = Args::parse(std::env::args().skip(1))?;
+async fn run(mut args: Args) -> Result<()> {
     // Read it first: a wrong path should not cost a whole run.
     let committed = match &args.check {
         Some(path) => Some(Baseline::parse(
@@ -1124,13 +1151,14 @@ async fn run() -> Result<()> {
         write(path, &format!("{text}\n"))?;
     }
     if let Some(committed) = &committed {
-        let machine = baseline::machine(&records)?;
-        let classes = args
-            .gate
-            .clone()
-            .unwrap_or_else(|| committed.classes(machine));
+        let classes = match &args.gate {
+            Some(classes) => classes.clone(),
+            None => committed.classes(&records)?,
+        };
         if !classes.contains(&Class::Timing) {
-            println!("Timing is not checked: it needs the baseline's hardware, idle otherwise.");
+            println!(
+                "Timing is not checked: it needs the baseline's hardware, idle otherwise, and its CPU sets."
+            );
         }
         let expected: Vec<(String, u64)> = args
             .scenarios
@@ -1226,6 +1254,31 @@ mod tests {
         std::fs::write(release.path().join("atoll-proxy"), "changed")?;
         records.extend(rounds(&args, "atoll-proxy", true)?);
         assert!(baseline::summary(&records).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn runs_on_other_cpus_are_never_combined() -> Result<()> {
+        let args = parse("--server-cpus 0-3 --bot-cpus 8-15")?;
+        let settings = args.settings();
+        assert_eq!(settings["server_cpus"], "0-3");
+        assert_eq!(settings["bot_cpus"], "8-15");
+        assert_eq!(args.driver_threads(), DRIVER_THREADS);
+        assert_eq!(
+            parse("--server-cpus 0,1-3 --bot-cpus 8-15")?.settings(),
+            settings
+        );
+        assert_ne!(parse("")?.settings(), settings);
+        let two = parse("--server-cpus 0-3 --bot-cpus 8-9")?;
+        assert_ne!(two.settings(), settings);
+        assert_eq!(two.driver_threads(), 2);
+        let mut records = vec![record::sample::record("a", 1, 2.0, 30_000)];
+        records.push(records[0].clone());
+        records[0]["settings"] = settings;
+        records[1]["settings"] = two.settings();
+        let reason = baseline::summary(&records).err().context("combined")?;
+        assert!(reason.to_string().contains("different settings"));
+        assert!(parse("--server-cpus 0-3").is_err());
         Ok(())
     }
 

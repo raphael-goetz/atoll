@@ -463,6 +463,22 @@ pub(crate) fn machine(records: &[Value]) -> Result<&Value> {
     shared(records, "machine")
 }
 
+/// The CPU sets of the measured processes and of the bots.
+const CPU_SETS: [&str; 2] = ["server_cpus", "bot_cpus"];
+
+fn cpus(settings: &Value) -> [&Value; 2] {
+    CPU_SETS.map(|field| &settings[field])
+}
+
+/// The settings without the CPUs: what the bots did and for how long.
+fn load(settings: &Value) -> Value {
+    let mut load = settings.clone();
+    if let Some(fields) = load.as_object_mut() {
+        fields.retain(|field, _| !CPU_SETS.contains(&field.as_str()));
+    }
+    load
+}
+
 /// `name value` for each field of an object.
 fn fields(about: &Value) -> String {
     let fields: Vec<String> = about
@@ -551,16 +567,18 @@ impl Baseline {
         Ok(baseline)
     }
 
-    /// Classes a run measured on `machine` can be held to: timing on equal
-    /// hardware only.
-    pub(crate) fn classes(&self, machine: &Value) -> Vec<Class> {
+    /// Classes a run can be held to: timing only from equal hardware and the
+    /// same CPUs of it.
+    pub(crate) fn classes(&self, records: &[Value]) -> Result<Vec<Class>> {
+        let (machine, settings) = (machine(records)?, shared(records, "settings")?);
         let same = ["cpu", "threads", "os", "arch"]
             .iter()
-            .all(|field| self.machine[*field] == machine[*field]);
-        Class::ALL
+            .all(|field| self.machine[*field] == machine[*field])
+            && cpus(settings) == cpus(&self.settings);
+        Ok(Class::ALL
             .into_iter()
             .filter(|class| same || *class != Class::Timing)
-            .collect()
+            .collect())
     }
 }
 
@@ -592,9 +610,15 @@ pub(crate) fn check(
         machine(records)?;
         let settings = shared(records, "settings")?;
         ensure!(
-            *settings == baseline.settings,
+            load(settings) == load(&baseline.settings),
             "the run used other settings than the baseline:\n  run      {settings}\n  baseline {}",
             baseline.settings
+        );
+        ensure!(
+            !classes.contains(&Class::Timing) || cpus(settings) == cpus(&baseline.settings),
+            "timing needs the CPU sets of the baseline: run {:?}, baseline {:?}",
+            cpus(settings),
+            cpus(&baseline.settings)
         );
     }
     outcome
@@ -864,6 +888,12 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
     }
     if !records.is_empty() {
         let settings = shared(records, "settings")?;
+        if let [Some(server), Some(bots)] = cpus(settings).map(Value::as_str) {
+            let _ = writeln!(
+                text,
+                "- The measured processes ran on CPUs {server}, the bots on CPUs {bots}."
+            );
+        }
         if let Some(distance) = settings["view_distance"].as_u64() {
             let _ = writeln!(
                 text,
@@ -1282,15 +1312,14 @@ mod tests {
     #[test]
     fn timing_is_only_gated_on_the_same_hardware() -> Result<()> {
         let baseline = Baseline::from_records(&runs())?;
-        assert_eq!(baseline.classes(&baseline.machine), Class::ALL);
+        assert_eq!(baseline.classes(&runs())?, Class::ALL);
         let other = json!({"cpu": "Other", "threads": 4, "os": "linux", "arch": "x86_64"});
-        assert_eq!(baseline.classes(&other), [Class::Work, Class::Memory]);
         // The records say where they were measured, not the reader.
         let mut elsewhere = runs();
         for record in &mut elsewhere {
             record["machine"] = other.clone();
         }
-        let classes = baseline.classes(machine(&elsewhere)?);
+        let classes = baseline.classes(&elsewhere)?;
         assert_eq!(classes, [Class::Work, Class::Memory]);
         assert!(summary(&elsewhere)?.contains("cpu Other"));
         // Two machines never share a table, a check or a baseline.
@@ -1298,6 +1327,22 @@ mod tests {
         assert!(machine(&elsewhere).is_err() && summary(&elsewhere).is_err());
         assert!(check(&baseline, &elsewhere, &classes, &expected()).is_err());
         assert!(Baseline::from_records(&elsewhere).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn timing_is_only_gated_on_the_same_cpus() -> Result<()> {
+        let baseline = Baseline::from_records(&runs())?;
+        let mut pinned = runs();
+        for record in &mut pinned {
+            record["settings"]["server_cpus"] = json!("0-3");
+            record["settings"]["bot_cpus"] = json!("8-15");
+        }
+        let classes = baseline.classes(&pinned)?;
+        assert_eq!(classes, [Class::Work, Class::Memory]);
+        check(&baseline, &pinned, &classes, &expected())?;
+        assert!(check(&baseline, &pinned, &Class::ALL, &expected()).is_err());
+        assert!(summary(&pinned)?.contains("ran on CPUs 0-3, the bots on CPUs 8-15"));
         Ok(())
     }
 

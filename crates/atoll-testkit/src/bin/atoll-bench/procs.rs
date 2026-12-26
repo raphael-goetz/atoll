@@ -57,8 +57,7 @@ impl Proc {
         if let Some(path) = &stats {
             command.env("ATOLL_STATS_FILE", path);
         }
-        let child = command
-            .spawn()
+        let child = crate::cpus::measured(|| command.spawn())?
             .with_context(|| format!("starting {}", program.display()))?;
         let pid = child.id().context("child exited at once")?;
         Ok(Self {
@@ -302,8 +301,14 @@ pub(crate) fn profile(pid: u32, seconds: u64, file: &Path) -> Result<std::proces
         .with_context(|| format!("starting {}", command.get_program().to_string_lossy()))
 }
 
-/// The hardware a result belongs to. Holds no host, user or path names.
+/// The hardware a result belongs to. Holds no host, user or path names. Read
+/// once, because a process that keeps to some CPUs no longer sees the others.
 pub(crate) fn machine() -> serde_json::Value {
+    static MACHINE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    MACHINE.get_or_init(hardware).clone()
+}
+
+fn hardware() -> serde_json::Value {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let (cpu, memory_kib) = if cfg!(target_os = "linux") {
         describe(&read("/proc/cpuinfo"), &read("/proc/meminfo"))

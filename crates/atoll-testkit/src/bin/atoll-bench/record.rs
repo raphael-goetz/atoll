@@ -187,6 +187,8 @@ pub(crate) struct Observation<'a> {
     pub(crate) first: &'a Snapshot,
     pub(crate) last: &'a Snapshot,
     pub(crate) idle: Option<&'a Idle>,
+    /// Threads that ran the bots.
+    pub(crate) driver_threads: usize,
     pub(crate) players: Players,
     pub(crate) expected: Vec<(&'static str, Expected)>,
     pub(crate) reports: BTreeMap<String, String>,
@@ -356,7 +358,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         "undecoded_positions": players.undecoded_positions,
         "session_switches": players.switches,
         "session_switch_failures": players.switch_failures,
-        "driver": { "cores": driver / seconds, "threads": crate::DRIVER_THREADS },
+        "driver": { "cores": driver / seconds, "threads": seen.driver_threads },
         "total_cpu_ms_per_player_second": total_cpu,
         "processes": processes,
         "bots_read": bots_read,
@@ -593,6 +595,7 @@ pub(crate) mod sample {
             first: &first,
             last: &last,
             idle: Some(&idle),
+            driver_threads: 4,
             players: Players {
                 seconds: 300.0,
                 fewest: 20,
