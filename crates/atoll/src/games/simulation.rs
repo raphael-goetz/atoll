@@ -236,6 +236,10 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
         Effect::Equip { player, kit, .. } => {
             (MomentKind::Kit, format!("{} gets {kit}", who(player)))
         }
+        Effect::Figure { entry, shown } => (
+            MomentKind::Figure,
+            format!("{} {entry}", if *shown { "shows" } else { "removes" }),
+        ),
         Effect::Score {
             objective,
             player,

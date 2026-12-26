@@ -216,6 +216,8 @@ pub enum MomentKind {
     Score,
     /// A block changed.
     Block,
+    /// An NPC or hologram was shown or removed.
+    Figure,
 }
 
 /// One transition or effect of a run.
