@@ -37,6 +37,8 @@ pub(crate) struct Identity {
     player: PlayerId,
     holding: InstanceId,
     context: CheckContext,
+    // The transfer that the authority has not answered. It may have happened.
+    unanswered: Option<CheckContext>,
 }
 
 /// What a player reads when nobody can say whether they may go on.
@@ -136,6 +138,7 @@ impl Edge {
             player,
             holding,
             context,
+            unanswered: None,
         };
         identity.remember().await;
         identity.checkpoint().await?;
@@ -158,6 +161,36 @@ impl Identity {
             .checkpoint(self.player, epoch)
             .await
             .map_err(failed)
+    }
+
+    /// The checkpoint for a player whose last transfer had no answer. If the
+    /// authority knows a newer epoch, ask for that answer once more.
+    pub(crate) async fn settle(&mut self) -> Result<(), ProxyError> {
+        let epoch = self.context.epoch.ok_or_else(unavailable)?;
+        let mut context = match self.shared.checkpoint(self.player, epoch).await {
+            Err(Failure::Gap) if let Some(context) = self.unanswered.clone() => context,
+            result => return result.map_err(failed),
+        };
+        let (subject, epoch, proxy) = self
+            .shared
+            .remote
+            .request::<Binding>(Request::Transfer {
+                follow: None,
+                player: self.player,
+                epoch,
+                server: context.server.ok_or_else(unavailable)?,
+                addresses: context.addresses.clone(),
+            })
+            .await
+            .map_err(failed)?;
+        if subject != context.subject || proxy != self.holding {
+            return Err(unavailable());
+        }
+        context.epoch = Some(epoch);
+        self.context = context.clone();
+        self.live.send_replace(context);
+        self.unanswered = None;
+        self.checkpoint().await
     }
 
     async fn remember(&self) {
@@ -345,6 +378,7 @@ impl Gate {
         let context = &mut route.context;
         let server = context.server.ok_or_else(unavailable)?;
         if server != identity.holding || identity.context.server.is_some() {
+            identity.unanswered = Some(context.clone());
             let (subject, epoch, proxy) = route
                 .shared
                 .remote
@@ -362,6 +396,7 @@ impl Gate {
             }
             context.epoch = Some(epoch);
         }
+        identity.unanswered = None;
         identity.context = context.clone();
         identity.live.send_replace(context.clone());
         identity.remember().await;

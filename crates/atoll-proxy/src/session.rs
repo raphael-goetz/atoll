@@ -763,12 +763,12 @@ impl<'a> Session<'a> {
     /// player and that the proxy knows every decision about them. A player
     /// without a server goes nowhere before that.
     async fn verified(&mut self, deadline: Instant) -> Result<(), ProxyError> {
-        let Some(identity) = &self.registration.identity else {
+        let Some(identity) = &mut self.registration.identity else {
             return Ok(());
         };
         let mut told = false;
         loop {
-            match self.play.apart(identity.checkpoint()).await? {
+            match self.play.apart(identity.settle()).await? {
                 Err(ProxyError::Unverified) if Instant::now() < deadline => {
                     if !told {
                         tracing::warn!("The authority does not answer, a player waits for it");

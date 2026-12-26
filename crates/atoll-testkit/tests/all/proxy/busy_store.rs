@@ -2,7 +2,14 @@
 //! the control plane's store. Neither a busy store nor a death in that moment
 //! may cost the connection.
 
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use atoll_control::{self as control, RuntimePhase, RuntimeReport, admission::Authority};
 use atoll_proxy::{
@@ -14,12 +21,13 @@ use atoll_store::{Storage, Store};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
 use axum::{
+    body::{Body, to_bytes},
     extract::Request,
     http::StatusCode,
     middleware::{self, Next},
     response::IntoResponse,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
@@ -47,6 +55,8 @@ struct Fixture {
     prove: watch::Sender<bool>,
     /// While false, the control plane answers no request of the proxy.
     answer: watch::Sender<bool>,
+    /// The next transfer is carried out and answered after the proxy's limit.
+    late: Arc<AtomicBool>,
     _root: tempfile::TempDir,
 }
 
@@ -113,14 +123,26 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
     let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
     let answer = watch::Sender::new(true);
     let open = answer.subscribe();
+    let late = Arc::new(AtomicBool::new(false));
+    let delay = late.clone();
     let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
-        let open = *open.borrow();
+        let (open, delay) = (*open.borrow(), delay.clone());
         async move {
-            if open {
-                next.run(request).await
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            if !open {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+            let (parts, body) = request.into_parts();
+            let Ok(bytes) = to_bytes(body, 256 * 1024).await else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let transfer = serde_json::from_slice::<Value>(&bytes)
+                .is_ok_and(|request| request["transfer"].is_object());
+            let request = Request::from_parts(parts, Body::from(bytes));
+            let response = next.run(request).await;
+            if transfer && delay.swap(false, Ordering::SeqCst) {
+                sleep(Duration::from_secs(4)).await;
+            }
+            response
         }
     }));
     let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -168,6 +190,7 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
         loaded,
         prove,
         answer,
+        late,
         _root: root,
     })
 }
@@ -331,4 +354,26 @@ async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Re
     bot.disconnect().await?;
     network.api.abort();
     Ok(())
+}
+
+/// The control plane has moved the player and its answer was too late. The proxy
+/// asks again and does not take the player for somebody else's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_whose_answer_comes_too_late_does_not_end_the_player() -> Result {
+    let network = network(Duration::from_secs(20)).await?;
+    network.late.store(true, Ordering::SeqCst);
+    let options = BotOptions {
+        connect_timeout: Duration::from_secs(20),
+        ..BotOptions::named("Twice")
+    };
+    let mut bot = Bot::connect(network.edge.addr, options).await?;
+    assert!(!network.late.load(Ordering::SeqCst), "no transfer was late");
+    // The server gave up in the meantime, so the way leads over the queue.
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        Duration::from_secs(15),
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.stop().await
 }
