@@ -1,7 +1,8 @@
 //! Single-host ownership and durable publication of complete world snapshots.
 
+mod stamp;
+
 use std::{
-    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Write},
@@ -10,9 +11,10 @@ use std::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering::SeqCst},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
+use stamp::Stamp;
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::{EngineError, instance, storage::validate_tree};
@@ -79,12 +81,10 @@ pub(crate) const FLUSH_REST: Duration = Duration::from_millis(2500);
 /// [`SETTLE_BUDGET`] ends the copy long before.
 pub(crate) const SETTLE_LIMIT: u64 = 256 * 1024 * 1024;
 
-/// How long that copy may take, because a server counts as not fresh after two
-/// seconds without a tick. The clock starts before the world is searched for
-/// changes and is read after every file and every [`BLOCK`]. The copy can
-/// overrun by one block (20 ms at 50 MB/s) or by the removal of one deleted
-/// directory. The search itself is not interrupted: it reads the metadata of
-/// every file once. The flush before the copy is not part of this.
+/// How long to search for changes and copy them while holding the save
+/// barrier. Check the clock during the scan and between files and blocks.
+/// An ongoing filesystem call or the removal of one deleted directory may
+/// overrun. The flush before the copy is not part of this.
 pub(crate) const SETTLE_BUDGET: Duration = Duration::from_millis(500);
 
 /// Bytes copied between two looks at the clock.
@@ -103,13 +103,6 @@ pub(crate) struct Draft {
     pub(crate) number: u64,
     /// Bytes copied by the current pass, complete or not.
     pub(crate) copied: u64,
-}
-
-/// Source metadata from right before a file was copied.
-struct Stamp {
-    len: u64,
-    modified: SystemTime,
-    copied: SystemTime,
 }
 
 /// Where a draft lies. Deleting the copy of a large world takes seconds, and a
@@ -177,17 +170,6 @@ fn superseded() -> io::Error {
     io::Error::other("superseded by a newer checkpoint")
 }
 
-impl Stamp {
-    fn current(&self, metadata: &fs::Metadata) -> io::Result<bool> {
-        Ok(self.len == metadata.len()
-            && self.modified == metadata.modified()?
-            && self
-                .copied
-                .duration_since(self.modified)
-                .is_ok_and(|age| age > TIMESTAMP_SLACK))
-    }
-}
-
 impl Draft {
     /// Delete the copy on this thread, which may take seconds.
     pub(crate) fn remove(mut self) {
@@ -197,9 +179,17 @@ impl Draft {
     }
 
     /// Bytes a settling pass would copy now.
-    fn outstanding(&self, root: &Path, relative: &Path) -> io::Result<u64> {
-        let mut bytes = 0;
+    fn outstanding(
+        &self,
+        root: &Path,
+        relative: &Path,
+        pass: Pass<'_>,
+        bytes: &mut u64,
+    ) -> io::Result<()> {
         for entry in fs::read_dir(root.join(relative))? {
+            if (pass.stop)() {
+                return Err(superseded());
+            }
             let entry = entry?;
             let name = entry.file_name();
             if relative.as_os_str().is_empty() && name == ".atoll" {
@@ -208,18 +198,25 @@ impl Draft {
             let child = relative.join(name);
             let metadata = fs::symlink_metadata(entry.path())?;
             if metadata.is_dir() {
-                bytes += self.outstanding(root, &child)?;
-            } else {
+                self.outstanding(root, &child, pass, bytes)?;
+            } else if metadata.is_file() {
                 let current = match self.files.get(&child) {
-                    Some(stamp) => stamp.current(&metadata)?,
+                    Some(stamp) => stamp.current(
+                        &metadata,
+                        &entry.path(),
+                        &self.staging.path().join(&child),
+                        pass,
+                    )?,
                     None => false,
                 };
                 if !current {
-                    bytes += metadata.len();
+                    *bytes = bytes.saturating_add(metadata.len());
                 }
+            } else {
+                return Err(io::Error::other("unexpected link or special file in world"));
             }
         }
-        Ok(bytes)
+        Ok(())
     }
 
     /// Copy everything that differs from the last pass. What a live pass gets
@@ -292,7 +289,7 @@ impl Draft {
         pass: Pass<'_>,
     ) -> io::Result<()> {
         if let Some(stamp) = self.files.get(child)
-            && stamp.current(metadata)?
+            && stamp.current(metadata, source, target, pass)?
         {
             return Ok(());
         }
@@ -300,13 +297,23 @@ impl Draft {
             fs::remove_dir_all(target)?;
             self.files.retain(|path, _| !path.starts_with(child));
         }
-        let copied = SystemTime::now();
         let input = match File::open(source) {
             Err(error) if pass.live && error.kind() == io::ErrorKind::NotFound => {
+                self.files.remove(child);
                 return Ok(());
             }
             input => input?,
         };
+        let stamp = Stamp::new(&input)?;
+        if !stamp.matches(metadata)? {
+            self.files.remove(child);
+            return if pass.live {
+                Ok(())
+            } else {
+                Err(io::Error::other("world file changed before copying"))
+            };
+        }
+        let start = self.copied;
         // Truncates an earlier copy.
         let mut output = File::create(target)?;
         loop {
@@ -319,17 +326,17 @@ impl Draft {
                 return Err(superseded());
             }
         }
-        if !pass.live {
-            let after = input.metadata()?;
-            if after.len() != metadata.len() || after.modified()? != metadata.modified()? {
-                return Err(io::Error::other("world changed while it was copied"));
+        if self.copied - start != metadata.len()
+            || !stamp.matches(&input.metadata()?)?
+            || (!pass.live && !stamp.matches(&fs::symlink_metadata(source)?)?)
+        {
+            // A live pass can race a writer. Never reuse that partial copy.
+            self.files.remove(child);
+            if pass.live {
+                return Ok(());
             }
+            return Err(io::Error::other("world changed while it was copied"));
         }
-        let stamp = Stamp {
-            len: metadata.len(),
-            modified: metadata.modified()?,
-            copied,
-        };
         self.files.insert(child.to_owned(), stamp);
         Ok(())
     }
@@ -529,29 +536,35 @@ impl Writer {
         let started = Instant::now();
         draft.copied = 0;
         self.check()?;
-        let bytes = draft.outstanding(&self.root, Path::new(""))?;
-        if bytes > limit {
-            return Err(EngineError::CheckpointTooLarge { bytes, limit });
-        }
-        draft.number = self.number();
-        let late = Cell::new(false);
-        let stop = || {
-            late.set(started.elapsed() >= budget);
-            late.get()
-        };
+        let stop = || started.elapsed() >= budget;
         let pass = Pass {
             live: false,
             stop: &stop,
         };
-        match draft.sync(&self.root, Path::new(""), pass) {
-            Ok(()) => Ok(draft.copied),
-            Err(_) if late.get() => Err(EngineError::CheckpointTooSlow {
+        let mut bytes = 0;
+        let scan = draft.outstanding(&self.root, Path::new(""), pass, &mut bytes);
+        if stop() {
+            return Err(EngineError::CheckpointTooSlow {
+                copied: 0,
+                bytes,
+                budget,
+            });
+        }
+        scan?;
+        if bytes > limit {
+            return Err(EngineError::CheckpointTooLarge { bytes, limit });
+        }
+        draft.number = self.number();
+        let copied = draft.sync(&self.root, Path::new(""), pass);
+        if stop() {
+            return Err(EngineError::CheckpointTooSlow {
                 copied: draft.copied,
                 bytes,
                 budget,
-            }),
-            Err(error) => Err(error.into()),
+            });
         }
+        copied?;
+        Ok(draft.copied)
     }
 
     /// Make a settled draft durable, name it by its content and publish it.
@@ -806,6 +819,8 @@ fn walk(
 
 #[cfg(all(test, feature = "world-write"))]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     /// No test may fail because its disk is busy.
@@ -884,6 +899,42 @@ mod tests {
     }
 
     #[test]
+    fn settling_rechecks_a_region_with_preserved_length_and_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        let region = root.join("region");
+        let past = SystemTime::now() - Duration::from_secs(60);
+        for replace in [true, false] {
+            let write = |path: &Path, contents: &[u8]| -> io::Result<()> {
+                let mut file = File::create(path)?;
+                file.write_all(contents)?;
+                file.set_modified(past)
+            };
+            write(&region, b"before")?;
+            let mut draft = writer.draft()?;
+            if replace {
+                write(&root.join("replacement"), b"after!")?;
+                fs::rename(root.join("replacement"), &region)?;
+            } else {
+                write(&region, b"after!")?;
+            }
+            fs::write(root.join("player"), b"after!")?;
+            writer.settle(&mut draft, SETTLE_LIMIT, AMPLE)?;
+            let SaveOutcome::Saved { digest: hash, .. } = writer.seal(draft)? else {
+                return Err("the checkpoint was discarded".into());
+            };
+            let sealed = root.join(".atoll/checkpoints").join(hash);
+            assert_eq!(
+                fs::read(sealed.join("region"))?,
+                fs::read(sealed.join("player"))?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn settling_copies_only_what_changed_and_gives_up_past_its_limit()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -935,19 +986,25 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let writer = Writer::acquire(root, None)?;
-        // Just written, so the settling pass copies it again.
-        File::create(root.join("region"))?.set_len(3 * BLOCK)?;
+        // Force a second copy even on a disk that took seconds to probe.
+        let region = File::create(root.join("region"))?;
+        region.set_len(3 * BLOCK)?;
+        region.set_modified(SystemTime::now() + Duration::from_secs(3600))?;
+        drop(region);
         let mut draft = writer.draft()?;
         assert_eq!(draft.copied, 3 * BLOCK);
         let late = writer.settle(&mut draft, SETTLE_LIMIT, Duration::ZERO);
         assert!(
-            matches!(
-                late,
-                Err(EngineError::CheckpointTooSlow { copied: BLOCK, bytes, .. })
-                    if bytes == 3 * BLOCK
-            ),
+            matches!(late, Err(EngineError::CheckpointTooSlow { copied: 0, .. })),
             "{late:?}"
         );
+        assert_eq!(draft.copied, 0, "the search exhausted the budget");
+        // The budget can also run out after the scan, inside a single file.
+        let pass = Pass {
+            live: false,
+            stop: &|| true,
+        };
+        assert!(draft.sync(root, Path::new(""), pass).is_err());
         assert_eq!(draft.copied, BLOCK);
         draft.remove();
         // With enough time every block arrives.
