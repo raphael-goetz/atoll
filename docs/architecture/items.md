@@ -130,6 +130,22 @@ stack carrying an Atoll marker or an active selector, even with an exact
 copy. The check also examines bundles, containers and use remainders.
 The server resends the authoritative inventory on a refused replacement.
 
+A stack belongs to a definition by its Atoll marker, and the server rebuilds
+a marked stack from the active definition when a player clicks it or picks it
+up. So nothing from outside may bring a marker along:
+
+- The import of a world ZIP and of a schematic takes every field whose name
+  starts with `atoll:` out of its data, also inside containers, entities and
+  stacks within stacks. The items stay as plain items. The world import names
+  the files as `removed_item_identity`.
+- Worlds that a server saved keep their markers, and so do copies and
+  releases made from them. A schematic saved from a build session loses them
+  when it is pasted, because the file looks like any other.
+- Commands are not covered. An imported map may contain command blocks, and
+  they run commands like vanilla ones. A `/give` with custom data can write a
+  marker. Turn the game rule `command_blocks_work` off for maps you do not
+  trust.
+
 On inventory clicks the host checks the server's clicked slot, cursor and
 hotbar swap source after mutable handlers. The client supplies prediction
 hashes. These hashes never authorize a stack. The host checks quick armor
