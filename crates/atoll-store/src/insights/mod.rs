@@ -23,7 +23,7 @@ const DAY: i64 = 24 * HOUR;
 type Scope = (NetworkId, Option<GroupId>);
 type Period = (Scope, i64, i64);
 const BUCKETS: Table<Period, Bucket> = Table::new("insights.buckets", 1);
-const SEEN: Table<BlobId, i64> = Table::new("insights.receipts", 1);
+const SEEN: Table<BlobId, Receipt> = Table::new("insights.receipts", 1);
 const LIVE: Table<Scope, Population> = Table::new("insights.live", 1);
 const INITIALIZED: Table<NetworkId, bool> = Table::new("insights.initialized", 1);
 
@@ -33,6 +33,14 @@ type OpenKey = (NetworkId, (String, CaseId));
 const OPEN: Table<OpenKey, Timestamp> = Table::new("insights.open", 1);
 const COUNTS: Table<NetworkId, u64> = Table::new("insights.unresolved", 1);
 const CASES: Table<BlobId, CaseState> = Table::new("insights.case_revisions", 1);
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    until: i64,
+    // Both ends must affect the same population even if the instance has
+    // retired and its placement can no longer be resolved.
+    group: Option<GroupId>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct CaseState {
@@ -62,15 +70,16 @@ pub fn case(
     unresolved: bool,
     at: Timestamp,
 ) -> Result<()> {
-    if at.into_jiff().as_second() < retention::floor(tx)? {
-        return Ok(());
-    }
     let identity = BlobId::digest(&serde_json::to_vec(&(network, id))?);
     let prior = tx.get(CASES, &identity)?.map(|r| r.value);
     if prior.as_ref().is_some_and(|p| p.revision >= revision) {
         return Ok(());
     }
     let was_open = prior.is_some_and(|p| p.closed.is_none());
+    let expired = at.into_jiff().as_second() < retention::floor(tx)?;
+    if expired && (unresolved || !was_open) {
+        return Ok(());
+    }
     if was_open != unresolved {
         // RFC3339 with variable precision does not sort within one second.
         let nanos = opened.into_jiff().as_nanosecond();
@@ -86,6 +95,10 @@ pub fn case(
         }
         .ok_or(Error::Corrupt("invalid unresolved case count"))?;
         tx.put(COUNTS, &network, &count, None)?;
+    }
+    if expired {
+        tx.delete(CASES, &identity, None)?;
+        return Ok(());
     }
     tx.put(
         CASES,
@@ -282,33 +295,59 @@ pub fn record(
     fact: Fact,
 ) -> Result<()> {
     let second = at.into_jiff().as_second();
-    if second < retention::floor(tx)? {
-        return Ok(());
-    }
     let receipt = |kind: &str| -> Result<_> {
         Ok(BlobId::digest(&serde_json::to_vec(&(network, kind, &id))?))
     };
+    if second < retention::floor(tx)? {
+        // Expired history cannot create buckets. A delayed departure can
+        // still close a live epoch which survived the sweep.
+        if matches!(fact, Fact::Leave { .. }) {
+            let enter = receipt("enter")?;
+            if let Some(row) = tx.get(SEEN, &enter)?
+                && row.value.until == i64::MAX
+            {
+                for group in std::iter::once(None).chain(row.value.group.map(Some)) {
+                    let scope = (network, group);
+                    let mut live = tx
+                        .get(LIVE, &scope)?
+                        .ok_or(Error::Corrupt("missing population"))?
+                        .value;
+                    live.online -= 1;
+                    tx.put(LIVE, &scope, &live, None)?;
+                }
+                tx.delete(SEEN, &enter, None)?;
+            }
+        }
+        return Ok(());
+    }
     let key = receipt(fact.kind())?;
     if tx.get(SEEN, &key)?.is_some() {
         return Ok(());
     }
     // Keep an active epoch's receipt across retention. A later import may
     // still see that epoch spanning the start of the retained window.
-    let until = match fact {
-        Fact::Enter { .. } | Fact::Carry { .. } => tx
-            .get(SEEN, &receipt("leave")?)?
-            .map_or(i64::MAX, |r| r.value),
+    let mut stamp = Receipt {
+        until: second,
+        group: fact.group(),
+    };
+    match fact {
+        Fact::Enter { .. } | Fact::Carry { .. } => {
+            stamp.until = i64::MAX;
+            if let Some(exit) = tx.get(SEEN, &receipt("leave")?)? {
+                stamp = exit.value;
+            }
+        }
         Fact::Leave { .. } => {
             let enter = receipt("enter")?;
-            if tx.get(SEEN, &enter)?.is_some() {
-                tx.put(SEEN, &enter, &second, None)?;
+            if let Some(arrival) = tx.get(SEEN, &enter)? {
+                stamp.group = arrival.value.group;
+                tx.put(SEEN, &enter, &stamp, None)?;
             }
-            second
         }
-        _ => second,
+        _ => {}
     };
-    tx.put(SEEN, &key, &until, Some(0))?;
-    for group in std::iter::once(None).chain(fact.group().map(Some)) {
+    tx.put(SEEN, &key, &stamp, Some(0))?;
+    for group in std::iter::once(None).chain(stamp.group.map(Some)) {
         let scope = (network, group);
         let hour = (scope, HOUR, second.div_euclid(HOUR) * HOUR);
         let day = (scope, DAY, second.div_euclid(DAY) * DAY);

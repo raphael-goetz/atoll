@@ -261,3 +261,40 @@ fn midnight_departure_counts_only_on_the_day_that_ended() {
         })
         .unwrap();
 }
+
+#[test]
+fn late_closures_end_live_state_without_restoring_expired_buckets() {
+    let (_dir, store, network, now) = fixture();
+    let old = before(now, 5 * 86_400);
+    let late = before(now, 4 * 86_400);
+    let group = Some(GroupId::generate());
+    let id = CaseId::generate();
+    store
+        .write(|tx| {
+            case(tx, network, id, 1, old, true, old)?;
+            for epoch in [1, 2] {
+                record(tx, network, epoch, old, Fact::Carry { group })?;
+            }
+            retain(tx, now, 2)?;
+            for _ in 0..2 {
+                // The assignment is already gone when these departures arrive.
+                record(tx, network, 1, late, Fact::Leave { group: None })?;
+                record(tx, network, 2, now, Fact::Leave { group: None })?;
+                case(tx, network, id, 2, old, false, late)?;
+                case(tx, network, id, 1, old, true, old)?;
+            }
+            assert!(open_cases(tx, network)?.is_empty());
+            for selection in [None, group] {
+                let view = activity(tx, network, selection, Range::Days7, now)?;
+                assert_eq!(view.unresolved, 0);
+                assert_eq!((view.online, view.peak), (0, 1));
+                assert_eq!(view.players.len(), 2);
+            }
+            tx.visit(BUCKETS, |key, _| {
+                assert!(key.2 > late.into_jiff().as_second());
+                Ok(())
+            })?;
+            Ok(())
+        })
+        .unwrap();
+}

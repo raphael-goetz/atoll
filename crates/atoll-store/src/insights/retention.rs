@@ -87,7 +87,7 @@ impl Expired {
             Ok(())
         })?;
         tx.visit(SEEN, |k, r| {
-            if r.value < cutoff {
+            if r.value.until < cutoff {
                 due.receipts.push(k);
             }
             Ok(())
