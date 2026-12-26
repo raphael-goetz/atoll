@@ -96,6 +96,8 @@ Options (defaults in brackets):
   --work-dir DIR       runtime directories [target/atoll-bench/work]
   --out DIR            results.jsonl, summary.md and profiles [target/atoll-bench]
   --results LIST       start nothing, read these results.jsonl files instead
+  --kinds-from FILE    a later results.jsonl of the same servers, which names
+                       the undecoded packets that the read results only count
   --check FILE         compare with a baseline and fail on a regression
   --gate LIST          metric classes to check: work, memory, timing [all on
                        the baseline's hardware, elsewhere work,memory]
@@ -118,6 +120,7 @@ struct Args {
     run: Option<String>,
     idle: u64,
     results: Vec<PathBuf>,
+    kinds_from: Option<PathBuf>,
     check: Option<PathBuf>,
     gate: Option<Vec<Class>>,
     write_baseline: Option<PathBuf>,
@@ -170,6 +173,7 @@ impl Args {
             run: None,
             idle: 0,
             results: Vec::new(),
+            kinds_from: None,
             check: None,
             gate: None,
             write_baseline: None,
@@ -239,6 +243,7 @@ impl Args {
                 "--run" => args.run = Some(value),
                 "--idle" => args.idle = value.parse()?,
                 "--results" => args.results = list(&value)?,
+                "--kinds-from" => args.kinds_from = Some(value.into()),
                 "--check" => args.check = Some(value.into()),
                 "--gate" => {
                     args.gate = Some(value.split(',').map(Class::parse).collect::<Result<_>>()?);
@@ -288,6 +293,9 @@ impl Args {
                 "measure Paper for at least 60 seconds: it reports its tick rate as an average \
                  over one minute, which would hold a part of the warm-up"
             );
+        }
+        if args.kinds_from.is_some() && args.results.is_empty() {
+            bail!("--kinds-from explains earlier results, name them with --results");
         }
         if !(2..=32).contains(&args.view_distance) {
             bail!("use a view distance between 2 and 32");
@@ -1087,15 +1095,24 @@ async fn measure(
     }))
 }
 
+/// Every record of one results file.
+fn read(path: &Path) -> Result<Vec<Value>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .with_context(|| format!("invalid record in {}", path.display()))
+        })
+        .collect()
+}
+
 /// Read earlier results, keeping the runs and scenarios this call asks for.
 fn load(args: &Args) -> Result<Vec<Value>> {
     let mut records = Vec::new();
     for path in &args.results {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record: Value = serde_json::from_str(line)
-                .with_context(|| format!("invalid record in {}", path.display()))?;
+        for record in read(path)? {
             let wanted = args
                 .scenarios
                 .iter()
@@ -1106,6 +1123,9 @@ fn load(args: &Args) -> Result<Vec<Value>> {
                 records.push(record);
             }
         }
+    }
+    if let Some(path) = &args.kinds_from {
+        baseline::explain(&mut records, &read(path)?);
     }
     Ok(records)
 }
