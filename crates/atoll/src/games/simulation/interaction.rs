@@ -2,6 +2,7 @@
 //! separate server run checks vanilla physics, reach, equipment and terrain.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{Arc, PoisonError, RwLock},
 };
@@ -50,15 +51,21 @@ impl Blocks {
     }
 }
 
+struct ReturnPoint {
+    at: [f64; 3],
+    look: [f64; 3],
+}
+
 pub(super) struct Body {
     pub(super) look: [f64; 3],
     health: f32,
     maximum: f32,
     side: u8,
     down: bool,
-    watching: bool,
+    watching: Option<ReturnPoint>,
     held: bool,
     selected: u8,
+    bars: [Option<String>; 4],
     cooldowns: BTreeMap<String, u64>,
 }
 
@@ -70,9 +77,10 @@ impl Default for Body {
             maximum: 20.0,
             side: 0,
             down: false,
-            watching: false,
+            watching: None,
             held: false,
             selected: 0,
+            bars: Default::default(),
             cooldowns: BTreeMap::new(),
         }
     }
@@ -90,7 +98,21 @@ impl Bot {
     }
 
     fn active(&self) -> bool {
-        !self.body.watching && !self.body.down
+        self.body.watching.is_none() && !self.body.down
+    }
+
+    fn watch(&mut self, enabled: bool) {
+        self.body.down = false;
+        if enabled {
+            self.body.watching.get_or_insert(ReturnPoint {
+                at: self.at,
+                look: self.body.look,
+            });
+        } else if let Some(point) = self.body.watching.take() {
+            self.at = point.at;
+            self.body.look = point.look;
+            self.goal = None;
+        }
     }
 }
 
@@ -119,7 +141,11 @@ impl Arena {
             Effect::Clear(only) => {
                 for bot in bots {
                     if only.is_none_or(|id| id == bot.uuid) {
-                        bot.body = Body::default();
+                        bot.watch(false);
+                        bot.body = Body {
+                            look: bot.body.look,
+                            ..Body::default()
+                        };
                     }
                 }
                 if only.is_none() {
@@ -144,12 +170,9 @@ impl Arena {
             let body = &mut bot.body;
             match *action {
                 Action::Side { player, team } if player == bot.uuid => body.side = team,
-                Action::Watch { player, enabled } if player == bot.uuid => {
-                    body.watching = enabled;
-                    body.down = false;
-                }
+                Action::Watch { player, enabled } if player == bot.uuid => bot.watch(enabled),
                 Action::Revive { player, at } if player == bot.uuid => {
-                    body.watching = false;
+                    body.watching = None;
                     body.down = false;
                     body.health = body.maximum;
                     bot.at = at;
@@ -281,32 +304,50 @@ impl Arena {
     }
 }
 
-/// Preserve who received a cue. A bot can wait for screen text or a sound
-/// name, but only if it was one of that cue's recipients.
+// The server expands the implicit vanilla namespace on the wire.
+fn sound_name(name: &str) -> Cow<'_, str> {
+    if name.contains(':') {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(format!("minecraft:{name}"))
+    }
+}
+
+/// A bot can only hear a cue if the server would have sent it a packet.
 fn present(bots: &mut [Bot], cue: &Cue) {
-    let mut tell = |viewer: Option<Uuid>, text: &str| {
-        for bot in &mut *bots {
-            if viewer.is_none_or(|id| id == bot.uuid) {
-                bot.ears.push(text);
-            }
-        }
+    let viewer = match cue {
+        Cue::Play { viewer, .. }
+        | Cue::Title { viewer, .. }
+        | Cue::ActionBar { viewer, .. }
+        | Cue::BossBar { viewer, .. } => viewer,
+        _ => return,
     };
-    match cue {
-        Cue::Play { viewer, name, .. } => tell(*viewer, name),
-        Cue::Title {
-            viewer,
-            card: Some(card),
-        } => {
-            tell(*viewer, &card.subtitle);
-            tell(*viewer, &card.text);
+    for bot in bots
+        .iter_mut()
+        .filter(|bot| viewer.is_none_or(|id| id == bot.uuid))
+    {
+        match cue {
+            Cue::Play { name, .. } => bot.ears.push(&sound_name(name)),
+            Cue::Title {
+                card: Some(card), ..
+            } => {
+                bot.ears.push(&card.subtitle);
+                bot.ears.push(&card.text);
+            }
+            Cue::ActionBar { text, .. } => bot.ears.push(text),
+            Cue::BossBar { slot, value, .. } => {
+                // Changing just the colour or progress sends no title.
+                let old = &mut bot.body.bars[usize::from(*slot)];
+                let text = value.as_ref().map(|bar| bar.text.as_str());
+                if old.as_deref() != text {
+                    if let Some(text) = text {
+                        bot.ears.push(text);
+                    }
+                    *old = text.map(str::to_owned);
+                }
+            }
+            _ => {}
         }
-        Cue::ActionBar { viewer, text } => tell(*viewer, text),
-        Cue::BossBar {
-            viewer,
-            value: Some(bar),
-            ..
-        } => tell(*viewer, &bar.text),
-        _ => {}
     }
 }
 
@@ -327,7 +368,11 @@ pub(super) fn describe_cue(bots: &[Bot], cue: &Cue) -> (MomentKind, String) {
             ..
         } => (
             Sound,
-            format!("sound to {}: {name} ({channel:?})", to(viewer)),
+            format!(
+                "sound to {}: {} ({channel:?})",
+                to(viewer),
+                sound_name(name)
+            ),
         ),
         Cue::Stop {
             viewer,
@@ -417,6 +462,12 @@ pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, Str
         Action::Effect {
             player,
             kind,
+            ticks: 0,
+            ..
+        } => format!("remove {kind:?} from {}", name(player)),
+        Action::Effect {
+            player,
+            kind,
             ticks,
             level,
         } => format!(
@@ -468,6 +519,11 @@ pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, Str
         Action::Cooldown {
             player,
             ref item,
+            ticks: 0,
+        } => format!("clear the cooldown on {item} for {}", name(player)),
+        Action::Cooldown {
+            player,
+            ref item,
             ticks,
         } => format!("{} sees a {ticks} tick cooldown on {item}", name(player)),
     };
@@ -505,7 +561,73 @@ pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_game_host::play::TitleCard;
+    use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
+
+    #[test]
+    fn returning_from_watch_restores_the_first_spot_unless_revived_elsewhere() {
+        let mut bots = [Bot::new(0)];
+        let mut arena = Arena::default();
+        let player = bots[0].uuid;
+        let place = (bots[0].at, bots[0].body.look);
+        let watch = |enabled| Action::Watch { player, enabled };
+        arena.update(&mut bots, 0, &watch(true));
+        bots[0].goal = Some([6.5, 64.0, 0.5]);
+        bots[0].walk();
+        assert_ne!(bots[0].at, place.0);
+        assert_ne!(bots[0].body.look, place.1);
+        arena.update(&mut bots, 1, &watch(true));
+        arena.update(&mut bots, 2, &watch(false));
+        assert_eq!((bots[0].at, bots[0].body.look), place);
+        assert!(bots[0].goal.is_none());
+
+        arena.update(&mut bots, 3, &watch(true));
+        let at = [5.0, 65.0, 3.0];
+        arena.update(&mut bots, 4, &Action::Revive { player, at });
+        arena.update(&mut bots, 5, &watch(false));
+        assert_eq!(bots[0].at, at);
+        arena.update(&mut bots, 6, &watch(true));
+        bots[0].at = place.0;
+        arena.apply(&mut bots, 7, &Effect::Clear(None)).unwrap();
+        assert_eq!(bots[0].at, at);
+        assert!(bots[0].active());
+    }
+
+    #[test]
+    fn hear_tracks_boss_titles_per_viewer_and_resolves_short_sound_names() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        let first = Some(bots[0].uuid);
+        let bar = |viewer, value: Option<f32>| Cue::BossBar {
+            viewer,
+            slot: 2,
+            value: value.map(|progress| Bar {
+                text: "Time left".into(),
+                progress,
+                color: BarColor::Red,
+            }),
+        };
+        present(&mut bots, &bar(first, Some(1.0)));
+        assert!(bots[0].ears.hear("Time left"));
+        assert!(!bots[1].ears.told("Time left"));
+        present(&mut bots, &bar(None, Some(0.7)));
+        assert!(!bots[0].ears.hear("Time left"));
+        assert!(bots[1].ears.hear("Time left"));
+        present(&mut bots, &bar(first, None));
+        present(&mut bots, &bar(None, Some(0.5)));
+        assert!(bots[0].ears.hear("Time left"));
+        assert!(!bots[1].ears.hear("Time left"));
+
+        let cue = Cue::Play {
+            viewer: first,
+            name: "block.note_block.pling".into(),
+            at: None,
+            volume: 1.0,
+            pitch: 1.0,
+            channel: Category::Ambient,
+        };
+        present(&mut bots, &cue);
+        assert!(bots[0].ears.hear("minecraft:block.note_block.pling"));
+        assert!(!bots[1].ears.told("pling"));
+    }
 
     #[test]
     fn only_a_chosen_active_opponent_can_down_the_target() {
