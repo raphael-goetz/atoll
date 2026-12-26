@@ -181,16 +181,17 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     let assignment = &instances[0];
     assert_eq!(assignment["node_id"], first.id);
     for phase in ["preparing", "starting", "ready"] {
-        apply(
-            &first.client,
-            "node.report",
-            &json!({
-                "network_id":network, "node_id":first.id, "instance_id":assignment["id"],
-                "generation":assignment["generation"], "phase":phase, "reason":"node_acknowledged"
-            }),
-        )
-        .await
-        .unwrap();
+        // Only staff can confirm a plan. A node applies its own.
+        let input = json!({
+            "network_id":network, "node_id":first.id, "instance_id":assignment["id"],
+            "generation":assignment["generation"], "phase":phase, "reason":"node_acknowledged"
+        });
+        let plan = first.client.plan("node.report", &input).await.unwrap();
+        first
+            .client
+            .apply::<Value>("node.report", &input, plan.plan_id, None)
+            .await
+            .unwrap();
     }
     for command in [format!("game place 1 {PLAYER}"), "game start 1".into()] {
         apply(
