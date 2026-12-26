@@ -186,7 +186,11 @@ by name, and `all processes` holds the sum.
 - `all processes` adds up resident memory. Pages that several processes share, such
   as the program itself, count once in each, so the sum is an upper bound.
 - The lobby is the bundled platform of nine by nine blocks, so all its players see
-  each other. The survival terrain has hills, so the bots stand there.
+  each other. The survival terrain has hills, so the bots stand there. They all join
+  on one block, where the engine hurts players in a crowd. Before each warm-up the
+  driver therefore spreads them over 100 by 100 blocks around the spawn with
+  `spreadplayers`, and fails the step if they do not stand apart. Bots that come
+  over from the lobby during a step are spread before they are a crowd.
 
 ## Separate CPUs
 
@@ -327,8 +331,8 @@ A refused record names its reason; repeat only that round with `--rounds`.
   - the driver was too late for more than 2 % of the bots' ticks, or used more
     than 80 % of its threads.
 
-  The summary shows these values for every scenario and bot count. It lists
-  refused records with their reasons above the tables and leaves them out of the
+  The summary shows these values for every scenario and bot count, and how often
+  bots died, because a death costs the server work. It lists refused records with their reasons above the tables and leaves them out of the
   medians, and every row names its number of rounds. A session that fails leaves
   a record as well.
 
