@@ -58,6 +58,12 @@ generation-based disconnect limit also use replacement. Building a new
 Java pack alongside a release is separate from changing artifacts embedded
 in the release. A failed build blocks publication to servers before rollout.
 
+For unchanged custom blocks, control also checks the active assignments in
+both hosted Java packs. Building retained releases out of order can assign
+another vanilla state to the same block. A different target, world or active
+mapping requires replacement. Retired reservations do not affect that check.
+If either manifest cannot be verified, the rollout cannot begin.
+
 An item without an explicit cooldown group uses its model selector or, if
 it has no model, its permanent ID. Adding or removing that model changes
 the group. Replacing one model with another preserves the selector. A
