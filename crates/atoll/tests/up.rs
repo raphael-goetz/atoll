@@ -3720,17 +3720,37 @@ async fn backup_status(owner: &Client) -> Result<Value> {
 
 // Open only a stopped installation. Verification follows each release back
 // through its revisions and schemas, and checks the bytes at every address.
-fn kraken_digests(
-    data: &Path,
-    network: NetworkId,
-) -> Result<(atoll_store::BlobId, atoll_store::BlobId)> {
+struct KrakenHistory {
+    editorial: atoll_store::BlobId,
+    checksum: atoll_store::BlobId,
+    mutations: Vec<atoll_store::BlobId>,
+}
+
+fn kraken_digests(data: &Path, network: NetworkId) -> Result<KrakenHistory> {
     let cms = atoll_kraken::Kraken::new(Store::open(data)?, network);
     ensure!(cms.release_history("dev", 2, None)?.items.len() == 2);
     ensure!(cms.schema("atoll.font", 1)?.is_some());
-    ensure!(!cms.mutation_history(1, None)?.items.is_empty());
     let archive = cms.export_history()?;
     archive.verify(network)?;
-    Ok((archive.digest, archive.checksum))
+    let mut mutations = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = cms.mutation_history(50, cursor.as_ref())?;
+        for change in page.items {
+            mutations.push(atoll_store::BlobId::digest(&serde_json::to_vec(&change)?));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    ensure!(!mutations.is_empty());
+    mutations.reverse();
+    Ok(KrakenHistory {
+        editorial: archive.digest,
+        checksum: archive.checksum,
+        mutations,
+    })
 }
 
 /// Restore drill for CL-039, CL-041 and KR-045. Back up a running installation
@@ -3870,7 +3890,7 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     ensure!(!blobs.is_empty());
     let saved = digests(&checkpoint)?;
     network.shutdown().await?;
-    let (editorial, history) = kraken_digests(&data, ready.network_id)?;
+    let original = kraken_digests(&data, ready.network_id)?;
 
     // Destroy the installation.
     fs::remove_dir_all(&data)?;
@@ -3904,6 +3924,15 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     );
     let report: Value = serde_json::from_slice(&output.stdout)?;
     ensure!(report["worlds"] == 1, "{report}");
+    let recovered = kraken_digests(&restored, ready.network_id)?;
+    assert_eq!(
+        recovered.editorial, original.editorial,
+        "Kraken schemas, revisions, reviews or releases changed"
+    );
+    assert_eq!(
+        recovered.checksum, original.checksum,
+        "Kraken mutation history changed during restore"
+    );
     let (network, again) = Network::start_with_args(&restored, true, &packs).await?;
     let recovery = clock.elapsed();
     println!(
@@ -3941,12 +3970,14 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     ensure!(digests(&restored_world.join(".atoll/checkpoints").join(&digest))? == saved);
     ensure!(fs::read(restored_world.join("level.dat"))? == b"drill level");
     network.shutdown().await?;
-    let (restored_editorial, restored_history) = kraken_digests(&restored, again.network_id)?;
-    assert_eq!(
-        restored_editorial, editorial,
-        "Kraken schemas, revisions, reviews or releases changed"
+    // Starting the host can append mutations. Every original row must
+    // survive unchanged and in order.
+    let restarted = kraken_digests(&restored, again.network_id)?;
+    assert_eq!(restarted.editorial, original.editorial);
+    ensure!(
+        restarted.mutations.starts_with(&original.mutations),
+        "Kraken lost or rewrote history on startup"
     );
-    assert_eq!(restored_history, history, "Kraken mutation history changed");
 
     let again = atoll()
         .args(["restore", "--json", "--repository"])
