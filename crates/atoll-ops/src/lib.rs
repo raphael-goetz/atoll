@@ -70,7 +70,17 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
+    discord::DROP_UNVERIFIED,
+    // Existing networks need no rewrite. Before storing a restored slot or
+    // incompatible reader history, fence binaries that could drop either.
+    atoll_store::StoreMigration {
+        id: "control.world-recovery-v1",
+        summary: "Record world recovery states and incompatible server revisions",
+        reversibility: atoll_store::Reversibility::RequiresRestore,
+        batch: |_, _| Ok(None),
+    },
+];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.

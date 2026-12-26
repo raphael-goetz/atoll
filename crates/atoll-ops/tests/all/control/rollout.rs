@@ -450,11 +450,23 @@ async fn checkpoint_drained(host: &Host, node: &FakeNode) {
     }
 }
 
+fn previous_controller_refuses_store(host: &Host) {
+    let plan = atoll_ops::STORE_MIGRATIONS;
+    let previous = &plan[..1];
+    assert!(matches!(
+        host.store.run_migrations(previous),
+        Err(atoll_store::Error::UnknownMigration(id)) if id == "control.world-recovery-v1"
+    ));
+}
+
 #[tokio::test]
 async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
     let op = host.operator();
+    host.store
+        .run_migrations(atoll_ops::STORE_MIGRATIONS)
+        .unwrap();
     let (f, initial) = writable_group(&host, 1).await;
     let mut current = initial;
     serve(&host, &f.node, &f.group, 100_000, None).await;
@@ -502,6 +514,7 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     let writer = &f.node.poll(&host).await["assignments"][0];
     assert_eq!(writer["intent"], "run");
     assert_eq!(writer["revision"], current);
+    previous_controller_refuses_store(&host);
 }
 
 #[tokio::test]
@@ -672,6 +685,9 @@ async fn a_restore_retries_only_the_worlds_that_failed_or_did_not_fit() {
 async fn upgrade_writer(migration: &str) {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
+    host.store
+        .run_migrations(atoll_ops::STORE_MIGRATIONS)
+        .unwrap();
     let (f, from) = writable_group(&host, 1).await;
     let op = host.operator();
     let group = f.group.clone();
@@ -805,6 +821,7 @@ async fn upgrade_writer(migration: &str) {
     serve(&host, &f.node, &group, 100_000, None).await;
     let finished = op.read("group.get", group.clone()).await;
     assert_eq!(finished["rollout"]["status"], "rolled_back");
+    previous_controller_refuses_store(&host);
     assert!(
         f.node.poll(&host).await["assignments"][0]
             .get("world_change")
