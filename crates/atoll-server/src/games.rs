@@ -682,13 +682,15 @@ impl MatchGames {
                 }
                 continue;
             }
-            let sample = rosters.get(id);
-            if let Some(view) = sample.and_then(|sample| sample.view.as_ref()) {
+            // The game can be attached after the driver collected its IDs.
+            // Leave its initial effects and roster intact until the first sample.
+            let Some(sample) = rosters.get(id) else {
+                continue;
+            };
+            if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }
-            let present = sample
-                .map(|sample| sample.players.as_slice())
-                .unwrap_or_default();
+            let present = &sample.players;
             let sessions: BTreeMap<_, _> = present.iter().map(|p| (p.uuid, p.entity)).collect();
             for gone in game.players().into_iter().filter(|uuid| {
                 self.handles()
@@ -723,7 +725,7 @@ impl MatchGames {
                     );
                 }
             }
-            if let Some(sample) = sample {
+            {
                 if sample.owner == Some((game.round(), game.reloads())) && game.round_active() {
                     for player in present {
                         game.set_downed(
@@ -746,9 +748,7 @@ impl MatchGames {
                 warn!(match_id = id.0, %reason, "match game stopped");
             }
             let changes = game.take_effects();
-            if !changes.is_empty()
-                && let Some(sample) = sample
-            {
+            if !changes.is_empty() {
                 effects.push(Batch {
                     id: *id,
                     world: Some(sample.world),

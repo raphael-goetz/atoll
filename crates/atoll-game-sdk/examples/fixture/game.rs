@@ -65,6 +65,9 @@ impl RawGame for Fixture {
             "created {} {} build {VERSION} mode {selected}",
             info.game, info.version
         ));
+        if selected == "setup" {
+            assert!(blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1).is_ok());
+        }
         MODE.set(selected);
         Ok(())
     }

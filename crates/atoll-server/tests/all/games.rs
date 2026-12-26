@@ -394,6 +394,55 @@ async fn a_bot_in_an_arena_match_sees_its_guest_and_survives_a_spinning_sibling(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attaching_during_a_step_preserves_the_new_games_initial_block() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let template = MatchTemplate {
+        map: "setup".into(),
+        map_id: None,
+        revision: 1,
+        snapshot: None,
+    };
+    let first = server.create_match(template.clone()).await?.id;
+    let second = server.create_match(template).await?.id;
+    let bytes = fs::read(guests.first)?;
+    games.host().activate(manifest("idle"), &bytes)?;
+    games.host().activate(
+        manifest("setup")
+            .with_setting("mode", "setup")
+            .with_capability(Capability::Blocks),
+        &bytes,
+    )?;
+    games.attach(first, 1, "idle")?;
+    let commands = server.commands();
+    // Poll to the wait for the boundary. The driver has captured only
+    // the first match, even if the engine finishes the command meanwhile.
+    let (release, gate) = std::sync::mpsc::channel();
+    let boundary = commands.try_enqueue(move |_| gate.recv_timeout(WAIT))?;
+    let step = games.step(&commands);
+    tokio::pin!(step);
+    tokio::select! {
+        biased;
+        result = &mut step => return Err(format!("step did not wait: {result:?}").into()),
+        () = std::future::ready(()) => {}
+    }
+    games.attach(second, 2, "setup")?;
+    release.send(())?;
+    boundary.wait().await?.1?;
+    assert_eq!(step.await?.ok_or("missing first step")?.ticked, 1);
+    assert_eq!(games.step(&commands).await?.ok_or("no sample")?.ticked, 2);
+    games.step(&commands).await?;
+    assert_eq!(server.match_block(second, [3, -61, 3]).await?, 1);
+    assert_eq!(server.match_block(first, [3, -61, 3]).await?, 0);
+    games.detach(second);
+    games.detach(first);
+    server.shutdown().await?;
+    Ok(())
+}
+
 fn capture_manifest() -> GameManifest {
     [
         Capability::Messages,
