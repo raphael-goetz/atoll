@@ -893,6 +893,9 @@ impl Report {
                         | "artifact_unavailable"
                         | "staging_failed"
                         | "invalid_configuration"
+                        | "invalid_manifest"
+                        | "unsafe_instance_path"
+                        | "isolation_failed"
                         | "unsupported_map_snapshot"
                         | "distro_mismatch"
                         | "content_forbidden"
@@ -1131,3 +1134,33 @@ impl Change for Report {
 
 /// Safety ceiling for automatic retries before an operator must reconcile.
 pub const MAX_RESTARTS: u32 = 8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_folder_or_isolation_never_counts_as_an_opened_world() {
+        let failed = |reason: &str| Report {
+            network_id: NetworkId::generate(),
+            node_id: NodeId::generate(),
+            instance_id: InstanceId::generate(),
+            generation: 1,
+            phase: Phase::Failed,
+            reason: reason.into(),
+            capacity: None,
+            map: None,
+            outcome: None,
+            restart: false,
+        };
+        for reason in [
+            "invalid_manifest",
+            "unsafe_instance_path",
+            "isolation_failed",
+        ] {
+            assert!(failed(reason).failed_before_start(Phase::Preparing));
+            assert!(!failed(reason).failed_before_start(Phase::Starting));
+        }
+        assert!(!failed("process_exit").failed_before_start(Phase::Preparing));
+    }
+}
