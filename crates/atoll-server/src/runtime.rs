@@ -130,6 +130,10 @@ fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The time between the end of the grace and the end of this process that game results may
+/// use. The rest of the three seconds that the node leaves is for the last report.
+const RESULTS_RESERVE: Duration = Duration::from_secs(2);
+
 // Keep the runtime link responsive while preparing maps or importing models.
 async fn preparing<T>(
     link: &mut RuntimeLink,
@@ -353,8 +357,11 @@ async fn serve(
         signal,
         map.as_ref(),
         &mut services,
+        grace,
     )
     .await;
+    // Counted from the stop itself: an arena operation may have run since.
+    let started = *serving.as_ref().unwrap_or(&time::Instant::now());
     engine.close_admission();
     // Poll only when the grace period ends, or immediately on a broken link.
     let finish_games = async move {
@@ -363,9 +370,7 @@ async fn serve(
             let _ = driver.await;
         }
         if let Some(games) = services.games {
-            tokio::task::spawn_blocking(move || games.close_all())
-                .await
-                .context("closing match games")??;
+            save_results(&games, started + grace + RESULTS_RESERVE).await?;
         }
         anyhow::Ok(())
     };
@@ -393,7 +398,6 @@ async fn serve(
     report.phase = RuntimePhase::Draining;
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
-    let started = time::Instant::now();
     let mut connected = sample(
         &engine,
         link,
@@ -465,7 +469,9 @@ async fn supervise(
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
     services: &mut Services,
-) -> Result<()> {
+    grace: Duration,
+) -> Result<time::Instant> {
+    let mut stopped = None;
     let Services {
         console,
         actors,
@@ -496,7 +502,7 @@ async fn supervise(
                 result.context("engine shutdown")?;
                 bail!("engine stopped without a drain request");
             }
-            result = &mut signal => return result.context("listening for shutdown signal"),
+            result = &mut signal => return result.map(|()| time::Instant::now()).context("listening for shutdown signal"),
             _ = interval.tick() => {
                 if let Some(dev) = &mut report.dev {
                     dev.build = games.and_then(|g| g.active_build());
@@ -518,7 +524,7 @@ async fn supervise(
                             if let Err(error) = sampled.await {
                                 warn!(%error, "Last sample before the shutdown failed");
                             }
-                            return result.context("listening for shutdown signal");
+                            return result.map(|()| time::Instant::now()).context("listening for shutdown signal");
                         }
                     }
                 }
@@ -584,6 +590,12 @@ async fn supervise(
                             result = &mut operation => break result,
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
+                        // The results of the other matches need the time after the grace.
+                        if link.draining()
+                            && stopped.get_or_insert_with(time::Instant::now).elapsed() >= grace
+                        {
+                            break Err(anyhow::anyhow!("the server stops"));
+                        }
                     };
                     if result.is_err() {
                         warn!(sequence = command.sequence, "arena command refused");
@@ -598,7 +610,25 @@ async fn supervise(
             }
         }
     }
-    Ok(())
+    Ok(stopped.unwrap_or_else(time::Instant::now))
+}
+
+/// Close every round that is still open and save all results. A disk that refuses them is
+/// tried again each second until `deadline`, shortly before the monitor ends this process.
+async fn save_results(games: &Arc<MatchGames>, deadline: time::Instant) -> Result<()> {
+    loop {
+        let closing = Arc::clone(games);
+        let saved = tokio::task::spawn_blocking(move || closing.close_all())
+            .await
+            .context("closing match games")?;
+        let next = time::Instant::now() + Duration::from_secs(1);
+        if saved.is_ok() || next > deadline {
+            return saved;
+        }
+        time::sleep_until(next).await;
+    }
+}
+
 }
 
 fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
@@ -986,6 +1016,34 @@ mod tests {
 
     #[cfg(feature = "arena")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// The disk works again while the server still has time.
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn results_are_saved_when_the_disk_recovers_during_the_shutdown() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        assert!(games.start_round(id));
+        // A file stands where the directory of the results belongs.
+        let results = root.path().join("results");
+        std::fs::write(&results, [])?;
+        let late = time::Instant::now();
+        assert!(save_results(&games, late).await.is_err());
+        assert_eq!(games.pending_results(), 1);
+        let (saved, freed) = tokio::join!(
+            save_results(&games, time::Instant::now() + Duration::from_secs(30)),
+            async {
+                time::sleep(Duration::from_millis(300)).await;
+                std::fs::remove_file(&results)
+            }
+        );
+        freed?;
+        saved?;
+        assert_eq!(games.pending_results(), 0);
+        assert_eq!(std::fs::read_dir(&results)?.count(), 1);
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     /// The limit counts for the whole server. A new match hears of it before anyone
     /// is seated.
     #[cfg(feature = "arena")]
