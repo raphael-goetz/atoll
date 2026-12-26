@@ -3,8 +3,13 @@
 //! The scanner works on whitespace-separated words and keeps the separators.
 //! It masks values of credential-like keys (`password=…`, `"token": "…"`,
 //! `rcon.password = …`), bearer credentials, long opaque tokens, e-mail
-//! addresses, IP addresses, chat lines and player UUIDs.
+//! addresses, IP addresses, chat lines, player UUIDs and account references.
 //! Over-masking an operator log is preferred to disclosing a secret.
+
+use atoll_types::{
+    AccountId, TokenId,
+    players::{LinkId, PlayerRef, SessionEpoch},
+};
 
 const SECRET_KEYS: [&str; 12] = [
     "password",
@@ -59,10 +64,10 @@ fn mask_uuids(word: &str) -> Option<String> {
     })
 }
 
-fn address(word: &str) -> bool {
+pub(crate) fn address(word: &str) -> bool {
     // Include bracketed peers, socket addresses and compact structured fields.
     word.split([
-        '=', '/', '"', '\'', ',', ';', '[', ']', '(', ')', '<', '>', '{', '}', '%',
+        '=', '/', '"', '\'', ',', ';', '[', ']', '(', ')', '<', '>', '{', '}', '%', '?', '&', '!',
     ])
     .any(|candidate| {
         let host = candidate.trim_matches('.');
@@ -72,6 +77,20 @@ fn address(word: &str) -> bool {
                 .split(':')
                 .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
     })
+}
+
+// Some references are shorter than a generic opaque token. Parse complete
+// values at field and URL boundaries without masking operation IDs or digests.
+pub(crate) fn personal_id(word: &str) -> bool {
+    word.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .any(|value| {
+            (value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                || value.parse::<PlayerRef>().is_ok()
+                || value.parse::<SessionEpoch>().is_ok()
+                || value.parse::<LinkId>().is_ok()
+                || value.parse::<AccountId>().is_ok()
+                || value.parse::<TokenId>().is_ok()
+        })
 }
 
 fn email(word: &str) -> bool {
@@ -163,7 +182,7 @@ pub fn redact(text: &str) -> (String, bool) {
         {
             out.push_str(key);
             out.push_str(&word[key.len()..=key.len()]);
-            if value.trim_matches(|c| c == '"' || c == '\'').is_empty()
+            if value.is_empty()
                 || value.eq_ignore_ascii_case("bearer")
                 || value.eq_ignore_ascii_case("basic")
             {
@@ -200,6 +219,8 @@ pub fn redact(text: &str) -> (String, bool) {
             Some("[email]".to_owned())
         } else if address(word) {
             Some("[ip]".to_owned())
+        } else if personal_id(word) {
+            Some("[redacted]".to_owned())
         } else if let Some(masked) = mask_uuids(word) {
             Some(masked)
         } else if opaque(word) {
@@ -250,6 +271,28 @@ pub fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::redact;
+
+    #[test]
+    fn masks_typed_references_and_compact_uuids_inside_fields() {
+        for id in [
+            super::AccountId::generate().to_string(),
+            super::PlayerRef::generate().to_string(),
+            super::SessionEpoch::generate().to_string(),
+            super::LinkId::generate().to_string(),
+            super::TokenId::generate().to_string(),
+            "0".repeat(32),
+        ] {
+            let (masked, changed) = redact(&format!("field=/path/{id}?ok=1"));
+            assert!(changed);
+            assert!(!masked.contains(&id));
+        }
+        let operation = atoll_types::OperationId::generate().to_string();
+        assert_eq!(redact(&operation), (operation.clone(), false));
+        assert_eq!(
+            redact("secret=\" several words\"\nnext"),
+            ("secret=[redacted]\nnext".into(), true)
+        );
+    }
 
     #[test]
     fn masks_chat_peers_and_quoted_values_without_slicing_unicode() {

@@ -138,24 +138,39 @@ fn build(config: ObserveConfig) -> Result<(Dispatch, Worker), InitError> {
 fn sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
+        "account",
+        "account_id",
+        "actor",
+        "actor_id",
+        "address",
         "authorization",
+        "body",
         "chat",
         "chat_message",
         "cookie",
         "credential",
         "email",
+        "input",
         "ip",
         "ip_address",
         "password",
         "payload",
+        "peer",
         "peer_addr",
         "player",
         "player_id",
         "player_name",
+        "player_ref",
         "secret",
+        "session",
+        "session_id",
         "session_key",
+        "socket_addr",
         "token",
+        "user",
+        "user_id",
         "username",
+        "uuid",
     ]
     .iter()
     .any(|key| {
@@ -276,6 +291,9 @@ mod tests {
             tracing::warn!(target: "rmcp::service", "untrusted marker");
             tracing::warn!(target: "hyper::client", "untrusted marker");
             tracing::warn!(chat_message = "marker", "suppressed");
+            tracing::warn!(target_player_ref = "marker", "suppressed");
+            tracing::warn!(request_body = "marker", "suppressed");
+            tracing::warn!(account_id = "marker", "suppressed");
             let _span = tracing::warn_span!("suppressed", player_id = "marker").entered();
             tracing::warn!(count = 3, "retrying");
         });
