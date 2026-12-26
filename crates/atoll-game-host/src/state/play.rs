@@ -21,6 +21,7 @@ pub(crate) struct Play {
     pub(super) owned: bool,
     displays: bool,
     pub(crate) watching: BTreeSet<Uuid>,
+    pub(crate) eliminated_watchers: BTreeSet<Uuid>,
     pub(crate) down_deadlines: BTreeMap<Uuid, u64>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
@@ -132,11 +133,13 @@ impl MatchData {
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
             self.play.watching.remove(&uuid);
+            self.play.eliminated_watchers.remove(&uuid);
             self.play.down_deadlines.remove(&uuid);
             self.play.cooldowns.remove(&uuid);
         } else {
             self.play.deferred.clear();
             self.play.watching.clear();
+            self.play.eliminated_watchers.clear();
             self.play.down_deadlines.clear();
             // A round boundary can be followed by a new guest callback
             // before the next engine sample. It cannot acknowledge a death.
@@ -182,6 +185,7 @@ impl MatchState {
         for player in due {
             self.data.play.owned = true;
             self.data.play.watching.insert(player);
+            self.data.play.eliminated_watchers.insert(player);
             self.data.effects.push(Effect::Player(Action::Watch {
                 player,
                 enabled: true,
@@ -530,11 +534,20 @@ impl watching::Host for MatchState {
         let player = self.living_member(player)?;
         self.viewer(None, 8)?;
         self.player_action(Action::Watch { player, enabled })?;
-        self.data.play.down_deadlines.remove(&player);
+        let play = &mut self.data.play;
+        let down = play.down_deadlines.remove(&player).is_some();
         if enabled {
-            self.data.play.watching.insert(player);
+            play.watching.insert(player);
+            if down {
+                play.eliminated_watchers.insert(player);
+            }
         } else {
-            self.data.play.watching.remove(&player);
+            play.watching.remove(&player);
+            if (play.eliminated_watchers.remove(&player) || down)
+                && let Some(hp) = play.health.get_mut(&player)
+            {
+                hp[0] = hp[1];
+            }
         }
         Ok(())
     }
@@ -547,6 +560,7 @@ impl watching::Host for MatchState {
         self.player_action(Action::Revive { player, at })?;
         self.data.play.down_deadlines.remove(&player);
         self.data.play.watching.remove(&player);
+        self.data.play.eliminated_watchers.remove(&player);
         if let Some(hp) = self.data.play.health.get_mut(&player) {
             hp[0] = hp[1];
         }
@@ -1002,6 +1016,25 @@ mod tests {
             Err(LimitExceeded)
         ));
         assert!(items::Host::lock(&mut game, 1, 0, true).is_ok());
+    }
+
+    #[test]
+    fn returning_from_elimination_projects_full_health_immediately() {
+        for seat in [false, true] {
+            let mut game = interactive();
+            let player = game.member(1).unwrap();
+            game.data.play.health.insert(player, [1., 32.]);
+            game.data.play.down_deadlines.insert(player, 100);
+            if seat {
+                watching::Host::watch(&mut game, 1, true).unwrap();
+            }
+            watching::Host::watch(&mut game, 1, false).unwrap();
+            assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 32.);
+            game.data.play.health.insert(player, [7., 32.]);
+            watching::Host::watch(&mut game, 1, true).unwrap();
+            watching::Host::watch(&mut game, 1, false).unwrap();
+            assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 7.);
+        }
     }
 
     #[test]

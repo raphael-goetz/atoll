@@ -312,3 +312,38 @@ async fn effects_health_and_movement_are_restored_once_on_departure() -> Result 
     assert!(!b.player.is_movement_locked());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returning_to_play_refills_only_intercepted_players() -> Result {
+    let f = Fixture::new().await?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    for (down, seat) in [(true, true), (true, false), (false, true)] {
+        let bot = f.bot(4.)?;
+        let player = bot.id();
+        f.apply(PlayerAction::Health {
+            player,
+            current: 3.,
+            maximum: 8.,
+        });
+        if down {
+            assert!(bot.player.damage_generic(10.));
+            assert_eq!(bot.player.living_entity.health.load(), 1.);
+        }
+        if seat {
+            f.apply(PlayerAction::Watch {
+                player,
+                enabled: true,
+            });
+        }
+        f.apply(PlayerAction::Watch {
+            player,
+            enabled: false,
+        });
+        assert_eq!(
+            bot.player.living_entity.health.load(),
+            if down { 8. } else { 3. }
+        );
+        assert!(f.game.may_interact(&bot.player));
+    }
+    Ok(())
+}

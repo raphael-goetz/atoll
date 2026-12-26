@@ -56,6 +56,7 @@ impl Blocks {
 }
 
 struct ReturnPoint {
+    eliminated: bool,
     at: [f64; 3],
     look: [f64; 3],
 }
@@ -135,6 +136,7 @@ impl Bot {
         let eliminated = std::mem::take(&mut self.body.down);
         if enabled {
             self.body.watching.get_or_insert(ReturnPoint {
+                eliminated,
                 at: if eliminated { Self::SPAWN } else { self.at },
                 look: if eliminated {
                     Body::default().look
@@ -143,10 +145,14 @@ impl Bot {
                 },
             });
         } else if let Some(point) = self.body.watching.take() {
+            if point.eliminated {
+                self.body.health = self.body.maximum;
+            }
             self.at = point.at;
             self.body.look = point.look;
             self.goal = None;
         } else if eliminated {
+            self.body.health = self.body.maximum;
             self.at = Self::SPAWN;
             self.body.look = Body::default().look;
             self.goal = None;
@@ -650,6 +656,20 @@ pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
 mod tests {
     use super::*;
     use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
+
+    #[test]
+    fn only_eliminated_watchers_return_with_full_health() {
+        for (down, seat) in [(true, true), (true, false), (false, true)] {
+            let mut bot = Bot::new(0);
+            bot.body.down = down;
+            bot.body.health = 1.;
+            if seat {
+                bot.watch(true);
+            }
+            bot.watch(false);
+            assert_eq!(bot.body.health, if down { 20. } else { 1. });
+        }
+    }
 
     #[test]
     fn virtual_eliminations_return_to_spawn_with_or_without_a_watcher_seat() {

@@ -219,11 +219,15 @@ impl GamePlayers {
             self.state().actor(player).view.watching = Some(saved);
         } else {
             let saved = self.state().actor(player).view.watching.take();
+            let eliminated = down || saved.as_ref().is_some_and(|seat| seat.origin.is_none());
             if let Some(saved) = saved
                 && !saved.finish(player, restore_place)
             {
                 self.state().actor(player).view.watching = Some(saved);
                 return false;
+            }
+            if eliminated && restore_place {
+                player.set_health(player.living_entity.get_max_health());
             }
             if down && restore_place {
                 return_to_spawn(world, player);

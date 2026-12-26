@@ -322,6 +322,7 @@ impl GameMatch {
                 // A watch request queued just before real death was refused
                 // at the engine boundary. Do not mute the returning player.
                 play.watching.remove(&player);
+                play.eliminated_watchers.remove(&player);
                 play.down_deadlines.remove(&player);
             }
         }
