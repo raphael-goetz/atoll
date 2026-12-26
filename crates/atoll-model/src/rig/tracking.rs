@@ -112,6 +112,9 @@ pub struct RigInstance {
     pub tracking: Tracking,
     /// Client render settings.
     pub options: DisplayOptions,
+    /// The host adds something clickable to the actor, so a graph without
+    /// displays pairs with viewers as well.
+    pub clickable: bool,
 }
 
 impl RigInstance {
@@ -135,13 +138,14 @@ impl RigInstance {
             previous_actor: transform,
             tracking: Tracking::default(),
             options: DisplayOptions::default(),
+            clickable: false,
         }
     }
 
     /// Check eligibility before sampling a cosmetic pose. Hosts must still
     /// call [Self::plan_for] to release viewers that left on this tick.
     pub fn has_viewer(&self, viewers: &ViewerIndex, ready: impl Fn(&Viewer) -> bool) -> bool {
-        self.rig.displays != 0
+        (self.rig.displays != 0 || self.clickable)
             && self.tracking.validate().is_ok()
             && self.transform.is_finite()
             && viewers
@@ -189,7 +193,7 @@ impl RigInstance {
         let mut due: BTreeMap<(Option<u64>, u8), Vec<ViewerId>> = BTreeMap::new();
         let mut jumps = Vec::new();
         let mut travel = None;
-        if self.rig.displays != 0 {
+        if self.rig.displays != 0 || self.clickable {
             for (viewer, d2) in viewers.nearby(self.world, self.transform.translation, range) {
                 if !self.audience.includes(viewer) || !ready(viewer) {
                     continue;

@@ -89,8 +89,8 @@ pub struct ActorSpec {
     /// Withhold the displays until a viewer has applied this release's packs.
     pub release: Option<ReleaseId>,
     /// Clickable boxes, resolved with [`HitboxShape::resolve`]. They exist
-    /// for a viewer as long as the displays do, so a rig without a visible
-    /// bone cannot be clicked.
+    /// for a viewer as long as the displays do. A rig without a visible bone
+    /// can be clicked as well.
     pub hitboxes: Vec<HitboxShape>,
     /// Permission node a player needs to click the actor. `None` lets every
     /// player in the audience click it.
@@ -473,6 +473,7 @@ impl Actors {
         let mut instance = RigInstance::new(id, world, spec.rig, transform, spec.audience);
         instance.tracking = spec.tracking;
         instance.options = spec.display;
+        instance.clickable = clickable;
         let chunk = chunk_of(spec.position);
         state.actors.insert(
             id,

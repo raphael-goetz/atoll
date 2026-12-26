@@ -78,6 +78,14 @@ struct Fixture {
 
 impl Fixture {
     async fn start(dir: &Path) -> Result<Self> {
+        Self::with(dir, content()?, Some(items()?)).await
+    }
+
+    async fn with(
+        dir: &Path,
+        content: FurnitureContent,
+        items: Option<Arc<ItemRegistry>>,
+    ) -> Result<Self> {
         let engine = Engine::start(EngineConfig {
             data_dir: dir.into(),
             online_mode: false,
@@ -88,8 +96,10 @@ impl Fixture {
             ..Distro::Survival.settings()
         })
         .await?;
-        engine.install_items(items()?, "en").await?;
-        engine.install_furniture(content()?, Arc::new(|_| {}))?;
+        if let Some(items) = items {
+            engine.install_items(items, "en").await?;
+        }
+        engine.install_furniture(content, Arc::new(|_| {}))?;
         keep_loaded(&engine).await?;
         on_tick(&engine, |world| {
             for x in 1..=12 {
@@ -542,6 +552,91 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
     Ok(())
 }
 
+/// Every cell that is solid without a block can be clicked and given back,
+/// whatever the release and the engine have left for the piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_piece_without_a_model_an_item_or_an_actor_can_still_be_removed() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 2)?;
+
+    // No actor is left for a new piece: nobody pays for it.
+    let actors = engine.actors();
+    let filler = || -> Result<ActorSpec> {
+        let node = RigNode {
+            id: "filler".into(),
+            parent: None,
+            pivot: [0.; 3],
+            rotation: [0.; 3],
+            display: None,
+        };
+        let rig = Rig::new(RuntimeRig { nodes: vec![node] })?;
+        Ok(ActorSpec::new(Arc::new(rig), Vec::new(), [900., 80., 900.]))
+    };
+    let mut fillers = Vec::new();
+    let full = loop {
+        match actors.spawn(filler()?) {
+            Ok(id) => fillers.push(id),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(full, ActorError::Full));
+    assert_eq!(world.place().await?, Err(Refusal::Full));
+    assert!(engine.placed_furniture().is_empty() && world.solid().await?.is_empty());
+    assert_eq!(world.benches(), 2);
+    // A piece that has lost its actor gets one as soon as there is room. An
+    // actor gives up its place at the next tick.
+    let freed = async || -> Result {
+        for _ in 0..2 {
+            on_tick(engine, |_| ()).await?;
+        }
+        Ok(())
+    };
+    actors.remove(fillers.pop().ok_or("no filler")?);
+    freed().await?;
+    let id = world.place().await??;
+    let shared = runtime(engine)?;
+    let piece = engine.placed_furniture().remove(0);
+    shared.hide(id);
+    freed().await?;
+    fillers.push(actors.spawn(filler()?)?);
+    assert!(shared.show(&piece).is_err());
+    for actor in fillers {
+        actors.remove(actor);
+    }
+    let state = Arc::clone(&shared);
+    until(engine, "the piece shown again", &[], move |_| {
+        lock(&state.state).actors.contains_key(&id)
+    })
+    .await?;
+    world.engine.shutdown().await?;
+
+    // The next release has neither the kind nor its item.
+    let world = Fixture::with(dir.path(), FurnitureContent::default(), None).await?;
+    world
+        .owner
+        .player()
+        .permission_lvl
+        .store(PermissionLvl::Zero);
+    assert_eq!(
+        world.change(FurnitureRuntime::remove).await?,
+        Err(Refusal::Item)
+    );
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+    world
+        .owner
+        .player()
+        .permission_lvl
+        .store(PermissionLvl::Four);
+    world.change(FurnitureRuntime::remove).await??;
+    assert!(world.engine.placed_furniture().is_empty());
+    assert!(world.solid().await?.is_empty());
+    assert_eq!(world.benches(), 1, "the old item stays in the inventory");
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// The protected spawn ends beside the piece. Its owner is no operator, so the
 /// turn would fill a cell in which they may not place a block.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -579,7 +674,7 @@ async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
     };
     shared.put(&piece);
     shared.claim(piece.id, &piece.cells);
-    shared.show(&piece);
+    shared.show(&piece)?;
     player.permission_lvl.store(PermissionLvl::Zero);
     let turned = world.change(FurnitureRuntime::turn).await?;
     assert_eq!(turned, Err(Refusal::Build));

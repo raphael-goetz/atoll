@@ -30,12 +30,15 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use atoll_content::{AssetHash, ContentId, MAX_FURNITURE_CELLS, MAX_HITBOXES};
-use atoll_model::{RigNode, RuntimeRig, rig::HitboxShape};
+use atoll_model::{
+    RigNode, RuntimeRig,
+    rig::{HitboxShape, Rig},
+};
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
@@ -45,13 +48,15 @@ use pumpkin_core::{
 use pumpkin_data::{Block, BlockDirection, BlockStateId, item_stack::ItemStack};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_util::{GameMode, Hand, math::position::BlockPos, text::TextComponent};
+use pumpkin_util::{
+    GameMode, Hand, math::position::BlockPos, permission::PermissionLvl, text::TextComponent,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     EngineError, RunningEngine,
-    actors::{ActorId, Actors, HitboxEvent, Interaction, Subscription},
+    actors::{ActorError, ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Subscription},
     blocks,
     items::{Accepted, ItemRuntime},
 };
@@ -71,6 +76,8 @@ const MAX_WAITING: usize = 256;
 const OVER: f64 = 1. / 64.;
 /// Records inside the world tree, so checkpoints include them.
 const RECORDS: &str = "atoll-furniture.json";
+/// Ticks between two attempts to finish what could not be finished at once.
+const RETRY: u64 = 20;
 /// Where a saved player keeps the last change it paid for.
 const PAID: (&str, &str) = ("atoll", "furniture");
 
@@ -196,6 +203,8 @@ enum Refusal {
     Owner,
     #[error("Your inventory is full.")]
     Inventory,
+    #[error("The item of this piece no longer exists. Ask the staff to remove it.")]
+    Item,
     #[error("This cannot be turned.")]
     Fixed,
     #[error("This seat is taken.")]
@@ -286,6 +295,8 @@ struct State {
     /// Chunks not yet compared with the records in this run.
     waiting: BTreeSet<(i32, i32)>,
     actors: HashMap<Uuid, ActorId>,
+    /// Pieces that no actor shows, because the engine had no room for one.
+    unshown: BTreeSet<Uuid>,
     /// Occupied seats by piece.
     seats: HashMap<Uuid, Vec<Arc<Seat>>>,
 }
@@ -335,6 +346,7 @@ pub(crate) struct FurnitureRuntime {
     changes: Mutex<bool>,
     state: Mutex<State>,
     waiting: AtomicUsize,
+    ticks: AtomicU64,
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
     stop_at: Mutex<Option<Step>>,
@@ -421,50 +433,89 @@ impl FurnitureRuntime {
         }
     }
 
-    /// Show a piece in place of the actor it had. A kind that this release
-    /// does not have keeps its cells and shows nothing.
-    fn show(&self, record: &FurnitureRecord) {
+    /// Show a piece in place of the actor it had. A kind without a model in
+    /// this release shows nothing, but its cells stay clickable. A piece that
+    /// the engine has no room for is tried again on later ticks.
+    fn show(&self, record: &FurnitureRecord) -> Result<(), ActorError> {
         self.hide(record.id);
-        let Some(mut spec) = self.content.actor(record) else {
-            return;
-        };
-        let Some(kind) = self.content.kinds.get(&record.definition) else {
-            return;
-        };
-        let origin = record.origin();
-        spec.hitboxes = kind
-            .shape
-            .interaction_boxes
-            .iter()
-            .map(|bounds| HitboxShape {
-                min: bounds.min.map(f64::from),
-                max: bounds.max.map(f64::from),
+        let mut spec = self.content.actor(record);
+        let mut hitboxes = Vec::new();
+        if spec.is_some()
+            && let Some(kind) = self.content.kinds.get(&record.definition)
+        {
+            hitboxes.extend(kind.shape.interaction_boxes.iter().map(|b| HitboxShape {
+                min: b.min.map(f64::from),
+                max: b.max.map(f64::from),
                 node: Some(0),
-            })
-            .chain(record.cells.iter().map(|cell| {
-                let from = |axis: usize| f64::from(cell[axis]) - origin[axis];
-                HitboxShape {
-                    min: [0, 1, 2].map(|axis| from(axis) - OVER),
-                    max: [0, 1, 2].map(|axis| from(axis) + 1. + OVER),
-                    node: None,
-                }
-            }))
-            .take(MAX_HITBOXES)
-            .collect();
-        match self.actors.spawn(spec) {
+            }));
+        }
+        let origin = record.origin();
+        let cell_box = |cell: &Cell| {
+            let from = |axis: usize| f64::from(cell[axis]) - origin[axis];
+            HitboxShape {
+                min: [0, 1, 2].map(|axis| from(axis) - OVER),
+                max: [0, 1, 2].map(|axis| from(axis) + 1. + OVER),
+                node: None,
+            }
+        };
+        hitboxes.extend(record.cells.iter().map(cell_box));
+        // Without anything to click nobody could remove the piece.
+        if hitboxes.is_empty() {
+            hitboxes.push(cell_box(&record.cell));
+        }
+        hitboxes.truncate(MAX_HITBOXES);
+        if let Some(spec) = &mut spec {
+            spec.hitboxes = hitboxes.clone();
+        }
+        let shown = match spec.map(|spec| self.actors.spawn(spec)) {
+            Some(Err(error)) if !matches!(error, ActorError::Full | ActorError::Stopped) => {
+                tracing::warn!(%error, piece = %record.id, "cannot show furniture");
+                None
+            }
+            shown => shown,
+        };
+        let shown = shown.unwrap_or_else(|| self.actors.spawn(cells_only(record, hitboxes)?));
+        let mut state = lock(&self.state);
+        match shown {
             Ok(actor) => {
-                lock(&self.state).actors.insert(record.id, actor);
+                state.actors.insert(record.id, actor);
+                Ok(())
             }
             Err(error) => {
-                tracing::warn!(%error, piece = %record.id, "cannot show furniture");
+                state.unshown.insert(record.id);
+                Err(error)
             }
         }
     }
 
     fn hide(&self, id: Uuid) {
-        let actor = lock(&self.state).actors.remove(&id);
+        let actor = {
+            let mut state = lock(&self.state);
+            state.unshown.remove(&id);
+            state.actors.remove(&id)
+        };
         if let Some(actor) = actor {
             self.actors.remove(actor);
+        }
+    }
+
+    /// Show the pieces that the engine had no room for, up to the first one
+    /// that still does not fit.
+    fn show_rest(&self) {
+        let Ok(_changes) = self.changes.try_lock() else {
+            return;
+        };
+        let rest: Vec<FurnitureRecord> = {
+            let state = lock(&self.state);
+            let pieces = state.unshown.iter();
+            pieces
+                .filter_map(|id| state.pieces.get(id).cloned())
+                .collect()
+        };
+        for piece in rest {
+            if self.show(&piece).is_err() {
+                break;
+            }
         }
     }
 
@@ -692,7 +743,11 @@ impl FurnitureRuntime {
             self.take_back(&world, &record)?;
             return Err(Refusal::Room);
         }
-        self.show(&record);
+        // Nobody pays for a piece that cannot be clicked.
+        if self.show(&record).is_err() {
+            self.take_back(&world, &record)?;
+            return Err(Refusal::Full);
+        }
         #[cfg(test)]
         self.stops(Step::World)?;
 
@@ -751,6 +806,12 @@ impl FurnitureRuntime {
         piece.owner == player.gameprofile.id || Self::may_build(world, player, &cells)
     }
 
+    /// The item that comes back for a piece. `None` if it is not in this
+    /// release.
+    fn stack(&self, piece: &FurnitureRecord) -> Option<ItemStack> {
+        self.items.current()?.stack(piece.item, 1).ok()
+    }
+
     fn remove(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
         let _changes = self.begin()?;
         let world = self.world.upgrade().ok_or(Refusal::Gone)?;
@@ -764,12 +825,14 @@ impl FurnitureRuntime {
         let mut stack = if player.gamemode.load() == GameMode::Creative {
             None
         } else {
-            let items = self.items.current().ok_or(Refusal::Gone)?;
-            let stack = items.stack(record.item, 1).map_err(|_| Refusal::Gone)?;
-            if !has_room(player, &stack) {
-                return Err(Refusal::Inventory);
+            let stack = self.stack(&record);
+            match &stack {
+                Some(stack) if !has_room(player, stack) => return Err(Refusal::Inventory),
+                None if player.permission_lvl.load() < PermissionLvl::Two => {
+                    return Err(Refusal::Item);
+                }
+                _ => stack,
             }
-            Some(stack)
         };
 
         let id = record.id;
@@ -802,7 +865,8 @@ impl FurnitureRuntime {
                 // The player has left. The piece never gave up its cells.
                 record.stage = FurnitureStage::Ready;
                 self.put(&record);
-                self.show(&record);
+                // Tried again on later ticks.
+                let _ = self.show(&record);
                 self.persist()?;
                 return Err(refusal);
             }
@@ -875,7 +939,8 @@ impl FurnitureRuntime {
         }
         self.free(&world, &(&old.cells - &record.cells));
         self.stand_up(&world, record.id);
-        self.show(&record);
+        // Tried again on later ticks.
+        let _ = self.show(&record);
         #[cfg(test)]
         self.stops(Step::World)?;
 
@@ -937,14 +1002,33 @@ impl FurnitureRuntime {
         if unknown > 0 {
             tracing::warn!(
                 unknown,
-                "placed furniture is not in this release and stays invisible"
+                "placed furniture is not in this release: it stays solid and invisible until it is removed"
             );
         }
         self.persist()?;
-        for piece in pieces.values() {
-            self.show(piece);
+        let hidden = pieces
+            .values()
+            .filter(|piece| self.show(piece).is_err())
+            .count();
+        if hidden > 0 {
+            tracing::warn!(hidden, "too many actors to show all furniture yet");
         }
         Ok(())
+    }
+
+    /// Finish what earlier changes had to leave open.
+    fn tick(&self) {
+        let (compare, show) = {
+            let state = lock(&self.state);
+            (!state.waiting.is_empty(), !state.unshown.is_empty())
+        };
+        if compare {
+            self.compare();
+        }
+        let ticks = self.ticks.fetch_add(1, Ordering::Relaxed);
+        if show && ticks.is_multiple_of(RETRY) {
+            self.show_rest();
+        }
     }
 
     /// Bring chunks that were loaded since the last tick in line with the
@@ -1083,6 +1167,25 @@ fn is_online(server: &Server, player: &Arc<Player>) -> bool {
     server
         .get_player_by_uuid(player.gameprofile.id)
         .is_some_and(|online| Arc::ptr_eq(&online, player))
+}
+
+/// An actor without a model. Everybody has it, with or without a pack.
+fn cells_only(
+    record: &FurnitureRecord,
+    hitboxes: Vec<HitboxShape>,
+) -> Result<ActorSpec, ActorError> {
+    let rig = Rig::new(RuntimeRig {
+        nodes: vec![RigNode {
+            id: "furniture:cells".into(),
+            parent: None,
+            pivot: [0.; 3],
+            rotation: [0.; 3],
+            display: None,
+        }],
+    })?;
+    let mut spec = ActorSpec::new(Arc::new(rig), Vec::new(), record.origin());
+    spec.hitboxes = hitboxes;
+    Ok(spec)
 }
 
 fn placed(id: Uuid) -> String {
@@ -1232,6 +1335,7 @@ impl RunningEngine {
                 ..State::default()
             }),
             waiting: AtomicUsize::new(0),
+            ticks: AtomicU64::new(0),
             clicks: OnceLock::new(),
             #[cfg(test)]
             stop_at: Mutex::new(None),

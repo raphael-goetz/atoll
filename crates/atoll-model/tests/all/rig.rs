@@ -250,6 +250,30 @@ fn distance_tiers_use_their_own_baselines_and_share_one_current_pose() {
     assert_eq!(plan.batches[0].viewers.len(), 3);
 }
 
+/// An actor of clickable boxes alone has viewers, and nothing to show them.
+#[test]
+fn an_actor_without_displays_pairs_only_if_it_is_clickable() {
+    let mut index = ViewerIndex::default();
+    index.insert(viewer(NEAR, 0.)).unwrap();
+    let mut bare = manifest();
+    bare.nodes.iter_mut().for_each(|node| node.display = None);
+    let rig = Arc::new(Rig::new(bare).unwrap());
+    let mut actor = RigInstance::new(ACTOR, WORLD, rig, Affine::IDENTITY, Audience::Public);
+    for clickable in [false, true] {
+        actor.clickable = clickable;
+        assert_eq!(actor.has_viewer(&index, |_| true), clickable);
+        let plan = actor
+            .plan(
+                10 + u64::from(clickable),
+                Motion::Rest,
+                &index,
+                Relevance::Cosmetic,
+            )
+            .unwrap();
+        assert_ne!(plan.batches.is_empty(), clickable);
+    }
+}
+
 #[test]
 fn late_join_leave_reenter_and_reload_always_pair_with_the_current_pose() {
     let mut actor = instance();

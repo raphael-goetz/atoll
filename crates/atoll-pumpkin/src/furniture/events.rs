@@ -143,9 +143,7 @@ impl EventRwHandler<ServerTickEndEvent> for Hooks {
         _: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if !lock(&self.0.state).waiting.is_empty() {
-                self.0.compare();
-            }
+            self.0.tick();
             self.0.clear_seats();
         })
     }
