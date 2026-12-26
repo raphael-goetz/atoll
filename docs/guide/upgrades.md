@@ -363,6 +363,13 @@ should not start there.
 
 ### After the upgrade: bind old service secrets to a network
 
+Upgrade the controller first, then the node agents. Before granting a
+secret, update the template's pinned server executable to a build that
+accepts secrets on its startup pipe. The agent advertises `service_secrets`
+in its heartbeat. A node without that signal cannot take a revision with
+grants. The signal covers the agent only. An older pinned executable can
+still reject the startup message.
+
 An installation-wide `secret.list` shows `network_id` as `null` for older
 credentials and ones set before the first network existed. No server gets
 these entries. [Set the credential again](make-a-game.md#give-a-game-a-service-secret)

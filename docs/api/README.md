@@ -144,8 +144,9 @@ credentials have different audiences. A staff session travels in the
 `{"namespace":"build"}`. Omit it for global administration. An unrecognized
 or out-of-scope credential never falls back to local access.
 
-The agent operations `node.enroll`, `node.assignments`, `node.artifact`, `node.secrets`,
-`node.report` and `node.heartbeat` require a dedicated node bearer and the
+The agent operations `node.enroll`, `node.assignments`, `node.artifact`,
+`node.map`, `node.content`, `node.secrets`, `node.report`, `node.heartbeat`,
+`node.results`, `node.live` and `node.access` require a dedicated node bearer and the
 exact network in `X-Atoll-Scope`. Bind the non-secret credential IDs with
 `node.register` as described in the [node guide](../../crates/atoll-node/README.md).
 The host rejects node bearers on all other HTTP routes, including discovery.
