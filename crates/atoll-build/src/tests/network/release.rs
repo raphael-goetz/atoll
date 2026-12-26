@@ -7,7 +7,8 @@ use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, SaveOutcome, St
 use atoll_store::BlobId;
 use atoll_world::{
     Compare, Cuboid, Decision, MapMetadata, MapSelector, MapSource, Marker, Platform, Prepared,
-    ReleaseRuntime, ReviewTarget, Roster, ValidationProfile, chunk::ChunkKind,
+    ReleaseRuntime, ReviewTarget, Roster, ValidationProfile,
+    chunk::{ChunkData, ChunkKind},
 };
 
 use super::*;
@@ -242,6 +243,149 @@ async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> R
     assert_eq!(server.match_block(slot, CHEST).await?, state);
     server.shutdown().await?;
     Ok(())
+}
+
+/// Sky and block light per section, with what the arrays leave out.
+fn light(chunk: &ChunkData) -> Vec<[Vec<u8>; 2]> {
+    let top = chunk
+        .sections
+        .iter()
+        .rfind(|(_, section)| section.sky_light.is_some())
+        .map(|(y, _)| *y);
+    (-4..20)
+        .map(|y| {
+            let section = chunk.sections.get(&y);
+            let open = if top.is_some_and(|top| y > top) {
+                0xff
+            } else {
+                0
+            };
+            [
+                section
+                    .and_then(|section| section.sky_light.clone())
+                    .unwrap_or_else(|| vec![open; 2048]),
+                section
+                    .and_then(|section| section.block_light.clone())
+                    .unwrap_or_else(|| vec![0; 2048]),
+            ]
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_generated_map_keeps_its_void_and_light_and_shows_only_the_edit() -> Result {
+    let stage = Stage::new().await?;
+    let store = stage.fixture.store.clone();
+    let maps = MapStore::new(store.clone());
+    let mut metadata = MapMetadata::default();
+    fixture::starts(&mut metadata);
+    // A lantern below a roof, and grass, which has a property to leave out.
+    let cuboid = |min, max, block| Cuboid { min, max, block };
+    let base = maps.stage_platform(&Platform {
+        spawn: [2, 64, 2],
+        metadata,
+        blocks: vec![
+            cuboid([0, 63, 0], [15, 63, 15], "minecraft:grass_block"),
+            cuboid([5, 68, 5], [14, 68, 14], "minecraft:oak_planks"),
+            cuboid([9, 64, 9], [9, 64, 9], "minecraft:lantern"),
+        ],
+    })?;
+    let runtime = store.blobs().put(b"arena runtime")?;
+    let profile = ValidationProfile::vanilla(runtime);
+    let map = store.write(|tx| {
+        let map = maps.create(tx, "local", "Manor", None, &base)?.id;
+        maps.configure(tx, "local", "admin", map, None, &profile)?
+            .commit(tx)?;
+        Ok(map)
+    })?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Manor", "You are in Manor.")
+        .await?;
+    // Look at a place that the map does not store.
+    let far = Selection::new([200, 63, 200], [200, 63, 200]);
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let seen = edit.copy(far, Mask::Any, far.min(), Arc::default()).await?;
+    assert_eq!(seen.get([0; 3]).map_or(0, |cell| cell.state), 0);
+    drop(edit);
+    stage
+        .fill(builder, Selection::new(FLOOR, FLOOR), "gold_block")
+        .await?;
+    stage.say(builder, "save", "Saved.").await?;
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    let revision = maps.get("local", map)?.branches["main"];
+    assert_ne!(revision, base.id());
+
+    let mut input = Compare {
+        target: ReviewTarget {
+            map,
+            branch: "main".into(),
+            revision,
+        },
+        base: None,
+        cursor: None,
+    };
+    let mut changes = Vec::new();
+    loop {
+        let page = maps.compare("local", "reviewer", input.clone())?;
+        changes.extend(page.chunks);
+        let Some(next) = page.next else { break };
+        input.cursor = Some(next);
+    }
+    let [change] = &changes[..] else {
+        return Err(format!("the review lists other changes too: {changes:?}").into());
+    };
+    assert_eq!((change.channel, change.chunk), (ChunkKind::Terrain, [0, 0]));
+    assert_eq!(change.modified.positions, [FLOOR]);
+    assert_eq!((change.added.count, change.removed.count), (0, 0));
+    assert!(!change.entities);
+
+    for (x, z) in [(0, 0), (-1, 0), (1, 1), (-4, -4)] {
+        let read = |revision| -> Result<ChunkData> {
+            Ok(maps
+                .chunk(revision, DIM, ChunkKind::Terrain, x, z)?
+                .into_data()?)
+        };
+        assert!(
+            light(&read(base.id())?) == light(&read(revision)?),
+            "the light of chunk {x}, {z} changed"
+        );
+    }
+    // The release checks and the size limit of a delivery accept it.
+    maps.validate_release(revision, &profile)?;
+    let release = store.write(|tx| {
+        let key = maps
+            .submit(tx, "local", "builder", map, "main", revision)?
+            .commit(tx)?
+            .key();
+        let evidence = maps
+            .validate_candidate(tx, "local", "builder", key)?
+            .commit(tx)?;
+        maps.review(tx, "local", "reviewer", key, Decision::Approve)?
+            .commit(tx)?;
+        Ok(maps
+            .publish(tx, "local", "publisher", key, evidence.digest)?
+            .commit(tx)?)
+    })?;
+    let source = MapSource {
+        map,
+        selector: MapSelector::Release(release.id),
+    };
+    let roster = Roster {
+        players: 2,
+        teams: Default::default(),
+        capabilities: Default::default(),
+    };
+    let runtime = ReleaseRuntime {
+        runtime_digest: runtime,
+        game: None,
+        pack: None,
+        registry: None,
+    };
+    let selected =
+        store.read(|tx| Ok(maps.resolve_arena(tx, "local", &[source], &roster, runtime)?))?;
+    assert_eq!(selected.revision, revision);
+    stage.close().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
