@@ -13740,7 +13740,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Player who placed it. Absent for a piece of the map."
+                "description": "Player who placed it. Null for a piece of the map."
               },
               "state": {
                 "description": "`ready`, or the change in progress: `placing`, `turning` or `removing`.",
@@ -57989,7 +57989,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu, NPC or hologram.",
+                "description": "The release that holds the menu, NPC, hologram or furniture.",
                 "type": "string"
               }
             ]
@@ -58173,7 +58173,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu, NPC or hologram.",
+                "description": "The release that holds the menu, NPC, hologram or furniture.",
                 "type": "string"
               }
             ]
@@ -58360,7 +58360,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu, NPC or hologram.",
+                "description": "The release that holds the menu, NPC, hologram or furniture.",
                 "type": "string"
               }
             ]
@@ -97212,7 +97212,7 @@
     },
     "/v1/operations/furniture.remove": {
       "post": {
-        "description": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is online gets the item back",
+        "description": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is on this server and not in creative mode gets the item back",
         "operationId": "furniture.remove",
         "parameters": [
           {
@@ -97335,10 +97335,10 @@
             "session": []
           }
         ],
-        "summary": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is online gets the item back",
+        "summary": "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is on this server and not in creative mode gets the item back",
         "x-capability": "furniture.manage",
         "x-idempotent": false,
-        "x-risk": "write",
+        "x-risk": "destructive",
         "x-supports-plan": true,
         "x-version": 1
       }
@@ -111721,7 +111721,7 @@
     },
     "/v1/operations/menu.actions.approve": {
       "post": {
-        "description": "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram that names it, until it is revoked. An approval given before NPCs and holograms could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
+        "description": "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram, or use a placed piece of furniture, that names it, until it is revoked. An approval given before NPCs, holograms and furniture could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
         "operationId": "menu.actions.approve",
         "parameters": [
           {
@@ -111844,7 +111844,7 @@
             "session": []
           }
         ],
-        "summary": "Let players start one operation with a click on a menu, NPC or hologram",
+        "summary": "Let players start one operation with a click on a menu, NPC, hologram or piece of furniture",
         "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
@@ -111927,7 +111927,7 @@
             "session": []
           }
         ],
-        "summary": "List the operations that players may start with a click on a menu, NPC or hologram",
+        "summary": "List the operations that players may start with a click on a menu, NPC, hologram or piece of furniture",
         "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -112060,7 +112060,7 @@
             "session": []
           }
         ],
-        "summary": "Stop players from starting an operation with a click on a menu, NPC or hologram",
+        "summary": "Stop players from starting an operation with a click on a menu, NPC, hologram or piece of furniture",
         "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
