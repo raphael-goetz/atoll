@@ -245,6 +245,41 @@ async fn a_publisher_reset_can_replace_a_newer_offline_view() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_publisher_restored_to_before_its_first_release_takes_the_view_back() -> TestResult {
+    let mut f = Fixture::new()?;
+    let restored = Fixture::in_network(f.network)?;
+    let grant = grant("arena", ConsumerKind::Server);
+    let path = Path::new("server");
+    f.publish(1, 1, true)?;
+    f.publish(2, 1, true)?;
+    let mut client = f.client(&grant, path, 1).await?;
+    let mut sub = f.hub.subscribe(grant.clone(), client.hello()).await?;
+    let latest = sub.next().await?;
+    feed(&mut client, &mut sub, latest).await?;
+    drop(client);
+
+    let mut client = f.client(&grant, path, 1).await?;
+    assert_eq!(client.view().unwrap().cursor().generation, 2);
+    let hello = client.hello();
+    let mut sub = restored.hub.subscribe(grant.clone(), hello).await?;
+    let reset = sub.next().await?;
+    assert_eq!(reset, ServerMessage::Reset(ResetReason::Gap));
+    let empty = sub.next().await?;
+    // A delayed frame by itself takes nothing back.
+    assert!(client.receive(empty.clone()).await?.is_empty());
+    assert!(client.view().is_some());
+    assert!(client.receive(reset).await?.is_empty());
+    assert!(client.receive(empty).await?.is_empty());
+    assert!(client.view().is_none() && client.snapshot().is_none());
+    assert!(client.hello().cursor.is_none());
+    drop(client);
+
+    let restarted = f.client(&grant, path, 1).await?;
+    assert!(restarted.view().is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn offline_proxy_requires_verified_compatible_and_fresh_policy() -> TestResult {
     let mut f = Fixture::new()?;
     let grant = grant("edge", ConsumerKind::Proxy);
