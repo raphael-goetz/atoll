@@ -760,6 +760,37 @@ async fn a_ban_ends_a_player_who_is_still_loading() -> Result {
     .await
 }
 
+/// The player has lost the server and waits for a control plane that does not
+/// answer. A ban from that time ends them with its own text once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_from_the_silence_reaches_a_player_without_a_server() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = tempfile::tempdir()?;
+    let key = secret()?;
+    let server = forwarded_engine(world.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let edge = Gateway::start(config, &key, vec![route("lobby", &server)]).await?;
+    let mut bot = edge.connect("Unanswered").await?;
+    let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+    control.partition.store(true, SeqCst);
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    let ended = |event: &BotEvent| matches!(event, BotEvent::Disconnect { .. });
+    let early = bot.wait_for(ended, Duration::from_secs(2)).await;
+    assert!(matches!(early, Err(BotError::Timeout(_))), "{early:?}");
+    control
+        .issue(decision(player, 0, SanctionKind::Ban, "Access suspended"))
+        .await?;
+    let early = bot.wait_for(ended, Duration::from_secs(1)).await;
+    assert!(matches!(early, Err(BotError::Timeout(_))), "{early:?}");
+    control.partition.store(false, SeqCst);
+    match bot.wait_for(ended, Duration::from_secs(15)).await? {
+        BotEvent::Disconnect { reason } => assert_eq!(reason, "Access suspended"),
+        event => return Err(format!("unexpected {event:?}").into()),
+    }
+    edge.stop().await;
+    control.stop().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_banned_player_who_stalled_never_reads_a_general_reason() -> Result {
     use tokio::{io::copy_bidirectional, net::TcpSocket};
