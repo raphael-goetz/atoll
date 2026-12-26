@@ -1687,8 +1687,20 @@ async fn skipping_the_camera_leaves_the_viewer_in_the_same_seat() -> Result {
     assert!(viewer.get_entity().has_vehicle());
     assert_eq!(viewer.position(), seat);
     viewer.apply_client_input(&engine.server, 0);
+    // An unskippable title has no claim on the dismount key.
+    let text = serde_json::from_value(json!({
+        "duration_ticks":1200, "cancellation":"runtime_only",
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+    }))?;
+    engine.install_scenes(crate::SceneContent {
+        scenes: [(scene, ("port:seat".parse()?, text))].into(),
+        ..Default::default()
+    })?;
+    engine.play_scene(viewer.gameprofile.id, scene)?;
     viewer.apply_client_input(&engine.server, 0x20);
     assert!(!viewer.get_entity().has_vehicle());
+    assert_eq!(engine.active_scenes(), 1);
+    assert!(engine.stop_scene(viewer.gameprofile.id));
     viewer.client.clear_player();
     fixture.engine.shutdown().await?;
     Ok(())

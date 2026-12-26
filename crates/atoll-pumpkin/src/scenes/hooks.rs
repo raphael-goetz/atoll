@@ -58,10 +58,13 @@ impl Hooks {
         else {
             return false;
         };
-        if reason != SceneEnd::Skipped || p.timeline.skippable() {
-            state.end(&runtime, viewer, reason);
+        if reason == SceneEnd::Skipped && !p.timeline.skippable() {
+            return p
+                .camera
+                .attached()
+                .is_some_and(|id| player.camera_target_id.load() == Some(id));
         }
-        true
+        state.end(&runtime, viewer, reason)
     }
 }
 
