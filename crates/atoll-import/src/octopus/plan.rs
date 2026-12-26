@@ -66,11 +66,12 @@ fn identity(network: NetworkId, profile: &str, key: &str) -> ContentId {
     ContentId::from_ulid(ulid::Ulid::from_bytes(bytes))
 }
 
-fn inspect(record: &Record) -> Result<Decision> {
-    let operational = record
-        .key
-        .split_once('.')
-        .is_some_and(|(ns, _)| operational(ns));
+fn inspect(record: &Record, rules: &[Mapping]) -> Result<Decision> {
+    let declared = rules
+        .iter()
+        .any(|rule| rule.content && rule.matches(&record.key));
+    let collection = record.key.split_once('.').map_or("", |(ns, _)| ns);
+    let operational = !declared && operational(collection);
     let trusted = valid_key(&record.key);
     let mut decision = Decision {
         key: if trusted && !operational && !record.transient {
@@ -99,7 +100,13 @@ fn inspect(record: &Record) -> Result<Decision> {
             "invalid source identity, version or digest",
         );
     } else if operational {
-        decision.reject(Action::Exclude, "operational collection");
+        // The name of a collection comes from the profile, not from a player.
+        decision.reject(
+            Action::Exclude,
+            format!(
+                "the collection {collection} is named like player or service state; set \"content\": true in its mapping rule if it holds content"
+            ),
+        );
     } else if record.transient {
         decision.reject(Action::Exclude, "cached, expiring or deleted record");
     }
@@ -267,7 +274,7 @@ impl Scan {
         let mut decisions = self
             .records
             .iter()
-            .map(inspect)
+            .map(|record| inspect(record, &self.mappings))
             .collect::<Result<Vec<_>>>()?;
         let source = digest((self.network, &self.profile, &self.mappings, &decisions))?;
         let mut gaps = vec![];

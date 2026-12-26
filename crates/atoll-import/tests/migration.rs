@@ -257,6 +257,33 @@ async fn retained_history_references_reconciliation_and_atomic_retry() {
 }
 
 #[tokio::test]
+async fn a_content_collection_with_the_name_of_a_cache_can_be_mapped() {
+    let site = Site::new();
+    let source = key("treasure_caches", 1);
+    let plan = async |content: Option<bool>| {
+        let collections = json!({"treasure_caches": [row("treasure_caches", 1, "Gold")]});
+        let mut rule =
+            json!({"prefix":"treasure_caches.","schema":"news","version":1,"target":"hub:{uuid}"});
+        if let Some(content) = content {
+            rule["content"] = json!(content);
+        }
+        let scan = site.scan(collections, json!([rule])).await;
+        site.preview(&scan)
+    };
+    for content in [None, Some(false)] {
+        let plan = plan(content).await;
+        let decision = &plan.decisions[0];
+        assert_eq!(decision.action, Action::Exclude);
+        assert!(!decision.key.contains(&source));
+        let reason = decision.reason.as_deref().unwrap();
+        assert!(reason.contains("treasure_caches") && reason.contains("\"content\": true"));
+    }
+    let plan = plan(Some(true)).await;
+    assert_eq!(plan.decisions[0].action, Action::Create);
+    assert_eq!(plan.decisions[0].key, source);
+}
+
+#[tokio::test]
 async fn mixed_records_have_one_safe_disposition_per_version() {
     let site = Site::new();
     let mut collections = json!({});
