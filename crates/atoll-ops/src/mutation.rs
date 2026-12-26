@@ -135,6 +135,10 @@ pub trait Mutation: Operation {
         Ok(ctx.clone())
     }
 
+    /// Start durable work after a successful commit. Never called on a retry
+    /// receipt. A worker must also recover the request after a crash.
+    fn committed(&self, _: &Context) {}
+
     /// Redacted resource reference. Never use free-form input as an audit target.
     fn audit_target(_: &Self::Output, impact: &Impact) -> String {
         if impact.resources.is_empty() {
@@ -585,7 +589,7 @@ impl WriteServices {
             ctx.principal.scope.clone(),
             ctx.request_id,
         );
-        self.store
+        let (output, applied) = self.store
             .write(|tx| {
                 ctx.check_deadline()?;
                 ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
@@ -602,7 +606,7 @@ impl WriteServices {
                             )
                             .into());
                         }
-                        return Ok(receipt.value.output);
+                        return Ok((receipt.value.output, false));
                     }
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
@@ -729,9 +733,12 @@ impl WriteServices {
                 if pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
-                Ok(output)
-            })
-            .map_err(Into::into)
+                Ok((output, true))
+            })?;
+        if applied {
+            op.committed(ctx);
+        }
+        Ok(output)
     }
 }
 

@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use super::{
     BackupError, Recipient, RecoveryKey, Repository,
     keys::{self, SecretKey, WrappedKey, decode_bytes, encode_hex},
-    repo::{sync_dir, write_atomic},
+    repo::directory,
 };
 use crate::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 
@@ -58,7 +58,7 @@ pub struct Erasure {
 // A new generation is already sanitized. Preserve the deadlines it must
 // enforce, but never extend the life of old selectors by backing them up
 // again. The repository has the sealed instructions for older generations.
-pub(super) fn generation_row(name: &str, value: String) -> crate::Result<Option<String>> {
+pub(crate) fn generation_row(name: &str, value: String) -> crate::Result<Option<String>> {
     if name == FILE_ERASURES.name {
         return Ok(None);
     }
@@ -96,7 +96,7 @@ impl ErasureKey {
     }
 
     pub(super) fn install(&self, target: &Path) -> Result<(), BackupError> {
-        write_atomic(target, KEY, &self.0[..])?;
+        directory::publish(&File::open(target)?, KEY, &self.0[..])?;
         Ok(())
     }
 }
@@ -129,7 +129,7 @@ impl Store {
             {
                 return Err(error.error.into());
             }
-            sync_dir(root)?;
+            File::open(root)?.sync_all()?;
         }
         let metadata = path.symlink_metadata()?;
         let invalid = crate::Error::Corrupt("invalid erasure key");
@@ -181,17 +181,17 @@ impl List {
         Ok(hasher.finalize())
     }
 
-    fn read(root: &Path, file: &str, key: &ErasureKey) -> Result<Self, BackupError> {
-        let Signed { list, mac } = serde_json::from_slice(&fs::read(root.join(file))?)?;
+    fn read(root: &File, file: &str, key: &ErasureKey) -> Result<Self, BackupError> {
+        let Signed { list, mac } = serde_json::from_slice(&directory::read(root, file)?)?;
         if blake3::Hash::from_hex(mac).ok() != Some(list.mac(key)?) {
             return Err(BackupError::ErasureList);
         }
         Ok(list)
     }
 
-    fn write(self, root: &Path, file: &str, key: &ErasureKey) -> Result<(), BackupError> {
+    fn write(self, root: &File, file: &str, key: &ErasureKey) -> Result<(), BackupError> {
         let mac = self.mac(key)?.to_hex().to_string();
-        write_atomic(
+        directory::publish(
             root,
             file,
             &serde_json::to_vec(&Signed { list: self, mac })?,
@@ -226,9 +226,14 @@ impl List {
     }
 }
 
+fn publish_pending(root: &File) -> io::Result<()> {
+    rustix::fs::renameat(root, PENDING, root, LIST)?;
+    Ok(())
+}
+
 impl Repository {
     fn quarantine_key(&self) -> Result<String, BackupError> {
-        Ok(match self.erasure_repository()? {
+        Ok(match self.id().map(str::to_owned) {
             Some(id) => id,
             None => format!("legacy/{}", self.recipient()?),
         })
@@ -243,8 +248,7 @@ impl Repository {
 
     fn generation_ids(&self) -> Result<BTreeSet<String>, BackupError> {
         let mut ids = BTreeSet::new();
-        for entry in fs::read_dir(self.root().join("generations"))? {
-            let name = entry?.file_name();
+        for name in directory::names(&self.manifests()?)? {
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
                 && !id.starts_with('.')
             {
@@ -261,16 +265,17 @@ impl Repository {
         key: &ErasureKey,
         generations: &BTreeSet<String>,
     ) -> Result<List, BackupError> {
-        let root = self.root();
+        let root = &self.folder;
         self.check_writer(tx)?;
-        let repository = self.upgrade_list(|id| {
+        let repository = self.id().ok_or(BackupError::RepositoryMismatch)?.to_owned();
+        self.initialize_erasures(|id| {
             List {
                 repository: id.to_owned(),
                 ..List::default()
             }
             .write(root, LIST, key)
         })?;
-        if root.join(PENDING).try_exists()? {
+        if directory::names(root)?.iter().any(|name| name == PENDING) {
             let draft = List::read(root, PENDING, key).map_err(|_| BackupError::ErasureList)?;
             if draft.repository != repository {
                 return Err(BackupError::ErasureList);
@@ -282,13 +287,13 @@ impl Repository {
                 Ok(())
             })?;
             if committed {
-                fs::rename(root.join(PENDING), root.join(LIST))?;
+                publish_pending(root)?;
             } else {
-                fs::remove_file(root.join(PENDING))?;
+                directory::remove(root, PENDING)?;
             }
-            sync_dir(root)?;
+            root.sync_all()?;
         }
-        if !root.join(LIST).try_exists()? && generations.is_empty() {
+        if generations.is_empty() && !directory::names(root)?.iter().any(|name| name == LIST) {
             return Ok(List {
                 repository,
                 ..List::default()
@@ -309,13 +314,15 @@ impl Repository {
         repository: Option<&str>,
         published_only: bool,
     ) -> Result<Vec<(String, Erasure)>, BackupError> {
-        if !published_only && self.root().join(PENDING).try_exists()? {
+        if !published_only
+            && directory::names(&self.folder)?
+                .iter()
+                .any(|name| name == PENDING)
+        {
             return Err(BackupError::ErasureList);
         }
-        let list = List::read(self.root(), LIST, key)?;
-        if repository != Some(list.repository.as_str())
-            || self.erasure_repository()?.as_deref() != repository
-        {
+        let list = List::read(&self.folder, LIST, key)?;
+        if repository != Some(list.repository.as_str()) || self.id() != repository {
             return Err(BackupError::ErasureList);
         }
         let mut result = Vec::new();
@@ -369,7 +376,7 @@ impl Store {
         list.entries
             .retain(|_, entry| !entry.generations.is_disjoint(&generations));
         list.pending = None;
-        list.write(repo.root(), LIST, key)
+        list.write(&repo.folder, LIST, key)
     }
 
     /// Reconcile an interrupted erasure and collect decisions after expiry.
@@ -422,7 +429,7 @@ impl WriteTx {
 impl Publication {
     pub(crate) fn prepare(&mut self) -> crate::Result<()> {
         std::mem::take(&mut self.list)
-            .write(self.repo.root(), PENDING, &self.key)
+            .write(&self.repo.folder, PENDING, &self.key)
             .map_err(|_| {
                 ApiError::new(
                     ErrorCode::Unavailable,
@@ -433,9 +440,9 @@ impl Publication {
     }
 
     pub(crate) fn finish(self) -> crate::Result<()> {
-        let root = self.repo.root();
-        fs::rename(root.join(PENDING), root.join(LIST))?;
-        sync_dir(root)?;
+        let root = &self.repo.folder;
+        publish_pending(root)?;
+        root.sync_all()?;
         Ok(())
     }
 }

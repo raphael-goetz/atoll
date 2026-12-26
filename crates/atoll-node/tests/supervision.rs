@@ -124,7 +124,7 @@ fn status(dir: &Path) -> Result<Value> {
 /// Repeat the launch of a running lobby with a map ID, which only arenas get
 /// from the controller. The fixture server compares its environment with the
 /// record before it registers.
-async fn launch_with_a_map(running: &Path) -> Result {
+async fn launch_with_a_map(running: &Path, announce: bool) -> Result {
     let root = tempfile::tempdir()?;
     let dir = root.path().join("1");
     fs::create_dir(&dir)?;
@@ -134,10 +134,15 @@ async fn launch_with_a_map(running: &Path) -> Result {
     let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
     assert!(launch["template"].is_string() && launch.get("map").is_none());
     launch["map"] = json!(MapId::generate());
+    launch["requirements"]["writable"] = json!(true);
     launch["port"] = json!(port);
     fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
     let mut config: toml::Table = toml::from_str(&fs::read_to_string(running.join("atoll.toml"))?)?;
     config["server"]["port"] = i64::from(port).into();
+    config["server"]
+        .as_table_mut()
+        .ok_or("missing server configuration")?
+        .insert("fixture_schema".to_owned(), 1_i64.into());
     fs::write(dir.join("atoll.toml"), toml::to_string(&config)?)?;
     let attempt = dir.clone();
     let monitor = tokio::task::spawn_blocking(move || atoll_node::supervise(&attempt));
@@ -154,10 +159,53 @@ async fn launch_with_a_map(running: &Path) -> Result {
         sleep(Duration::from_millis(35)).await;
     };
     assert_eq!(state["ready"], true, "{state}");
+    if !announce {
+        // The same stalled ticks without a checkpoint announcement are the
+        // old wire behavior. A real hang must still cost the process.
+        fs::write(dir.join("legacy-report"), [])?;
+        fs::write(dir.join("checkpoint"), [])?;
+        tokio::time::timeout(Duration::from_secs(30), monitor).await???;
+        assert_eq!(status(&dir)?["exit"], "health_timeout");
+        return Ok(());
+    }
+    slow_checkpoint(&dir).await?;
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
     assert_eq!(status(&dir)?["exit"], "graceful_stop");
     Ok(())
+}
+
+// A stalled tick during a periodic save must stop new admissions without
+// costing this generation its live process. Wait for the save and recovery.
+async fn slow_checkpoint(dir: &Path) -> Result {
+    let before = status(dir)?;
+    fs::write(dir.join("checkpoint"), [])?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if dir.join("saved").exists() {
+            assert_eq!(state["ready"], false);
+            assert_eq!(
+                state["runtime"]["capabilities"],
+                before["runtime"]["capabilities"]
+            );
+            fs::remove_file(dir.join("checkpoint"))?;
+            break;
+        }
+        assert!(Instant::now() < deadline, "save never finished");
+        sleep(Duration::from_millis(35)).await;
+    }
+    loop {
+        let state = status(dir)?;
+        assert!(state["exit"].is_null(), "{state}");
+        if state["ready"] == true {
+            assert_eq!(state["pid"], before["pid"]);
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "ticks did not resume");
+        sleep(Duration::from_millis(35)).await;
+    }
 }
 
 async fn acceptance() -> Result {
@@ -394,7 +442,8 @@ async fn acceptance() -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
-    launch_with_a_map(&dir).await?;
+    launch_with_a_map(&dir, false).await?;
+    launch_with_a_map(&dir, true).await?;
     let foreign = json!({"network_id":network, "node_id":node["id"], "instance_id":a.assignment.id,
         "generation":a.assignment.generation, "digest":BlobId::digest(b"unassigned")});
     assert!(

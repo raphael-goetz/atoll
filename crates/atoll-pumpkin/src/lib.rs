@@ -117,12 +117,12 @@ pub enum EngineError {
     },
     /// Copying what changed in the last seconds kept the game waiting too long.
     #[error(
-        "world checkpoint given up: {copied} of {bytes} bytes copied between two ticks within {budget:?}"
+        "world checkpoint exceeded {budget:?} after copying {copied} bytes ({bytes} bytes found)"
     )]
     CheckpointTooSlow {
         /// Bytes copied until then.
         copied: u64,
-        /// Bytes there were to copy.
+        /// Bytes found to copy before the scan finished or timed out.
         bytes: u64,
         /// Longest time one tick may wait for the copy.
         budget: Duration,

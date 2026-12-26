@@ -4,7 +4,7 @@
 //! generation:
 //!
 //! ```text
-//! <repository>/atoll-backup.json        format and public recipient key
+//! <repository>/atoll-backup.json        identity, sequence and public recipient key
 //! <repository>/erasures.json            authenticated list of sealed decisions
 //! <repository>/objects/ab/cdef…          sealed chunks, named by BLAKE3 of the ciphertext
 //! <repository>/generations/<id>.json     one manifest per generation
@@ -23,8 +23,9 @@
 //! ciphertext, so integrity is checked without any key.
 //!
 //! Retention deletes a generation's manifest first and then only objects that
-//! no surviving manifest lists. A backup that fails, including one that hits
-//! the storage limit or a full disk, removes only objects it created itself.
+//! no surviving manifest lists. A retained backup can reclaim space once the
+//! incoming snapshot is sized and a surviving copy has been checked. Rollback
+//! removes only new objects and leaves them if the manifest might be visible.
 
 mod erasures;
 mod file_erasures;
@@ -35,8 +36,8 @@ mod source;
 
 use std::io;
 
-pub(crate) use erasures::Publication;
 pub use erasures::{Erasure, ErasureKey, FILE_ERASURES, REPLAY};
+pub(crate) use erasures::{Publication, generation_row};
 pub use file_erasures::FileErasures;
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
@@ -46,6 +47,7 @@ pub use repo::{
 pub use retention::Retention;
 #[doc(hidden)]
 pub use source::checkpoint_digest;
+pub(crate) use source::open_blob;
 
 /// Redaction of one local file in the backup copy only.
 pub enum FileEdit {
@@ -107,6 +109,18 @@ pub enum BackupError {
     /// The repository was set up for a different recipient.
     #[error("the repository belongs to a different recovery key")]
     RecipientMismatch,
+    /// A mount no longer holds the repository selected by the operator.
+    #[error("the backup repository changed. Check its mount and identity")]
+    RepositoryMismatch,
+    /// Initializing here could take ownership of unrelated files.
+    #[error("choose an empty directory without links for the new backup repository")]
+    NotEmpty,
+    /// A concurrent restore is publishing to this target.
+    #[error("another restore is using the target directory")]
+    TargetBusy,
+    /// Deletion would leave no verified recovery point.
+    #[error("take a verified replacement backup before deleting the last usable generation")]
+    NoReplacement,
     /// The directory is not a backup repository.
     #[error("not an Atoll backup repository (atoll-backup.json is missing)")]
     NotARepository,
@@ -148,6 +162,9 @@ pub enum BackupError {
     /// Data in the source directory failed its own digest check.
     #[error("source data is damaged: {0}")]
     DamagedSource(String),
+    /// Plaintext must stay separate from the encrypted repository.
+    #[error("choose a restore target outside the backup repository")]
+    TargetInRepository,
     /// Restore needs an empty or absent target directory.
     #[error("the restore target must be an empty directory")]
     TargetNotEmpty,
@@ -171,5 +188,22 @@ impl From<crate::Error> for BackupError {
 impl From<crate::BlobError> for BackupError {
     fn from(error: crate::BlobError) -> Self {
         Self::Store(Box::new(error.into()))
+    }
+}
+
+/// Set in restored installations until an operator reviews the destination.
+pub const SUSPENDED: crate::Table<(), ()> = crate::Table::new("backup.suspended", 1);
+
+impl crate::Store {
+    fn suspend_backups(&self) -> crate::Result<()> {
+        use crate::{ReadTransaction, Storage, Table, WriteTransaction};
+
+        const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
+        self.write(|tx| {
+            if tx.get(CONFIG, &())?.is_some() {
+                tx.put(SUSPENDED, &(), &(), None)?;
+            }
+            Ok(())
+        })
     }
 }

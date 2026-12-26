@@ -250,7 +250,10 @@ fn damaged_and_missing_objects_are_reported_by_name() -> TestResult {
     let mut objects = Vec::new();
     for dir in fs::read_dir(repo_dir.path().join("objects"))? {
         for file in fs::read_dir(dir?.path())? {
-            objects.push(file?.path());
+            let file = file?;
+            if file.file_name().len() == 62 {
+                objects.push(file.path());
+            }
         }
     }
     objects.sort();
@@ -288,7 +291,7 @@ fn damaged_and_missing_objects_are_reported_by_name() -> TestResult {
     let target = tempfile::tempdir()?;
     let error = repo.restore(None, &key, &target.path().join("restore"));
     assert!(matches!(error, Err(BackupError::Damaged(_))), "{error:?}");
-    assert_eq!(fs::read_dir(target.path().join("restore"))?.count(), 0);
+    assert!(!target.path().join("restore").try_exists()?);
     Ok(())
 }
 
@@ -787,8 +790,8 @@ fn restore_can_read_a_locked_down_copy_and_excludes_an_erasure_writer() -> TestR
     let key = RecoveryKey::generate()?;
     let repo = Repository::init(root.path(), &key.recipient())?;
     store.backup(&repo, &options(10))?;
-    let lock = root.path().join("lock");
-    let writer = fs::File::open(&lock)?;
+    let lock = root.path();
+    let writer = fs::File::open(lock)?;
     writer.try_lock()?;
     let target = tempfile::tempdir()?;
     assert!(matches!(
@@ -797,8 +800,9 @@ fn restore_can_read_a_locked_down_copy_and_excludes_an_erasure_writer() -> TestR
     ));
     assert!(target.path().read_dir()?.next().is_none());
     drop(writer);
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400))?;
+    fs::set_permissions(lock, fs::Permissions::from_mode(0o500))?;
     repo.restore(None, &key, target.path())?;
+    fs::set_permissions(lock, fs::Permissions::from_mode(0o700))?;
     assert!(Store::open(target.path())?.check_restore().is_ok());
     Ok(())
 }

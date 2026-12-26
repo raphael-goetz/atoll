@@ -6,6 +6,8 @@
 //! revision, and the outbox. Importing it into an empty directory produces a
 //! database whose records, revisions and event sequences match the source.
 
+mod required;
+
 use std::{
     io::{BufRead, Write},
     path::Path,
@@ -14,7 +16,10 @@ use std::{
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, Store, embedded, migrations::PROGRESS, outbox};
+use crate::{
+    Error, Result, Storage, Store, backup::BackupError, embedded, migrations::PROGRESS, outbox,
+};
+use required::Required;
 
 const KIND: &str = "atoll.store.dump";
 
@@ -76,13 +81,25 @@ fn write_line(out: &mut impl Write, line: &Line) -> Result<()> {
 impl Store {
     /// Write a consistent logical snapshot without blocking writers.
     pub fn export_snapshot(&self, out: impl Write) -> Result<DumpSummary> {
-        self.export_filtered_snapshot(out, |_, value| Ok(Some(value)))
+        self.dump(out, None)
     }
 
-    pub(crate) fn export_filtered_snapshot(
+    /// Gather file references and erasure progress in the exact transaction
+    /// that writes the backup. A second read could see different pins.
+    pub(crate) fn backup_snapshot(
+        &self,
+        out: impl Write,
+    ) -> std::result::Result<(DumpSummary, Required), BackupError> {
+        let mut required = Required::default();
+        let summary = self.dump(out, Some(&mut required))?;
+        required.expand(self.data_dir())?;
+        Ok((summary, required))
+    }
+
+    fn dump(
         &self,
         mut out: impl Write,
-        mut filter: impl FnMut(&str, String) -> Result<Option<String>>,
+        mut required: Option<&mut Required>,
     ) -> Result<DumpSummary> {
         let tx = self.db.begin_read()?;
         let mut summary = DumpSummary::default();
@@ -98,6 +115,11 @@ impl Store {
             let (name, value) = entry?;
             let name = name.value().to_owned();
             let (schema, revision) = value.value();
+            if name == "privacy.backup_expiry"
+                && let Some(required) = required.as_deref_mut()
+            {
+                required.erasure_revision = revision;
+            }
             write_line(
                 &mut out,
                 &Line::Table {
@@ -117,9 +139,14 @@ impl Store {
             for row in rows.iter()? {
                 let (key, row) = row?;
                 let (version, bytes) = row.value();
-                let Some(value) = filter(&name, text(bytes)?)? else {
-                    continue;
-                };
+                let mut value = text(bytes)?;
+                if let Some(required) = required.as_deref_mut() {
+                    required.row(&name, schema, bytes)?;
+                    let Some(filtered) = crate::backup::generation_row(&name, value)? else {
+                        continue;
+                    };
+                    value = filtered;
+                }
                 write_line(
                     &mut out,
                     &Line::Row {
@@ -181,8 +208,25 @@ impl Store {
         input: impl BufRead,
     ) -> Result<(Self, DumpSummary)> {
         let data = data.as_ref();
-        if data.join(embedded::DATABASE).try_exists()? {
-            return Err(Error::Corrupt("the target already holds a database"));
+        // Reserve the name before opening redb, which initializes an empty
+        // file in place. The database is private from its first byte.
+        std::fs::create_dir_all(data)?;
+        let mut options = std::fs::File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options
+            .write(true)
+            .create_new(true)
+            .open(data.join(embedded::DATABASE))
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::Corrupt("the target already holds a database"));
+            }
+            Err(error) => return Err(error.into()),
         }
         let store = Self::open(data)?;
         let mut summary = DumpSummary::default();

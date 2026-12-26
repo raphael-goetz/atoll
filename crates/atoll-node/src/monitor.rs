@@ -319,7 +319,7 @@ impl Launch {
             .env_clear()
             .env("ATOLL_INSTANCE_ID", self.instance.to_string())
             .env("ATOLL_GENERATION", self.generation.to_string())
-            .env("ATOLL_RUNTIME_LINK", "1")
+            .env("ATOLL_RUNTIME_LINK", crate::runtime::CHECKPOINT_LINK)
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
         if let Some(template) = self.template {
@@ -631,7 +631,11 @@ impl Watch<'_> {
                     next_probe = now + Duration::from_millis(if ready { 1000 } else { 100 });
                 }
                 if let Some(last) = last_healthy {
-                    if now.duration_since(last) >= Duration::from_secs(5) {
+                    // A save can delay ticks, not excuse a dead listener on
+                    // a runtime that is still ticking normally.
+                    if now.duration_since(last) >= Duration::from_secs(5)
+                        && (engine_ready || !link.saving(now))
+                    {
                         return Ok("health_timeout");
                     }
                 } else if started.elapsed().as_millis() >= u128::from(self.launch.startup_ms) {

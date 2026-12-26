@@ -277,6 +277,10 @@ pub(crate) fn grants(
         }
         let role = role(state, &assignment.role)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
+            // The archive spans every network and the control database.
+            if scope.is_some() && grant.starts_with("backups.") {
+                return false;
+            }
             if private_target(grant) {
                 return !scoped && assignment.role == "owner";
             }
@@ -477,6 +481,17 @@ mod tests {
                 let allowed = grants(tx, &scoped, Some(&scope))?;
                 assert!(allowed.contains("network.write"));
                 assert!(allowed.contains(MAPS_AUDIT));
+                assert!(!allowed.iter().any(|grant| grant.starts_with("backups.")));
+                let owner = [Assignment {
+                    role: "owner".into(),
+                    scope: None,
+                }];
+                assert!(grants(tx, &owner, None)?.contains("backups.manage"));
+                assert!(
+                    !grants(tx, &owner, Some(&scope))?
+                        .iter()
+                        .any(|grant| grant.starts_with("backups."))
+                );
                 assert!(!allowed.contains("auth.admin"));
                 assert!(!allowed.contains("auth.tokens"));
                 assert!(!allowed.contains("audit.read"));

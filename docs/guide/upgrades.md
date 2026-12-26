@@ -15,7 +15,7 @@ the backup is complete.
    outside the data directory:
 
    ```sh
-   atoll backup keygen --out /media/offline/atoll-recovery.key
+   atoll backup keygen --data-dir /var/lib/atoll/control --out /media/offline/atoll-recovery.key
    ```
 
    The command prints a public `recipient` key. The key file is the only way
@@ -23,14 +23,16 @@ the backup is complete.
    away from the backup repository, and keep a second copy in a safe place.
    **If you lose the recovery key, every backup is unrecoverable.** Atoll
    cannot recreate it and support cannot help. It refuses to overwrite an
-   existing key file or to write one inside the data directory.
+   existing key file. The location check covers only the selected data
+   directory. Use your installation’s real path for `--data-dir`, or omit
+   it for the default installation.
 
-2. Configure the repository as the owner. The repository must be outside the
-   data directory, preferably on another disk. Under the systemd units,
-   [allow writing to it](installation.md#allow-a-backup-repository) first.
-   The operations below work
-   through REST, MCP and the CLI alike; the CLI form needs `ATOLL_SERVER` and
-   `ATOLL_TOKEN` for the running host:
+2. Use the installation scope as an owner. Choose an absolute path outside
+   the data directory, preferably on another disk. Use a missing or empty
+   directory without symbolic links, or an existing Atoll repository for
+   this recipient. Under systemd, [allow writing to it](installation.md#allow-a-backup-repository)
+   first. Use a staff session from `atoll auth login`, or specify the server
+   and an API token with `ATOLL_SERVER` and `ATOLL_TOKEN`.
 
    ```sh
    atoll ops call backup.configure --plan --input '{
@@ -41,20 +43,29 @@ the backup is complete.
    }'
    ```
 
-   Read the plan, then apply it. The first backup starts within seconds. The
-   plan shows the retention in words, also when you leave `retention` out and
-   get the default. If it lists generations under `removed`, applying it
-   deletes them and needs the production approval (`ops.production`), as
-   `backup.prune` does.
+   Review the destination, recipient, retention periods and generations
+   listed under `removed`. A staff member with `ops.production` must confirm
+   the initial destination, a change of destination or recipient, a lower
+   retention count or storage limit, a deletion, or reattachment after restore.
+   In a staff session, repeat the command with the same input and replace
+   `--plan` with `--apply <plan_id> --approve-plan <digest>`. For a token
+   plan, have a staff member review that exact ID and digest with
+   `atoll ops call plan.approve --review`. Then use the original token to run
+   the command with `--apply <plan_id>`. A token cannot confirm its own plan.
 
-   A plan for the path that is already configured is refused while that
-   directory holds no repository. Check that its disk or network share is
-   mounted. If its disk has died, you can still switch backups off: send the
-   same `retention` and `recipient` with `"enabled": false`. That plan shows
-   the advice as a warning and creates nothing. A new path gets a new
-   repository. Atoll no longer looks after the
-   old one, and the plan names it: delete its generations by hand, before the
-   deadline of any open privacy erasure.
+   Setup starts after the settings commit. If interrupted, the scheduler
+   retries it. Every settings change invalidates earlier plans and cancels
+   queued backup and prune requests. The scheduler checks the repository ID
+   and recipient before writing or deleting. A missing or replaced disk
+   needs attention. Remount the original disk or configure a new path.
+   To switch off a missing repository, keep its recipient and retention
+   unchanged and set `"enabled": false`.
+
+   Before upgrading an older repository, check that the correct disk is
+   mounted. Its first write assigns an ID under the repository lock. Do
+   not run old and new writers together. When moving, keep the old recovery
+   key and account for any outstanding privacy deadlines on the old disk.
+   A cleanup of the new repository cannot discharge them.
 
 3. Watch `atoll ops call backup.status`. Its `unsatisfied` list names every
    unmet policy:
@@ -67,18 +78,24 @@ the backup is complete.
    | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
    | Backup manifests cannot be read | Repair the named files in `generations/` or remove them. Until then those generations cannot be restored, are not deleted even after a privacy erasure, and no space is freed |
    | The repository holds no generation that can be read | Nothing can be restored. Run `backup.create` |
-   | Privacy erasure deadline not confirmed | Reconnect the original repository, repair unreadable manifests and check the next cleanup. A replacement disk cannot confirm deletion on the old one |
-   | Every generation that can be read is from before a privacy erasure | They are deleted within days. Make sure that a new backup succeeds |
+   | A privacy erasure covers every usable generation | Enable backups and make space for a verified replacement before the deadline |
+   | The repository is unavailable or changed | Check the mount, repository ID and recipient before retrying |
+   | Retention failed | Check the last error and free space. Retention retries independently of backup creation |
+   | A previous repository still needs to confirm privacy erasures | Reattach the old repository and let expiry finish. Check offline copies separately |
+   | Backups are suspended after restore | Keep the recovery source separate and review `backup.configure` before reattaching |
 
 | Operation | Grant | Built-in roles | Effect |
 | --- | --- | --- | --- |
 | `backup.status`, `backup.list`, `backup.verify` | `backups.read` | admin, owner | Inspect settings, generations and object integrity |
-| `backup.create` | `backups.run` | admin, owner | Take a generation now |
-| `backup.configure` | `backups.manage`, and `ops.production` if its plan deletes generations | owner | Repository, recipient, interval and retention |
-| `backup.prune` | `backups.manage` and `ops.production` | owner | Delete the generations its plan lists |
+| `backup.create` | `backups.run` | admin, owner | Queue a backup for the next scheduler pass |
+| `backup.configure` | `backups.manage` and staff approval for the changes above | owner | Repository, recipient, interval and retention |
+| `backup.prune` | `backups.manage` and `ops.production` | owner | Queue deletion of the generations its plan lists |
 
-Taking and checking backups is routine administration. Where backups go and
-which generations are deleted is an owner decision.
+These grants cover the whole installation. A scoped role or credential
+cannot inspect or change backups. A disabled schedule refuses manual
+creation. Retention and expiry still run unless the installation is suspended.
+A successful request queues work. Check `pending`, `last_success` and
+`unsatisfied` in `backup.status` for the outcome.
 
 ### What a generation holds
 
@@ -87,28 +104,33 @@ which generations are deleted is an owner decision.
 | A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors and the temporary file cleanup queue |
 | Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
 | Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
-| The current checkpoint of each persistent world | A persistent world's live, unsaved files |
+| The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
-| All other files of the data directory | Lock and staging files |
+| Other regular files of the data directory | Temporary files beginning with `.partial-`, `.tmp` or `.backup-` |
 
 ### How current a world in a backup is
 
-A backup holds each persistent world as of its last checkpoint, not its live
-files. A running server takes one every 15 minutes. Set the interval in its
-configuration; `0` leaves only the final checkpoint of a shutdown:
+A backup needs a complete checkpoint for every persistent world it finds.
+A missing first checkpoint, a broken checkpoint, a missing referenced
+template or release blob, a missing required service key or a link in
+the source can stop publication. Check the server logs and retry after
+the checkpoint completes. The default interval between checkpoint attempts
+is 15 minutes. Setting it to `0` leaves only the final shutdown checkpoint.
 
 ```toml
 [server.storage]
 checkpoint_seconds = 900
 ```
 
-A new world gets its first checkpoint after a minute at the latest. A
+With periodic checkpoints enabled, a world without a checkpoint gets its
+first attempt within a minute. A world with a checkpoint waits for the
+configured interval. Copying, saving and verification take additional time. A
 checkpoint needs free space for a full copy of the world and a tenth more, and
 the two newest ones are kept. If one fails, the previous one stays current and
 the server logs a warning.
 
-A checkpoint makes the game wait twice, each time within one tick. The log
-line shows both, in `flush_ms` and `stalled_ms`:
+A periodic checkpoint pauses the game twice. The log reports both pauses
+in `flush_ms` and `stalled_ms`.
 
 | Wait | Limit |
 | --- | --- |
@@ -120,15 +142,21 @@ shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
 all loaded chunks are written every time, so a smaller `view_distance` or
 a faster disk helps as well.
 
-While checkpoints and backups succeed, a world in the newest backup is at most
-as old as both intervals together.
+A slow periodic save on a writable server pauses admission after two
+seconds without tick progress. With both the node and server updated, the
+node allows a reported checkpoint up to 60 seconds from the last advancing
+tick. Shutdown has a separate deadline. The settling budget includes the
+scan and comparisons but cannot interrupt a filesystem call or engine flush.
+Check `backup.status` for the latest snapshot time and the oldest
+captured checkpoint publication time when available. That time is taken
+from the local checkpoint pointer and can change when files are restored.
 
 ### Encryption and integrity
 
 Each generation has a random data key. It seals the generation's file list
 with ChaCha20-Poly1305 and is itself sealed to your recipient key with X25519
-in the construction of the age file format. Only the public recipient reaches
-the server, so a stolen server and repository together still reveal nothing.
+in the construction of the age file format. The server needs only the public
+recipient. Protect the running host separately because it holds live data and keys.
 File contents are split into chunks of at most 4 MiB; each chunk is sealed
 under its own key, listed in the sealed file list, and stored once under the
 BLAKE3 digest of its ciphertext. Unchanged chunks are shared between
@@ -137,40 +165,44 @@ without any key and names each missing, truncated or damaged object.
 
 ### Retention and storage limits
 
-The scheduler keeps the newest generation of each of the latest `hourly`
-hours, `daily` days and `weekly` weeks, plus the newest generation, and
-deletes the rest without asking again. It does so after every backup, every
-hour, and within seconds of a new configuration, also while backups are
-disabled or fail. Manifests are deleted first; an object is deleted only when
-no surviving generation lists it.
+The scheduler keeps one generation in each of the latest `hourly` hours,
+`daily` days and `weekly` weeks, plus the latest generation. Publication
+order decides which copy is newest. Clock time determines only the period.
+Older manifests without a sequence sort first, by time and then ID.
+Retention runs after successful backups and on its own hourly schedule.
+It checks the replacement’s objects before deleting manifests. Missing or
+damaged objects cannot displace the last sound copy. Unreadable generations
+block object collection until they are repaired.
 
-A backup that fails removes only the objects it wrote itself. What happens
-when there is no room depends on what ran out:
+If `max_bytes` would be exceeded, Atoll measures the complete incoming
+generation. It keeps objects that the new generation reuses, and counts only
+space that deleting the replaced generations can actually release. Chunks
+that do not fit may need temporary space on the installation disk. The
+newest usable copy stays. A physical disk failure or unrelated disk use
+can still stop publication after space has been reclaimed. If a directory
+sync fails after a rename, keep the repository intact and verify it before
+retrying. The manifest may already be visible.
 
-| No room | What Atoll does |
-| --- | --- |
-| The backup would exceed `max_bytes` | It measures the whole backup. If the generations that this backup replaces under the retention free enough, it deletes them and tries once more. Otherwise it deletes nothing and the run fails |
-| The disk of the repository is full | It deletes the same generations and tries once more. The missing size is unknown, so the second attempt can fail as well, and those generations are gone |
-| The disk of the data directory is full | It deletes nothing and the run fails |
-
-The newest generation is never deleted to make room.
+One day before a privacy deadline, Atoll tries to expire generations whose
+snapshots predate the decision. It excludes those generations before
+choosing the retention slots. If all usable copies would go, even an
+approved prune needs a verified replacement. If creation is disabled or
+fails, expiry remains outstanding and can miss the deadline. Enable backups,
+free space or repair the repository promptly. Keep old and offline copies
+under the same privacy policy.
 
 An approved privacy erasure needs the configured repository even when
-backups are disabled. Keep it mounted and writable. Atoll records the
-generations present at erasure and schedules their deletion one day before
-the deadline, even if retention would keep them. If that would leave no
-readable generation and backups are enabled, Atoll takes a new backup first.
-While that fails, the last ones stay until about two hours before the deadline.
-Then they are deleted, and nothing can be restored until a backup succeeds.
-
-If the local node holds player files, restart Atoll with that node and its
-servers stopped to finish cleanup. Until then the erased player cannot sign
-back in to that network. If the node volume is missing, reconnect it before
-restarting. New backups filter the files while the node is still running.
+backups are disabled. Keep it mounted and writable.
 
 ## Restore
 
-Stop Atoll and its local node and servers. Use the complete repository with
+Stop Atoll and its local node and servers. Preserve the recovery source on separate, preferably read-only
+media. List the candidates offline and verify the chosen generation with
+the matching recovery key. If verification fails, work backwards through
+the listed generations. The offline inventory alone cannot verify the
+encrypted file list. Restore into a new or empty directory without links.
+
+Use the complete repository with
 its **latest** `erasures.json`, even when you choose an older generation.
 Keep this file current on every recovery copy. A valid old copy of the list
 can pass authentication and omit newer deletions. An offline restore cannot
@@ -181,33 +213,33 @@ Restore into an empty or new directory, then start the same or a newer
 version of Atoll that supports erasure replay.
 
 ```sh
-atoll restore --repository /srv/atoll-backups \
+atoll restore --list --repository /srv/atoll-backups
+atoll restore --repository /srv/atoll-backups --generation <id> \
+  --recovery-key /media/offline/atoll-recovery.key --verify-only
+atoll restore --repository /srv/atoll-backups --generation <id> \
   --recovery-key /media/offline/atoll-recovery.key \
   --target /var/lib/atoll/control-restored
-atoll up --data-dir /var/lib/atoll/control-restored
 ```
 
-Without `--generation`, the newest generation that can be read is restored.
-The report names manifests that cannot be read under `unreadable`; one of them
-may be newer. `--generation <id>` picks another generation (see
-`backup.list`), and one with an unreadable manifest is refused by name.
-`--verify-only` decrypts and checks a generation without writing anything.
-Its `erasures_to_replay` count shows how many decisions apply. Restore
-refuses a non-empty target, a missing or wrong recovery key, and any
-object or file whose digest does not match. It names each problem and leaves
-the target empty again. Restore skips the node cursor and any old
-`proxy/sanctions/` cache. The proxy rebuilds that cache from the restored
-control store. Use `--verify-only` to check skipped files too. Each persistent
-world is rebuilt from its checkpoint.
+Without `--generation`, recovery looks for the newest copy with intact
+objects. Check `unreadable` for skipped manifests. Restore holds a shared
+repository lease and builds a private sibling directory. It verifies the
+files, rebuilds the worlds and syncs the result before the final rename.
+A failed build leaves the original target untouched. A failure syncing the
+parent after the rename can leave a complete installation in place. Inspect
+it before retrying. A later restore to the same target reclaims abandoned
+private data under an exclusive lease.
+
+Use `--verify-only` to check the generation and see the number of applicable
+decisions in `erasures_to_replay`. The proxy rebuilds its sanctions cache
+from the restored authority.
 
 The restore report gives the number of decisions staged in `erasures_staged`.
 Before anyone can sign in, Atoll applies them to the restored records and
 local node files. The repository can be offline during this step. If an
 owner cannot finish, startup stops and reports the owner and progress.
 Repair the problem and restart with the **same target**. Committed decisions
-stay complete. If the restore command itself was interrupted, restore again
-into a new empty directory. Keep the old target private. Never remove the
-incomplete-restore marker to force startup.
+stay complete.
 
 **If the list cannot be verified**, restore and verification stop. This
 includes generations made before erasure replay was available. Find the
@@ -223,10 +255,15 @@ missing decisions and checked retained evidence. An override restore cannot
 update or prune its source repository. Restore again with a verified list
 or configure a new repository and handle the old deadlines manually.
 
-Check `backup.status` after recovery. The restored settings still name the
-original repository path. If it moved, point `backup.configure` at its new
-location. Check `privacy.retention.preview` for exceptions and compare them
-with any reviews made after the erasure.
+Keep a drill isolated from production. Start the recovered
+installation with `atoll up --data-dir /var/lib/atoll/control-restored`.
+**Backup writing, retention and expiry are suspended after restore.**
+Studio and `backup.status` show this state. Once this installation should
+own backups, review and apply a fresh `backup.configure` plan. A separate
+destination keeps the original recovery points out of its retention policy.
+
+Check `privacy.retention.preview` for exceptions and compare them with any
+reviews made after the erasure.
 
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's
@@ -259,9 +296,9 @@ Earlier versions could end the start of a restored installation with
 resource reservation". See
 [Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
-Writes after the newest generation are lost, so the interval bounds the
-recovery point of the store: 15 minutes meets the provisional limit. A world
-goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
+Writes after the chosen snapshot are lost. A 15-minute interval is a
+scheduling target. Measure the age of the last successful snapshot to
+check the recovery point. A world goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
 that generation. The automated
 restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
 in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,

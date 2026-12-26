@@ -202,6 +202,41 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_backup_needs_the_chunks_of_a_published_map() {
+    use atoll_store::backup::{BackupError, BackupOptions, RecoveryKey, Repository};
+
+    let f = Fixture::new().await;
+    f.publish(f.revision).await;
+    let maps = MapStore::new(f.store.clone());
+    let manifest = maps.manifest(f.revision).unwrap();
+    let index = maps.index(manifest.regions["region/r.0.0.mca"]).unwrap();
+    let chunk = index.slots[&0].blob;
+    let root = tempfile::tempdir().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let repo = Repository::init(root.path(), &key.recipient()).unwrap();
+    let options = BackupOptions {
+        dedup_key: [7; 32].into(),
+        max_bytes: None,
+        created_at: None,
+    };
+    let good = f.store.backup(&repo, &options).unwrap();
+    let name = chunk.to_string();
+    let path = f
+        .store
+        .data_dir()
+        .join("blobs")
+        .join(&name[..2])
+        .join(&name[2..]);
+    std::fs::remove_file(path).unwrap();
+    assert!(maps.verify(f.revision).is_err());
+    assert!(matches!(
+        f.store.backup(&repo, &options),
+        Err(BackupError::DamagedSource(_))
+    ));
+    assert_eq!(repo.generations().unwrap(), [good]);
+}
+
+#[tokio::test]
 async fn freeze_binds_the_exact_submission_and_changes_close_the_round() {
     let f = Fixture::new().await;
     let key = f.submit(f.revision).await;

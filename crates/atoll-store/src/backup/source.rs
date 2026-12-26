@@ -8,6 +8,7 @@
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `proxy/sanctions/` | The edge rebuilds this derived database from the restored authority. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
+//! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -22,36 +23,31 @@
 //! newest assignments the node had seen, and puts the file `restored` there.
 //! It tells the node to match its instance records with the store once.
 //!
-//! A persistent world is a directory with `.atoll/CURRENT`. Its generation
+//! A persistent writer creates `.atoll` before it writes live data. Its generation
 //! counter, its manifest and the one checkpoint the manifest names are kept;
 //! restore copies that checkpoint back into the world directory. A running
 //! server may publish the next checkpoint at any moment, so the manifest is
 //! read exactly once per attempt and its text is what the generation stores.
-//! The live files of a world without any checkpoint are kept as they are.
+//! A missing first checkpoint prevents publication of the generation.
+
+mod item;
 
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind},
+    io::ErrorKind,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
-use super::BackupError;
-
-/// One item to back up, relative to the data directory.
-pub(crate) struct Item {
-    pub relative: String,
-    pub path: PathBuf,
-    pub directory: bool,
-    pub mode: Option<u32>,
-    /// Content that was read when the item was listed and must be stored
-    /// instead of what the file holds later.
-    pub content: Option<String>,
-}
+use super::{BackupError, repo::directory};
+pub(crate) use item::Item;
+use item::sorted_names;
 
 /// A persistent world, listed when its turn comes with [`world`].
 pub(crate) struct World {
     relative: String,
     path: PathBuf,
+    identity: (u64, u64),
 }
 
 /// One result of [`collect`].
@@ -72,6 +68,19 @@ fn skipped_path(relative: &str) -> bool {
     edge_cache(relative)
         || matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
         || node_dir(relative, "cache")
+        || disposable_world(relative)
+}
+
+// The node's artifact renderer puts temporary terrain in the numbered
+// attempt directory. Persistent terrain lives in its sibling data/world.
+fn disposable_world(relative: &str) -> bool {
+    relative.ends_with("/world")
+        && matches!(
+            relative.split('/').collect::<Vec<_>>().as_slice(),
+            ["node", "instances", _, generation, "world"]
+                | ["node", _, "instances", _, generation, "world"]
+                if generation.parse::<u64>().is_ok()
+        )
 }
 
 /// `node/<name>` or `node/<environment>/<name>`.
@@ -134,9 +143,9 @@ pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
         let content = if item.directory {
             None
         } else {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update_reader(File::open(&item.path)?)?;
-            Some(hasher.finalize())
+            let mut hash = blake3::Hasher::new();
+            hash.update_reader(item.open()?)?;
+            Some(hash.finalize())
         };
         tree.add(&item.relative, content);
     }
@@ -158,64 +167,50 @@ pub(crate) fn collect(root: &Path) -> Result<Vec<Listed>, BackupError> {
     Ok(items)
 }
 
-fn manifest(world: &Path) -> PathBuf {
-    world.join(".atoll").join("CURRENT")
+/// Read map references under the backup's existing collection pin. Opening
+/// through BlobStore::get here could wait on our own pin behind a queued GC.
+pub(crate) fn open_blob(root: &Path, id: crate::BlobId) -> Result<File, BackupError> {
+    let id = id.to_string();
+    let relative = format!("blobs/{}/{}", &id[..2], &id[2..]);
+    let path = root.join(&relative);
+    Item::listed(relative, path)?.open()
+}
+
+fn persistent_world(prefix: &str, names: &[String]) -> bool {
+    // A managed instance's shared data/world is persistent even when its
+    // entire control directory is missing. Other writers can choose any
+    // location, but create .atoll before writing into the world.
+    !prefix.is_empty()
+        && (names.iter().any(|name| name == ".atoll")
+            || (prefix.ends_with("/data/world")
+                && matches!(
+                    prefix.split('/').collect::<Vec<_>>().as_slice(),
+                    ["node", "instances", _, "data", "world"]
+                        | ["node", _, "instances", _, "data", "world"]
+                )))
 }
 
 fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupError> {
-    let mut entries = match fs::read_dir(dir) {
-        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
-        // A directory removed while walking, such as a finished instance.
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    entries.sort_by_key(|entry| entry.file_name());
-    // Checked after the listing: a first checkpoint published in between
-    // makes this directory a world and its live files are left out.
-    if !prefix.is_empty() && fs::symlink_metadata(manifest(dir)).is_ok_and(|m| m.is_file()) {
+    let (metadata, names) = sorted_names(dir)?;
+    if persistent_world(prefix, &names) {
         items.push(Listed::World(World {
             relative: prefix.into(),
             path: dir.into(),
+            identity: (metadata.dev(), metadata.ino()),
         }));
         return Ok(());
     }
-    for entry in entries {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
+    for name in names {
         let relative = join(prefix, &name);
-        if skipped_name(&name)
-            || skipped_path(&relative)
-            || relative.ends_with("/.atoll/checkpoints")
-            || relative.ends_with("/.atoll/CURRENT")
-        {
-            // The last two appear only while a world without a checkpoint
-            // publishes its first one. The next generation holds it.
+        if skipped_name(&name) || skipped_path(&relative) {
             continue;
         }
-        let metadata = match fs::symlink_metadata(entry.path()) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if metadata.is_dir() {
-            let item = Item {
-                relative: relative.clone(),
-                path: entry.path(),
-                directory: true,
-                mode: mode(&metadata),
-                content: None,
-            };
-            items.push(Listed::Item(item));
-            walk(&entry.path(), &relative, items)?;
-        } else if metadata.is_file() {
-            items.push(Listed::Item(Item {
-                relative,
-                path: entry.path(),
-                directory: false,
-                mode: mode(&metadata),
-                content: None,
-            }));
+        let path = dir.join(name);
+        let item = Item::listed(relative.clone(), path.clone())?;
+        let directory = item.directory;
+        items.push(Listed::Item(item));
+        if directory {
+            walk(&path, &relative, items)?;
         }
     }
     Ok(())
@@ -226,6 +221,8 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
 pub(crate) struct Held {
     pub items: Vec<Item>,
     pub hold: Option<File>,
+    /// Local publication time of the captured checkpoint pointer, in Unix seconds.
+    pub published_at: Option<u64>,
 }
 
 /// Take a shared lock on a checkpoint directory. A server removes a superseded
@@ -234,7 +231,7 @@ pub(crate) struct Held {
 /// so a backup that dies holds nothing back.
 #[cfg(unix)]
 fn hold(checkpoint: &Path) -> Result<Option<File>, BackupError> {
-    let directory = File::open(checkpoint)?;
+    let directory = directory::open_dir(checkpoint, false)?;
     match directory.lock_shared() {
         Ok(()) => Ok(Some(directory)),
         // Without locks on this filesystem a superseded checkpoint can still
@@ -249,95 +246,91 @@ fn hold(_: &Path) -> Result<Option<File>, BackupError> {
     Ok(None)
 }
 
-/// List a world's control files and the checkpoint its manifest names now.
-/// `None` means the world was removed since [`collect`] saw it. An error can
-/// mean that the checkpoint was superseded and pruned; the caller retries.
-pub(crate) fn world(world: &World) -> Result<Option<Held>, BackupError> {
+/// A superseded checkpoint can disappear. Retry with a new pointer, but never
+/// let a missing pointer or control file turn a discovered world into zero files.
+pub(crate) fn world(world: &World) -> Result<Held, BackupError> {
     let (dir, prefix) = (world.path.as_path(), world.relative.as_str());
-    let manifest = manifest(dir);
-    let text = match fs::read_to_string(&manifest) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let mut items = Vec::new();
-    let digest = current_checkpoint(&text)
-        .ok_or_else(|| BackupError::DamagedSource(format!("{prefix}/.atoll/CURRENT")))?;
+    let metadata = directory::open_dir(dir, false)?.metadata()?;
+    if (metadata.dev(), metadata.ino()) != world.identity {
+        return Err(BackupError::DamagedSource(
+            "a world was replaced during backup".into(),
+        ));
+    }
     let control = dir.join(".atoll");
-    let checkpoint = control.join("checkpoints").join(digest);
-    if !fs::symlink_metadata(&checkpoint).is_ok_and(|m| m.is_dir()) {
-        return Err(BackupError::DamagedSource(format!(
-            "{prefix}: world checkpoint {digest} is missing"
-        )));
-    }
-    let hold = hold(&checkpoint)?;
     let control_prefix = join(prefix, ".atoll");
-    for (relative, path, directory) in [
-        (control_prefix.clone(), control.clone(), true),
-        (
-            join(&control_prefix, "checkpoints"),
-            control.join("checkpoints"),
-            true,
+    let listed = |name: &str| Item::listed(join(&control_prefix, name), control.join(name));
+    let mut current = listed("CURRENT").map_err(|error| match error {
+        BackupError::Io(e) if e.kind() == ErrorKind::NotFound => BackupError::DamagedSource(
+            "a persistent world has no checkpoint. Save the world before backing up".into(),
         ),
-        (join(&control_prefix, "CURRENT"), manifest.clone(), false),
-        (
-            join(&control_prefix, "generation"),
-            control.join("generation"),
-            false,
-        ),
-    ] {
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.is_dir() == directory {
-            items.push(Item {
-                content: (path == manifest).then(|| text.clone()),
-                relative,
-                path,
-                directory,
-                mode: mode(&metadata),
-            });
-        }
+        error => error,
+    })?;
+    let invalid = || BackupError::DamagedSource("invalid world checkpoint control files".into());
+    let (text, published_at) = current.control_text()?;
+    let digest = current_checkpoint(&text).ok_or_else(invalid)?;
+    let saved = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("generation = "))
+        .and_then(|number| number.parse::<u64>().ok())
+        .ok_or_else(invalid)?;
+    let counter = listed("generation").map_err(|error| match error {
+        BackupError::Io(e) if e.kind() == ErrorKind::NotFound => invalid(),
+        error => error,
+    })?;
+    let writer = counter
+        .control_text()?
+        .0
+        .parse::<u64>()
+        .map_err(|_| invalid())?;
+    // A newly started writer can be ahead of its last published checkpoint.
+    if saved == 0 || writer < saved || text.lines().count() != 2 {
+        return Err(invalid());
     }
+    let checkpoint = control.join("checkpoints").join(digest);
+    let hold = hold(&checkpoint).map_err(|error| match error {
+        BackupError::Io(e) if e.kind() == ErrorKind::NotFound => {
+            BackupError::DamagedSource("a published world checkpoint is missing".into())
+        }
+        error => error,
+    })?;
     let checkpoint_prefix = join(&join(&control_prefix, "checkpoints"), digest);
-    items.push(Item {
-        relative: checkpoint_prefix.clone(),
-        path: checkpoint.clone(),
-        directory: true,
-        mode: mode(&fs::symlink_metadata(&checkpoint)?),
-        content: None,
-    });
+    current.content = Some(text);
+    let mut items = vec![
+        Item::listed(control_prefix.clone(), control.clone())?,
+        listed("checkpoints")?,
+        current,
+        counter,
+        Item::listed(checkpoint_prefix.clone(), checkpoint.clone())?,
+    ];
     // A checkpoint is immutable once published, so walk all of it.
-    walk_all(&checkpoint, &checkpoint_prefix, &mut items)?;
-    Ok(Some(Held { items, hold }))
+    let start = items.len();
+    walk_all(&checkpoint, "", &mut items)?;
+    for item in &mut items[start..] {
+        item.relative = join(&checkpoint_prefix, &item.relative);
+    }
+    Ok(Held {
+        items,
+        hold,
+        published_at,
+    })
 }
 
 fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {
-    let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
+    let (_, names) = sorted_names(dir)?;
+    for name in names {
+        if prefix.is_empty() && name == ".atoll" {
+            return Err(BackupError::DamagedSource(
+                "a checkpoint contains reserved world metadata".into(),
+            ));
+        }
         let relative = join(prefix, &name);
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if metadata.is_dir() {
-            items.push(Item {
-                relative: relative.clone(),
-                path: entry.path(),
-                directory: true,
-                mode: mode(&metadata),
-                content: None,
-            });
-            walk_all(&entry.path(), &relative, items)?;
-        } else if metadata.is_file() {
-            items.push(Item {
-                relative,
-                path: entry.path(),
-                directory: false,
-                mode: mode(&metadata),
-                content: None,
-            });
+        let path = dir.join(name);
+        let item = Item::listed(relative.clone(), path.clone())?;
+        let directory = item.directory;
+        items.push(item);
+        if directory {
+            walk_all(&path, &relative, items)?;
         }
     }
     Ok(())
