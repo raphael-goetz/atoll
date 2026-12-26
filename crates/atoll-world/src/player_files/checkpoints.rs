@@ -92,21 +92,21 @@ pub(super) fn erase(root: &Path, who: Selector) -> Result<()> {
             continue;
         }
         let temp = tempfile::TempDir::new_in(&snapshots)?;
-        if tree::digest(&old)? != name {
+        if tree::saved_digest(&old)? != name {
             return Err(damaged());
         }
         copy(&old, temp.path())?;
-        if tree::digest(temp.path())? != name {
+        if tree::saved_digest(temp.path())? != name {
             return Err(damaged());
         }
         world(temp.path(), who, Action::Erase, &mut Vec::new())?;
-        let digest = tree::digest(temp.path())?;
+        let digest = tree::saved_digest(temp.path())?;
         let target = snapshots.join(&digest);
         if digest == name {
             return Err(damaged());
         }
         if directory(&target)? {
-            if tree::digest(&target)? != digest {
+            if tree::saved_digest(&target)? != digest {
                 return Err(damaged());
             }
         } else {
