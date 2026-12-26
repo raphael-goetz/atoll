@@ -17295,7 +17295,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "First contribution from this roster session. Absent on legacy reports."
+                "description": "Start of this roster session. Absent on legacy reports."
               },
               "stat": {
                 "description": "Statistic name.",
@@ -76585,7 +76585,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "First contribution from this roster session. Absent on legacy reports."
+                "description": "Start of this roster session. Absent on legacy reports."
               },
               "stat": {
                 "description": "Statistic name.",
