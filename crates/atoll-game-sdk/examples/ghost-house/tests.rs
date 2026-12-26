@@ -1441,3 +1441,30 @@ fn a_real_death_waits_for_respawn_and_never_credits_a_second_kill() {
         );
     }
 }
+
+#[test]
+fn a_close_viewer_does_not_starve_every_fourth_person_of_dust() {
+    let mut g = with_options(16, &[("house", "2")]);
+    begin_hunt(&mut g);
+    g.tick(901);
+    let at = presence(&g).unwrap();
+    let mut viewers = std::collections::BTreeSet::new();
+    for i in 0..16 {
+        let x = if i == 0 { at.x } else { at.x + 3.0 };
+        move_to(&mut g, i, Vec3 { x, ..at });
+    }
+    for now in 902..918 {
+        g.tick(now);
+        let mut draws = 0;
+        for action in g.mock().take() {
+            if let Action::Particles(Some(id), dust) = action
+                && dust.color == 0xd4eff2
+            {
+                viewers.insert(id);
+                draws += 1;
+            }
+        }
+        assert!(draws <= 4);
+    }
+    assert_eq!(viewers.len(), 16);
+}

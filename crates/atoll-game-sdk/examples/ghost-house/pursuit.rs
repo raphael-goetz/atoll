@@ -85,7 +85,9 @@ fn sight(ctx: &Ctx, at: Vec3, people: &mut [Person], range: u32) {
         .min_by(|(_, a), (_, b)| distance2(at, a.pos).total_cmp(&distance2(at, b.pos)))
         .map(|(i, _)| i);
     let len = people.len();
-    let start = (ctx.tick() as usize * 4) % len;
+    // The nearest viewer can take one place every tick. Advance by one
+    // so that no fourth seat is permanently skipped on a full roster.
+    let start = ctx.tick() as usize % len;
     let mut left = 14;
     let mut tested = 0;
     for priority in 0..3 {
