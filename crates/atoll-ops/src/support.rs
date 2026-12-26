@@ -191,8 +191,8 @@ impl ReadOperation for Get {
     }
 }
 
-// A staff member at a session of their own, not something acting for them.
-fn person(ctx: &Context) -> bool {
+/// A staff member at a session of their own, not something acting for them.
+pub(crate) fn person(ctx: &Context) -> bool {
     ctx.principal.kind() == PrincipalKind::Staff && ctx.agent_surface().is_none()
 }
 

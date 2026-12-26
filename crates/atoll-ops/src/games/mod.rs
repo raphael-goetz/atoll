@@ -33,7 +33,7 @@ pub use scenario::{
 pub use template::{Issue, KitItem, Marker, Number, NumberGroup, Template, TemplateInfo, Values};
 pub use trial::{Level, LevelResult, Report};
 
-use crate::{Context, PrincipalKind, RegistrationError, Registry};
+use crate::{Context, RegistrationError, Registry};
 
 /// Largest component. Compiling foreign code costs memory with its size.
 pub const COMPONENT_BYTES: usize = 8 * 1024 * 1024;
@@ -225,9 +225,9 @@ impl Record {
     }
 }
 
-/// What only a person may decide. A plan of a token waits for a staff session.
+/// What only a person may decide. A plan of a token or an agent waits for a staff session.
 fn consent(ctx: &Context) -> Vec<String> {
-    if ctx.principal.kind() == PrincipalKind::Staff {
+    if crate::support::person(ctx) {
         Vec::new()
     } else {
         vec!["Human confirmation".into()]
