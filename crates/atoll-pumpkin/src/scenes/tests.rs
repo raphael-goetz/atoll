@@ -1,5 +1,6 @@
 //! An unticked server lets a test hold back one chunk indefinitely and stop
 //! between any two cues, even two which are due on the same tick.
+#![allow(clippy::unwrap_used)]
 
 use std::{error::Error, num::NonZero};
 
@@ -173,7 +174,7 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Result {
     let f = Fixture::new().await?;
     for reason in [
@@ -236,7 +237,7 @@ async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Res
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacement_and_lost_target_discard_only_the_original_owner() -> Result {
     let f = Fixture::new().await?;
     f.player
@@ -270,7 +271,7 @@ async fn replacement_and_lost_target_discard_only_the_original_owner() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_during_or_between_fades_keeps_the_title() -> Result {
     let f = Fixture::new().await?;
     let content = SceneContent::default();
