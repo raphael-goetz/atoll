@@ -298,8 +298,10 @@ mod tests {
                 group: "dev".into(),
                 online: 0,
                 group_online: 0,
+                reload: None,
                 queue: Default::default(),
                 answers: Vec::new(),
+                deferred: Vec::new(),
             },
         };
         store(&server.data, &file)?;
