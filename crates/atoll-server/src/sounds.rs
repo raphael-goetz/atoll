@@ -15,7 +15,7 @@ use atoll_types::{ReleaseId, TemplateId};
 
 /// Load sounds from the release's private registry artifact, or from `staged`,
 /// the verified registry of its Java build, and start its emitters. Viewers hear them only once the proxy reports the same release
-/// applied. A release without sounds installs nothing.
+/// applied. An empty schedule on a pinned server can receive sounds later.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
@@ -49,22 +49,19 @@ fn load(
     let Some((view, release)) = active else {
         return Ok(None);
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
-        return Ok(None);
+    let registry = match view.artifact(REGISTRY_ARTIFACT).or(staged) {
+        Some(bytes) => release_sound_registry(bytes)
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    %release,
+                    "This release was built before sound lengths were measured. Build its pack again to play sounds from the server"
+                );
+                Default::default()
+            }),
+        None => Default::default(),
     };
-    let Some(registry) =
-        release_sound_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?
-    else {
-        tracing::warn!(
-            %release,
-            "This release was built before sound lengths were measured. Build its pack again to play sounds from the server"
-        );
-        return Ok(None);
-    };
-    if registry.is_empty() {
-        return Ok(None);
-    }
-    if template.is_none() {
+    if template.is_none() && !registry.is_empty() {
         tracing::warn!("Server template unknown. Sounds placed on a server template do not play");
     }
     Ok(Some(SoundContent {
@@ -75,6 +72,20 @@ fn load(
         seed: RandomState::new().hash_one(release),
         clock: SoundClock::Server,
     }))
+}
+
+/// Prepare the indexed schedule off the tick. The existing sound handle
+/// keeps its template, hooks and clock through the switch.
+pub(crate) fn reload(
+    sounds: &Sounds,
+    active: &(View, ReleaseId),
+    staged: Option<&[u8]>,
+    template: Option<TemplateId>,
+) -> Result<impl FnOnce() + Send + 'static> {
+    let content = load(Some(active), staged, template)?.context("missing sound release")?;
+    let sounds = sounds.clone();
+    let release = active.1;
+    Ok(move || sounds.replace(release, content.registry, content.seed))
 }
 
 #[cfg(test)]
