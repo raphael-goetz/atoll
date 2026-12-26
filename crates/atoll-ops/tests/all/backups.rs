@@ -1120,15 +1120,15 @@ async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_dea
         generations: None,
         replay: Some(json!({"selector":"opaque"})),
     };
-    let key = host.store.erasure_key().unwrap();
+    let erasure_key = host.store.erasure_key().unwrap();
     let lease = repo.read_lock().unwrap();
     assert!(
-        prepare_erasure(&host.store, &key, id, &mut entry)
+        prepare_erasure(&host.store, &erasure_key, id, &mut entry)
             .unwrap()
             .is_none()
     );
     drop(lease);
-    let publication = prepare_erasure(&host.store, &key, id, &mut entry)
+    let publication = prepare_erasure(&host.store, &erasure_key, id, &mut entry)
         .unwrap()
         .unwrap();
     host.store
