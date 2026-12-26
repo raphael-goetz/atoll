@@ -1161,6 +1161,25 @@ async fn queued_ring() -> Result<()> {
     for bot in &mut bots {
         host.handed_over(bot).await?;
     }
+    // This network has no lobby, so both wait for the mode again. The next
+    // match of the group needs both of them.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        host.tick().await?;
+        let queue = host.queue().await?;
+        let waiting = queue["tickets"]
+            .as_array()
+            .context("no tickets")?
+            .iter()
+            .filter(|ticket| ticket["room"] == json!(assignment.group_id))
+            .count();
+        let again = queue["matches"].as_array().is_some_and(|m| !m.is_empty());
+        if waiting == bots.len() || again {
+            break;
+        }
+        ensure!(Instant::now() < deadline, "nobody waits: {queue}");
+        sleep(Duration::from_millis(100)).await;
+    }
     host.finish(bots, &assignment).await
 }
 
