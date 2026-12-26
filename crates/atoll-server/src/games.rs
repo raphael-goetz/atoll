@@ -58,6 +58,7 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 struct Sample {
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
+    downs: BTreeMap<Uuid, i32>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
@@ -647,6 +648,7 @@ impl MatchGames {
                             Sample {
                                 owner,
                                 inputs,
+                                downs: actions.pending_downs(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -722,6 +724,14 @@ impl MatchGames {
                 }
             }
             if let Some(sample) = sample {
+                if sample.owner == Some((game.round(), game.reloads())) && game.round_active() {
+                    for player in present {
+                        game.set_downed(
+                            player.uuid,
+                            sample.downs.get(&player.uuid) == Some(&player.entity),
+                        );
+                    }
+                }
                 for event in &sample.inputs {
                     if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
                     {

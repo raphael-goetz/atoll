@@ -378,6 +378,15 @@ impl GamePlayers {
         lock(&self.state)
     }
 
+    pub(super) fn pending_downs(&self) -> BTreeMap<Uuid, i32> {
+        self.state()
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.down)
+            .map(|(session, _)| (session.player, session.entity))
+            .collect()
+    }
+
     // Called with State locked. A concurrent departure either already removed
     // the connection or will reclaim the actor and purge these observations.
     fn attached(&self, player: &Player) -> Option<Arc<Player>> {

@@ -21,6 +21,7 @@ pub(crate) struct Play {
     pub(super) owned: bool,
     displays: bool,
     pub(crate) watching: BTreeSet<Uuid>,
+    pub(crate) down_deadlines: BTreeMap<Uuid, u64>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
@@ -93,9 +94,11 @@ impl MatchData {
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
             self.play.watching.remove(&uuid);
+            self.play.down_deadlines.remove(&uuid);
             self.play.cooldowns.remove(&uuid);
         } else {
             self.play.watching.clear();
+            self.play.down_deadlines.clear();
             self.play.health.clear();
             self.play.cooldowns.clear();
         }
@@ -125,6 +128,29 @@ fn block_pos(p: BlockPos) -> Checked<[i32; 3]> {
 }
 
 impl MatchState {
+    /// A guest cannot use up the budget for returning control of a body.
+    pub(crate) fn watch_unanswered(&mut self) {
+        let tick = self.data.tick;
+        let due: Vec<_> = self
+            .data
+            .play
+            .down_deadlines
+            .extract_if(.., |_, deadline| *deadline <= tick)
+            .map(|(player, _)| player)
+            .collect();
+        for player in due {
+            self.data.play.owned = true;
+            self.data.play.watching.insert(player);
+            self.data.effects.push(Effect::Player(Action::Watch {
+                player,
+                enabled: true,
+            }));
+            self.push_log(
+                "No answer to a down after 100 ticks. The player is now watching.".into(),
+            );
+        }
+    }
+
     fn group(&mut self, group: Capability) -> Checked {
         self.call(Some(group))?;
         self.data.play.charge(group, 1)
@@ -456,6 +482,7 @@ impl watching::Host for MatchState {
         self.group(Capability::Watching)?;
         let player = self.living_member(player)?;
         self.player_action(Action::Watch { player, enabled })?;
+        self.data.play.down_deadlines.remove(&player);
         if enabled {
             self.data.play.watching.insert(player);
         } else {
@@ -469,6 +496,7 @@ impl watching::Host for MatchState {
         let player = self.living_member(player)?;
         let at = point(at)?;
         self.player_action(Action::Revive { player, at })?;
+        self.data.play.down_deadlines.remove(&player);
         self.data.play.watching.remove(&player);
         if let Some(hp) = self.data.play.health.get_mut(&player) {
             hp[0] = hp[1];
@@ -899,6 +927,35 @@ mod tests {
         assert!(game.data.effects.is_empty());
         game.data.play.health.insert(player, [1., 20.]);
         assert!(watching::Host::watch(&mut game, 1, true).is_ok());
+    }
+
+    #[test]
+    fn a_successful_decision_cancels_the_timeout_even_on_the_last_tick() {
+        let mut game = interactive();
+        let first = game.member(1).unwrap();
+        let second = game.member(2).unwrap();
+        game.data
+            .play
+            .down_deadlines
+            .extend([(first, 100), (second, 100)]);
+        game.data.tick = 100;
+        assert!(
+            watching::Host::revive(
+                &mut game,
+                1,
+                Vec3 {
+                    x: 1.,
+                    y: 65.,
+                    z: 2.
+                }
+            )
+            .is_ok()
+        );
+        assert!(watching::Host::watch(&mut game, 2, true).is_ok());
+        game.watch_unanswered();
+        assert_eq!(game.data.effects.len(), 2);
+        assert!(game.data.play.down_deadlines.is_empty());
+        assert!(game.data.log.is_empty());
     }
 
     #[test]

@@ -105,6 +105,7 @@ impl Bot {
         game.set_position(self.uuid, self.at);
         let body = &self.body;
         game.set_condition(self.uuid, body.look, body.health, body.maximum);
+        game.set_downed(self.uuid, body.down);
     }
 
     pub(super) fn held(&self) -> bool {

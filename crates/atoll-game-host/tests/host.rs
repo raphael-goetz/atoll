@@ -674,6 +674,89 @@ fn original_contract_runs_without_the_optional_input_export() -> Result {
 }
 
 #[test]
+fn only_unanswered_interceptions_become_watchers_at_tick_one_hundred() -> Result {
+    use atoll_game_host::{MatchInput, PlayerAction};
+    let host = host()?;
+    let spec = manifest("waiting", "1")
+        .with_setting("mode", "unanswered")
+        .with_capability(Capability::Combat)
+        .with_capability(Capability::Watching)
+        .with_capability(Capability::Events);
+    host.activate(spec, &fs::read(fixtures()?.first)?)?;
+    let mut game = host.create_match(1, 0, "waiting")?;
+    let [held, dead, gone, returned] = [1, 2, 3, 4].map(Uuid::from_u128);
+    for (id, name) in [
+        (held, "Held"),
+        (dead, "Dead"),
+        (gone, "Left"),
+        (returned, "Back"),
+    ] {
+        game.player_joined(id, name);
+    }
+    game.start_round();
+    assert!(
+        game.take_effects()
+            .contains(&Effect::Player(PlayerAction::Intercept { enabled: true }))
+    );
+    for player in [held, dead, gone, returned] {
+        game.set_condition(
+            player,
+            [0., 0., 1.],
+            if player == dead { 0. } else { 1. },
+            20.,
+        );
+        game.set_downed(player, player != dead);
+        assert!(game.input(MatchInput::Down {
+            player,
+            attacker: None
+        }));
+    }
+    game.player_left(gone);
+    game.player_joined(gone, "Rejoined");
+    game.set_downed(returned, false);
+    for _ in 0..99 {
+        game.set_downed(held, true);
+        game.tick();
+    }
+    let watch = Effect::Player(PlayerAction::Watch {
+        player: held,
+        enabled: true,
+    });
+    assert!(
+        !game
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::Player(PlayerAction::Watch { .. })))
+    );
+    game.tick();
+    assert_eq!(game.take_effects(), [watch]);
+    assert_eq!(
+        game.log()
+            .iter()
+            .filter(|line| line.contains("No answer to a down"))
+            .count(),
+        1
+    );
+    assert!(!game.input(MatchInput::BlockUsed {
+        player: held,
+        pos: [0; 3]
+    }));
+    game.set_downed(returned, true);
+    game.end_round(RoundOutcome::Aborted);
+    game.start_round();
+    for _ in 0..101 {
+        game.tick();
+    }
+    assert!(
+        !game
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::Player(PlayerAction::Watch { .. })))
+    );
+    Ok(())
+}
+
+#[test]
 fn closing_cues_outlive_the_round_but_not_the_build() -> Result {
     use atoll_game_host::Presentation;
     let host = host()?;

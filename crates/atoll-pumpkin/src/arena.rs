@@ -259,6 +259,12 @@ impl MatchActions<'_> {
         self.players.tick(&self.world, owner)
     }
 
+    /// Connections still immobilised by an intercepted death. A real death
+    /// uses the client's respawn handshake and is never in this sample.
+    pub fn pending_downs(&self) -> BTreeMap<Uuid, i32> {
+        self.players.pending_downs()
+    }
+
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
         self.players.apply(&self.world, action)

@@ -70,9 +70,100 @@ async fn join_chase(
     Ok(bot)
 }
 
+fn placed(x: f64) -> impl Fn(&BotEvent) -> bool {
+    move |e| matches!(e, BotEvent::PositionSync { position, .. } if *position == [x, -60.0, 0.5])
+}
+
+async fn lethal_attack(
+    server: &atoll_pumpkin::RunningEngine,
+    id: atoll_pumpkin::MatchId,
+    runner: &mut Bot,
+    pursuer: &mut Bot,
+) -> Result {
+    use atoll_game_host::PlayerAction;
+    let (a, b) = (runner.uuid(), pursuer.uuid());
+    let (_, ready) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            ctx.teleport_in_match(id, a, [0.5, -60.0, 0.5])
+                && ctx.teleport_in_match(id, b, [2.5, -60.0, 0.5])
+                && ctx.game_actions(id).is_some_and(|game| {
+                    game.player(PlayerAction::Health {
+                        player: a,
+                        current: 0.1,
+                        maximum: 20.0,
+                    })
+                })
+        })?
+        .wait()
+        .await?;
+    assert!(ready);
+    runner.wait_for(placed(0.5), WAIT).await?;
+    pursuer.wait_for(placed(2.5), WAIT).await?;
+    pursuer.attack(runner.entity_id()).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_that_ignores_a_down_leaves_a_watcher_and_a_log_entry() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let spec = manifest("waiting")
+        .with_setting("mode", "unanswered")
+        .with_capability(Capability::Combat)
+        .with_capability(Capability::Watching)
+        .with_capability(Capability::Events);
+    games.host().activate(spec, &fs::read(guests.first)?)?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "waiting".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    let stone = atoll_pumpkin::game_block_state("minecraft:stone").ok_or("no stone")?;
+    for x in 0..=2 {
+        server.set_match_block(id, [x, -61, 0], stone).await?;
+    }
+    games.attach(id, 1, "waiting")?;
+    let driver = games.spawn(server.commands());
+    let mut runner = join_chase(&server, &games, id, "Runner").await?;
+    let mut pursuer = join_chase(&server, &games, id, "Pursuer").await?;
+    games.start_round(id);
+    runner.wait_for(system("timer 1 fired"), WAIT).await?;
+    lethal_attack(&server, id, &mut runner, &mut pursuer).await?;
+    runner
+        .wait_for(
+            |event| {
+                assert!(!matches!(event, BotEvent::Died));
+                matches!(event, BotEvent::GameMode(3))
+            },
+            WAIT * 3,
+        )
+        .await?;
+    let log = games.with(id, |game| game.log()).ok_or("missing match")?;
+    assert_eq!(
+        log.iter()
+            .filter(|line| line.contains("No answer to a down"))
+            .count(),
+        1
+    );
+    games.end_round(id, RoundOutcome::Finished);
+    runner
+        .wait_for(|event| matches!(event, BotEvent::GameMode(0)), WAIT)
+        .await?;
+    driver.abort();
+    games.detach(id);
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> Result {
-    use atoll_game_host::PlayerAction;
     use atoll_wire::{
         effects::Effect,
         items::{Click, ItemPacket},
@@ -104,7 +195,7 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     let driver = games.spawn(server.commands());
     let mut runner = join_chase(&server, &games, id, "Runner").await?;
     let mut pursuer = join_chase(&server, &games, id, "Pursuer").await?;
-    let (a, b) = (runner.uuid(), pursuer.uuid());
+    let a = runner.uuid();
     let body = runner.entity_id();
     let spawned = |e: &BotEvent| matches!(e, BotEvent::EntitySpawned { uuid, .. } if *uuid == a);
     pursuer.wait_for(spawned, WAIT).await?;
@@ -161,27 +252,7 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     games.signal(id, "reveal", "Runner");
     pursuer.wait_for(spawned, WAIT).await?;
 
-    // Arrange a one-hit duel. The hit itself comes from a real socket.
-    let (_, ready) = server
-        .commands()
-        .try_enqueue(move |ctx| {
-            ctx.teleport_in_match(id, a, [0.5, -60.0, 0.5])
-                && ctx.teleport_in_match(id, b, [2.5, -60.0, 0.5])
-                && ctx.game_actions(id).is_some_and(|game| {
-                    game.player(PlayerAction::Health {
-                        player: a,
-                        current: 0.1,
-                        maximum: 20.0,
-                    })
-                })
-        })?
-        .wait()
-        .await?;
-    assert!(ready);
-    let placed = |x| move |e: &BotEvent| matches!(e, BotEvent::PositionSync { position, .. } if *position == [x, -60.0, 0.5]);
-    runner.wait_for(placed(0.5), WAIT).await?;
-    pursuer.wait_for(placed(2.5), WAIT).await?;
-    pursuer.attack(body).await?;
+    lethal_attack(&server, id, &mut runner, &mut pursuer).await?;
     let mut hits = Vec::new();
     runner
         .wait_for(

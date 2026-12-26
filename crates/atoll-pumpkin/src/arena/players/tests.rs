@@ -450,6 +450,7 @@ async fn real_deaths_in_and_between_rounds_wait_for_the_respawn_click() -> Resul
         f.game.tick(&f.world, owner);
         bot.player.kill();
         assert!(bot.read().await?.killed);
+        assert!(f.game.pending_downs().is_empty());
         assert!(!f.game.may_interact(&bot.player));
         let inputs = f.game.tick(&f.world, owner);
         assert_eq!(
@@ -523,6 +524,10 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
     assert!(strike());
     assert!(!strike());
     assert_eq!(target.living_entity.health.load(), 1.);
+    assert_eq!(
+        f.game.pending_downs().get(&player),
+        Some(&target.entity_id())
+    );
     assert!(target.is_movement_locked());
     assert!(!f.game.may_interact(&target));
     assert_eq!(
@@ -548,6 +553,7 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
     assert!(!target.is_movement_locked());
     assert!(f.game.may_interact(&target));
     assert_eq!(target.position(), Vector3::new(6., 65., 4.));
+    assert!(f.game.pending_downs().is_empty());
     f.game.clear(&f.world, None);
     assert!(f.game.state().actors.is_empty());
     Ok(())

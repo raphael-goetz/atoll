@@ -312,7 +312,37 @@ impl GameMatch {
                 // A watch request queued just before real death was refused
                 // at the engine boundary. Do not mute the returning player.
                 play.watching.remove(&player);
+                play.down_deadlines.remove(&player);
             }
+        }
+    }
+
+    /// Sample the engine's intercepted state before delivering inputs. Neither
+    /// a death notification nor a single health point proves a body is held.
+    pub fn set_downed(&mut self, player: Uuid, down: bool) {
+        if !down {
+            self.data_mut().play.down_deadlines.remove(&player);
+            return;
+        }
+        let grants = &self.build.manifest.capabilities;
+        if self.round_active()
+            && self.accepts_input()
+            && grants.contains(&Capability::Combat)
+            && grants.contains(&Capability::Watching)
+            && self.data().handle(player).is_some()
+            && self
+                .data()
+                .play
+                .health
+                .get(&player)
+                .is_none_or(|hp| hp[0] > 0.)
+        {
+            let deadline = self.data().tick.saturating_add(100);
+            self.data_mut()
+                .play
+                .down_deadlines
+                .entry(player)
+                .or_insert(deadline);
         }
     }
 
@@ -666,6 +696,8 @@ impl GameMatch {
             }
             self.settle();
         }
+        // Give the guest its tick and all timers due on the deadline first.
+        self.store.data_mut().watch_unanswered();
     }
 
     /// Deliver a named signal event.
