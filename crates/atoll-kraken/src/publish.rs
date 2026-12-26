@@ -949,7 +949,7 @@ mod tests {
         let pending = Content::from([(card.id, row.clone())]);
         let resolve = || {
             cms.store
-                .read(|tx| Ok(submission(tx, network, &item, 0, &pending)?))
+                .read(|tx| Ok(submission(tx, network, &item, 0, &pending, None)?))
         };
         let preview = resolve()?;
         assert_eq!(preview.manifest.content[&card.id], row);
