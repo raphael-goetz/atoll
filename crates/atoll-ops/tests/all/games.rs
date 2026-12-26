@@ -1061,8 +1061,9 @@ async fn a_game_submitted_before_the_upgrade_is_submitted_again_when_it_is_publi
     f.test("hill").await;
     let draft = serde_json::from_value(hill["draft_id"].clone()).unwrap();
     // Without the check of the host, like an earlier version.
-    let cms = atoll_kraken::Kraken::new(f.store.clone(), f.network())
-        .with_binding_permissions(["cms.write"]);
+    let network = serde_json::from_value(f.network()).unwrap();
+    let cms =
+        atoll_kraken::Kraken::new(f.store.clone(), network).with_binding_permissions(["cms.write"]);
     let version = cms.draft(draft).unwrap().edit_version;
     let old = cms.submit_draft(draft, version).unwrap();
     assert!(!old.checked);
