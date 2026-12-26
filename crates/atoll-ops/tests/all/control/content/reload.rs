@@ -625,6 +625,33 @@ async fn a_failed_pack_build_is_visible_before_any_server_gets_an_instruction() 
 }
 
 #[tokio::test]
+async fn rolling_out_a_release_with_a_secret_needs_the_right_to_grant_it() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, _) = ready(&host).await;
+    let manager = crate::control::secrets::manager(&host);
+    let mut template = f.template.clone();
+    template["manifest"]["content_release"] = json!(publish(&host, &f, "secret"));
+    template["manifest"]["secrets"] = json!(["database"]);
+    let revision = manager.change("template.publish", template).await;
+    let mut request = f.group.clone();
+    request["expected_revision"] = json!(1);
+    request["revision"] = revision["revision"].clone();
+    request["following"] = json!("dev");
+    request["settings"] = json!({
+        "canary": 1, "batch": 1,
+        "limits": {"max_startup_seconds": 120, "max_tick_ns": 50_000_000,
+            "max_rss_bytes": 1_048_576, "min_tps_milli": 18_000}
+    });
+    host.operator()
+        .denied("group.rollout.begin", request.clone())
+        .await;
+    if let Err(error) = manager.preview("group.rollout.begin", request).await {
+        assert_ne!(error.code, ErrorCode::Forbidden, "{error:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_unrecognized_change_uses_replacement_even_on_a_capable_server() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
