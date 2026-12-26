@@ -1005,6 +1005,33 @@ mod tests {
         Ok(())
     }
 
+    /// A save wrote the entity into a chunk that nobody has activated. Once it
+    /// is gone from the world, that record must not bring it back.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_entity_that_left_the_world_does_not_come_back_from_its_record() -> Result {
+        for activate in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+            let world = Arc::clone(&owner.server.worlds.load()[0]);
+            let entities = world.level.level_folder.entities_folder.clone();
+            let (gone, pos) = lay_down(&world, 2048.5);
+            let (stays, _) = lay_down(&world, 2049.5);
+            owner.checkpoint().await?;
+            assert_eq!(stored(&entities, pos)?.len(), 2);
+            let entity = world.get_entity_by_uuid(gone).ok_or("no entity")?;
+            world.remove_entity(entity.as_ref());
+            if activate {
+                assert!(world.load_held_entity_chunk(pos).await);
+                assert!(world.get_entity_by_uuid(gone).is_none());
+            }
+            owner.checkpoint().await?;
+            assert_eq!(stored(&entities, pos)?, [stays]);
+            owner.shutdown().await?;
+        }
+        Ok(())
+    }
+
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     async fn check_entity_retry(unload: bool) -> Result {
         use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
