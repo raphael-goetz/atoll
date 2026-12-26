@@ -26,6 +26,7 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 | Target | Result | Met? |
 |---|---|---|
 | 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds. Three runs of 30 minutes are still to be done |
+| p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
 
 | Part | Hardware and system |
 |---|---|
@@ -86,6 +87,34 @@ What each bot received per second:
 | `dev` | 100 | 1,471 (1,350–1,472) | 19.1 (17.7–19.2) |
 | `atoll-proxy` | 20 | 600 (581–618) | 12.0 (11.7–12.1) |
 | `atoll-proxy` | 100 | 1,758 (1,683–1,945) | 24.2 (24.1–26.6) |
+
+### 100 figures
+
+Three rounds of 60 seconds with 50 bots, [6 records](benchmarks/figures.jsonl).
+
+| | 100 figures | No figures |
+|---|---:|---:|
+| Content p50 ms | 7.7 (7.6–7.7) | 0.01 (0.01–0.01) |
+| Content p95 ms | **11.5 (11.5–11.5)** | 0.02 (0.02–0.02) |
+| Content p99 ms | 11.8 (11.8–11.8) | 0.02 (0.02–0.02) |
+| Whole tick p95 ms | 13.2 (13.1–13.4) | 1.5 (1.5–1.6) |
+| Whole tick p99 ms | 14.0 (14.0–14.1) | 1.9 (1.8–2.1) |
+| Loaded MiB | 136 (132–137) | 122 (121–122) |
+| CPU ms per player-second | 7.69 (7.68–7.79) | 1.64 (1.62–1.65) |
+| Packets per player-second | 18,672 (18,672–18,678) | 574 (573–574) |
+| KB per player-second | 1,379 (1,379–1,379) | 7.6 (7.6–7.6) |
+
+The target of 5 ms is missed: even the median is above it. The server still ran 20 ticks
+per second without a missed deadline.
+
+**The traffic is high, too.** Each bot received 1.38 MB per second, about
+11 Mbit/s. All 50 together received about 550 Mbit/s. In this test every bone turns in every
+tick and every bot sees all 60,000 displays, so it is close to the worst case.
+
+The histogram behind the percentiles has steps of 20 %. The p95 lies between 9.8 and
+11.8 ms. The program that recorded these files refuses the three records without
+figures, because their number of displays is empty instead of 0. That
+check is repaired, and the numbers were not affected.
 
 ## Scenarios
 
