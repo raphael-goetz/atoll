@@ -324,9 +324,17 @@ async fn interrupted(kind: Kind, step: Step, saved: bool) -> Result<Outcome> {
     }
     let left = tempfile::tempdir()?;
     copy(live.path(), left.path())?;
+    // The process died while it wrote the player once more.
+    let file = player_file(left.path(), &world.owner);
+    fs::write(file.with_extension("dat.new"), &fs::read(&file)?[..20])?;
     let outcome = restart(left.path()).await?;
     world.engine.shutdown().await?;
     Ok(outcome)
+}
+
+fn player_file(dir: &Path, player: &SimulatedPlayer) -> PathBuf {
+    let id = player.player().gameprofile.id;
+    dir.join(format!("world/players/data/{id}.dat"))
 }
 
 async fn check(kind: Kind, expected: [(Step, Outcome); 3]) -> Result {
@@ -777,8 +785,7 @@ async fn a_change_whose_player_cannot_be_saved_keeps_the_cells_until_it_is_certa
     let engine = &world.engine;
     give(engine, &world.owner, 2)?;
     world.place().await??;
-    let players = dir.path().join("world/players/data");
-    let file = players.join(format!("{}.dat", world.owner.player().gameprofile.id));
+    let file = player_file(dir.path(), &world.owner);
     let aside = file.with_extension("aside");
     let breaks = || -> Result {
         fs::rename(&file, &aside)?;
@@ -828,6 +835,46 @@ async fn a_change_whose_player_cannot_be_saved_keeps_the_cells_until_it_is_certa
     assert_eq!(world.solid().await?, [SPOT, EAST]);
     assert_eq!(world.benches(), 1);
     world.engine.shutdown().await?;
+    Ok(())
+}
+
+/// A damaged player file says neither that the item was taken nor that it was
+/// not. The change waits until somebody repairs the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_unreadable_player_decides_nothing() -> Result {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    give(&world.engine, &world.owner, 2)?;
+    world.place().await??;
+    world.engine.checkpoint().await?;
+    *lock(&runtime(&world.engine)?.stop_at) = Some(Step::Paid);
+    let removed = world.change(FurnitureRuntime::remove).await?;
+    assert_eq!(removed, Err(Refusal::Gone));
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+    let file = player_file(left.path(), &world.owner);
+    world.engine.shutdown().await?;
+
+    let intact = fs::read(&file)?;
+    fs::write(&file, &intact[..intact.len() / 2])?;
+    // Nobody joins, and the second start finds the change as the first did.
+    for _ in 0..2 {
+        let engine = Engine::start(EngineConfig {
+            data_dir: left.path().into(),
+            online_mode: false,
+            port: 0,
+            world: WorldKind::Flat,
+            ..Distro::Survival.settings()
+        })
+        .await?;
+        engine.install_furniture(content()?, Arc::new(|_| {}))?;
+        let stage = engine.placed_furniture().remove(0).stage;
+        assert!(matches!(stage, FurnitureStage::Removing { .. }));
+        assert_eq!(engine.actors().list().len(), 1);
+        engine.shutdown().await?;
+    }
+    fs::write(&file, intact)?;
+    assert_eq!(restart(left.path()).await?, outcome(0, 2, &[]));
     Ok(())
 }
 

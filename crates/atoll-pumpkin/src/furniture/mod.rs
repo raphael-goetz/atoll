@@ -86,6 +86,8 @@ const OVER: f64 = 1. / 64.;
 const RECORDS: &str = "atoll-furniture.json";
 /// Ticks between two attempts to finish what could not be finished at once.
 const RETRY: u64 = 20;
+/// Ticks between two looks at the file of an absent player that cannot be read.
+const PATIENCE: u64 = 60 * RETRY;
 /// Where a saved player keeps the last change it paid for.
 const PAID: (&str, &str) = ("atoll", "furniture");
 
@@ -156,6 +158,18 @@ impl FurnitureRecord {
             self.height,
             f64::from(self.cell[2]) + 0.5,
         ]
+    }
+}
+
+impl FurnitureRecord {
+    /// Who pays or gets the item of the change in progress.
+    fn payer(&self) -> Option<Uuid> {
+        match self.stage {
+            FurnitureStage::Placing { player } | FurnitureStage::Removing { player } => {
+                Some(player)
+            }
+            FurnitureStage::Ready | FurnitureStage::Turning { .. } => None,
+        }
     }
 }
 
@@ -351,8 +365,9 @@ struct State {
     actors: HashMap<Uuid, ActorId>,
     /// Pieces that no actor shows, because the engine had no room for one.
     unshown: BTreeSet<Uuid>,
-    /// Pieces whose change waits for a save of its player.
-    unsaved: BTreeSet<Uuid>,
+    /// Pieces whose change waits until it is certain whether its player paid,
+    /// with the tick of the next look.
+    unsaved: BTreeMap<Uuid, u64>,
     /// Occupied seats by piece.
     seats: HashMap<Uuid, Vec<Arc<Seat>>>,
 }
@@ -664,7 +679,8 @@ impl FurnitureRuntime {
         player
             .get_entity()
             .set_custom_data(PAID.0, PAID.1, NbtTag::String(change.into()));
-        match storage.extract_data_and_save_player(player) {
+        // The records are on the disk before this, so this must be there too.
+        match storage.extract_data_and_save_player_synced(player) {
             Ok(()) => Ok(true),
             Err(error) => {
                 tracing::error!(%error, "cannot save the player of a furniture change");
@@ -681,22 +697,27 @@ impl FurnitureRuntime {
         if !is_online(server, player) {
             return Err(Refusal::Gone);
         }
-        let open = lock(&self.state).pieces.values().any(|piece| {
-            matches!(piece.stage, FurnitureStage::Placing { player }
-                | FurnitureStage::Removing { player } if player == id)
-        });
+        let state = lock(&self.state);
+        let open = state.pieces.values().any(|p| p.payer() == Some(id));
         if open { Err(Refusal::Storage) } else { Ok(()) }
     }
 
-    /// Whether a saved player paid for this change.
-    fn paid(server: &Server, player: Uuid, change: &str) -> bool {
-        let Ok(Some(data)) = server.player_data_storage.load_data(&player) else {
-            return false;
-        };
-        data.get_compound("data")
-            .and_then(|data| data.get_compound(PAID.0))
-            .and_then(|data| data.get_string(PAID.1))
-            .is_some_and(|saved| saved == change)
+    /// Whether a saved player paid for this change. `None` if the player's file
+    /// cannot be read, which says neither.
+    fn paid(server: &Server, player: Uuid, change: &str) -> Option<bool> {
+        match server.player_data_storage.read_data(&player) {
+            Ok(data) => Some(
+                data.as_ref()
+                    .and_then(|data| data.get_compound("data"))
+                    .and_then(|data| data.get_compound(PAID.0))
+                    .and_then(|data| data.get_string(PAID.1))
+                    .is_some_and(|saved| saved == change),
+            ),
+            Err(error) => {
+                tracing::error!(%error, "cannot tell whether a player has paid for furniture");
+                None
+            }
+        }
     }
 
     /// Whether a player paid for this change, once that is certain. A player
@@ -705,11 +726,23 @@ impl FurnitureRuntime {
         let storage = &server.player_data_storage;
         let _writes = storage.writes.blocking_lock();
         let Some(online) = server.get_player_by_uuid(player) else {
-            return Some(Self::paid(server, player, change));
+            return Self::paid(server, player, change);
         };
-        storage.extract_data_and_save_player(&online).ok()?;
+        storage.extract_data_and_save_player_synced(&online).ok()?;
         let last = online.get_entity().get_custom_data(PAID.0, PAID.1);
         Some(matches!(last, Some(NbtTag::String(saved)) if *saved == *change))
+    }
+
+    /// Whether a piece stands after the change in progress. `None` while
+    /// nobody can say whether its player has paid.
+    fn stands(piece: &FurnitureRecord, paid: impl Fn(Uuid, &str) -> Option<bool>) -> Option<bool> {
+        match piece.stage {
+            FurnitureStage::Placing { player } => paid(player, &placed(piece.id)),
+            FurnitureStage::Removing { player } => {
+                paid(player, &removed(piece.id)).map(|paid| !paid)
+            }
+            FurnitureStage::Ready | FurnitureStage::Turning { .. } => Some(true),
+        }
     }
 
     /// Finish the changes whose player could not be saved at first. Until then
@@ -721,25 +754,22 @@ impl FurnitureRuntime {
         let Ok((world, server)) = self.place_of_change() else {
             return;
         };
+        let now = self.ticks.load(Ordering::Relaxed);
         let open: Vec<FurnitureRecord> = {
             let state = lock(&self.state);
-            let pieces = state.unsaved.iter();
-            pieces
-                .filter_map(|id| state.pieces.get(id).cloned())
+            let due = state.unsaved.iter().filter(|(_, next)| **next <= now);
+            due.filter_map(|(id, _)| state.pieces.get(id).cloned())
                 .collect()
         };
         let mut settled = false;
         for mut piece in open {
-            let decided = match piece.stage {
-                FurnitureStage::Placing { player } => {
-                    Self::decided(&server, player, &placed(piece.id))
-                }
-                FurnitureStage::Removing { player } => {
-                    Self::decided(&server, player, &removed(piece.id)).map(|paid| !paid)
-                }
-                FurnitureStage::Ready | FurnitureStage::Turning { .. } => Some(true),
-            };
+            let decided = Self::stands(&piece, |player, change| {
+                Self::decided(&server, player, change)
+            });
             let Some(stands) = decided else {
+                let online = piece.payer().and_then(|id| server.get_player_by_uuid(id));
+                let wait = online.map_or(PATIENCE, |_| 0);
+                lock(&self.state).unsaved.insert(piece.id, now + wait);
                 continue;
             };
             settled = true;
@@ -991,7 +1021,7 @@ impl FurnitureRuntime {
             self.put(&record);
             self.persist()?;
         } else {
-            lock(&self.state).unsaved.insert(id);
+            lock(&self.state).unsaved.insert(id, 0);
         }
         Ok(id)
     }
@@ -1121,7 +1151,7 @@ impl FurnitureRuntime {
             self.erase(world, &record);
             self.persist()?;
         } else {
-            lock(&self.state).unsaved.insert(id);
+            lock(&self.state).unsaved.insert(id, 0);
         }
         Ok(())
     }
@@ -1273,20 +1303,21 @@ impl FurnitureRuntime {
     fn recover(&self, server: &Server, freed: Vec<Cell>) -> Result<(), EngineError> {
         let _changes = lock(&self.changes);
         let mut unsettled: BTreeSet<Cell> = freed.into_iter().collect();
+        let mut undecided = BTreeMap::new();
         let mut pieces = lock(&self.state).pieces.clone();
         let interrupted = pieces
             .values()
             .filter(|piece| piece.stage != FurnitureStage::Ready)
             .count();
         pieces.retain(|id, piece| {
-            let stays = match &piece.stage {
-                FurnitureStage::Ready => true,
-                FurnitureStage::Placing { player } => Self::paid(server, *player, &placed(*id)),
-                FurnitureStage::Removing { player } => !Self::paid(server, *player, &removed(*id)),
-                FurnitureStage::Turning { before } => {
-                    unsettled.extend(before - &piece.cells);
-                    true
-                }
+            if let FurnitureStage::Turning { before } = &piece.stage {
+                unsettled.extend(before - &piece.cells);
+            }
+            let Some(stays) =
+                Self::stands(piece, |player, change| Self::paid(server, player, change))
+            else {
+                undecided.insert(*id, PATIENCE);
+                return true;
             };
             piece.stage = FurnitureStage::Ready;
             if !stays {
@@ -1294,6 +1325,7 @@ impl FurnitureRuntime {
             }
             stays
         });
+        let left = undecided.len();
         let mut unknown = 0;
         {
             let mut state = lock(&self.state);
@@ -1313,9 +1345,14 @@ impl FurnitureRuntime {
             let chunks: Vec<_> = state.freed.keys().map(|cell| chunk_of(*cell)).collect();
             state.waiting.extend(chunks);
             state.pieces = pieces.clone();
+            state.unsaved = undecided;
         }
         if interrupted > 0 {
-            tracing::warn!(interrupted, "completed interrupted furniture changes");
+            tracing::warn!(
+                interrupted,
+                undecided = left,
+                "completed interrupted furniture changes"
+            );
         }
         if unknown > 0 {
             tracing::warn!(
