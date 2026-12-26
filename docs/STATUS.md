@@ -1,12 +1,36 @@
 # Project status
 
-_Last updated 26 December 2026, at night. It describes `main`; work on open branches is not included._
+_Last updated 26 December 2026, in the morning. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 26 December
 
+- **Furniture that players place, sit on, turn and take back (38)**. A furniture kind from Kraken
+  (`atoll.furniture`: an item, a model, solid boxes, clickable boxes, seats and a rule for turning)
+  can now be placed in the world of a server with writable terrain. A player places a piece with the
+  kind's item, sits down by using it, turns it by sneaking and using it with an empty hand, and takes
+  it back by hitting it. A piece is solid and belongs to the player who placed it, and a use can also
+  open a menu or run another [menu action](guide/menu-actions.md). Every change is written in steps
+  that can stop halfway: after a crash there is the piece or the item, never both and never neither.
+  For that the engine now writes a player's file beside the old one and renames it. Staff list the
+  pieces of a running server with `furniture.list` and remove one piece or a whole kind with
+  `furniture.remove`. A removal is final, so an owner confirms it, and a token can only plan it.
+  Build worlds place the same pieces into a map, and matches show them as scenery.
+  Checked on a fresh network started with `atoll up`, with two bot players on a survival server: a
+  stool, a post and a sign were published and placed. One player sat down and stood up. The second
+  read "This seat is taken." and "This belongs to another player." and was stopped at the edge of
+  both pieces. The post, placed at 45 degrees, filled one column of blocks, and the sign opened its
+  menu. The owner turned the stool and the sign by sneaking and using them with an empty hand, and
+  the second player was refused. All pieces, turned ones too, stood again after `instance.stop` and
+  after a second release. A stool that was placed 0.35 seconds before the server's process was
+  killed stood after the restart, and its item was gone. A removal by staff kept the piece while the
+  owner's inventory was full and returned the item once there was room. An API token listed the
+  pieces and planned a removal, and its apply was refused. The
+  [furniture page](architecture/furniture.md) has the order of the steps and the
+  [guide for test bots](guide/test-bots.md) the commands of this check.
+  [Limits](#other-limits-and-follow-ups).
 - **Games from a template or from your own code (94)**. The Games page of Studio, the `game.*`
   operations and the `atoll game` commands make a game, test it with bots and put it on a
   development server. A template (Capture, Ring or Parkour) and a few values write the Kraken
@@ -349,7 +373,8 @@ an unmodified Java client, and several do not reach a network started with `atol
   [forms with checks next to each field](development/content-editors.md) and a 3D preview. The Models
   page shows the bones of a Blockbench project and plays its animations. A rig can be spawned on a
   development server from there. Both steps were finished on
-  [25 December](#landed-on-25-december); placed furniture is still missing (step 38).
+  [25 December](#landed-on-25-december), and placed furniture followed on
+  [26 December](#landed-on-26-december).
 - **Tern, first part (96)**. [Tern](architecture/ai.md#tern-the-studio-assistant) answers questions,
   drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
   model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
@@ -521,7 +546,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
+| Content creation | | 48 scenes and cinematics, 50 content hot reload |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
@@ -645,6 +670,20 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Furniture (38): no real client has placed furniture yet, and nobody has measured what a client
+  does with thousands of clickable boxes in view. Players place furniture only in the overworld of a
+  server with writable terrain; the lobby has none, and matches show the pieces of their map without
+  seats and actions. `furniture.remove` returns the item only to an owner who is on that server and
+  has room; for everybody else the piece is gone, and the plan cannot say how many pieces a kind has.
+  An administrator can plan a removal and needs an owner to confirm it, also for a single piece. The
+  audit log names the server of a removal, not the piece or kind. Removing a kind with hundreds of
+  pieces holds up other changes. An item that came out of a chest is outside the promise about
+  crashes, and a player who sat at a crash can come back at the seat. At a slanted angle the solid
+  blocks are those of the nearest quarter turn, so a corner of the model can hang over a free block.
+  Without the resource pack a player cannot see or hit a piece and still cannot walk through it.
+  Build worlds do not send the resource pack, and `/build undo` does not take back a piece. An
+  operator can put a mob on a seat with `/ride`. An `on_use` that emits a game event never runs.
+  The [furniture page](architecture/furniture.md#limits) has the full list.
 - Games (94): the node that `atoll up` brings holds a lobby and two game servers and then has no
   room to replace one of them. In the check the lobby then did not follow a new release, and
   `game.deploy` answered "Placement blocked", until the group of one game was scaled to zero with
