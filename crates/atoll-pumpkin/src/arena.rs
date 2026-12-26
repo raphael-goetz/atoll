@@ -13,6 +13,7 @@
 //! A match plays by the same rules on every profile that hosts one: its players
 //! arrive in Survival, and its world changes only through players and the game.
 
+mod motion;
 mod players;
 pub(crate) mod presentation;
 
@@ -428,6 +429,7 @@ impl Arena {
         });
         let weak: Weak<Self> = Arc::downgrade(&arena);
         arena.presentation.listen_for_preferences(server);
+        motion::listen(server, &arena);
         server.isolate_worlds(Box::new(move |player| {
             let arena = weak.upgrade()?;
             let Some(destination) = lock(&arena.placements).get(&player).copied() else {

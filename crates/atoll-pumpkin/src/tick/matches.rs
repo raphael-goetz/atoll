@@ -2,6 +2,8 @@
 //! touches only that match's world, so an effect queued by one match cannot
 //! reach a player or block of another.
 
+mod motion;
+
 use std::sync::{Arc, Weak};
 
 use atoll_types::play::WorldView;
@@ -40,7 +42,7 @@ pub struct MatchPlayer {
 }
 
 /// Read only already loaded terrain and never keep a retired world alive.
-struct Loaded(Weak<World>, Option<Arc<Installed>>);
+struct Loaded(Weak<World>, Option<Arc<Installed>>, motion::Sample);
 
 impl WorldView for Loaded {
     fn kit_item(&self, name: &str) -> bool {
@@ -53,6 +55,14 @@ impl WorldView for Loaded {
 
     fn released_item(&self, key: &str) -> Option<String> {
         self.1.as_ref()?.game_id(key)
+    }
+
+    fn motion(&self, player: Uuid) -> Option<(bool, bool, u32)> {
+        self.2.players.get(&player).copied()
+    }
+
+    fn arrow_crossed(&self, centre: [f64; 3], radius: f64) -> bool {
+        self.2.crossed(centre, radius)
     }
 
     fn state(&self, name: &str) -> Option<u16> {
@@ -105,9 +115,15 @@ impl TickContext<'_> {
 
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
+        let world = self.match_world(id)?;
+        let actions = self.game_actions(id)?;
+        if world.uuid != actions.world() {
+            return None;
+        }
         Some(Arc::new(Loaded(
-            Arc::downgrade(&self.match_world(id)?),
+            Arc::downgrade(&world),
             self.arena?.presentation.items(),
+            motion::Sample::read(&world, &actions),
         )))
     }
     fn match_world(&self, id: MatchId) -> Option<Arc<World>> {

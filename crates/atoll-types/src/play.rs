@@ -387,6 +387,14 @@ pub trait WorldView: Send + Sync {
     }
     /// Resolve a vanilla name with optional block properties.
     fn state(&self, name: &str) -> Option<u16>;
+    /// Current sneak and sprint flags and a per-connection main-hand swing counter.
+    fn motion(&self, _player: Uuid) -> Option<(bool, bool, u32)> {
+        None
+    }
+    /// Did a moving arrow pass through this sphere during the sampled tick?
+    fn arrow_crossed(&self, _centre: [f64; 3], _radius: f64) -> bool {
+        false
+    }
     /// State and whether a player's body can occupy this block. Missing is solid.
     fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)>;
 }

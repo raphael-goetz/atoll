@@ -49,6 +49,7 @@ impl Session {
 
 #[derive(Default)]
 struct Actor {
+    swings: u32,
     connection: Weak<Player>,
     team: u8,
     down: bool,
@@ -237,6 +238,18 @@ impl GamePlayers {
         {
             tracing::error!("A match world already has a player policy");
         }
+    }
+
+    pub(super) fn swing(&self, player: &Arc<Player>) {
+        let mut state = self.state();
+        if self.attached(player).is_some() && !state.get(player).is_some_and(Actor::inactive) {
+            let actor = state.actor(player);
+            actor.swings = actor.swings.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn swings(&self, player: &Player) -> u32 {
+        self.state().get(player).map_or(0, |actor| actor.swings)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

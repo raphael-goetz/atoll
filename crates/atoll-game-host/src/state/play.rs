@@ -591,6 +591,47 @@ impl world_view::Host for MatchState {
             .ok_or(HostError::InvalidHandle)
     }
 
+    fn motion(&mut self, player: u32) -> Checked<Option<(bool, bool, u32)>> {
+        self.group(Capability::WorldView)?;
+        let uuid = self.member(player)?;
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .and_then(|view| view.motion(uuid)))
+    }
+
+    fn arrow_crossed(&mut self, centre: Vec3, radius: f64) -> Checked<bool> {
+        self.group(Capability::WorldView)?;
+        let centre = point(centre)?;
+        valid((0.0..=2.0).contains(&radius))?;
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .is_some_and(|view| view.arrow_crossed(centre, radius)))
+    }
+
+    fn line_clear(&mut self, start: Vec3, end: Vec3) -> Checked<bool> {
+        self.group(Capability::WorldView)?;
+        let (a, b) = (point(start)?, point(end)?);
+        let d: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+        let length = d[0].hypot(d[1]).hypot(d[2]);
+        valid(length <= 32.0)?;
+        self.data
+            .play
+            .charge(Capability::WorldView, (length / 8.0).ceil() as u32)?;
+        let world = self
+            .data
+            .play
+            .view
+            .as_ref()
+            .ok_or(HostError::InvalidArgument)?;
+        Ok(ray(world.as_ref(), a, b, d))
+    }
+
     fn free_way(&mut self, start: Vec3, direction: Vec3, distance: f64) -> Checked<Vec3> {
         self.group(Capability::WorldView)?;
         let start = point(start)?;
@@ -624,6 +665,32 @@ impl world_view::Host for MatchState {
             }
         }
         Ok(vector(previous))
+    }
+}
+
+// Traverse every cell between the endpoints, including short intersections
+// at diagonal corners. Each iteration moves one coordinate towards the end.
+fn ray(world: &dyn WorldView, a: [f64; 3], b: [f64; 3], delta: [f64; 3]) -> bool {
+    let mut tile = a.map(|v| v.floor() as i32);
+    let goal = b.map(|v| v.floor() as i32);
+    loop {
+        if !world.block(tile).is_some_and(|(_, open)| open) {
+            return false;
+        }
+        let mut next = f64::INFINITY;
+        let mut axis = None;
+        for i in 0..3 {
+            if tile[i] != goal[i] {
+                let edge = tile[i] + i32::from(delta[i] > 0.0);
+                let crossing = (f64::from(edge) - a[i]) / delta[i];
+                if crossing < next {
+                    next = crossing;
+                    axis = Some(i);
+                }
+            }
+        }
+        let Some(i) = axis else { return tile == goal };
+        tile[i] += (goal[i] - tile[i]).signum();
     }
 }
 
@@ -937,6 +1004,28 @@ mod tests {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
         }
+    }
+
+    #[test]
+    fn sight_checks_the_endpoints_solid_cells_and_the_query_bounds() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        let p = |x| vector([x, 65.5, 0.5]);
+        for (start, end, open) in [
+            (0.1, 2.9, true),
+            (4.5, 0.5, false),
+            (3.0, 3.0, false),
+            (2.5, 3.0, false),
+        ] {
+            assert_eq!(
+                world_view::Host::line_clear(&mut game, p(start), p(end)).ok(),
+                Some(open)
+            );
+        }
+        assert!(world_view::Host::line_clear(&mut game, p(0.0), p(33.0)).is_err());
+        assert!(world_view::Host::arrow_crossed(&mut game, p(0.0), f64::NAN).is_err());
+        assert!(world_view::Host::motion(&mut game, 99).is_err());
+        assert!(matches!(world_view::Host::motion(&mut game, 1), Ok(None)));
     }
 
     #[test]

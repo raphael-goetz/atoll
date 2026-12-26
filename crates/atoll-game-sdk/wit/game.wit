@@ -357,6 +357,13 @@ interface world-view {
     state: func(name: string) -> result<u32, host-error>;
     /// Unit vector in the direction the player faces.
     look: func(player: player-id) -> result<vec3, host-error>;
+    /// Sneaking, sprinting and the main-hand swing counter at the last
+    /// boundary. A simulation without motion samples returns none.
+    motion: func(player: player-id) -> result<option<tuple<bool, bool, u32>>, host-error>;
+    /// Clear ray of at most 32 blocks. Both endpoints must be passable.
+    line-clear: func(start: vec3, end: vec3) -> result<bool, host-error>;
+    /// Whether a moving arrow crossed a sphere this tick (radius 0..2).
+    arrow-crossed: func(centre: vec3, radius: f64) -> result<bool, host-error>;
     /// Farthest clear point up to 32 blocks ahead. The standing player's
     /// body must fit. Unloaded terrain stops the search. No floor is required.
     free-way: func(start: vec3, direction: vec3, distance: f64) -> result<vec3, host-error>;

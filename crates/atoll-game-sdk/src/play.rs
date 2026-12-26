@@ -318,6 +318,32 @@ impl Ctx {
         )
     }
 
+    /// Sneaking, sprinting and a wrapping main-hand swing counter (`world-view`).
+    /// Compare consecutive samples for the same player. A simulator can omit them.
+    pub fn motion(&self, player: PlayerId) -> Result<Option<(bool, bool, u32)>, HostError> {
+        call!(
+            host::world_view::motion(player),
+            Ok(self.mock.motion.get(&player).copied())
+        )
+    }
+
+    /// Whether a ray up to 32 blocks long crosses only passable terrain (`world-view`).
+    /// Equal endpoints test one point. Unknown blocks occlude the ray.
+    pub fn line_clear(&self, start: Vec3, end: Vec3) -> Result<bool, HostError> {
+        call!(host::world_view::line_clear(start, end), {
+            let _ = (start, end);
+            Ok(!self.mock.obstructed)
+        })
+    }
+
+    /// Whether a moving arrow crossed a sphere this tick (`world-view`).
+    pub fn arrow_crossed(&self, centre: Vec3, radius: f64) -> Result<bool, HostError> {
+        call!(host::world_view::arrow_crossed(centre, radius), {
+            let _ = (centre, radius);
+            Ok(self.mock.arrow_crossed)
+        })
+    }
+
     /// Find a destination up to `distance` blocks away, stopping before a wall (`world-view`).
     pub fn free_way(&self, start: Vec3, direction: Vec3, distance: f64) -> Result<Vec3, HostError> {
         call!(host::world_view::free_way(start, direction, distance), {
@@ -470,6 +496,12 @@ mod native {
         pub positions: BTreeMap<PlayerId, Vec3>,
         /// Snapshot returned by [`Ctx::look`].
         pub look: BTreeMap<PlayerId, Vec3>,
+        /// Player movement and swing samples for [`Ctx::motion`].
+        pub motion: BTreeMap<PlayerId, (bool, bool, u32)>,
+        /// Obstruct every [`Ctx::line_clear`] ray.
+        pub obstructed: bool,
+        /// Answer for [`Ctx::arrow_crossed`].
+        pub arrow_crossed: bool,
         /// Snapshot returned by [`Ctx::health`].
         pub health: BTreeMap<PlayerId, Vitality>,
         /// State IDs at block coordinates.
