@@ -105,7 +105,7 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         jobs.push((BlobId::digest(job.to_string().as_bytes()), row.value));
     }
     let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
-    let delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
+    let mut delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
     store.write(|tx| {
         let complete = delivery.verify(tx, &jobs).map_err(inaccessible)?;
         Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, complete)?;
@@ -121,10 +121,10 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         }
         Ok(())
     })?;
-    if !delivery.deferred.is_empty() {
+    if delivery.interrupted() {
         return Err(ApiError::new(
             ErrorCode::Unavailable,
-            "A node volume is missing or changed.",
+            "Check the affected node storage and saved game reports.",
         ));
     }
     Ok(())

@@ -442,7 +442,8 @@ impl Registry {
                     return Err(error);
                 }
                 // A damaged or disconnected private volume must not stop
-                // the control host. No request is acknowledged on error.
+                // the control host. Requests on the affected network stay
+                // pending while healthy networks can finish their cleanup.
                 tracing::warn!(
                     "World cleanup deferred. Check node storage and private game reports."
                 );

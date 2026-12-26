@@ -31,6 +31,7 @@ pub struct Binding {
 #[derive(Default)]
 pub(super) struct Group {
     pub roots: BTreeMap<PathBuf, BlobId>,
+    pub failed: bool,
     enrolled: BTreeMap<NodeId, Option<String>>,
     attached: BTreeMap<NodeId, BlobId>,
     detached: usize,
@@ -38,9 +39,11 @@ pub(super) struct Group {
 
 impl Group {
     fn complete(&self) -> bool {
-        self.enrolled
-            .keys()
-            .all(|node| self.attached.contains_key(node))
+        !self.failed
+            && self
+                .enrolled
+                .keys()
+                .all(|node| self.attached.contains_key(node))
     }
 
     fn binding(&self) -> io::Result<Binding> {
@@ -207,13 +210,22 @@ impl Inventory {
         scope: Option<NetworkId>,
     ) -> io::Result<Self> {
         let mut inventory = Self::default();
-        tx.visit(DESIRED, |id, row| {
-            if scope.is_none_or(|network| network == id) {
-                let group = inventory.groups.entry(id).or_default();
-                for (id, node) in row.value.nodes {
-                    if node.enrollment_id.is_none() {
-                        group.enrolled.insert(id, node.environment);
-                    }
+        let mut owners = BTreeMap::new();
+        tx.visit(DESIRED, |network, row| {
+            for (id, node) in row.value.nodes {
+                if node.enrollment_id.is_some() {
+                    continue;
+                }
+                if owners.insert(id, network).is_some() {
+                    return Err(invalid().into());
+                }
+                if scope.is_none_or(|wanted| wanted == network) {
+                    inventory
+                        .groups
+                        .entry(network)
+                        .or_default()
+                        .enrolled
+                        .insert(id, node.environment);
                 }
             }
             Ok(())
@@ -223,7 +235,7 @@ impl Inventory {
         let local = data.join("node");
         if exists(&local, true)? {
             if exists(&local.join("identity.json"), false)? {
-                inventory.host(&local, scope, None)?;
+                inventory.host(&local, scope, None, None)?;
             } else {
                 for entry in fs::read_dir(local)? {
                     let entry = entry?;
@@ -243,12 +255,7 @@ impl Inventory {
                     .to_str()
                     .and_then(|s| s.parse::<NodeId>().ok())
                     .ok_or_else(invalid)?;
-                let root = entry.path();
-                // An empty mount point is absent. Completeness checks below
-                // refuse a request until every enrolled host is available.
-                if exists(&root, true)? && fs::read_dir(&root)?.next().transpose()?.is_some() {
-                    inventory.host(&root, scope, Some(id))?;
-                }
+                inventory.host(&entry.path(), scope, Some(id), owners.get(&id).copied())?;
             }
         }
         Ok(inventory)
@@ -259,11 +266,46 @@ impl Inventory {
         root: &Path,
         scope: Option<NetworkId>,
         mounted: Option<NodeId>,
+        mut owner: Option<NetworkId>,
     ) -> io::Result<()> {
-        let (bytes, network, node, env) = identity(root)?;
-        if scope.is_some_and(|n| n != network) {
+        // The enrollment locates a detached host even if its identity file
+        // is missing or damaged. Never assign that failure to a peer network.
+        if scope.zip(owner).is_some_and(|(wanted, n)| wanted != n) {
             return Ok(());
         }
+        let result = (|| {
+            // An empty mount point is absent. Bindings still require every
+            // enrolled host to be present at planning and publication.
+            if mounted.is_some()
+                && (!exists(root, true)? || fs::read_dir(root)?.next().transpose()?.is_none())
+            {
+                return Ok(());
+            }
+            let identity = identity(root)?;
+            let network = *owner.get_or_insert(identity.1);
+            if scope.is_some_and(|n| n != network) {
+                return Ok(());
+            }
+            if network != identity.1 {
+                return Err(invalid());
+            }
+            self.attach(root, mounted, identity)
+        })();
+        match (result, scope, owner) {
+            (Err(_), None, Some(network)) => {
+                self.groups.entry(network).or_default().failed = true;
+                Ok(())
+            }
+            (result, _, _) => result,
+        }
+    }
+
+    fn attach(
+        &mut self,
+        root: &Path,
+        mounted: Option<NodeId>,
+        (bytes, network, node, env): (Vec<u8>, NetworkId, NodeId, String),
+    ) -> io::Result<()> {
         let group = self.groups.entry(network).or_default();
         let mut paths = Vec::new();
         let mut hash = blake3::Hasher::new();
@@ -344,8 +386,15 @@ impl Inventory {
             .map_or_else(|| Group::default().binding(), Group::binding)
     }
 
-    pub(super) fn complete(&self) -> bool {
-        self.groups.values().all(Group::complete)
+    pub(super) fn unchanged(&self, current: &Self) -> bool {
+        self.groups.len() == current.groups.len()
+            && self.groups.iter().all(|(network, group)| {
+                group.complete()
+                    && current
+                        .groups
+                        .get(network)
+                        .is_some_and(|other| other.complete() && group.attached == other.attached)
+            })
     }
 
     pub(super) fn pins(&self, network: NetworkId) -> Vec<BlobId> {
@@ -363,6 +412,9 @@ impl Inventory {
         let Some(group) = self.groups.get(&job.network) else {
             return false;
         };
+        if group.failed {
+            return false;
+        }
         if job.hosts.is_empty() {
             return !group.attached.is_empty()
                 && group

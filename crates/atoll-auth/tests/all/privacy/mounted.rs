@@ -36,11 +36,11 @@ fn enroll(host: &Host, network: NetworkId, id: NodeId) {
         .unwrap();
 }
 
-fn mount(path: &Path, f: &Fixture, node: NodeId) {
-    let subject = f.game.subject();
+fn mount(path: &Path, game: &PlayerSession, node: NodeId) {
+    let subject = game.subject();
     let stats = path.join(format!(
         "dev/instances/{}/data/world/stats",
-        f.game.session().destination.backend
+        game.session().destination.backend
     ));
     fs::create_dir_all(&stats).unwrap();
     fs::write(
@@ -80,8 +80,8 @@ async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(!json!(error).to_string().contains(&node.to_string()));
     }
-    mount(&root, &f, node);
-    mount(&copy, &f, node);
+    mount(&root, &f.game, node);
+    mount(&copy, &f.game, node);
     let plan = host.plan(&staff, operation, &input).await.unwrap();
     assert_eq!(plan.impact.changes["detached_nodes"], 1);
     assert!(!json!(plan).to_string().contains(&node.to_string()));
@@ -203,6 +203,152 @@ async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
     assert_eq!(host.status(&staff, erasure).await.state, State::Committed);
     assert!(!stats.exists());
     login(f.game.subject(), "OwnProfile").unwrap();
+}
+
+enum Fault {
+    Busy,
+    Identity,
+    Report,
+}
+
+async fn isolated_delivery(fault: Fault) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let peer = host
+        .auth
+        .player_login(
+            Subject {
+                network: NetworkId::generate(),
+                player: f.game.subject().player,
+            },
+            Profile {
+                name: "OwnProfile".into(),
+                skin: None,
+            },
+            f.game.session().destination.clone(),
+        )
+        .unwrap();
+    let admin = host.staff(&f.owner, None);
+    let mut checks = Vec::new();
+    let mut paths = Vec::new();
+    let mut roots = Vec::new();
+    for game in [&f.game, &peer] {
+        let network = game.subject().network;
+        let node = NodeId::generate();
+        enroll(&host, network, node);
+        let root = dir.path().join("privacy-nodes").join(node.to_string());
+        mount(&root, game, node);
+        paths.push(root.join(format!(
+            "dev/instances/{}/data",
+            game.session().destination.backend
+        )));
+        roots.push(root);
+    }
+
+    // A prior sweep recorded an active restriction on the first volume.
+    // While its host is unreadable, absence cannot end that review.
+    let bans = paths[0].join("data/banned-players.json");
+    fs::create_dir_all(bans.parent().unwrap()).unwrap();
+    fs::write(
+        &bans,
+        serde_json::to_vec(&json!([{
+            "uuid":f.game.subject().player, "name":"", "source":"",
+            "reason":"Access restricted", "expires":"forever"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let now = Timestamp::now();
+    host.registry.run_maintenance(&host.store, now).unwrap();
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    let hold = report["protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source"] == "world")
+        .unwrap();
+
+    for game in [&f.game, &peer] {
+        let staff = host.staff(&f.owner, Some(game.subject().network));
+        let reference = host
+            .read(&staff, "player.lookup", json!({"name":"OwnProfile"}))
+            .await
+            .unwrap();
+        let input = json!({"reference":reference, "reason":"subject_request"});
+        let job: JobRef =
+            serde_json::from_value(host.change(&staff, "privacy.erase", input).await).unwrap();
+        while host.step() {}
+        assert_eq!(host.status(&staff, job).await.progress, 99);
+        checks.push((staff, job));
+    }
+    fs::write(&bans, b"[]").unwrap();
+    let identity = roots[0].join("identity.json");
+    let saved = fs::read(&identity).unwrap();
+    let report_path = paths[0].join("results/round.json");
+    let lock = fs::File::open(roots[0].join("agent.lock")).unwrap();
+    match fault {
+        Fault::Busy => lock.lock().unwrap(),
+        Fault::Identity => fs::write(&identity, b"{").unwrap(),
+        Fault::Report => {
+            fs::create_dir_all(report_path.parent().unwrap()).unwrap();
+            fs::write(&report_path, b"{").unwrap();
+        }
+    }
+    let sweep = |seconds| {
+        host.registry
+            .run_maintenance(
+                &host.store,
+                now.checked_add(Duration::from_secs(seconds)).unwrap(),
+            )
+            .unwrap();
+    };
+    sweep(60);
+    assert_eq!(host.status(&checks[0].0, checks[0].1).await.progress, 99);
+    assert_eq!(
+        host.status(&checks[1].0, checks[1].1).await.state,
+        State::Committed
+    );
+    let stats = format!("world/stats/{}.json", f.game.subject().player);
+    assert!(paths[0].join(&stats).exists());
+    assert!(!paths[1].join(&stats).exists());
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    assert!(report["protected"].as_array().unwrap().contains(hold));
+
+    drop(lock);
+    match fault {
+        Fault::Busy => {}
+        Fault::Identity => fs::write(&identity, saved).unwrap(),
+        Fault::Report => fs::remove_file(report_path).unwrap(),
+    }
+    sweep(120);
+    assert_eq!(
+        host.status(&checks[0].0, checks[0].1).await.state,
+        State::Committed
+    );
+    assert!(!paths[0].join(&stats).exists());
+    let report = host
+        .read(&admin, "privacy.retention.preview", json!({}))
+        .await
+        .unwrap();
+    assert!(!report["protected"].as_array().unwrap().contains(hold));
+}
+
+#[tokio::test]
+async fn a_busy_or_unidentified_enrolled_node_only_delays_its_own_network() {
+    isolated_delivery(Fault::Busy).await;
+    isolated_delivery(Fault::Identity).await;
+}
+
+#[tokio::test]
+async fn a_damaged_report_only_delays_its_own_network() {
+    isolated_delivery(Fault::Report).await;
 }
 
 #[tokio::test]

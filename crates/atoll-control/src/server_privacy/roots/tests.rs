@@ -150,15 +150,18 @@ fn projection_and_delivery_are_bound_to_the_original_world_across_restart() -> T
     assert!(copy.exists());
     fs::rename(&root, data.path().join("copy"))?;
     fs::rename(&original, &root)?;
-    let delivery = deliver(&store, limits, &jobs)?;
+    let mut delivery = deliver(&store, limits, &jobs)?;
     assert!(delivery.pending.is_empty() && delivery.deferred.is_empty());
     assert!(!stats.join(format!("{PLAYER}.json")).exists());
     assert!(stats.join(format!("{PEER}.json")).exists());
     assert!(File::open(root.join("agent.lock"))?.try_lock().is_err());
     fs::rename(&root, &original)?;
-    assert!(store.write(|tx| Ok(delivery.verify(tx, &jobs)?)).is_err());
+    assert!(!store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
+    assert!(delivery.deferred.contains(&receipt));
+    drop(delivery);
     fs::rename(&original, &root)?;
-    store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?;
+    let mut delivery = deliver(&store, limits, &jobs)?;
+    assert!(store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
     drop(delivery);
     // A lost store acknowledgment is safe even if a player saves again.
     fs::write(&copy, serde_json::to_vec(&saved)?)?;
@@ -210,7 +213,7 @@ fn post_commit_enrollment_and_unrelated_missing_hosts_do_not_strand_erasures() -
         now,
         results_after: now,
     };
-    let delivery = deliver(&store, limits, &jobs)?;
+    let mut delivery = deliver(&store, limits, &jobs)?;
     assert!(delivery.deferred.contains(&jobs[0].0));
     assert!(!delivery.deferred.contains(&jobs[1].0));
     assert!(!saves[1].1.exists());
