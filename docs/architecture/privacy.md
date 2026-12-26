@@ -116,9 +116,12 @@ Local node files can be newer than the store. Replay checks them even when
 the player is absent from the directory. It clears matching player saves,
 furniture ownership and queued results, and publishes a new checkpoint before
 retiring the old one. A live erasure queues keyed selectors for the next
-offline start. In the meantime new backups filter the checkpoint and node files
-as they are read. Remote nodes and files outside the installation need separate
-cleanup. The offline pass is safe to repeat. Each database deletion commits
+offline start. Until that cleanup completes, the same player cannot sign in
+to reuse an old save. Control also checks late round submissions at commit.
+New backups filter checkpoint and node files as they are read. They keep the
+deadline but omit the spent selectors and file queue. The proxy rebuilds its
+sanctions cache from the restored authority. Remote nodes and files outside
+the installation need separate cleanup. The offline pass is safe to repeat. Each database deletion commits
 with its audit record, deadline and removal from the replay queue. An
 interruption leaves the remaining work and final retention sweep due at startup.
 
@@ -162,8 +165,8 @@ Known gaps:
   and keeps that name after an erasure. A reused name also matches the other
   player's win: an export lists that round, and an erasure clears its winner
   and summary. Sealing the winner's ID with the result would close this.
-- A node may deliver an older round after erasure, before offline cleanup
-  runs. The local backup filter cannot retract a result already sent.
+- A detached node can still deliver an old round after local cleanup has
+  finished. Check its outbox before reconnecting it.
 - Results have no retention period: they stay until erased.
 
 ## Sanctions and enforcement

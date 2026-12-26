@@ -84,9 +84,9 @@ which generations are deleted is an owner decision.
 
 | Included | Left out |
 | --- | --- |
-| Every store record with its revision, the audit history and the outbox | `atoll.redb` itself (replaced by the snapshot) |
+| A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors and the temporary file cleanup queue |
 | Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
-| Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
+| Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | A persistent world's live, unsaved files |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | All other files of the data directory | Lock and staging files |
@@ -159,9 +159,14 @@ An approved privacy erasure needs the configured repository even when
 backups are disabled. Keep it mounted and writable. Atoll records the
 generations present at erasure and schedules their deletion one day before
 the deadline, even if retention would keep them. If that would leave no
-readable generation and backups are enabled, Atoll takes a new backup first. While that fails, the last ones stay until
-about two hours before the deadline. Then they are deleted, and nothing can be
-restored until a backup succeeds.
+readable generation and backups are enabled, Atoll takes a new backup first.
+While that fails, the last ones stay until about two hours before the deadline.
+Then they are deleted, and nothing can be restored until a backup succeeds.
+
+If the local node holds player files, restart Atoll with that node and its
+servers stopped to finish cleanup. Until then the erased player cannot sign
+back in to that network. If the node volume is missing, reconnect it before
+restarting. New backups filter the files while the node is still running.
 
 ## Restore
 
@@ -190,10 +195,10 @@ may be newer. `--generation <id>` picks another generation (see
 Its `erasures_to_replay` count shows how many decisions apply. Restore
 refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match. It names each problem and leaves
-the target empty again. The one exception is `node/dev/cursor.json`: restore
-leaves this file out without checking it, while `--verify-only` still names a
-damaged one. Every persistent world is rebuilt from its
-checkpoint.
+the target empty again. Restore skips the node cursor and any old
+`proxy/sanctions/` cache. The proxy rebuilds that cache from the restored
+control store. Use `--verify-only` to check skipped files too. Each persistent
+world is rebuilt from its checkpoint.
 
 The restore report gives the number of decisions staged in `erasures_staged`.
 Before anyone can sign in, Atoll applies them to the restored records and
