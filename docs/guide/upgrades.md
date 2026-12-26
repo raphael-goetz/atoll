@@ -561,7 +561,11 @@ cursor to force a remote node to accept an older assignment.
    The keyed check decrypts files and checks each current world against
    its checkpoint. It does not check a separate rollout copy against
    the digest in the rollout plan. Disconnect the recovery key.
-3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
+3. Let running game rounds end and wait until their results appear in
+   `atoll ops call game.results.list`. Versions that did not record who started
+   a round leave results behind that the new version refuses. The node keeps a
+   refused result in the server's `data/refused` folder.
+   Then stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
    checkpoint.
