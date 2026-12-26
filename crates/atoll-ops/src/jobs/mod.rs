@@ -691,12 +691,17 @@ impl Operation for Cancel {
 impl Mutation for Cancel {
     const PRIVATE_EVENTS: bool = true;
 
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &JobRef,
         state: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        let record = state.get(JOBS, &input.job_id)?.ok_or_else(internal)?.value;
-        Ok(vec![Get::CAPABILITY.into(), record.capability])
+    ) -> Result<crate::ReviewRules, ApiError> {
+        // A job that the caller may not see must look like an unknown one.
+        let record = load(state, &ctx.principal, input.job_id)?;
+        Ok(crate::ReviewRules {
+            related_grants: vec![Get::CAPABILITY.into(), record.capability],
+            ..Default::default()
+        })
     }
 
     fn prepare(&self, ctx: &Context, input: &JobRef) -> Result<Context, ApiError> {
