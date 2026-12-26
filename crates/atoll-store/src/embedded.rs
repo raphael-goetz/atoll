@@ -101,6 +101,15 @@ impl Snapshot {
 pub struct WriteTx {
     pub(crate) tx: redb::WriteTransaction,
     pub(crate) appended: bool,
+    pub(crate) data: Arc<Path>,
+}
+
+impl WriteTx {
+    /// Trusted root for checking whether this installation hosts managed files.
+    /// File mutations must wait until the transaction has committed.
+    pub fn data_dir(&self) -> &Path {
+        &self.data
+    }
 }
 
 impl Storage for Store {
@@ -120,6 +129,7 @@ impl Storage for Store {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
+            data: self.data.clone(),
         };
         let value = match f(&mut writer) {
             Ok(value) => value,

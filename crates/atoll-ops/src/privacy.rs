@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use atoll_store::{ReadTransaction, Store, WriteTx};
+use atoll_store::{ReadTransaction, Store, Table, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, players::PlayerRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,16 @@ pub const DERIVED_TABLES: &[&str] = &[
 
 pub(crate) const ERASE_JOB: &str = "privacy.erase";
 pub(crate) const EXPORT_JOB: &str = "privacy.export";
+
+/// Durable handoff from a published erasure to the managed world writers.
+/// The receipt stays in progress while any server has not yet acknowledged it.
+pub const WORLD_ERASURES: Table<JobId, atoll_control::server_privacy::Erasure> =
+    Table::new("privacy.world_erasure", 1);
+
+/// Complete a published erasure after the last server has removed its data.
+pub fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<(), ApiError> {
+    crate::jobs::world_erased(tx, id, version)
+}
 
 pub(crate) struct Identities(Vec<String>);
 

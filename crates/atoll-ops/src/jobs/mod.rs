@@ -187,7 +187,18 @@ impl Record {
             // Do not restore its credentials from the worker's pre-commit copy.
             self.owner = tx.get(JOBS, &id)?.ok_or_else(internal)?.value.owner;
         }
-        self.job.state = state;
+        if state == State::Committed && self.awaiting_world(tx)? {
+            // Publication is irreversible. Retire the staging and worker lease
+            // below, but keep the job visibly unfinished until the final save.
+            self.job.state = State::Running;
+            self.job.progress = 99;
+            self.job.diagnostic = Some(ApiError::new(
+                ErrorCode::Unavailable,
+                "World cleanup is pending. Drain active worlds to finish erasure.",
+            ));
+        } else {
+            self.job.state = state;
+        }
         tx.delete(STAGING, &id, None)?;
         let mut active = queue(tx)?;
         active.retain(|s| s.id != id);
@@ -203,6 +214,42 @@ impl Record {
         tx.put(HISTORY, owner, &history, None)?;
         self.save(tx)
     }
+
+    fn awaiting_world(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+        Ok(self.job.operation == crate::privacy::ERASE_JOB
+            && tx
+                .get(crate::privacy::WORLD_ERASURES, &self.job.job_id)?
+                .is_some())
+    }
+
+    fn cancel(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        if self.job.state == State::Committed || self.awaiting_world(tx)? {
+            if !self.job.cancellation_after_commit {
+                self.job.cancellation_after_commit = true;
+                self.save(tx)?;
+            }
+        } else if matches!(self.job.state, State::Running | State::Queued) {
+            self.finish(tx, State::Cancelled)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<(), ApiError> {
+    tx.delete(crate::privacy::WORLD_ERASURES, &id, Some(version))?;
+    // The operator may since have erased their own account, or their receipt
+    // may have fallen out of bounded history. Never recreate their identity.
+    if let Some(mut row) = tx.get(JOBS, &id)? {
+        let job = &mut row.value.job;
+        if job.operation != crate::privacy::ERASE_JOB || job.state != State::Running {
+            return Err(internal());
+        }
+        job.state = State::Committed;
+        job.progress = 100;
+        job.diagnostic = None;
+        row.value.save(tx)?;
+    }
+    Ok(())
 }
 
 /// A change notification for replay or live delivery. Resolve its current
@@ -588,20 +635,12 @@ impl Mutation for Cancel {
         let mut record = load(tx, &ctx.principal, input.job_id)?;
         ctx.principal.authorize(Get::CAPABILITY, Some(tx))?;
         ctx.principal.authorize(&record.capability, Some(tx))?;
-        match record.job.state {
-            State::Running | State::Queued => {
-                if let Some(staged) = tx.get(STAGING, &input.job_id)? {
-                    let checkpoint = &staged.value.checkpoint;
-                    crate::games::cancelled(ctx, &record.job.operation, checkpoint);
-                }
-                record.finish(tx, State::Cancelled)?;
-            }
-            State::Committed if !record.job.cancellation_after_commit => {
-                record.job.cancellation_after_commit = true;
-                record.save(tx)?;
-            }
-            _ => {}
+        if matches!(record.job.state, State::Running | State::Queued)
+            && let Some(staged) = tx.get(STAGING, &input.job_id)?
+        {
+            crate::games::cancelled(ctx, &record.job.operation, &staged.value.checkpoint);
         }
+        record.cancel(tx)?;
         Ok(record.job)
     }
 }
@@ -611,4 +650,82 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Get)?;
     registry.register_read(List)?;
     registry.register_mutation(Cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::privacy::{ERASE_JOB, WORLD_ERASURES};
+    use atoll_control::server_privacy::Erasure;
+    use atoll_types::NetworkId;
+
+    #[test]
+    fn published_erasure_cannot_be_cancelled_reclaimed_or_completed_until_the_last_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let id = JobId::generate();
+        let now = Timestamp::now();
+        let request = Erasure::new(
+            NetworkId::generate(),
+            "00000000-0000-0000-0000-000000000001".parse()?,
+        );
+        let mut record = Record {
+            job: Job {
+                job_id: id,
+                operation: ERASE_JOB.into(),
+                state: State::Running,
+                progress: 96,
+                submitted_at: now,
+                updated_at: now,
+                cancellation_after_commit: false,
+                result_ref: None,
+                diagnostic: None,
+            },
+            owner: JobOwner::from(&Principal::anonymous()),
+            capability: ERASE_JOB.into(),
+            request_id: OperationId::generate(),
+        };
+        let version = store.write(|tx| {
+            let slot = Slot {
+                id,
+                subject: record.owner.subject.clone(),
+                available_at: now,
+                expires_at: now,
+                attempts: 1,
+            };
+            tx.put(ACTIVE, &(), &vec![slot], None)?;
+            record.save(tx)?;
+            let version = tx.put(WORLD_ERASURES, &id, &request, Some(0))?;
+            record.job.progress = 100;
+            record.finish(tx, State::Committed)?;
+            Ok(version)
+        })?;
+        drop(store);
+        let store = Store::open(temp.path())?;
+        store.write(|tx| {
+            assert!(queue(tx)?.is_empty());
+            assert!(tx.get(STAGING, &id)?.is_none());
+            let mut receipt = tx.get(JOBS, &id)?.unwrap().value;
+            assert_eq!(receipt.job.state, State::Running);
+            assert_eq!(receipt.job.progress, 99);
+            assert!(receipt.job.diagnostic.is_some());
+            receipt.cancel(tx)?;
+            assert!(receipt.job.cancellation_after_commit);
+            assert_eq!(receipt.job.state, State::Running);
+            assert!(tx.get(WORLD_ERASURES, &id)?.is_some());
+            assert!(expired_history(tx, Timestamp::now())?.is_empty());
+            world_erased(tx, id, version)?;
+            Ok(())
+        })?;
+        store.read(|tx| {
+            let job = tx.get(JOBS, &id)?.unwrap().value.job;
+            assert!(tx.get(WORLD_ERASURES, &id)?.is_none());
+            assert_eq!(job.state, State::Committed);
+            assert_eq!(job.progress, 100);
+            assert!(job.diagnostic.is_none() && job.cancellation_after_commit);
+            Ok(())
+        })?;
+        Ok(())
+    }
 }

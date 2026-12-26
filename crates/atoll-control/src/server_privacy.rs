@@ -4,6 +4,7 @@
 //! generation loads the world.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -31,6 +32,8 @@ const LIVE_FOR: Duration = Duration::from_secs(15);
 pub struct Erasure {
     network: NetworkId,
     who: Selector,
+    #[serde(default)]
+    staged: bool,
 }
 
 impl Erasure {
@@ -39,7 +42,20 @@ impl Erasure {
         Self {
             network,
             who: Selector::new(network, player),
+            staged: false,
         }
+    }
+
+    /// Is there any local state to deliver to? Check the installation binding
+    /// before scheduling work, including worlds of currently running servers.
+    pub fn applies_to(&self, data: &Path) -> io::Result<bool> {
+        Ok(instances(data)?
+            .is_some_and(|(network, roots)| self.network == network && !roots.is_empty()))
+    }
+
+    /// Record the first durable delivery, even if a world is still draining.
+    pub fn mark_staged(&mut self) -> bool {
+        !std::mem::replace(&mut self.staged, true)
     }
 }
 
@@ -82,7 +98,16 @@ fn read(path: &Path, max: usize) -> io::Result<Vec<u8>> {
 fn instances(data: &Path) -> io::Result<Option<(NetworkId, Vec<PathBuf>)>> {
     let node = data.join("node");
     let identity = node.join("identity.json");
-    if !exists(&node, true)? || !exists(&identity, false)? {
+    if !exists(&node, true)? {
+        return Ok(None);
+    }
+    if !exists(&identity, false)? {
+        for entry in fs::read_dir(node)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && exists(&entry.path().join("instances"), true)? {
+                return Err(invalid());
+            }
+        }
         return Ok(None);
     }
     let (_, network, _, environment): (String, NetworkId, NodeId, String) =
@@ -368,13 +393,13 @@ pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
 /// A crash before the database acknowledgment repeats the same file names.
 pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
     if let Some((network, roots)) = instances(store.data_dir())? {
+        if jobs.iter().any(|(_, job)| job.network != network) {
+            return Err(invalid());
+        }
         let fences = store
             .read(|tx| Fences::load(tx, network))
             .map_err(|_| invalid())?;
-        let jobs: Vec<_> = jobs
-            .iter()
-            .filter(|(_, job)| job.network == network)
-            .collect();
+        let jobs: Vec<_> = jobs.iter().filter(|(_, job)| !job.staged).collect();
         let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
         for root in roots {
             let mut scan = Scan::default();
@@ -399,19 +424,60 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
                 }
             }
         }
+    } else if !jobs.is_empty() {
+        return Err(invalid());
     }
     Ok(())
 }
 
-/// Run after the store has acknowledged delivery. Repeat every sweep so a
-/// world that was locked or had a disk error is tried again after recovery.
-pub fn collect(data: &Path, now: Timestamp) -> io::Result<()> {
+/// Retry after drain or a disk error. Only acknowledge jobs that have finished
+/// in every world. A null receipt bridges a crash between the last file change
+/// and the store commit, so a returning player's new save cannot be erased.
+pub fn collect(
+    data: &Path,
+    now: Timestamp,
+    jobs: &[(BlobId, Erasure)],
+) -> io::Result<HashSet<BlobId>> {
+    let mut pending = HashSet::new();
     if let Some((_, roots)) = instances(data)? {
         for root in roots {
+            let dir = root.join(PENDING);
+            if !exists(&dir, true)? {
+                player_files::clean(&root, &[], now).map_err(|_| invalid())?;
+                continue;
+            }
+            let _guard = journal_lock(&dir)?;
             apply_pending(&root, now)?;
+            for path in json_files(&dir)? {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<BlobId>().ok())
+                    .ok_or_else(invalid)?;
+                if serde_json::from_slice::<Option<Selector>>(&read(&path, 512)?)?.is_some() {
+                    pending.insert(id);
+                } else if !jobs.iter().any(|(job, _)| *job == id) {
+                    remove(&path)?;
+                }
+            }
         }
+    } else if !jobs.is_empty() {
+        return Err(invalid());
     }
-    Ok(())
+    Ok(pending)
+}
+
+fn journal_lock(dir: &Path) -> io::Result<File> {
+    let path = dir.join(".lock");
+    exists(&path, false)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Check only the handoff journal before launching a replacement. A repeated
@@ -420,9 +486,7 @@ pub fn before_start(root: &Path, now: Timestamp) -> io::Result<bool> {
     if !exists(root, true)? || !exists(&root.join(PENDING), true)? {
         return Ok(true);
     }
-    if json_files(&root.join(PENDING))?.is_empty() {
-        return Ok(true);
-    }
+    let _guard = journal_lock(&root.join(PENDING))?;
     apply_pending(root, now)
 }
 
@@ -433,20 +497,22 @@ fn apply_pending(root: &Path, now: Timestamp) -> io::Result<bool> {
         return Ok(true);
     }
     let dir = root.join(PENDING);
-    let paths = json_files(&dir)?;
+    let mut paths = Vec::new();
     let mut selectors = Vec::new();
-    for path in &paths {
-        selectors.push(serde_json::from_slice(&read(path, 512)?)?);
+    for path in json_files(&dir)? {
+        if let Some(selector) = serde_json::from_slice::<Option<Selector>>(&read(&path, 512)?)? {
+            paths.push(path);
+            selectors.push(selector);
+        }
+    }
+    if selectors.is_empty() {
+        return Ok(true);
     }
     if !player_files::clean(root, &selectors, now).map_err(|_| invalid())? {
         return Ok(false);
     }
     for path in &paths {
-        remove(path)?;
-    }
-    #[cfg(unix)]
-    if !paths.is_empty() {
-        File::open(dir)?.sync_all()?;
+        player_files::publish(path, b"null", None).map_err(|_| invalid())?;
     }
     Ok(true)
 }

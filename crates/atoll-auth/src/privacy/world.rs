@@ -6,15 +6,14 @@ use atoll_control::{
     privacy::Subject,
     server_privacy::{self as files, Erasure, Limits},
 };
-use atoll_ops::jobs::JobId;
-use atoll_store::{BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction};
+use atoll_ops::privacy::{WORLD_ERASURES as PENDING, world_erased};
+use atoll_store::{BlobId, ReadTransaction, Snapshot, Storage, Store, WriteTransaction};
 use atoll_types::{ApiError, Timestamp};
 use serde_json::Value;
 
 use super::{Retention, Source, Target, handlers::project_rows, unavailable};
 use crate::players;
 
-const PENDING: Table<JobId, Erasure> = Table::new("privacy.world_erasure", 1);
 pub(super) const TABLES: &[&str] = &[PENDING.name];
 
 fn limits(policy: &Retention) -> Result<Limits, ApiError> {
@@ -68,7 +67,12 @@ pub(super) fn source() -> Source {
         },
         erase: |tx, who, _, job| {
             let request = Erasure::new(who.subject.network, who.subject.player);
-            tx.put(PENDING, &job, &request, Some(0))?;
+            if request
+                .applies_to(tx.data_dir())
+                .map_err(|_| unavailable())?
+            {
+                tx.put(PENDING, &job, &request, Some(0))?;
+            }
             Ok(())
         },
         preview: |tx, policy| {
@@ -81,6 +85,10 @@ pub(super) fn source() -> Source {
 }
 
 pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
+    // The store has one process owner. Serialize manual and scheduled sweeps
+    // so an old snapshot can never re-deliver an acknowledged job.
+    static SWEEP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SWEEP.lock().map_err(|_| unavailable())?;
     let (requests, policy) =
         store.read(|tx| Ok((tx.scan(PENDING)?, limits(&Retention::load(tx, now)?)?)))?;
     let mut keys = Vec::new();
@@ -90,20 +98,26 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         jobs.push((BlobId::digest(job.to_string().as_bytes()), row.value));
     }
     files::stage(store, policy, &jobs).map_err(|_| unavailable())?;
+    let pending = files::collect(store.data_dir(), now, &jobs).map_err(|_| unavailable())?;
     if !keys.is_empty() {
         store.write(|tx| {
-            for (key, version) in keys {
-                tx.delete(PENDING, &key, Some(version))?;
+            for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
+                if !pending.contains(&id) {
+                    world_erased(tx, key, version)?;
+                } else if request.mark_staged() {
+                    tx.put(PENDING, &key, &request, Some(version))?;
+                }
             }
             Ok(())
         })?;
     }
-    files::collect(store.data_dir(), now).map_err(|_| unavailable())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atoll_ops::jobs::JobId;
     use atoll_types::{InstanceId, NetworkId, NodeId, players::PlayerRef};
     use serde_json::json;
     use std::{fs, time::Duration};
@@ -176,7 +190,7 @@ mod tests {
         drop(store);
         let store = Store::open(data)?;
         collect(&store, now)?;
-        assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
+        assert_eq!(store.read(|tx| tx.scan(PENDING))?.len(), 1);
         assert!(!files::before_start(&instance, now)?);
         assert!(fs::read_to_string(&save)?.contains(PLAYER));
         // Last save by the engine before handing off to its replacement.
@@ -188,6 +202,7 @@ mod tests {
         // No stale task left to delete progress after the player rejoins.
         fs::write(&save, serde_json::to_vec(&body)?)?;
         collect(&store, now)?;
+        assert!(store.read(|tx| tx.scan(PENDING))?.is_empty());
         assert!(fs::read_to_string(&save)?.contains(PLAYER));
         Ok(())
     }
