@@ -425,7 +425,9 @@ fn expired(
     for (job, erased_at) in due {
         // Never forget a deadline while older generations are still there,
         // such as in a repository that cannot be reached.
-        if atoll_ops::backups::erasure_settled(tx, &job.to_string(), erased_at)? {
+        if tx.get(atoll_ops::privacy::WORLD_ERASURES, &job)?.is_none()
+            && atoll_ops::backups::erasure_settled(tx, &job.to_string(), erased_at)?
+        {
             backups.push(job);
         }
     }

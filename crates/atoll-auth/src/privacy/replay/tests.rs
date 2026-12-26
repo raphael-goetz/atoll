@@ -86,6 +86,82 @@ fn stage(source: &Store, restored: &Store, who: Target, at: Timestamp) -> JobId 
 }
 
 #[test]
+fn a_backup_during_a_live_world_erasure_finishes_the_original_handoff_on_restore()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_ops::privacy::WORLD_ERASURES;
+    use atoll_store::backup::{BackupOptions, RecoveryKey, Repository, checkpoint_digest};
+    use std::fs;
+
+    let root = tempfile::tempdir()?;
+    let source = Store::open(root.path().join("source"))?;
+    let network = NetworkId::generate();
+    let (who, _) = login(&source, network, 1, "Fixture");
+    let player = who.subject.player.to_string();
+    let instance = format!("node/dev/instances/{}/data", InstanceId::generate());
+    let data = source.data_dir().join(&instance);
+    let world = data.join("world");
+    let control = world.join(".atoll");
+    let checkpoint = control.join("checkpoints/staging");
+    fs::create_dir_all(&checkpoint)?;
+    fs::write(
+        source.data_dir().join("node/identity.json"),
+        serde_json::to_vec(&("local", network, atoll_types::NodeId::generate(), "dev"))?,
+    )?;
+    let file = "atoll-furniture.json";
+    let furniture = serde_json::to_vec(&json!({"format":"atoll:furniture-world/v1",
+        "pieces":[{"owner":player, "cell":[1,2,3], "stage":{"kind":"ready"}}]}))?;
+    fs::write(world.join(file), &furniture)?;
+    fs::write(checkpoint.join(file), &furniture)?;
+    let digest = checkpoint_digest(&checkpoint)?;
+    fs::rename(&checkpoint, checkpoint.with_file_name(&digest))?;
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = 1\ndigest = \"{digest}\"\n"),
+    )?;
+    fs::write(control.join("generation"), "1")?;
+    let writer = fs::File::create(data.join(".atoll.lock"))?;
+    writer.lock()?;
+
+    let job = JobId::generate();
+    let key = source.erasure_key()?;
+    let registry = Registry::default();
+    let now = Timestamp::now();
+    source.write(|tx| {
+        let mut limits = Retention::load(tx, now)?;
+        limits.record_holds(&key);
+        let entry = decision(&registry, &key, tx, who, job, &limits, None)?;
+        files::schedule_backup_expiry(tx, job, &entry)?;
+        Ok(())
+    })?;
+    super::super::world::finish_erasures(&source, now)?;
+    assert!(source.read(|tx| tx.get(WORLD_ERASURES, &job))?.is_some());
+    let recovery = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path().join("repo"), &recovery.recipient())?;
+    let generation = source.backup(
+        &repo,
+        &BackupOptions {
+            dedup_key: [7; 32].into(),
+            max_bytes: None,
+            created_at: None,
+        },
+    )?;
+    let target = root.path().join("restored");
+    let report = repo.restore(Some(&generation.id), &recovery, &target)?;
+    assert_eq!(report.erasures_staged, 1);
+    let restored = Store::open(&target)?;
+    let save = target.join(instance).join("world").join(file);
+    assert!(fs::read_to_string(&save)?.contains(&player));
+    assert_eq!(registry.replay(&restored)?, 1);
+    assert!(!fs::read_to_string(&save)?.contains(&player));
+    assert!(restored.read(|tx| tx.get(WORLD_ERASURES, &job))?.is_none());
+    assert_eq!(restored.read(|tx| tx.scan(files::BACKUPS))?.len(), 1);
+    assert_eq!(registry.replay(&restored)?, 0);
+    assert!(fs::read_to_string(world.join(file))?.contains(&player));
+    drop(writer);
+    Ok(())
+}
+
+#[test]
 fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commit() {
     let root = tempfile::tempdir().unwrap();
     let source = Store::open(root.path().join("source")).unwrap();

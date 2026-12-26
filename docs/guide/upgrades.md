@@ -101,7 +101,7 @@ A successful request queues work. Check `pending`, `last_success` and
 
 | Included | Left out |
 | --- | --- |
-| A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors and the temporary file cleanup queue |
+| A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors |
 | Every published blob, including asset textures and map previews, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
 | Results already in the store and pending result files | Delivered or queued console and arena commands, live menu state and click spools |
 | Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
@@ -110,8 +110,10 @@ A successful request queues work. Check `pending`, `last_success` and
 | Other node state | Refused game reports and world erasure journals |
 | Other files of the data directory | Lock and staging files, detached node volumes under `privacy-nodes/` |
 
-A generation cannot start or finish while an erasure is waiting for a
-world writer. Check the [privacy job](moderation.md#data-retention-and-privacy-requests)
+Backups continue while a world writer is finishing an erasure. Those
+generations carry the original deletion deadline. Restore finishes the
+pending cleanup before sign-in. To get a clean replacement before the
+deadline, check the [privacy job](moderation.md#data-retention-and-privacy-requests)
 and drain the affected server. Keep each detached node's original volume
 mounted until the job finishes.
 
@@ -195,7 +197,8 @@ sync fails after a rename, keep the repository intact and verify it before
 retrying. The manifest may already be visible.
 
 One day before a privacy deadline, Atoll tries to expire generations whose
-snapshots predate the decision. It excludes those generations before
+snapshots predate the decision or still have a pending world cleanup for
+that decision. It excludes those generations before
 choosing the retention slots. If all usable copies would go, even an
 approved prune needs a verified replacement. If creation is disabled or
 fails, expiry remains outstanding and can miss the deadline. Enable backups,
@@ -479,9 +482,7 @@ This version runs the following store migrations.
 
 Upgrade game nodes before they submit delayed results. A node now stamps
 each round when it ends. After the controller retires its first set of
-erasure records, it refuses older reports with no timestamp. A backup can
-also wait for a running world's final save during an erasure. Drain the
-affected server, check the job and retry the backup.
+erasure records, it refuses older reports with no timestamp.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.

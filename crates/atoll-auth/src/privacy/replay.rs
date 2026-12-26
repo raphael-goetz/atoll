@@ -356,7 +356,6 @@ impl Registry {
                         serde_json::from_value(entry.replay.clone().ok_or_else(unavailable)?)?;
                     if rules.version != 1
                         || rules.sequence != sequence
-                        || sequence <= tx.get(SEQUENCE, &())?.map_or(0, |r| r.value)
                         || rules.key_check
                             != rules.check(key, job, entry.erased_at, entry.expire_at)?
                     {
@@ -370,8 +369,6 @@ impl Registry {
                     {
                         return Err(unavailable().into());
                     }
-                    owner = "the restored directory";
-                    let found = rules.resolve(tx, key)?;
                     owner = "game_results";
                     atoll_control::privacy::restore_selectors(
                         tx,
@@ -379,6 +376,26 @@ impl Registry {
                         &rules.rounds,
                         entry.erased_at,
                     )?;
+                    if sequence <= tx.get(SEQUENCE, &())?.map_or(0, |r| r.value) {
+                        // This snapshot already committed the database erasure.
+                        // Only the matching outstanding handoff may run again.
+                        let deadline = tx.get(files::BACKUPS, &job)?.ok_or_else(unavailable)?;
+                        if deadline.value.erased_at != entry.erased_at
+                            || deadline.value.expire_at != entry.expire_at
+                        {
+                            return Err(unavailable().into());
+                        }
+                        owner = "world";
+                        // Preserve the original host pins. Delivery recreates
+                        // missing journals and acknowledges the same job.
+                        tx.get(atoll_ops::privacy::WORLD_ERASURES, &job)?
+                            .ok_or_else(unavailable)?;
+                        tx.put(CLEANUP, &(), &(), None)?;
+                        tx.delete(REPLAY, &id, Some(row.version))?;
+                        return Ok(true);
+                    }
+                    owner = "the restored directory";
+                    let found = rules.resolve(tx, key)?;
                     // Files may be newer than the directory snapshot. Use
                     // the world owner's sealed selector even without a profile.
                     if found.is_none_or(|(_, account_only)| account_only) {

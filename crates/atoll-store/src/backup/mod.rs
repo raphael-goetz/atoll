@@ -102,9 +102,6 @@ pub enum BackupError {
     /// Another backup or prune holds the repository lock.
     #[error("another backup or prune is running on this repository")]
     Busy,
-    /// An erasure is changing live saves and their published checkpoints.
-    #[error("world cleanup is in progress. Drain active worlds and retry the backup")]
-    WorldCleanup,
     /// The new generation would exceed the configured storage limit.
     #[error(
         "backup storage limit reached: {needed} bytes needed, {limit} bytes allowed; prune or raise the limit"

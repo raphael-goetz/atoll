@@ -78,7 +78,9 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() -> TestResult {
+fn pending_world_cleanup_covers_each_generation_until_the_first_clean_replacement() -> TestResult {
+    use atoll_store::backup::{Erasure, Expiry, REPLAY};
+    const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
     const QUEUE: Table<str, Value> = Table::new("privacy.world_erasure", 1);
     let data = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
@@ -88,6 +90,29 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     let instance = data.path().join("node/dev/instances/ins_fixture");
     let receipt = instance.join("data/.atoll-privacy");
     fs::create_dir_all(&receipt)?;
+    let before = store.backup(&repo, &options(900))?;
+    let mut entry = Erasure {
+        subject: None,
+        repository: None,
+        generations: None,
+        erased_at: "2026-01-01T00:00:00Z".parse()?,
+        expire_at: "2026-01-31T00:00:00Z".parse()?,
+        replay: Some(json!({"selector":"world-fixture"})),
+    };
+    let publication = store.prepare_erasure(
+        repo.clone(),
+        key.recipient(),
+        &store.erasure_key()?,
+        "job",
+        &mut entry,
+    )?;
+    let revision = store.write(|tx| {
+        tx.put(QUEUE, "job", &json!({"staged":false}), Some(0))?;
+        tx.put(EXPIRY, "job", &entry, Some(0))
+    })?;
+    publication.finish()?;
+    drop(publication);
+    let mut covered = vec![before.id];
     for staged in [false, true] {
         store.write(|tx| {
             tx.put(QUEUE, "job", &json!({"staged":staged}), None)
@@ -96,11 +121,21 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
         if staged {
             fs::write(receipt.join("request.json"), b"selector")?;
         }
-        assert!(matches!(
-            store.backup(&repo, &options(1_000)),
-            Err(BackupError::WorldCleanup)
-        ));
-        assert!(repo.generations()?.is_empty());
+        covered.push(store.backup(&repo, &options(1_000))?.id);
+    }
+    let expiry = Some(Expiry { revision });
+    assert!(matches!(
+        repo.prune(&Retention::default(), expiry),
+        Err(BackupError::NoReplacement)
+    ));
+    for id in &covered {
+        let target = tempfile::tempdir()?;
+        let report = repo.restore(Some(id), &key, target.path())?;
+        assert_eq!(report.erasures_staged, 1);
+        let receipt = Store::open(target.path())?
+            .read(|tx| tx.get(REPLAY, "job"))?
+            .unwrap();
+        assert_eq!(receipt.value.expire_at, entry.expire_at);
     }
     fs::write(receipt.join("request.json"), b"null")?;
     fs::create_dir_all(data.path().join("privacy-nodes/offline"))?;
@@ -123,11 +158,18 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     store.write(|tx| tx.delete(QUEUE, "job", None).map(drop))?;
     let good = store.backup(&repo, &options(2_000))?;
     let target = tempfile::tempdir()?;
-    repo.restore(Some(&good.id), &key, target.path())?;
+    assert_eq!(
+        repo.restore(Some(&good.id), &key, target.path())?
+            .erasures_staged,
+        0
+    );
+    let pruned = repo.prune(&Retention::default(), expiry)?;
+    assert_eq!(pruned.removed, covered);
+    assert_eq!(pruned.kept, [good.id]);
     assert!(!target.path().join("privacy-nodes").exists());
     let instance = target.path().join("node/dev/instances/ins_fixture");
     assert!(instance.join("1/launch.json").is_file());
-    assert_eq!(fs::read_to_string(instance.join("1/console/last"))?, "1");
+    assert!(!instance.join("1/console").exists());
     for private in [
         "1/console/1.cmd",
         "data/live.json",

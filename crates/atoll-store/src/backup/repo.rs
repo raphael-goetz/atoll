@@ -15,7 +15,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -1215,21 +1214,6 @@ impl Store {
         Ok(())
     }
 
-    // Atoll Ops queues these rows in the same commit that erases the profile.
-    // A snapshot taken before the final save would otherwise keep erased data
-    // in a *new* generation, outside the expiry of pre-erasure generations.
-    // Read only the catalog and table length, independent of the row schema.
-    fn world_cleanup_epoch(&self) -> crate::Result<Option<u64>> {
-        const QUEUE: crate::embedded::Rows<'static> =
-            redb::TableDefinition::new("privacy.world_erasure");
-        let tx = self.db.begin_read()?;
-        let catalog = tx.open_table(crate::embedded::CATALOG)?;
-        let Some(row) = catalog.get(QUEUE.name())? else {
-            return Ok(Some(0));
-        };
-        Ok(tx.open_table(QUEUE)?.is_empty()?.then_some(row.value().1))
-    }
-
     /// Write a new generation of this installation to `repo` while the
     /// installation keeps running. Writers are not blocked; blob collection
     /// waits until the generation is complete so that every blob the store
@@ -1283,9 +1267,6 @@ impl Store {
         let mut suffix = [0u8; 16];
         getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
-        // Announce the exact ID before its manifest can become visible.
-        // On interruption the next synchronization drops the unused ID.
-        self.sync_erasures_locked(repo, &erasure_key, &recipient, Some(&id))?;
         let mut writer = Writer {
             repo,
             erasure_key: &erasure_key,
@@ -1297,7 +1278,7 @@ impl Store {
             data: self.data_dir(),
             spill: space::Spill::default(),
             referenced: BTreeMap::new(),
-            base: repo.usage()?,
+            base: 0,
             added: 0,
             counted: 0,
             limit: options.max_bytes,
@@ -1331,12 +1312,19 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
-        let epoch = self
-            .world_cleanup_epoch()?
-            .ok_or(BackupError::WorldCleanup)?;
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
         let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        // Before publishing any files, cover this ID with exactly the world
+        // handoffs outstanding in the snapshot. A concurrent acknowledgment
+        // cannot turn the captured checkpoint into a clean replacement.
+        self.sync_erasures_locked(
+            writer.repo,
+            writer.erasure_key,
+            recipient,
+            Some((id, &required)),
+        )?;
+        writer.base = writer.repo.usage()?;
         // A result file can be omitted only if this exact snapshot holds it.
         // List under the existing collection pin after capturing all rows.
         let sources = source::collect(data, &required)?;
@@ -1364,11 +1352,6 @@ impl Store {
             }
             required.copied(&entry.path, &entry.digest, entry.size)?;
             entries.push(entry);
-        }
-        // Even a request queued and acknowledged while the files were being
-        // copied advances the high-water mark. Discard such a torn generation.
-        if self.world_cleanup_epoch()? != Some(epoch) {
-            return Err(BackupError::WorldCleanup);
         }
         required.check()?;
         let body = Body {

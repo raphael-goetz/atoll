@@ -55,9 +55,8 @@ pub struct Erasure {
     pub replay: Option<serde_json::Value>,
 }
 
-// A new generation is already sanitized. Preserve the deadlines it must
-// enforce, but never extend the life of old selectors by backing them up
-// again. The repository has the sealed instructions for older generations.
+// Keep deadlines inside the snapshot. The separately sealed list carries
+// the instructions for older snapshots and pending world handoffs.
 pub(crate) fn generation_row(name: &str, value: String) -> crate::Result<Option<String>> {
     if name == EXPIRY.name {
         let mut deadline: Erasure = serde_json::from_str(&value)?;
@@ -368,7 +367,7 @@ impl Store {
         repo: &Repository,
         key: &ErasureKey,
         recipient: &Recipient,
-        incoming: Option<&str>,
+        incoming: Option<(&str, &crate::dump::Required)>,
     ) -> Result<(), BackupError> {
         let generations = repo.generation_ids()?;
         let mut list = self.read(|tx| Ok(repo.current(tx, key, &generations)))??;
@@ -381,7 +380,25 @@ impl Store {
         // Never re-admit a generation copied back after its decisions
         // were collected. Only the writer may introduce a fresh random ID.
         list.covered.retain(|id| generations.contains(id));
-        if let Some(id) = incoming {
+        if let Some((id, required)) = incoming {
+            for (job, decision) in &required.pending_world {
+                if decision.replay.is_none() {
+                    return Err(BackupError::ErasureList);
+                }
+                // Reseal the exact union. The live receipt knows the original
+                // generations, while the list also knows later dirty copies.
+                let mut covered = list
+                    .entries
+                    .remove(&key.digest("job", &job))
+                    .map(|entry| entry.generations)
+                    .unwrap_or_default();
+                covered.retain(|generation| generations.contains(generation));
+                covered.insert(id.to_owned());
+                let mut decision = decision.clone();
+                decision.repository = Some(list.repository.clone());
+                decision.generations = Some(covered);
+                list.append(key, recipient, &generations, job, &decision)?;
+            }
             list.covered.insert(id.to_owned());
         }
         list.pending = None;

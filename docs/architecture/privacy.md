@@ -211,7 +211,9 @@ changed checkpoints under their new digests and switches the current pointer.
 The next managed launch checks the journal before loading a save. Cancellation
 after revocation records a late request and leaves cleanup in place. Retrying
 an acknowledged delivery cannot delete progress made after a later login.
-Backups refuse to start or finish across a pending world cleanup.
+Backups continue during a pending world cleanup. The signed list covers each
+generation whose snapshot includes the pending job. On restore the host
+resumes that job against the restored world before opening its listeners.
 
 The collector discards unpublished queue files after 60 seconds and clears
 abandoned scratch saves under the writer lock. A damaged report awaiting
@@ -260,10 +262,10 @@ and deadline. The live `privacy.backup_expiry` table holds a digest of the
 random player reference for matching older snapshots. The backup scheduler
 ([crates/atoll-ops/src/backups.rs](../../crates/atoll-ops/src/backups.rs))
 starts cleanup a day before the deadline, even when scheduled backups are
-off. It covers generations started before the erasure and the following
-minute. If cleanup would leave no recovery point, the scheduler first tries
-to take a new backup when enabled. It can defer removing the last generation
-until two hours before the deadline. The scheduler collects objects no
+off. It covers snapshots taken before the erasure and those still waiting
+for its world cleanup. If expiry would leave no recovery point, the
+scheduler tries to take a replacement when enabled. The last good copy
+stays until a clean replacement is available. The scheduler collects objects no
 surviving generation references. An unreachable repository keeps its pending
 deadline. Repair or remove unreadable manifests and check the backup status
 to confirm cleanup. A returning
