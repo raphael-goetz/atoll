@@ -295,7 +295,7 @@ fn HoldReview(
 ) -> Element {
     let now = Timestamp::now();
     let mut reason = use_signal(|| hold.reason.clone());
-    let mut date = use_signal(|| String::new());
+    let mut date = use_signal(String::new);
     let native_ban = hold.source == "world";
     let review = next_review(&date.read(), now)
         .filter(|at| !native_ban || hold.until.is_none_or(|end| *at <= end));
