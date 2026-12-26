@@ -408,6 +408,8 @@ async fn attaching_during_a_step_preserves_the_new_games_initial_block() -> Resu
     };
     let first = server.create_match(template.clone()).await?.id;
     let second = server.create_match(template).await?.id;
+    // This is the first sample for the guest, but not the slot's first map.
+    server.reset_match(second).await?;
     let bytes = fs::read(guests.first)?;
     games.host().activate(manifest("idle"), &bytes)?;
     games.host().activate(

@@ -294,18 +294,29 @@ impl SecretSource for ServerSecrets {
 
 #[derive(Default)]
 struct Members {
-    generation: u64,
+    generation: Option<u64>,
     handles: HashMap<PlayerId, Membership>,
 }
 
 impl Members {
+    // A game's first sample can be from a slot reset before attachment.
+    // Bind setup work to that world. An explicit reset still retires all
+    // earlier work, even if it races the first sample.
+    fn bind(&mut self, generation: u64, game: &mut GameMatch) -> bool {
+        if generation < *self.generation.get_or_insert(generation) {
+            return false;
+        }
+        self.advance(generation, Some(game));
+        true
+    }
+
     // The tick driver can see the new world before reset finishes retiring
     // the old one. Whichever observes the swap first ends the round once.
     fn advance(&mut self, generation: u64, game: Option<&mut GameMatch>) {
-        if generation <= self.generation {
+        if generation <= self.generation.unwrap_or_default() {
             return;
         }
-        self.generation = generation;
+        self.generation = Some(generation);
         self.handles.clear();
         if let Some(game) = game {
             game.end_round(RoundOutcome::Aborted);
@@ -672,11 +683,14 @@ impl MatchGames {
                 // Slots without an assigned guest can also host plain maps.
                 return true;
             };
-            games
+            if !games
                 .members()
                 .entry(id)
                 .or_default()
-                .advance(generation, Some(game));
+                .bind(generation, game)
+            {
+                return false;
+            }
             game.set_world(view);
             games.start_game(game)
         })?;
@@ -873,10 +887,9 @@ impl MatchGames {
             };
             let mut members = self.members();
             let members = members.entry(*id).or_default();
-            if sample.generation < members.generation {
+            if !members.bind(sample.generation, game) {
                 continue;
             }
-            members.advance(sample.generation, Some(game));
             if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }
