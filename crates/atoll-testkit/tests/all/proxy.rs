@@ -883,6 +883,12 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
         )
         .await?;
     let mut second = Bot::connect(edge.addr, to_mode("Second")).await?;
+    second
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("This mode is full")),
+            WAIT,
+        )
+        .await?;
     second.wait_for(placed, WAIT).await?;
     first.disconnect().await?;
     second.disconnect().await?;
