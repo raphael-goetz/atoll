@@ -56,7 +56,6 @@ const RING: [f64; 2] = [3.5, 1.0];
 /// Targets of docs/vision.md.
 const IDLE_MIB: f64 = 256.0;
 const HOST_MIB: f64 = 8.0 * 1024.0;
-const TICK_P95_MS: f64 = 40.0;
 /// p99 below 50 ms: less than one in a hundred ticks may take longer.
 const LATE_SHARE: f64 = 0.01;
 
@@ -719,23 +718,22 @@ fn mib(usage: &Usage) -> f64 {
     usage.rss_kib as f64 / 1024.0
 }
 
-/// What a server reported about its ticks. A report holds the latest tick and
-/// counters since the start, so percentiles come from one tick per report.
+/// What a server reported about its ticks: counters since its start and its
+/// recent rate. The length of single ticks is not used. A report holds one of
+/// them, always taken at the same place of the tick grid, which misses slow ones.
 #[derive(Clone, Debug, Default)]
 struct Heard {
     first: Option<(u64, u64)>,
     last: (u64, u64),
-    ticks_ms: Vec<f64>,
     rates: Vec<f64>,
 }
 
 impl Heard {
     fn hear(&mut self, metrics: &Value) {
         let number = |field: &str| metrics[field].as_u64();
-        let (Some(ticks), Some(missed), Some(time), Some(rate)) = (
+        let (Some(ticks), Some(missed), Some(rate)) = (
             number("tick_count"),
             number("missed_deadlines"),
-            number("tick_ns"),
             number("tps_milli"),
         ) else {
             return;
@@ -745,10 +743,7 @@ impl Heard {
             None => self.first = Some(now),
             // The same report as before.
             Some(_) if self.last == now => return,
-            Some(_) => {
-                self.ticks_ms.push(time as f64 / 1e6);
-                self.rates.push(rate as f64 / 1000.0);
-            }
+            Some(_) => self.rates.push(rate as f64 / 1000.0),
         }
         self.last = now;
     }
@@ -766,19 +761,10 @@ impl Heard {
         )
     }
 
-    fn sampled(&self) -> Value {
-        let mut sorted = self.ticks_ms.clone();
-        sorted.sort_by(f64::total_cmp);
-        let at = |share: f64| {
-            let rank = (share * sorted.len() as f64).ceil().max(1.0) as usize;
-            sorted.get(rank - 1).copied()
-        };
+    fn reported(&self) -> Value {
         let (ticks, missed) = self.counted();
         json!({
-            "samples": sorted.len(),
-            "p50_ms": at(0.50),
-            "p95_ms": at(0.95),
-            "longest_ms": sorted.last(),
+            "reports": self.rates.len(),
             "ticks": ticks,
             "missed_share": (ticks > 0).then(|| missed as f64 / ticks as f64),
         })
@@ -822,15 +808,7 @@ fn limits(
             20.0,
             rate.is_some_and(|rate| rate < baseline::TICK_RATE),
         ));
-        let sampled = heard.sampled();
-        let p95 = sampled["p95_ms"].as_f64();
-        limits.push(limit(
-            format!("tick p95 of {server} in ms"),
-            p95,
-            TICK_P95_MS,
-            p95.is_some_and(|p95| p95 >= TICK_P95_MS),
-        ));
-        let late = sampled["missed_share"].as_f64();
+        let late = heard.reported()["missed_share"].as_f64();
         limits.push(limit(
             format!("share of late ticks of {server}"),
             late,
@@ -1293,7 +1271,7 @@ async fn measure(
         let name = process["name"].as_str().unwrap_or_default().to_owned();
         if let Some(heard) = heard.get(&name) {
             process["missed_deadlines"] = json!(heard.counted().1);
-            process["sampled_ticks"] = heard.sampled();
+            process["reported_ticks"] = heard.reported();
         }
     }
     let total_mib = last.usage.iter().map(mib).sum::<f64>();
@@ -1395,39 +1373,36 @@ mod tests {
         assert_eq!(admissions(&tickets), 1);
     }
 
-    fn report(ticks: u64, missed: u64, ms: u64) -> Value {
-        json!({"tick_count": ticks, "missed_deadlines": missed, "tick_ns": ms * 1_000_000,
-            "tps_milli": 20_000})
+    fn report(ticks: u64, missed: u64) -> Value {
+        json!({"tick_count": ticks, "missed_deadlines": missed, "tps_milli": 20_000})
     }
 
     #[test]
     fn reports_count_once_and_late_ticks_exactly() {
         let mut heard = Heard::default();
         for metrics in [
-            report(1000, 7, 90),
-            report(1100, 7, 4),
-            report(1100, 7, 4),
-            report(1200, 9, 60),
+            report(1000, 7),
+            report(1100, 7),
+            report(1100, 7),
+            report(1200, 9),
             Value::Null,
         ] {
             heard.hear(&metrics);
         }
         // The first report describes a tick before the window.
-        let sampled = heard.sampled();
-        assert_eq!(sampled["samples"], 2);
+        let reported = heard.reported();
+        assert_eq!(reported["reports"], 2);
         assert_eq!((heard.rate(), heard.counted()), (Some(20.0), (200, 2)));
-        assert_eq!(sampled["p50_ms"], 4.0);
-        assert_eq!(sampled["longest_ms"], 60.0);
-        assert_eq!(sampled["missed_share"], 0.01);
+        assert_eq!(reported["missed_share"], 0.01);
         assert_eq!(Heard::default().rate(), None);
-        assert_eq!(Heard::default().sampled()["p95_ms"], Value::Null);
+        assert_eq!(Heard::default().reported()["missed_share"], Value::Null);
     }
 
     #[test]
     fn the_first_broken_target_has_a_name() {
         let mut fine = Heard::default();
-        fine.hear(&report(1000, 0, 4));
-        fine.hear(&report(1100, 0, 4));
+        fine.hear(&report(1000, 0));
+        fine.hear(&report(1100, 0));
         let mut heard = BTreeMap::from([(LOBBY.to_owned(), fine.clone())]);
         assert_eq!(broken(&limits(200.0, 900.0, 0, 0.0, &heard)), None);
         // More memory than allowed without players is reported and does not
@@ -1435,10 +1410,10 @@ mod tests {
         let idle = limits(300.0, 900.0, 0, 0.0, &heard);
         assert_eq!(broken(&idle), None);
         assert!(idle.iter().any(|limit| limit["broke"] == true));
-        fine.hear(&report(1200, 40, 45));
+        fine.hear(&report(1200, 40));
         heard.insert(SURVIVAL.to_owned(), fine);
         let slow = limits(200.0, 9000.0, 0, 0.0, &heard);
-        assert_eq!(broken(&slow), Some("tick p95 of bench-survival in ms"));
+        assert_eq!(broken(&slow), Some("share of late ticks of bench-survival"));
         let lost = limits(200.0, 9000.0, 2, 0.0, &heard);
         assert_eq!(broken(&lost), Some("bots that could not join or were lost"));
         let line = limits(200.0, 900.0, 0, 3.0, &heard);

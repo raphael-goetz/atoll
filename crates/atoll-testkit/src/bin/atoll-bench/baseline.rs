@@ -882,8 +882,8 @@ fn host_tables(records: &[Value]) -> String {
         return String::new();
     }
     let mut text = String::from(
-        "| Round | Bots in arenas, queue, lobby, survival | All processes MiB | Cores | Lowest ticks/s | Worst sampled tick p95 ms | Most late ticks | First broken target |\n\
-         |---|---|---|---|---|---|---|---|\n",
+        "| Round | Bots in arenas, queue, lobby, survival | All processes MiB | Cores | Lowest ticks/s | Most late ticks | First broken target |\n\
+         |---|---|---|---|---|---|---|\n",
     );
     let mut idle = BTreeMap::new();
     for record in hosts {
@@ -895,11 +895,11 @@ fn host_tables(records: &[Value]) -> String {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|process| process["sampled_ticks"].is_object())
+                .filter(|process| process["reported_ticks"].is_object())
         };
         let worst = |field: &str| {
             servers()
-                .filter_map(|server| server["sampled_ticks"][field].as_f64())
+                .filter_map(|server| server["reported_ticks"][field].as_f64())
                 .fold(f64::NAN, f64::max)
         };
         let slowest = servers()
@@ -908,12 +908,11 @@ fn host_tables(records: &[Value]) -> String {
         let value = |field: &str| host[field].as_f64().unwrap_or(f64::NAN);
         let _ = writeln!(
             text,
-            "| {} | {} | {:.0} | {:.2} | {slowest:.1} | {:.1} | {:.2} % | {} |",
+            "| {} | {} | {:.0} | {:.2} | {slowest:.1} | {:.2} % | {} |",
             record["round"],
             places.join(", "),
             value("total_rss_mib"),
             value("total_cores"),
-            worst("p95_ms"),
             worst("missed_share") * 100.0,
             host["broke"].as_str().unwrap_or("none"),
         );
@@ -1647,7 +1646,7 @@ mod tests {
         let mut record = crate::record::sample::record("a", 1, 2.0, 30_000);
         record["scenario"] = json!("host");
         record["processes"][0]["ticks_per_second"] = json!(12.0);
-        record["processes"][0]["sampled_ticks"] = json!({"p95_ms": 61.0, "missed_share": 0.4});
+        record["processes"][0]["reported_ticks"] = json!({"missed_share": 0.4});
         record["disconnects"] = json!(1);
         record["host"] = json!({
             "bots": {"arenas": 32, "queue": 2, "lobby": 11, "survival": 5},
@@ -1668,7 +1667,7 @@ mod tests {
         assert_eq!(faults(&idle), Vec::<String>::new());
         let text = summary(std::slice::from_ref(&record))?;
         for part in [
-            "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 61.0 | 40.00 % | ticks per second of bench-lobby |",
+            "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 40.00 % | ticks per second of bench-lobby |",
             "round 1: 201 MiB after 300 s (control 151, node 50)",
             "| host | 20 | all processes | 1 | 201 | 900 |",
         ] {
