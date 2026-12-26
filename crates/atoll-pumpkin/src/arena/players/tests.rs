@@ -178,7 +178,7 @@ fn restarting_between_ticks_drops_the_old_rounds_entire_backlog() {
         inputs.reserve(Uuid::new_v4(), None, 25.0);
         assert!(inputs.drain(Some(next)).is_empty());
         inputs.push(click.clone());
-        assert_eq!(inputs.drain(Some(next)), [click.clone()]);
+        assert_eq!(inputs.drain(Some(next)), std::slice::from_ref(&click));
     }
 }
 
