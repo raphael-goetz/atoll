@@ -292,6 +292,15 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+        crate::scenes::install(
+            &engine,
+            content,
+            &actors.hud,
+            sounds.clone(),
+            crate::games::scene_events(games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
