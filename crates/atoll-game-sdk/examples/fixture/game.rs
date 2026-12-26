@@ -90,7 +90,8 @@ impl RawGame for Fixture {
             "bomb" => {
                 let mut hoard: Vec<Vec<u8>> = Vec::new();
                 loop {
-                    hoard.push(black_box(vec![1_u8; 1 << 20]));
+                    // Not written to: that would use up the fuel first.
+                    hoard.push(black_box(Vec::with_capacity(1 << 20)));
                 }
             }
             "leak" => {
