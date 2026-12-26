@@ -730,6 +730,91 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
 }
 
 #[test]
+fn the_latest_list_cannot_silently_clear_a_generation_kept_only_on_a_copy() -> TestResult {
+    use atoll_store::backup::{Erasure, Expiry};
+    const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
+
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir(to)?;
+        for child in fs::read_dir(from)? {
+            let child = child?;
+            let destination = to.join(child.file_name());
+            if child.file_type()?.is_dir() {
+                copy_tree(&child.path(), &destination)?;
+            } else {
+                fs::copy(child.path(), destination)?;
+            }
+        }
+        Ok(())
+    }
+
+    let root = tempfile::tempdir()?;
+    let store = Store::open(root.path().join("data"))?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path().join("repo"), &key.recipient())?;
+    let old = store.backup(&repo, &options(3_500))?;
+    let copy = root.path().join("copy");
+    copy_tree(repo.root(), &copy)?;
+    let mut entry = Erasure {
+        subject: None,
+        repository: None,
+        generations: None,
+        erased_at: "2026-01-01T00:00:00Z".parse()?,
+        expire_at: "2026-01-31T00:00:00Z".parse()?,
+        replay: Some(json!({"selector":"opaque"})),
+    };
+    let revision = store.write(|tx| {
+        tx.publish_erasure(
+            repo.clone(),
+            key.recipient(),
+            store.erasure_key()?,
+            "fixture",
+            &mut entry,
+        )
+        .unwrap();
+        tx.put(EXPIRY, "fixture", &entry, Some(0))
+    })?;
+    let update = || {
+        fs::copy(
+            repo.root().join("erasures.json"),
+            copy.join("erasures.json"),
+        )
+    };
+    update()?;
+    let offline = Repository::open(&copy)?;
+    assert_eq!(offline.verify_erasures(&old.id, &key)?, 1);
+    // A clock correction puts both generations in the same retention slot.
+    let clean = store.backup(&repo, &options(3_400))?;
+    let retention = Retention {
+        hourly: 1,
+        daily: 0,
+        weekly: 0,
+        max_bytes: None,
+    };
+    let expiry = Some(Expiry { revision });
+    assert_eq!(
+        repo.inventory()?.plan(&retention, expiry).kept,
+        [clean.clone()]
+    );
+    assert_eq!(repo.prune(&retention, expiry)?.kept, [clean.id]);
+    store.sync_erasures(&repo)?;
+    update()?;
+    let target = root.path().join("restored");
+    assert!(matches!(
+        offline.restore(Some(&old.id), &key, &target),
+        Err(BackupError::ErasureList)
+    ));
+    assert!(!target.exists());
+    assert!(
+        offline
+            .restore_with_options(Some(&old.id), &key, &target, true)?
+            .erasure_warning
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
 fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() -> TestResult {
     let source = tempfile::tempdir()?;
     let store = Store::open(source.path())?;

@@ -1172,11 +1172,13 @@ impl Store {
             return Err(BackupError::ErasureList);
         }
         let erasure_key = self.erasure_key()?;
-        self.sync_erasures_locked(repo, &erasure_key, &recipient)?;
         let created_at = options.created_at.unwrap_or_else(now);
         let mut suffix = [0u8; 16];
         getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
+        // Announce the exact ID before its manifest can become visible.
+        // On interruption the next synchronization drops the unused ID.
+        self.sync_erasures_locked(repo, &erasure_key, &recipient, Some(&id))?;
         let mut writer = Writer {
             repo,
             erasure_key: &erasure_key,

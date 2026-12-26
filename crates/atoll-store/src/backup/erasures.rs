@@ -158,6 +158,9 @@ struct Sealed {
 #[derive(Default, Serialize, Deserialize)]
 struct List {
     repository: String,
+    // Authenticate the scope of a negative answer too. A separately kept
+    // generation can outlive every entry that used to cover it.
+    covered: BTreeSet<String>,
     entries: BTreeMap<String, Sealed>,
     // Tag of a decision prepared for the commit of a store transaction.
     pending: Option<String>,
@@ -321,6 +324,9 @@ impl Repository {
         if repository != Some(list.repository.as_str()) || self.id() != repository {
             return Err(BackupError::ErasureList);
         }
+        if !published_only && !list.covered.contains(generation) {
+            return Err(BackupError::ErasureList);
+        }
         let mut result = Vec::new();
         for (tag, entry) in list.entries {
             let secret = recovery.unwrap_key(&entry.key)?;
@@ -362,6 +368,7 @@ impl Store {
         repo: &Repository,
         key: &ErasureKey,
         recipient: &Recipient,
+        incoming: Option<&str>,
     ) -> Result<(), BackupError> {
         let generations = repo.generation_ids()?;
         let mut list = self.read(|tx| Ok(repo.current(tx, key, &generations)))??;
@@ -371,6 +378,12 @@ impl Store {
         }
         list.entries
             .retain(|_, entry| !entry.generations.is_disjoint(&generations));
+        // Never re-admit a generation copied back after its decisions
+        // were collected. Only the writer may introduce a fresh random ID.
+        list.covered.retain(|id| generations.contains(id));
+        if let Some(id) = incoming {
+            list.covered.insert(id.to_owned());
+        }
         list.pending = None;
         list.write(&repo.folder, LIST, key)
     }
@@ -378,7 +391,7 @@ impl Store {
     /// Reconcile an interrupted erasure and collect decisions after expiry.
     pub fn sync_erasures(&self, repo: &Repository) -> Result<(), BackupError> {
         let _lock = repo.lock()?;
-        self.sync_erasures_locked(repo, &self.erasure_key()?, &repo.recipient()?)
+        self.sync_erasures_locked(repo, &self.erasure_key()?, &repo.recipient()?, None)
     }
 }
 

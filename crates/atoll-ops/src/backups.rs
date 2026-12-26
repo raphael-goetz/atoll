@@ -785,7 +785,7 @@ fn recovery(plan: &PrunePlan) -> String {
     if plan.removed.is_empty() {
         "Nothing is deleted".into()
     } else {
-        "A deleted generation cannot be brought back. The scheduler applies the retention in force every hour without asking again, so to keep one of these, copy the repository elsewhere first".into()
+        "A deleted generation cannot be brought back. The scheduler applies the retention in force every hour without asking again, so keep recovery copies synchronized with the original, including erasures and expired generations".into()
     }
 }
 
