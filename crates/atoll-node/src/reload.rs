@@ -52,7 +52,7 @@ pub struct Reload {
     pub source: Result<ReloadSource, String>,
 }
 
-const LIVE_CACHE: &str = "kraken-live-v1";
+pub(crate) const LIVE_CACHE: &str = "kraken-live-v1";
 
 fn stage_path(release: ReleaseId) -> PathBuf {
     content::data_dir(Path::new(""))

@@ -37,7 +37,7 @@ use tempfile::NamedTempFile;
 use toml::{Table, Value};
 use tracing::warn;
 
-use crate::transfer::Control;
+use crate::{reload::LIVE_CACHE, transfer::Control};
 
 /// Record of the last release provisioned into this data directory.
 const PIN_FILE: &str = "content.json";
@@ -248,13 +248,10 @@ async fn provision_into(
         items: bundle.items,
     };
     // Another release, or a damaged copy of this one: start from an empty
-    // cache so the server cannot restore a different slot.
-    let _ = fs::remove_file(data.join(PIN_FILE));
-    match fs::remove_dir_all(data.join(CACHE_DIR)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-    let mut client = provisioned.open(&data).await?;
+    // cache so the server cannot restore a different slot. Fill it next to
+    // the one that works, which stays until the new one is complete.
+    let next_dir = staging(&data)?;
+    let mut client = provisioned.open(&next_dir).await?;
     let mut next: Option<ServerMessage> = Some(
         serde_json::from_value(bundle.snapshot)
             .map_err(|_| ContentError::Rejected("invalid snapshot frame".into()))?,
@@ -286,10 +283,50 @@ async fn provision_into(
     }
     drop(client);
     if let Some(items) = &provisioned.items {
-        store_items(&mut fetcher, &data, items).await?;
+        store_items(&mut fetcher, &next_dir, items).await?;
     }
+    install(&next_dir, &data, provisioned.items.is_some())?;
     record(&data, &provisioned)?;
     Ok(Some(provisioned))
+}
+
+/// Remove a directory, or the link or file that a server left in its place.
+fn clear(path: &Path) -> io::Result<()> {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(entry) if entry.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match removed {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// An empty directory on the same file system as the cache in `data`. An
+/// interrupted attempt can have left files in it.
+fn staging(data: &Path) -> io::Result<PathBuf> {
+    let parent = data.join(LIVE_CACHE);
+    if fs::symlink_metadata(&parent).is_ok_and(|entry| !entry.is_dir()) {
+        fs::remove_file(&parent)?;
+    }
+    let path = parent.join("staging");
+    clear(&path)?;
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+/// Move a complete release into place. The pin goes first and the caller
+/// writes the new one last, so an interruption leaves no pin.
+fn install(staged: &Path, data: &Path, items: bool) -> io::Result<()> {
+    clear(&data.join(PIN_FILE))?;
+    clear(&data.join(CACHE_DIR))?;
+    fs::rename(staged.join(CACHE_DIR), data.join(CACHE_DIR))?;
+    if items {
+        clear(&data.join("items"))?;
+        fs::rename(staged.join("items"), data.join("items"))?;
+    }
+    clear(staged)
 }
 
 /// Stage a separate, complete cache. Do not touch the startup pin or any
@@ -391,6 +428,95 @@ pub(crate) fn configure(directory: &Path, content: Option<&Provisioned>) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_item_download_keeps_the_previous_release_bootable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{net::Ipv4Addr, time::Duration};
+
+        use atoll_kraken::{Kraken, distribution::Grant};
+        use atoll_types::{AccountId, GroupId, InstanceId, NodeId, OperationId, TemplateId};
+        use axum::{Router, routing::post};
+        use serde_json::json;
+
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("attempt");
+        fs::create_dir(&directory)?;
+        let network = NetworkId::generate();
+        let instance = InstanceId::generate();
+        let pin = BlobId::digest(b"fixture");
+        let mut work: Work = serde_json::from_value(json!({
+            "id": instance, "group_id": GroupId::generate(), "node_id": NodeId::generate(),
+            "generation": 1, "port": 24038, "intent": "run",
+            "template_id": TemplateId::generate(), "revision": 1, "environment": "dev",
+            "restarts": 0, "phase": "assigned", "observed_at": Timestamp::now(),
+            "manifest": {
+                "runtime_digest": pin, "configuration": pin,
+                "protocol": atoll_control::JAVA_PROTOCOL, "distro": "lobby",
+                "capacity": {"players": 16},
+                "resources": {
+                    "steady": {"cpu_millis": 200, "memory_mib": 128},
+                    "startup": {"cpu_millis": 300, "memory_mib": 256}
+                }
+            }
+        }))?;
+        let cms = Kraken::new(atoll_store::Store::open(root.path().join("cms"))?, network);
+        let grant = Grant::new(&instance.to_string(), ConsumerKind::Server, "dev");
+        let author = AccountId::generate();
+        let mut previous = None;
+        // The second release delivers its manifest, then fails the registry digest check.
+        for bytes in [b"first".as_slice(), b"second"] {
+            let draft = cms.create_draft("dev", "Lobby", author)?;
+            let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+            let release = cms.publish(draft.id, candidate.digest, author)?.release;
+            work.manifest.content_release = Some(release);
+            let snapshot = grant.pinned(&cms, &grant.hello(), release)?;
+            let bundle = ContentBundle {
+                release,
+                consumer: instance.to_string(),
+                environment: "dev".into(),
+                capabilities: BTreeSet::new(),
+                projection: snapshot.cursor.projection,
+                snapshot: serde_json::to_value(ServerMessage::Snapshot(snapshot))?,
+                items: Some(ItemBuild {
+                    manifest: BlobId::digest(bytes),
+                    registry: BlobId::digest(b"first"),
+                }),
+            };
+            let respond = |output: serde_json::Value| {
+                json!({"output":output, "trace_id":OperationId::generate(), "summary":""})
+                    .to_string()
+            };
+            let content = respond(json!(bundle));
+            let artifact = respond(json!(STANDARD.encode(bytes)));
+            let router = Router::new()
+                .route(
+                    "/v1/operations/node.content",
+                    post(move || async move { content }),
+                )
+                .route(
+                    "/v1/operations/node.artifact",
+                    post(move || async move { artifact }),
+                );
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let client = atoll_client::Client::new(&format!("http://{}", listener.local_addr()?))?;
+            let control = Control::new(client, Duration::ZERO);
+            let service = tokio::spawn(async move { axum::serve(listener, router).await });
+            let result = provision(&control, network, &work, &directory).await;
+            service.abort();
+            if let Some(first) = previous {
+                assert!(
+                    matches!(result, Err(ContentError::Rejected(message)) if message == "artifact digest mismatch")
+                );
+                work.manifest.content_release = Some(first);
+                let offline = provision(&control, network, &work, &directory).await?;
+                assert_eq!(offline.unwrap().release, first);
+            } else {
+                previous = Some(result?.unwrap().release);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn the_templates_item_language_survives_provisioning() {
