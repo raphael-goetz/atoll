@@ -78,14 +78,17 @@ impl Actor {
 
 const INPUTS_PER_TICK: usize = 16;
 const BACKLOG: usize = 64;
+const PLAYER_SHARE: usize = 8;
 
-/// An intercepted death cannot be dropped behind clicks. Each downed player
-/// owns at most one pair, and its hit and down are delivered together.
+/// Ordinary inputs share a bounded FIFO. Death notifications have their own
+/// lane, including deaths confirmed only after checking for a totem.
 #[derive(Default)]
 struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
-    ordinary: VecDeque<(u64, MatchInput)>,
+    ordinary: VecDeque<(u64, Uuid, MatchInput)>,
+    shares: BTreeMap<Uuid, usize>,
+    pending_lethal: BTreeMap<Uuid, (u64, f32)>,
     downs: VecDeque<Reserved>,
 }
 
@@ -93,15 +96,96 @@ struct Reserved {
     after: u64,
     player: Uuid,
     attacker: Option<Uuid>,
-    damage: f32,
+    damage: Option<f32>,
+    intercepted: bool,
 }
 
 impl Inputs {
-    fn push(&mut self, event: MatchInput) {
-        if self.owner.is_some() && self.ordinary.len() < BACKLOG {
-            self.sequence += 1;
-            self.ordinary.push_back((self.sequence, event));
+    fn producer(event: &MatchInput) -> Uuid {
+        match event {
+            MatchInput::Hit {
+                player, attacker, ..
+            } => attacker.unwrap_or(*player),
+            MatchInput::ItemUsed { player, .. }
+            | MatchInput::BlockUsed { player, .. }
+            | MatchInput::Down { player, .. } => *player,
         }
+    }
+
+    fn has_share(&self, player: Uuid) -> bool {
+        self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
+    }
+
+    fn remove(&mut self, index: usize) -> Option<(u64, MatchInput)> {
+        let (seq, producer, event) = self.ordinary.remove(index)?;
+        if let Some(count) = self.shares.get_mut(&producer) {
+            *count -= 1;
+            if *count == 0 {
+                self.shares.remove(&producer);
+            }
+        }
+        Some((seq, event))
+    }
+
+    fn push(&mut self, event: MatchInput) {
+        if self.owner.is_none() {
+            return;
+        }
+        self.sequence += 1;
+        let producer = Self::producer(&event);
+        if !self.has_share(producer) {
+            return;
+        }
+        if self.ordinary.len() == BACKLOG {
+            // Make room for a quieter player, but never displace another
+            // player's only pending click. Keep the oldest events first.
+            let current = self.shares.get(&producer).copied().unwrap_or_default();
+            let Some((&largest, _)) = self
+                .shares
+                .iter()
+                .max_by_key(|(_, n)| **n)
+                .filter(|(_, n)| **n > current + 1)
+            else {
+                return;
+            };
+            let Some(index) = self.ordinary.iter().rposition(|(_, id, _)| *id == largest) else {
+                return;
+            };
+            self.remove(index);
+        }
+        *self.shares.entry(producer).or_default() += 1;
+        self.ordinary.push_back((self.sequence, producer, event));
+    }
+
+    fn hit(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32, lethal: bool) {
+        self.push(MatchInput::Hit {
+            player,
+            attacker,
+            damage,
+        });
+        if lethal {
+            // Death is confirmed later. Even a full ordinary queue must
+            // retain the damage for the eventual hit/down pair.
+            self.pending_lethal.insert(player, (self.sequence, damage));
+        } else {
+            self.pending_lethal.remove(&player);
+        }
+    }
+
+    fn died(&mut self, player: Uuid, attacker: Option<Uuid>) {
+        let damage = self.pending_lethal.remove(&player).map(|(seq, damage)| {
+            if let Some(index) = self.ordinary.iter().position(|(id, ..)| *id == seq) {
+                self.remove(index);
+            }
+            damage
+        });
+        self.downs.push_back(Reserved {
+            after: self.sequence,
+            player,
+            attacker,
+            damage,
+            intercepted: false,
+        });
     }
 
     fn reserve(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32) {
@@ -109,12 +193,14 @@ impl Inputs {
             after: self.sequence,
             player,
             attacker,
-            damage,
+            damage: Some(damage),
+            intercepted: true,
         });
     }
 
     fn leave(&mut self, id: Uuid) {
-        self.ordinary.retain_mut(|(_, input)| match input {
+        self.pending_lethal.remove(&id);
+        self.ordinary.retain_mut(|(_, _, input)| match input {
             MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
                 *player != id
             }
@@ -128,12 +214,35 @@ impl Inputs {
                 *player != id
             }
         });
+        self.shares.clear();
+        for (_, producer, _) in &self.ordinary {
+            *self.shares.entry(*producer).or_default() += 1;
+        }
         self.downs.retain_mut(|down| {
             if down.attacker == Some(id) {
                 down.attacker = None;
             }
             down.player != id
         });
+    }
+
+    fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
+        for _ in 0..count {
+            let Some((seq, event)) = self.remove(0) else {
+                break;
+            };
+            if let MatchInput::Hit { player, .. } = &event
+                && self
+                    .pending_lethal
+                    .get(player)
+                    .is_some_and(|(id, _)| *id == seq)
+            {
+                // A totem may have saved the victim, or the death may still
+                // be in progress. Never deliver this hit a second time.
+                self.pending_lethal.remove(player);
+            }
+            batch.push(event);
+        }
     }
 
     fn drain(&mut self, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
@@ -147,31 +256,44 @@ impl Inputs {
             return Vec::new();
         }
         let mut batch = Vec::new();
-        let backlog = self.ordinary.len() + 2 * self.downs.len() > INPUTS_PER_TICK;
-        while batch.len() + 2 <= INPUTS_PER_TICK {
+        let cost = |d: &Reserved| 1 + usize::from(d.damage.is_some());
+        let reserved = self
+            .downs
+            .iter()
+            .take(INPUTS_PER_TICK + 1)
+            .map(cost)
+            .sum::<usize>();
+        let backlog = self.ordinary.len() + reserved > INPUTS_PER_TICK;
+        while let Some(down) = self.downs.front() {
+            if batch.len() + cost(down) > INPUTS_PER_TICK {
+                break;
+            }
             let Some(Reserved {
                 after,
                 player,
                 attacker,
                 damage,
+                ..
             }) = self.downs.pop_front()
             else {
                 break;
             };
             // Preserve capture order unless clicks would defer a downed player.
             if !backlog {
-                let earlier = self.ordinary.partition_point(|(seq, _)| *seq <= after);
-                batch.extend(self.ordinary.drain(..earlier).map(|(_, event)| event));
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                self.drain_ordinary(earlier, &mut batch);
             }
-            batch.push(MatchInput::Hit {
-                player,
-                attacker,
-                damage,
-            });
+            if let Some(damage) = damage {
+                batch.push(MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage,
+                });
+            }
             batch.push(MatchInput::Down { player, attacker });
         }
         let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
-        batch.extend(self.ordinary.drain(..count).map(|(_, event)| event));
+        self.drain_ordinary(count, &mut batch);
         batch
     }
 }
@@ -502,11 +624,7 @@ impl PlayerPolicy for GamePlayers {
             }
             return true;
         }
-        state.inputs.push(MatchInput::Hit {
-            player,
-            attacker,
-            damage,
-        });
+        state.inputs.hit(player, attacker, damage, lethal);
         false
     }
 
@@ -518,10 +636,9 @@ impl PlayerPolicy for GamePlayers {
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
-        state.inputs.push(MatchInput::Down {
-            player: victim.gameprofile.id,
-            attacker: attacker.map(|p| p.gameprofile.id),
-        });
+        state
+            .inputs
+            .died(victim.gameprofile.id, attacker.map(|p| p.gameprofile.id));
     }
 
     fn may_interact(&self, player: &Player) -> bool {

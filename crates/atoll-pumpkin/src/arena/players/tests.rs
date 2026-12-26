@@ -288,6 +288,27 @@ fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
             pos: [1, 2, 3],
         });
     }
+    assert_eq!(inputs.ordinary.len(), PLAYER_SHARE);
+    let other = Uuid::new_v4();
+    let quiet = MatchInput::BlockUsed {
+        player: other,
+        pos: [0; 3],
+    };
+    inputs.push(quiet.clone());
+    let clicks = inputs.drain(Some((1, 0)));
+    assert_eq!(clicks.len(), PLAYER_SHARE + 1);
+    assert_eq!(clicks.last(), Some(&quiet));
+    for _ in 0..BACKLOG / PLAYER_SHARE {
+        let producer = Uuid::new_v4();
+        for _ in 0..PLAYER_SHARE {
+            inputs.push(MatchInput::ItemUsed {
+                player: producer,
+                slot: 2,
+                item: "minecraft:stick".into(),
+            });
+        }
+    }
+    inputs.push(quiet.clone());
     assert_eq!(inputs.ordinary.len(), BACKLOG);
     inputs.reserve(player, None, 42.);
     let batch = inputs.drain(Some((1, 0)));
@@ -296,9 +317,128 @@ fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
         batch[..2],
         [MatchInput::Hit { damage: 42., .. }, MatchInput::Down { .. }]
     ));
+    let mut remaining = Vec::new();
+    while !inputs.ordinary.is_empty() {
+        let events = inputs.drain(Some((1, 0)));
+        assert!(!events.is_empty() && events.len() <= INPUTS_PER_TICK);
+        remaining.extend(events);
+    }
+    assert_eq!(remaining.last(), Some(&quiet));
+    assert!(inputs.shares.is_empty());
     inputs.leave(player);
     assert!(inputs.drain(Some((1, 0))).is_empty());
     assert!(Inputs::default().drain(Some((1, 0))).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_click_queue_preserves_a_real_lethal_hit_and_one_down() -> Result {
+    let f = Fixture::new().await?;
+    let attacker = f.bot(4.)?;
+    let victim = f.bot(5.)?;
+    let player = victim.id();
+    let source = Some(attacker.id());
+    {
+        let mut state = f.game.state();
+        for i in 0..BACKLOG / PLAYER_SHARE {
+            let player = if i == 0 {
+                attacker.id()
+            } else {
+                Uuid::new_v4()
+            };
+            for _ in 0..PLAYER_SHARE {
+                state.inputs.push(MatchInput::BlockUsed {
+                    player,
+                    pos: [1, 2, 3],
+                });
+            }
+        }
+        assert_eq!(state.inputs.ordinary.len(), BACKLOG);
+    }
+    assert!(victim.player.damage_with_context(
+        victim.player.as_ref(),
+        40.,
+        DamageType::PLAYER_ATTACK,
+        None,
+        Some(attacker.player.as_ref()),
+        Some(attacker.player.as_ref())
+    ));
+    let batch = f.game.tick(&f.world, Some((1, 0)));
+    assert_eq!(batch.len(), INPUTS_PER_TICK);
+    assert_eq!(
+        &batch[..2],
+        &[
+            MatchInput::Hit {
+                player,
+                attacker: source,
+                damage: 40.
+            },
+            MatchInput::Down {
+                player,
+                attacker: source
+            },
+        ]
+    );
+    assert!(f.game.state().inputs.downs.is_empty());
+    assert!(f.game.state().inputs.pending_lethal.is_empty());
+    Ok(())
+}
+
+#[test]
+fn simultaneous_deaths_wait_their_turn_without_splitting_pairs() {
+    let owner = Some((1, 0));
+    let mut inputs = Inputs::default();
+    inputs.drain(owner);
+    let victims: Vec<_> = (0..INPUTS_PER_TICK + 1).map(|_| Uuid::new_v4()).collect();
+    for (index, &player) in victims.iter().enumerate() {
+        if index % 2 == 0 {
+            inputs.hit(player, None, 25., true);
+            inputs.died(player, None);
+        } else {
+            inputs.reserve(player, None, 25.);
+        }
+    }
+    let mut received = Vec::new();
+    while !inputs.downs.is_empty() {
+        let batch = inputs.drain(owner);
+        assert!(!batch.is_empty() && batch.len() <= INPUTS_PER_TICK);
+        for pair in batch.chunks(2) {
+            let [
+                MatchInput::Hit { player, .. },
+                MatchInput::Down { player: victim, .. },
+            ] = pair
+            else {
+                panic!("split lethal pair: {pair:?}");
+            };
+            assert_eq!(player, victim);
+            received.push(*player);
+        }
+    }
+    assert_eq!(received, victims);
+    assert!(inputs.drain(owner).is_empty());
+}
+
+#[test]
+fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_death() {
+    let mut inputs = Inputs::default();
+    let owner = Some((1, 0));
+    inputs.drain(owner);
+    let player = Uuid::new_v4();
+    let saved = Uuid::new_v4();
+    inputs.hit(saved, None, 30., true);
+    inputs.hit(player, None, 40., true);
+    assert!(matches!(
+        inputs.drain(owner).as_slice(),
+        [MatchInput::Hit { .. }, MatchInput::Hit { .. }]
+    ));
+    inputs.died(player, None);
+    assert_eq!(
+        inputs.drain(owner),
+        [MatchInput::Down {
+            player,
+            attacker: None
+        }]
+    );
+    assert!(inputs.drain(owner).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -23,7 +23,7 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::{Hand, math::position::BlockPos};
 
-use super::{BACKLOG, GamePlayers};
+use super::GamePlayers;
 use crate::items::game_item_name;
 
 /// Slot changes are predicted locally while the server ignores interactions.
@@ -218,7 +218,7 @@ impl GamePlayers {
             .get(player)
             .and_then(|a| a.inventory.cooldowns.get(group))
             .is_some_and(|cooldown| !cooldown.expired(now));
-        if state.inputs.owner.is_none() || state.inputs.ordinary.len() >= BACKLOG {
+        if state.inputs.owner.is_none() || !state.inputs.has_share(id) {
             return allowed && !cooling;
         }
         let Some(connection) = self.attached(player) else {

@@ -238,7 +238,7 @@ impl GamePlayers {
                 state
                     .inputs
                     .downs
-                    .retain(|down| down.player != player.gameprofile.id);
+                    .retain(|down| !down.intercepted || down.player != player.gameprofile.id);
             }
         }
         if !enabled && (down || watching || !restore_place) {
