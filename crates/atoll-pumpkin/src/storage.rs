@@ -433,6 +433,13 @@ pub(crate) fn build_format() -> ChunkConfig {
 /// Copy a stopped Build world's files for local recovery. Exclude ownership
 /// and checkpoint history and convert older native regions only on the copy.
 pub fn copy_build_world(source: &Path) -> Result<TempDir, EngineError> {
+    // A slash at the end would make the checks below follow a linked folder.
+    let source: &Path = &source.components().collect::<PathBuf>();
+    if fs::symlink_metadata(source)?.is_symlink() {
+        return Err(EngineError::InvalidConfig(
+            "recovery requires the world folder itself instead of a link",
+        ));
+    }
     #[cfg(unix)]
     let _lease = instance::lock_world(source, true)?;
     #[cfg(not(unix))]
@@ -609,6 +616,22 @@ mod tests {
     use crate::{WorldKind, world};
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_refuses_a_linked_world_with_or_without_a_slash() -> Result {
+        let temp = tempfile::tempdir()?;
+        let world = temp.path().join("world");
+        fs::create_dir(&world)?;
+        fs::write(world.join("level.dat"), b"")?;
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&world, &link)?;
+        for path in [link.clone(), link.join("")] {
+            let error = copy_build_world(&path).err().ok_or("a link was followed")?;
+            assert!(error.to_string().contains("a link"), "{error}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_platform_is_never_written_into_the_source() -> Result {
