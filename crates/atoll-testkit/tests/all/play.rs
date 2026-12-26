@@ -1,14 +1,18 @@
 //! A match host driving the same tick boundary the game worker uses. Observe
 //! three Java sockets so an accidental world or server broadcast is visible.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 
+use atoll_content::{HudCommand, HudHandle, HudHandleId};
 use atoll_pumpkin::{
-    Distro, Engine, MatchActions, MatchId, MatchTemplate, RunningEngine, TickContext,
-    game_block_state,
+    Distro, Engine, HudContent, HudScope, MatchActions, MatchId, MatchTemplate, RunningEngine,
+    TickContext, game_block_state,
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
-use atoll_types::play::{Bar, BarColor, Category, Presentation, Restrictions, TitleCard, Weather};
+use atoll_types::{
+    PlayerId, ReleaseId,
+    play::{Bar, BarColor, Category, Presentation, Restrictions, TitleCard, Weather},
+};
 use atoll_wire::{
     effects::Effect,
     hud::HudPacket,
@@ -17,7 +21,7 @@ use atoll_wire::{
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::arena::offline_uuid;
+use super::{arena::offline_uuid, hud};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WAIT: Duration = Duration::from_secs(20);
@@ -251,6 +255,12 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     let mut second = join(&server, id, "Builder").await?;
     let mut outside = join(&server, other, "Visitor").await?;
     let (runner, builder, visitor) = (first.uuid(), second.uuid(), outside.uuid());
+    let release = ReleaseId::generate();
+    let huds = server.install_huds(HudContent {
+        registry: Arc::new(hud::registry()?),
+        release: Some(release),
+        direct_pack: false,
+    })?;
 
     // Work outside ordinary spawn protection. The host can edit the loaded
     // map even while the players are forbidden to build.
@@ -294,6 +304,23 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     build(&mut second, 1, true).await?;
     assert_eq!(view.block(ABOVE), Some((0, true)));
 
+    // Both updates are covered by the game. Only the newest line should
+    // surface when it releases the action bar.
+    let viewer = PlayerId(runner);
+    let handle = HudHandle {
+        viewer,
+        scope: huds.open_scope(viewer, HudScope::Server)?,
+        id: HudHandleId::generate(),
+    };
+    huds.apply(HudCommand::Create {
+        handle,
+        view: hud::view(release, hud::ACTION, "en", 1),
+    })?;
+    huds.apply(HudCommand::Update {
+        handle,
+        view: hud::view(release, hud::ACTION, "en", 2),
+    })?;
+
     // Clear just the departing player's claims. Repeating the operation
     // must not send duplicate removals or affect the remaining participant.
     boundary(&server, id, move |_, game| {
@@ -313,7 +340,7 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
         end.hud,
         [
             HudPacket::ClearTitles,
-            HudPacket::ActionBar(String::new()),
+            HudPacket::ActionBar("Coins 2".into()),
             HudPacket::BossRemoved(a)
         ]
     );
@@ -322,7 +349,7 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     assert_eq!(seen(&mut outside).await?, Seen::default());
     first.disconnect().await?;
     timeout(WAIT, async {
-        while server.match_info(id)?.players != 1 {
+        while server.match_info(id)?.players != 1 || huds.viewer_count() != 0 {
             server.commands().try_enqueue(|_| ())?.wait().await?;
         }
         Result::Ok(())
