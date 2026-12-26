@@ -170,8 +170,22 @@ new directory:
 atoll restore --repository /srv/atoll-backups \
   --recovery-key /media/offline/atoll-recovery.key \
   --target /var/lib/atoll/control-restored
+```
+
+Keep the restored installation isolated from clients and other nodes.
+A backup from before a credential rotation restores the old bearer. It
+works again if the delegation is still valid. A later revocation can also
+be undone. Start Atoll only on the isolated host for recovery.
+
+```sh
 atoll up --data-dir /var/lib/atoll/control-restored
 ```
+
+Before reconnecting clients, have each issuer check `token.list` against
+changes since the backup. Revoke credentials that should no longer work.
+For each affected active delegation, plan and confirm `token.rotate` on
+the same ID and update its consumer. If the response is lost, plan a new
+rotation of that ID. Verify the replacement before reopening access.
 
 Without `--generation`, the newest generation that can be read is restored.
 The report names manifests that cannot be read under `unreadable`; one of them

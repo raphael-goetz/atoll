@@ -74,9 +74,11 @@ Rotation checks that the issuer can still delegate every grant.
 Credential secrets contain 32 random bytes. The store holds separate BLAKE3
 lookup and verification hashes. Verification uses a constant-time equality
 check. Login and token issuance return the secret once. An exact apply retry
-returns a conflict because receipts omit bearer values. Revoke a lost token
-through its inventory entry and issue another. Password-bearing plan
-fingerprints use a random in-memory key, so a process restart requires a new
+returns a conflict because receipts omit bearer values. If the rotation
+response is lost, plan and confirm another `token.rotate` for the same
+active ID. Revoking it and issuing a new ID would break a registered
+node's binding. Password-bearing plan fingerprints use a random in-memory
+key, so a process restart requires a new
 plan. No passwords, bearer values or second-factor proofs belong in logs,
 diagnostics, audit payloads or command arguments.
 
