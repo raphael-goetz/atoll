@@ -551,6 +551,13 @@ fn loaded(mut canonical: ItemStack, stack: &ItemStack) -> ItemStack {
     canonical
 }
 
+fn fallback(stack: &ItemStack, id: ItemIdentity) -> ItemStack {
+    loaded(
+        retired(stack.item, stack.item_count, id, stack.get_damage()),
+        stack,
+    )
+}
+
 /// The defined fallback for a retired or unknown definition. Material, count,
 /// identity and recorded wear stay; presentation becomes a labeled barrier and
 /// every behavior component is dropped. The identity is never removed.
@@ -762,6 +769,8 @@ pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
     clicks: Clicks,
+    /// Only players with an inventory waiting for the new base pack.
+    pending: Mutex<BTreeSet<Uuid>>,
 }
 
 /// A use that passed every check, before its effects.
@@ -820,23 +829,71 @@ impl ItemRuntime {
         };
         let inventory = player.inventory();
         let mut changed = 0;
+        let mut waiting = false;
+        let server = player.world().server.upgrade();
         for slot in 0..inventory.size() {
             let stack = inventory.get_stack(slot);
             let Classified::Custom { identity, .. } = classify(&stack) else {
                 continue;
             };
-            let canonical = active.canonical(identity, &stack).unwrap_or_else(|| {
-                retired(stack.item, stack.item_count, identity, stack.get_damage())
-            });
+            let canonical = match active.canonical(identity, &stack) {
+                Some(canonical)
+                    if server.as_ref().is_some_and(|server| {
+                        active.visible(identity.id, server, player.gameprofile.id)
+                    }) =>
+                {
+                    canonical
+                }
+                Some(_) => {
+                    // The proxy still has the old pack. Preserve the old look.
+                    // The interaction hook independently checks the new gate.
+                    waiting = true;
+                    continue;
+                }
+                None => fallback(&stack, identity),
+            };
             if !same_stack(&canonical, &stack) {
                 inventory.set_stack(slot, canonical);
                 changed += 1;
             }
         }
+        if waiting {
+            self.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(player.gameprofile.id);
+        }
         if sync && changed > 0 {
             player.sync_inventory_to_client();
         }
         changed
+    }
+
+    fn refresh_ready(&self, server: &Server) {
+        let pending =
+            std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        if pending.is_empty() {
+            return;
+        }
+        let Some(active) = self.current() else { return };
+        let mut waiting = BTreeSet::new();
+        for uuid in pending {
+            let Some(player) = server.get_player_by_uuid(uuid) else {
+                continue;
+            };
+            if active.release.is_some_and(|release| {
+                crate::packs::current(server, PlayerId(uuid))
+                    .is_some_and(|gate| gate.base_usable(release))
+            }) {
+                self.refresh(&player, true);
+            } else {
+                waiting.insert(uuid);
+            }
+        }
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(waiting);
     }
 
     /// Decide one interaction of the engine hook and report it.
@@ -1105,10 +1162,7 @@ impl ItemHook for Hook {
             Classified::Custom {
                 identity,
                 inert: true,
-            } => same_stack(
-                &retired(stack.item, stack.item_count, identity, stack.get_damage()),
-                stack,
-            ),
+            } => same_stack(&fallback(stack, identity), stack),
             Classified::Custom {
                 identity,
                 inert: false,
@@ -1217,7 +1271,53 @@ pub struct Delivery {
     pub stack: SlotStack,
 }
 
+/// Item templates already checked and encoded for the engine. Building them
+/// may be expensive and belongs on the preparation worker.
+pub struct PreparedItems(Arc<Installed>);
+
+impl PreparedItems {
+    /// With no Java build the release has no items. Retire held stacks even
+    /// when the last item was deleted.
+    pub fn prepare(
+        release: Option<ReleaseId>,
+        registry: Option<Arc<ItemRegistry>>,
+        locale: &str,
+    ) -> Result<Self, ItemError> {
+        let registry = match registry {
+            Some(registry) => registry,
+            None => Arc::new(
+                ItemRegistry::compile(&Default::default(), &BTreeMap::new())
+                    .map_err(|_| ItemError::NoRegistry)?,
+            ),
+        };
+        Installed::prepare(release, registry, locale)
+            .map(Arc::new)
+            .map(Self)
+    }
+}
+
 impl RunningEngine {
+    /// Return the infallible part of an item switch for the host's single
+    /// pre-simulation command. Keep listeners and pending cooldowns.
+    pub fn switch_items(&self, items: PreparedItems) -> impl FnOnce() -> usize + Send + 'static {
+        let runtime = Arc::clone(&self.items);
+        let server = Arc::clone(&self.server);
+        move || {
+            *runtime
+                .registry
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Some(items.0);
+            runtime
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            let mut refreshed = 0;
+            server.for_each_player(|player| refreshed += runtime.refresh(player, true));
+            refreshed
+        }
+    }
+
     /// Switch to a release's item registry at the next tick boundary and
     /// refresh every online inventory. `locale` renders names and lore.
     pub async fn install_items(
@@ -1237,23 +1337,15 @@ impl RunningEngine {
         locale: &str,
     ) -> Result<usize, ItemError> {
         let locale = locale.to_owned();
-        let installed =
-            tokio::task::spawn_blocking(move || Installed::prepare(release, registry, &locale))
-                .await
-                .map_err(|_| ItemError::Unavailable)??;
-        let runtime = Arc::clone(&self.items);
-        let server = Arc::clone(&self.server);
+        let installed = tokio::task::spawn_blocking(move || {
+            PreparedItems::prepare(release, Some(registry), &locale)
+        })
+        .await
+        .map_err(|_| ItemError::Unavailable)??;
+        let switch = self.switch_items(installed);
         let receipt = self
             .commands()
-            .try_enqueue(move |_| {
-                *runtime
-                    .registry
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(installed));
-                let mut refreshed = 0;
-                server.for_each_player(|player| refreshed += runtime.refresh(player, true));
-                refreshed
-            })
+            .try_enqueue(move |_| switch())
             .map_err(|_| ItemError::Unavailable)?;
         Ok(receipt.wait().await.map_err(|_| ItemError::Unavailable)?.1)
     }
@@ -1401,6 +1493,44 @@ mod pack_tests {
 
     use super::*;
     use crate::{Distro, Engine, EngineConfig, EngineError};
+
+    #[test]
+    fn deleting_the_last_item_preserves_identity_and_wear_until_restore() {
+        let id = ContentId::generate();
+        let set = serde_json::from_value(json!({
+            "entries": [{"id": id, "key": "demo:blade", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Blade"}], "material": "minecraft:iron_sword"}}}]
+        }))
+        .unwrap();
+        let registry = Arc::new(ItemRegistry::compile(&set, &BTreeMap::new()).unwrap());
+        let old = PreparedItems::prepare(Some(ReleaseId::generate()), Some(registry), "en")
+            .unwrap()
+            .0;
+        let stack = worn(old.stack(id, 1).unwrap(), 9).unwrap();
+        let identity = ItemIdentity {
+            id,
+            schema_version: 1,
+        };
+        let deleted = PreparedItems::prepare(Some(ReleaseId::generate()), None, "en")
+            .unwrap()
+            .0;
+        assert!(deleted.canonical(identity, &stack).is_none());
+        let saved = fallback(&stack, identity);
+        assert_eq!(
+            classify(&saved),
+            Classified::Custom {
+                identity,
+                inert: true
+            }
+        );
+        assert!(same_stack(&saved, &fallback(&saved, identity)));
+        assert!(!old.matches(identity, &saved));
+        assert!(same_stack(
+            &stack,
+            &old.canonical(identity, &saved).unwrap()
+        ));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_item_without_a_model_is_usable_without_the_pack() -> Result<(), EngineError> {
