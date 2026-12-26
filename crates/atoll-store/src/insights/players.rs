@@ -50,21 +50,32 @@ pub(super) fn project(
     day: &mut Bucket,
 ) -> Result<()> {
     let second = at.into_jiff().as_second();
+    let midnight = second.div_euclid(DAY) * DAY;
     let mut population = tx.get(LIVE, &scope)?.map(|r| r.value).unwrap_or_default();
     let delta = match fact {
         Fact::Enter { player, .. } => {
-            day.unique
-                .add(tx, scope, second.div_euclid(DAY) * DAY, player)?;
+            day.unique.add(tx, scope, midnight, player)?;
             1
         }
         Fact::Carry { .. } => 1,
-        Fact::Leave { .. } => -1,
+        Fact::Leave {
+            player, started_at, ..
+        } => {
+            if started_at.into_jiff().as_second() < midnight {
+                day.unique.departed += 1;
+                if second != midnight || at.into_jiff().subsec_nanosecond() != 0 {
+                    day.unique.add(tx, scope, midnight, player)?;
+                }
+            }
+            -1
+        }
         _ => 0,
     };
     population.online += delta;
     population.last = population.last.max(second);
     tx.put(LIVE, &scope, &population, None)?;
-    if delta == 0 {
+    // An imported carry was already part of the opening population.
+    if delta == 0 || matches!(fact, Fact::Carry { .. }) {
         return Ok(());
     }
 
@@ -116,6 +127,7 @@ pub(super) const SKETCH: Table<Page, [u8; 32]> = Table::new("insights.distinct",
 pub(super) struct Distinct {
     occupied: u32,
     sum: f64,
+    departed: i64,
 }
 
 impl Distinct {
@@ -148,14 +160,19 @@ impl Distinct {
         Ok(())
     }
 
-    pub(super) fn estimate(&self) -> u64 {
+    pub(super) fn estimate(&self, midnight: i64) -> u64 {
+        // A player has at most one live generation. Those online for the
+        // whole day cannot be in the sketch of arrivals and departures.
+        // A transfer or reconnect moves the player into that sketch once.
+        let continuous = (midnight - self.departed).max(0) as u64;
         let empty = REGISTERS - f64::from(self.occupied);
         let alpha = 0.7213 / (1.0 + 1.079 / REGISTERS);
         let raw = alpha * REGISTERS * REGISTERS / (self.sum + empty);
-        if raw <= 2.5 * REGISTERS && empty > 0.0 {
+        let observed = if raw <= 2.5 * REGISTERS && empty > 0.0 {
             (REGISTERS * (REGISTERS / empty).ln()).round() as u64
         } else {
             raw.round() as u64
-        }
+        };
+        continuous + observed
     }
 }

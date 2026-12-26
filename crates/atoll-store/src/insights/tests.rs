@@ -24,7 +24,15 @@ fn late_transfer_recomputes_peaks_without_identifying_players() {
     let player = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     let other = "00000000-0000-4000-8000-000000000002".parse().unwrap();
     let facts = [
-        (1, 120, Fact::Leave { group: lobby }),
+        (
+            1,
+            120,
+            Fact::Leave {
+                player,
+                started_at: before(now, 3610),
+                group: lobby,
+            },
+        ),
         (
             2,
             120,
@@ -33,7 +41,15 @@ fn late_transfer_recomputes_peaks_without_identifying_players() {
                 group: arena,
             },
         ),
-        (3, 10, Fact::Leave { group: arena }),
+        (
+            3,
+            10,
+            Fact::Leave {
+                player: other,
+                started_at: before(now, 135),
+                group: arena,
+            },
+        ),
         (
             3,
             135,
@@ -243,6 +259,7 @@ fn expiry_fences_late_replay_but_keeps_live_state_and_open_cases() {
 fn midnight_departure_counts_only_on_the_day_that_ended() {
     let (_dir, store, network, now) = fixture();
     let midnight = before(now, 15 * 3600);
+    let player = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     store
         .write(|tx| {
             record(
@@ -250,13 +267,27 @@ fn midnight_departure_counts_only_on_the_day_that_ended() {
                 network,
                 1,
                 before(midnight, 1),
-                Fact::Carry { group: None },
+                Fact::Enter {
+                    player,
+                    group: None,
+                },
             )?;
-            record(tx, network, 1, midnight, Fact::Leave { group: None })?;
+            record(
+                tx,
+                network,
+                1,
+                midnight,
+                Fact::Leave {
+                    player,
+                    started_at: before(midnight, 1),
+                    group: None,
+                },
+            )?;
             let view = activity(tx, network, None, Range::Days7, now)?;
             assert_eq!(view.players[5].peak, 1);
             assert_eq!(view.players[6].peak, 0);
-            assert!(view.unique.iter().all(|day| day.estimated == 0));
+            assert_eq!(view.unique[5].estimated, 1);
+            assert_eq!(view.unique[6].estimated, 0);
             Ok(())
         })
         .unwrap();
@@ -278,8 +309,25 @@ fn late_closures_end_live_state_without_restoring_expired_buckets() {
             retain(tx, now, 2)?;
             for _ in 0..2 {
                 // The assignment is already gone when these departures arrive.
-                record(tx, network, 1, late, Fact::Leave { group: None })?;
-                record(tx, network, 2, now, Fact::Leave { group: None })?;
+                let leave = |player| Fact::Leave {
+                    player,
+                    started_at: old,
+                    group: None,
+                };
+                record(
+                    tx,
+                    network,
+                    1,
+                    late,
+                    leave("00000000-0000-4000-8000-000000000001".parse().unwrap()),
+                )?;
+                record(
+                    tx,
+                    network,
+                    2,
+                    now,
+                    leave("00000000-0000-4000-8000-000000000002".parse().unwrap()),
+                )?;
                 case(tx, network, id, 2, old, false, late)?;
                 case(tx, network, id, 1, old, true, old)?;
             }
@@ -294,6 +342,52 @@ fn late_closures_end_live_state_without_restoring_expired_buckets() {
                 assert!(key.2 > late.into_jiff().as_second());
                 Ok(())
             })?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn each_utc_day_counts_overnight_players_even_without_a_new_arrival() {
+    let (_dir, store, network, now) = fixture();
+    let player = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let started_at = before(now, 3 * 86_400);
+    let arrive = Fact::Enter {
+        player,
+        group: None,
+    };
+    store
+        .write(|tx| {
+            record(tx, network, 1, started_at, arrive)?;
+            let week = activity(tx, network, None, Range::Days7, now)?;
+            assert_eq!(
+                week.unique
+                    .iter()
+                    .map(|day| day.estimated)
+                    .collect::<Vec<_>>(),
+                [0, 0, 0, 1, 1, 1, 1]
+            );
+            retain(tx, now, 2)?;
+            for _ in 0..2 {
+                record(tx, network, 2, before(now, 59), arrive)?;
+                record(
+                    tx,
+                    network,
+                    1,
+                    before(now, 60),
+                    Fact::Leave {
+                        player,
+                        started_at,
+                        group: None,
+                    },
+                )?;
+            }
+            let week = activity(tx, network, None, Range::Days7, now)?;
+            assert_eq!(week.unique.len(), 2);
+            assert!(week.unique.iter().all(|day| day.estimated == 1));
+            let hours = activity(tx, network, None, Range::Hours24, now)?;
+            assert_eq!(hours.unique[0].estimated, 1);
+            assert_eq!((hours.online, hours.peak), (1, 1));
             Ok(())
         })
         .unwrap();

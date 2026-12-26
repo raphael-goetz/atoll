@@ -34,7 +34,17 @@ pub(super) fn transition(
             };
             insights::record(tx, network, session.epoch, start, fact)?;
         }
-        insights::record(tx, network, session.epoch, now, Fact::Leave { group })?;
+        insights::record(
+            tx,
+            network,
+            session.epoch,
+            now,
+            Fact::Leave {
+                player: subject.player,
+                started_at: session.started_at,
+                group,
+            },
+        )?;
     }
     if let Some(session) = next {
         let group = groups.get(&session.destination.backend).copied();
@@ -76,7 +86,15 @@ pub(crate) fn backfill(
         };
         events.push((start, session.epoch, fact));
         if let Some(end) = session.ended_at {
-            events.push((end, session.epoch, Fact::Leave { group }));
+            events.push((
+                end,
+                session.epoch,
+                Fact::Leave {
+                    player: subject.player,
+                    started_at: session.started_at,
+                    group,
+                },
+            ));
         }
     };
     tx.visit(SESSIONS, |subject, row| {

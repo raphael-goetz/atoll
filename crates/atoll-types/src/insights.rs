@@ -43,7 +43,7 @@ pub struct PlayerPoint {
     pub peak: u64,
 }
 
-/// Distinct players starting a session or transferring during one UTC day.
+/// Distinct players online during one UTC day, including overnight stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DailyPlayers {
     /// Midnight UTC.

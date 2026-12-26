@@ -59,7 +59,7 @@ impl Operation for Workload {
     type Output = Activity;
     const NAME: &'static str = "insights.activity";
     const SUMMARY: &'static str = "Show player peaks, queue waits, open cases and support times";
-    const DESCRIPTION: &'static str = "Network totals and UTC series. Unique arrivals are estimates. Waits, first replies and resolutions use histogram upper bounds in seconds. Group filters apply only to players and queues. Open cases and connected players are current.";
+    const DESCRIPTION: &'static str = "Network totals and UTC series. Unique players are estimates. Waits, first replies and resolutions use histogram upper bounds in seconds. Group filters apply only to players and queues. Open cases and connected players are current.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "insights.read";
     const IDEMPOTENT: bool = true;

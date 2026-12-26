@@ -25,7 +25,7 @@ fn players(data: &Activity, period: Period) -> Element {
     }];
     if !hourly {
         series.push(ChartSeries {
-            name: "Unique arrivals (estimate)".into(),
+            name: "Unique players (estimate)".into(),
             slot: SeriesSlot::Square,
             values: data
                 .players
@@ -98,7 +98,7 @@ pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element 
         div { class: "studio-metrics",
             StatTile { label: "Online now", reading: player_count(Some(data.online), "At last update") }
             StatTile { label: "Peak online", reading: player_count(Some(data.peak), period.label) }
-            StatTile { label: "Unique arrivals today", reading: player_count(today, "Estimate since midnight UTC") }
+            StatTile { label: "Unique players today", reading: player_count(today, "Estimate since midnight UTC") }
         }
         {players(data, period)}
         div { class: "insights-panels",

@@ -139,6 +139,10 @@ pub enum Fact {
     },
     /// A generation ended, including at a transfer.
     Leave {
+        /// Used only in memory to count sessions crossing midnight.
+        player: PlayerId,
+        /// Original start of this generation.
+        started_at: Timestamp,
         /// Group the generation entered.
         group: Option<GroupId>,
     },
@@ -196,7 +200,7 @@ impl Fact {
         match self {
             Self::Enter { group, .. }
             | Self::Carry { group }
-            | Self::Leave { group }
+            | Self::Leave { group, .. }
             | Self::Queue { group, .. } => group,
             _ => None,
         }
@@ -432,7 +436,7 @@ pub fn activity(
         if width == DAY {
             unique.push(DailyPlayers {
                 start,
-                estimated: sample.unique.estimate(),
+                estimated: sample.unique.estimate(end),
             });
         }
         totals.abandoned += sample.abandoned;
@@ -447,9 +451,11 @@ pub fn activity(
     }
     if range == Range::Hours24 {
         let day = now.into_jiff().as_second().div_euclid(DAY) * DAY;
+        let today = bucket(tx, (scope, DAY, day))?;
+        let midnight = online - Flow::summary(&today.parts).delta;
         unique.push(DailyPlayers {
             start: timestamp(now, day)?,
-            estimated: bucket(tx, (scope, DAY, day))?.unique.estimate(),
+            estimated: today.unique.estimate(midnight),
         });
     }
     players.reverse();

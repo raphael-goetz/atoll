@@ -61,7 +61,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     for label in [
         "Players over time · 7 days · Daily · players",
         "aria-label=\"Players over time by time in UTC\"",
-        "02 Feb UTC · Peak online 47 players · Unique arrivals (estimate) 88 players",
+        "02 Feb UTC · Peak online 47 players · Unique players (estimate) 88 players",
         "View data",
         "<table",
         "Time (UTC)",
@@ -93,7 +93,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     ] {
         assert!(html.contains(label), "missing {label}");
     }
-    assert!(!html.contains("Unique arrivals (estimate)"));
+    assert!(!html.contains("Unique players (estimate)"));
     data.players.clear();
     data.unique.clear();
     let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));

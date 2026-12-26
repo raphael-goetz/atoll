@@ -55,7 +55,7 @@ async fn summary(
         "Network"
     };
     let arrivals = s.unique.last().map_or_else(String::new, |day| {
-        format!(" Estimated unique arrivals today {}.", day.estimated)
+        format!(" Estimated unique players today {}.", day.estimated)
     });
     let age = s
         .oldest_seconds
