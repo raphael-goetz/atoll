@@ -56,6 +56,10 @@ fn maximum(key: &str) -> i32 {
     if key == "export_hours" { 168 } else { 3650 }
 }
 
+fn minimum(key: &str) -> i32 {
+    i32::from(key != "private_messages")
+}
+
 const GROUNDS: &[(&str, &str)] = &[
     ("active_case", "Active case"),
     ("legal_obligation", "Legal obligation"),
@@ -91,7 +95,7 @@ fn configure(values: &Draft) -> Option<Value> {
     let mut policy = BTreeMap::new();
     for &(key, _) in PERIODS {
         let n = values.get(key)?.parse::<i32>().ok()?;
-        if !(1..=maximum(key)).contains(&n) {
+        if !(minimum(key)..=maximum(key)).contains(&n) {
             return None;
         }
         policy.insert(key, n);
@@ -256,16 +260,17 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
         Card { title: "Retention periods",
             div { class: "ui-stack",
                 p { "These limits apply to all networks. Enter 1 to 3,650 days or 1 to 168 hours for exports." }
-                p { class: "ui-caption", "Live chat buffers keep at most 24 hours. Private message capture is off by default. A shorter limit never turns capture on." }
+                p { class: "ui-caption", "Live chat buffers keep at most 24 hours. Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
                 div { class: "ui-directory",
                     for (key, label) in PERIODS.iter().copied() {
                         {
                             let value = draft.read().get(key).cloned().unwrap_or_default();
+                            let min = minimum(key);
                             let max = maximum(key);
-                            let error = (!value.parse::<i32>().is_ok_and(|n| (1..=max).contains(&n)))
-                                .then(|| format!("Enter a whole number from 1 to {max}."));
+                            let error = (!value.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n)))
+                                .then(|| format!("Enter a whole number from {min} to {max}."));
                             rsx! { NumberField { key: "{key}", id: "retention-{key}", label: label.to_owned(),
-                                value, min: 1, max, required: true, disabled: busy, error,
+                                value, min, max, required: true, disabled: busy, error,
                                 unit: unit(key).to_string(),
                                 on_edit: move |v| { draft.write().insert(key.into(), v); } } }
                         }
@@ -348,6 +353,21 @@ fn HoldReview(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_private_capture_accepts_zero() {
+        let defaults: Draft = PERIODS
+            .iter()
+            .map(|(key, _)| ((*key).into(), "1".into()))
+            .collect();
+        for &(key, _) in PERIODS {
+            let mut values = defaults.clone();
+            values.insert(key.into(), "0".into());
+            assert_eq!(configure(&values).is_some(), key == "private_messages");
+            values.insert(key.into(), "-1".into());
+            assert!(configure(&values).is_none());
+        }
+    }
 
     #[test]
     fn native_ban_review_never_offers_a_release_or_new_reason() {
