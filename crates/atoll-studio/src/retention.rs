@@ -33,13 +33,13 @@ const PERIODS: &[(&str, &str)] = &[
     ("messages", "Messages and support replies"),
     ("private_messages", "Private messages"),
     ("support", "Support conversations"),
-    ("evidence", "Evidence and closed cases"),
+    ("evidence", "Preserved case evidence"),
     ("staff_notes", "Staff notes and map comments"),
     ("annotations", "Model annotations"),
     ("history", "Session, edit and operation history"),
     ("game_results", "Game results and statistics"),
-    ("webhooks", "Completed webhook deliveries"),
-    ("audit", "Audit history"),
+    ("webhooks", "Webhook delivery history"),
+    ("audit", "Audit history, closed cases and appeals"),
     ("backups", "Backups before erasure"),
     ("export_hours", "Export access"),
 ];
@@ -291,7 +291,9 @@ fn HoldReview(
     let now = Timestamp::now();
     let mut reason = use_signal(|| hold.reason.clone());
     let mut date = use_signal(|| String::new());
-    let review = next_review(&date.read(), now);
+    let native_ban = hold.source == "world";
+    let review = next_review(&date.read(), now)
+        .filter(|at| !native_ban || hold.until.is_none_or(|end| *at <= end));
     let source = hold.source.replace('_', " ");
     let target = format!("{source} · {}", hold.id);
     let release = target.clone();
@@ -313,13 +315,18 @@ fn HoldReview(
         section { class: "ui-stack",
             h3 { "{target}" }
             KeyValue { items: facts }
+            if native_ban {
+                p { class: "ui-caption", "End the ban on the server to release this hold. Review it before the ban expires." }
+            }
             div { class: "ui-directory",
                 Select { id: "retention-{id}-kind", label: "Reason for renewal",
                     options: GROUNDS.iter().map(|(key, label)| Choice::new(*key, *label)).collect::<Vec<_>>(),
-                    value: reason(), disabled: busy, on_select: move |v| reason.set(v) }
+                    value: reason(), disabled: busy || native_ban, on_select: move |v| reason.set(v) }
                 TextField { id: "retention-{id}-date", label: "Next review date", value: date(), disabled: busy,
                     hint: "Use YYYY-MM-DD. Review starts at midnight UTC, within one year.".to_string(),
-                    error: (!date.read().is_empty() && review.is_none()).then(|| "Choose a future date within one year.".to_string()),
+                    error: (!date.read().is_empty() && review.is_none()).then(|| if native_ban {
+                        "Choose a future date within one year and before the ban expires.".to_string()
+                    } else { "Choose a future date within one year.".to_string() }),
                     on_edit: move |v| date.set(v) }
             }
             div { class: "ui-row",
@@ -328,10 +335,45 @@ fn HoldReview(
                         on_review.call(("Renew hold".into(), target.clone(),
                             json!({"renew":{"id":id, "review_at":at, "reason":reason()}}), false))
                     } }
-                Button { id: "retention-{release_id}-release", label: "Review release", variant: ButtonVariant::Destructive,
-                    disabled: busy, on_press: move |_| on_review.call(("Release hold".into(), release.clone(),
-                        json!({"release":{"id":release_id}}), true)) }
+                if !native_ban {
+                    Button { id: "retention-{release_id}-release", label: "Review release", variant: ButtonVariant::Destructive,
+                        disabled: busy, on_press: move |_| on_review.call(("Release hold".into(), release.clone(),
+                            json!({"release":{"id":release_id}}), true)) }
+                }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_ban_review_never_offers_a_release_or_new_reason() {
+        fn example() -> Element {
+            let hold = Hold {
+                id: "test".into(),
+                source: "world".into(),
+                reason: "active_case".into(),
+                review_at: Timestamp::now(),
+                until: None,
+            };
+            rsx! { HoldReview { hold, busy: false, on_review: move |_| {} } }
+        }
+        let mut dom = VirtualDom::new(example);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("End the ban on the server"));
+        assert!(!html.contains("Review release"));
+        let select = html
+            .split("<select")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(select.contains("disabled"));
+        assert!(html.contains("Review overdue"));
     }
 }
