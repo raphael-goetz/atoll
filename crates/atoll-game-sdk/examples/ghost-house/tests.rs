@@ -481,6 +481,32 @@ fn each_phase_keeps_or_closes_a_disconnected_seat_and_late_joiners_watch() {
 }
 
 #[test]
+fn a_full_return_keeps_every_key_slot_locked_with_room_for_cooldowns() {
+    let mut g = with_options(16, &[("ghosts", "3"), ("keys", "carried")]);
+    begin_hunt(&mut g);
+    let roster = state(&g).seats.clone();
+    for seat in &roster {
+        g.player_left(seat.id);
+    }
+    for seat in &roster {
+        g.player_joined(Player {
+            id: seat.id + 100,
+            name: seat.name.clone(),
+        });
+    }
+    let actions = g.mock().take();
+    let locks = actions
+        .iter()
+        .filter(|a| matches!(a, Action::LockSlot(..)))
+        .count();
+    let cooldowns = 3 * 4 + 13;
+    assert!(locks + cooldowns <= 128);
+    for seat in &roster[3..] {
+        assert!(actions.contains(&Action::LockSlot(seat.id + 100, KEY_SLOT, true)));
+    }
+}
+
+#[test]
 fn returning_during_a_turn_keeps_the_key_but_cancels_the_turn() {
     let mut g = hunt(2);
     find_keys(&mut g, &[1]);

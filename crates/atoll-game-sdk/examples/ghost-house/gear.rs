@@ -121,14 +121,17 @@ impl Gear {
     // One callback can place at most four full inventories with their locks
     // and instructions. Do this over the first four ticks of hiding.
     pub(super) fn enter(&self, ctx: &Ctx, s: &mut Seat, phase: Phase) {
-        if s.ghost {
-            for slot in 0..=4 {
-                check(ctx, ctx.lock_slot(s.id, slot, true));
-            }
+        let slots: &[u8] = if s.ghost {
+            &[0, 1, 2, 3, 4]
+        } else if s.kind.is_some() {
+            // A whole roster can return at once. Reserve room for restoring
+            // cooldowns by omitting the two choice-only slots after selection.
+            &[0, 1, 2, 3, KEY_SLOT]
         } else {
-            for slot in [0, 1, 2, 3, 4, 5, KEY_SLOT] {
-                check(ctx, ctx.lock_slot(s.id, slot, true));
-            }
+            &[0, 1, 2, 3, 4, 5, KEY_SLOT]
+        };
+        for &slot in slots {
+            check(ctx, ctx.lock_slot(s.id, slot, true));
         }
         s.equipped = self.equip(ctx, s, phase);
         screen::role(ctx, s);
