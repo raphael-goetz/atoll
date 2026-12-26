@@ -23,6 +23,7 @@ use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
 use atoll_wire::{
     effects::Effect,
     items::{Click, ItemPacket},
+    menus::{ClickMode, WindowPacket},
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -1135,6 +1136,155 @@ async fn a_custom_stack_in_the_crafting_grid_crafts_nothing() -> Result<()> {
         assert_eq!(meal, 4);
         assert_eq!(inventory.get(&0), Some(&fangs));
         assert!(stage.step().await?.events.is_empty());
+        stage.finish().await
+    })
+    .await
+}
+
+/// Place a block next to the actor and open its window.
+async fn open_block(stage: &mut Stage<'_>, block: &str) -> Result<i32> {
+    let [x, y, z] = stage.stone().await?;
+    let place = format!("setblock {x} {} {z} {block}", y + 1);
+    stage.engine.run_console_command(&place).await?;
+    let client = &mut stage.actor;
+    client.use_on([x, y + 1, z]).await?;
+    let opened = client
+        .bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Window(WindowPacket::Open { .. })),
+            LIMIT,
+        )
+        .await
+        .with_context(|| format!("{block} did not open"))?;
+    let BotEvent::Window(WindowPacket::Open { window, .. }) = opened else {
+        unreachable!()
+    };
+    Ok(window)
+}
+
+/// Click in an open window and return all its slots afterwards. The outdated
+/// state ID makes the server answer with the whole window.
+async fn click_open(
+    client: &mut Client,
+    id: i32,
+    (slot, button, mode): (i16, i8, ClickMode),
+) -> Result<Vec<Option<SlotStack>>> {
+    client.bot.click_window(id, -1, slot, button, mode).await?;
+    client
+        .fence()
+        .await?
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            BotEvent::Item(ItemPacket::Content { window, slots }) if window == id => Some(slots),
+            _ => None,
+        })
+        .context("the click was not answered")
+}
+
+/// The anvil would take the book and the levels, and the next refresh of the
+/// item would remove what was paid for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_anvil_keeps_a_custom_item_its_book_and_the_levels() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let anvil = open_block(&mut stage, "minecraft:anvil").await?;
+        let blade = stage.give(BLADE, 1).await?;
+        stage
+            .give_vanilla(
+                "minecraft:enchanted_book[minecraft:stored_enchantments={\"minecraft:sharpness\":1}]",
+                1,
+            )
+            .await?;
+        stage
+            .give_vanilla("minecraft:iron_pickaxe[minecraft:damage=100]", 1)
+            .await?;
+        stage.give_vanilla("minecraft:iron_ingot", 2).await?;
+        // Exactly what the vanilla repair below costs, one level per ingot.
+        engine
+            .run_console_command("experience set Actor 2 levels")
+            .await?;
+        let given = stage.step().await?.slots;
+        assert_eq!(given.len(), 4, "{given:?}");
+        let (book, worn) = (&given[&1], &given[&2]);
+
+        let client = &mut stage.actor;
+        click_open(client, anvil, (0, 0, ClickMode::Swap)).await?;
+        let slots = click_open(client, anvil, (1, 1, ClickMode::Swap)).await?;
+        assert_eq!(slots[0].as_ref(), Some(&blade));
+        assert_eq!(slots[1].as_ref(), Some(book));
+        ensure!(slots[2].is_some(), "the anvil offers nothing to take");
+        let rest = engine.inventory(client.bot.uuid())?;
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        for (button, mode) in [
+            (0, ClickMode::Pickup),
+            (0, ClickMode::QuickMove),
+            (8, ClickMode::Swap),
+            (1, ClickMode::Throw),
+            (0, ClickMode::PickupAll),
+        ] {
+            let slots = click_open(client, anvil, (2, button, mode)).await?;
+            assert_eq!(slots[0].as_ref(), Some(&blade), "{mode:?}");
+            assert_eq!(slots[1].as_ref(), Some(book), "{mode:?}");
+            assert_eq!(engine.inventory(client.bot.uuid())?, rest, "{mode:?}");
+            assert!(engine.item_entities().is_empty(), "{mode:?}");
+        }
+
+        // The same window repairs a vanilla tool. It could not if any click
+        // above had taken a level.
+        for (slot, button) in [(0, 0), (1, 1), (0, 2), (1, 3)] {
+            click_open(client, anvil, (slot, button, ClickMode::Swap)).await?;
+        }
+        let slots = click_open(client, anvil, (2, 0, ClickMode::QuickMove)).await?;
+        assert_eq!((&slots[0], &slots[1]), (&None, &None));
+        let after = engine.inventory(client.bot.uuid())?;
+        assert_eq!(after.len(), 3, "{after:?}");
+        assert_eq!((&after[&0], &after[&1]), (&blade, book));
+        let repaired = after
+            .values()
+            .find(|stack| stack.material == "minecraft:iron_pickaxe")
+            .context("the repaired tool is gone")?;
+        assert_ne!(
+            repaired.component("minecraft:damage"),
+            worn.component("minecraft:damage")
+        );
+        stage.finish().await
+    })
+    .await
+}
+
+/// The button takes levels and lapis at once, and the next refresh of the item
+/// would remove the enchantment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enchanting_table_takes_no_payment_for_a_custom_item() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let table = open_block(&mut stage, "minecraft:enchanting_table").await?;
+        let blade = stage.give(BLADE, 1).await?;
+        stage.give_vanilla("minecraft:lapis_lazuli", 3).await?;
+        stage.give_vanilla("minecraft:iron_pickaxe", 1).await?;
+        engine
+            .run_console_command("experience set Actor 30 levels")
+            .await?;
+        let given = stage.step().await?.slots;
+        assert_eq!(given.len(), 3, "{given:?}");
+
+        let client = &mut stage.actor;
+        click_open(client, table, (0, 0, ClickMode::Swap)).await?;
+        click_open(client, table, (1, 1, ClickMode::Swap)).await?;
+        client.bot.press_button(table, 0).await?;
+        // Take the item back out. Nothing was spent and nothing added.
+        let slots = click_open(client, table, (0, 0, ClickMode::Swap)).await?;
+        vanilla(slots[1].as_ref(), "minecraft:lapis_lazuli", 3)?;
+        assert_eq!(engine.inventory(client.bot.uuid())?.get(&0), Some(&blade));
+
+        // A vanilla tool is enchanted for one piece of lapis.
+        click_open(client, table, (0, 2, ClickMode::Swap)).await?;
+        client.bot.press_button(table, 0).await?;
+        let slots = click_open(client, table, (0, 2, ClickMode::Swap)).await?;
+        vanilla(slots[1].as_ref(), "minecraft:lapis_lazuli", 2)?;
+        let after = engine.inventory(client.bot.uuid())?;
+        assert_ne!(after.get(&2), given.get(&2));
         stage.finish().await
     })
     .await
