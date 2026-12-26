@@ -21,20 +21,25 @@ louder. The plots and model views need no encoder.
 
 ## Use in a release
 
-Store each file in `assets.json` by its BLAKE3 digest. Remove `ghost_house:`
-to get its path here. Keep the whole map, including the textures named inside
-Java models. Register items, sounds and HUDs. Each row of `entries.json` gives
-Kraken's key, schema, version and payload. Pin those revisions together.
+The scaffold reads this folder and plans the draft and asset library together.
+Another built-in template can put a `look` folder next to its component.
+Map namespaced file names to BLAKE3 digests in `assets.json`. Remove the
+namespace to get the path here. Include textures referenced inside models.
+Each row of `entries.json` gives Kraken's key, schema, version and payload
+for an item, sound, font or HUD. Optional `titles.json` binds a title key
+to a font key, glyph and width. A repeated scaffold keeps existing entries
+and paths. Copies of the game share these names.
 See `xtask/src/ghost_look/tests.rs` for the working import and pack build.
 
 * Equip `ghost_house:ghost` on the head of the invisible player. The Java
   model keeps the head transform. The editable `ghost.bbmodel` embeds the
   same shroud, but baking it directly drops display transforms. The figure
-  tilts with the wearer's head. Match kits still need custom stack lookup.
+  tilts with the wearer's head. The game resolves its release ID with
+  `ctx.released_item` and locks slot 39.
 * Use the assigned ID of font `ghost_house:face` in a title layer at (0, 0)
   with glyph `caught` and width 101. Show it once and clear the handle. Respect
   the face setting. The stock title scale is fixed, so cropping varies by GUI
-  scale. The guest's plain title call cannot select this font.
+  scale. The game calls `ctx.picture` with the HUD key `ghost_house:caught`.
 * Play events by `ghost_house:sound/<name>`. Their English subtitles double
   as fallback translation keys. Repeat the hunt at normal pitch every 240
   ticks. The file wraps continuously. Server or packet delays can leave a gap.

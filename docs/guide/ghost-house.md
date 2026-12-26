@@ -9,21 +9,33 @@ Listen for a quickening heartbeat. When the candles go out, hide.
 1. In Studio, open **Games**, choose **Ghost House**, and give it a key such
    as `manor`. Leave the seed at 1 for a first game. From a source checkout,
    run `cargo xtask games` before starting Atoll.
-2. Select **Review the new game**, **Apply**, then **Test with bots**. Check
+2. Select **Review the new game**. The plan lists the items, sounds, face and
+   files it will add. Applying it again keeps edits to that artwork.
+   Select **Apply**, then **Test with bots**. Check
    all five levels. The bots open a lock and escape. In the other script the
    ghost catches the last player.
-3. **Deploy to development** starts `game-manor`. Use `game.get` to find its
+3. For the shroud, models, sounds and face, **Publish** the game, then run
+   `pack.build` and `pack.publish` with that release ID. For a first run
+   without a release, skip this step. You'll see vanilla items, hear vanilla
+   sounds and see “Caught” on capture.
+4. **Deploy to development** starts `game-manor`. Check the release in the plan.
+   Use `game.get` to find its
    `group_id`. Read `queue.settings.get`, then use `queue.settings.set` to
    [map a host name to the group](../architecture/game-host.md#delivery-and-durable-results)
    in a matchmaking room. For a first game, set two teams of one in the queue.
    The game draws its own roles.
-4. Join that host name with two Java clients. When you're ready to share the
-   game, **Publish** in Studio. [Make a game](make-a-game.md) covers the same
+5. Join that host name with two Java clients. Accept the pack if offered.
+   [Make a game](make-a-game.md) covers the same
    steps from the command line.
+
+The house uses darkness, lightning and a short picture when you're caught.
+Type `/pictures off` to replace the picture with words and skip lightning.
+Use `/pictures on` to restore them. The arena remembers your choice across
+reconnects until the process stops. Sound and potion effects still play.
 
 ## If you're haunted
 
-Use one of the first six items during the first 15 seconds of hiding, or let
+Right-click one of the first six items during the first 15 seconds of hiding, or let
 the game choose. When the hunt begins, right-click slot 1 to use your gift.
 The item and the line above your hotbar show the cooldown.
 
@@ -78,7 +90,10 @@ found keys. The host handles the return to the lobby.
 
 ## Settings
 
-The seed chooses the layout and the bot route. Studio shows the range of
+The seed chooses the layout and the bot route. **Light → As on the map** is
+the default here. Soul lanterns stay on even when the ghost puts out candles.
+**Always bright** keeps Arena rooms bright as the blocks change.
+Studio shows the range of
 each number. Cooldowns in the tables above are in seconds. Change them with
 `runner_cooldown`, `shade_cooldown`, `medium_cooldown`, `locksmith_cooldown`,
 `medic_cooldown`, `trapper_cooldown`, `shriek_cooldown`, `sight_cooldown`,
@@ -86,12 +101,12 @@ each number. Cooldowns in the tables above are in seconds. Change them with
 
 | How long | Defaults and meaning |
 | --- | --- |
-| `hide_seconds`, `hunt_minutes`, `escape_seconds`, `end_seconds` | Hide for 45 s, hunt for 10 min, escape for 120 s, show results for 10 s. |
+| `hide_seconds`, `hunt_minutes`, `escape_seconds`, `end_seconds` | Hide for 45 s, hunt for 6 min, escape for 120 s, show results for 10 s. Allow at least 4 s for the last catch and the winner. |
 | `choice_seconds`, `open_seconds`, `reconnect_seconds`, `knock_seconds` | 15 to choose a gift, 3 to turn a key, 30 to reclaim a seat, 20 between knocks. |
 | `shade_seconds`, `medium_seconds`, `locksmith_seconds` | Hiding, sensing and the trail last 5 s each. |
 | `trap_seconds`, `shriek_seconds`, `sight_seconds`, `frenzy_seconds` | Slowdown, wisp effects and glow last 3 s each. Frenzy lasts 6 s. |
 | `unseen_seconds`, `silence_seconds`, `candle_delay_seconds` | After 30 s unseen a ghost's approach can hush the house for 2 s. Candles relight 4 s after it leaves. |
-| `whisper_min_seconds`, `whisper_max_seconds` | Private noises start 40–90 s apart and get more frequent. |
+| `whisper_min_seconds`, `whisper_max_seconds` | After the opening whisper, recurring noises start 40–90 s apart and get more frequent. |
 | `heartbeat_fast_ticks`, `heartbeat_slow_ticks` | 8 ticks between close beats, 30 at the edge. There are 20 ticks per second. |
 
 | How many | Defaults and meaning |
@@ -102,14 +117,14 @@ each number. Cooldowns in the tables above are in seconds. Change them with
 
 | How strong | Defaults and meaning |
 | --- | --- |
-| `weapon`, `base_health`, `health` | 0 sword, 1 axe, 2 scythe (an iron hoe). Each ghost gets 20 health points plus 8 per haunted player at the start. |
+| `weapon`, `base_health`, `health` | 0 poker, 1 axe, 2 sickle. Without the pack these are an iron sword, axe and hoe. Each ghost gets 20 health points plus 8 per haunted player at the start. |
 | `dash_speed`, `heal_hearts`, `heal_radius` | Dash at 15 tenths of a block per tick. Heal 4 hearts within 5 blocks. |
 | `trap_radius`, `trap_slow` | Trigger within 1 block and apply slowness level 3. |
 | `shriek_range`, `shriek_radius`, `shriek_slow` | Throw up to 12 blocks, affect a radius of 4 and apply slowness level 2. |
 | `frenzy_strength`, `frenzy_speed`, `step_range` | Strength and speed level 1, step up to 8 blocks. |
 | `heartbeat_range`, `medium_bonus` | Hear a heartbeat within 24 blocks, 50% farther for a Medium. |
 | `candle_range`, `breath_range`, `silence_range` | Candles react within 7 blocks, breath appears within 12 and silence starts near 10. |
-| `face` | 1 shows a single fading face with a scream on capture. Set 0 to turn both off. Lightning still occurs. |
+| `face` | 1 shows the face for 16 ticks with a scream on capture. Set 0 to turn both off for everyone. |
 
 ## For game makers
 
@@ -118,7 +133,9 @@ Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-h
 [private powers](../../crates/atoll-game-sdk/examples/ghost-house/abilities.rs)
 and [haunting](../../crates/atoll-game-sdk/examples/ghost-house/haunting.rs).
 The [asset table](../../crates/atoll-game-sdk/examples/ghost-house/assets.rs)
-uses vanilla items and sounds. The face is a title. The
+pairs release keys with vanilla items and sounds. See the
+[look folder](../../crates/atoll-game-sdk/examples/ghost-house/look/README.md)
+for the models, title HUD and sounds. The
 [bot suite](../../crates/atoll-ops/src/games/template/ghost/bots.rs) walks
 the generated map. Both outcomes replay in simulation. The escape also runs
 on a server. If you move walls or markers, update the route in `game.json`.
@@ -128,8 +145,6 @@ matches returning players by name, so use trusted admission with unique
 names. It checks the key at the start of a turn and tracks aim and movement.
 It cannot see a button release or a silent slot change. On reconnect, every
 bow draw counts against your arrows, even a cancelled one. Sight checks sample
-players in turn, and silence predicts an approach. The default
-[Arena preset](../architecture/distros.md) uses full brightness. Players
-still see Darkness and the fixtures change. For light that spreads through
-rooms, use a build with dynamic lighting, enable `capabilities.dynamic_light`
-under `[server]` and restart.
+players in turn, and silence predicts an approach. The bot arena tests the
+game with vanilla gear. Use two clients on the published release to check
+the picture at different UI scales and the ghost's head model in motion.
