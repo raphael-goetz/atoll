@@ -627,6 +627,14 @@ approvals given before the upgrade. Look through them with
 `menu.actions.list` and take back with `menu.actions.revoke` what players
 should not start there.
 
+### After the upgrade: releases and the files of their packs
+
+- Releases from before this version are bound to no files, also when you
+  promote them. The first release with a change to the resource pack is bound,
+  and its comparison lists every file of the pack as new.
+- A server whose template names a `required_entry` that is not in its release,
+  or with another schema, no longer starts. Correct the template first.
+
 ### After the upgrade: bind old service secrets to a network
 
 Before granting a secret, update the template's pinned server executable to a build that
