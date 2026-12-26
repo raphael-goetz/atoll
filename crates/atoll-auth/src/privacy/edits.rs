@@ -20,8 +20,8 @@ pub(super) fn source() -> Source {
         name: "edits",
         tables: owner::TABLES,
         discover: |tx, who| Ok(owner::discover(tx, &subjects(who))?),
-        export: |tx, who, _| {
-            let rows = owner::export(tx, &subjects(who))?;
+        export: |tx, who, limits| {
+            let rows = owner::export(tx, &subjects(who), limits.cutoff(limits.policy.history)?)?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
         redact: |_, rows| project_rows(rows, &["at", "state", "bytes"]),
