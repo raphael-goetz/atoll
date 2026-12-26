@@ -440,14 +440,27 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    // Take only the immutable registry handle and its matching pack policy.
+    // Delivery, including waiting for the viewer lock, owns no read guard.
+    fn snapshot(&self) -> HudContent {
+        self.inner
+            .content
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Switch the prepared fonts and layouts at a content boundary. Existing
     /// handles are redrawn on the normal delivery sweep.
-    pub fn replace(&self, content: HudContent) {
-        *self
-            .inner
-            .content
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = content;
+    pub fn replace(&self, mut content: HudContent) {
+        std::mem::swap(
+            &mut *self
+                .inner
+                .content
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+            &mut content,
+        );
     }
 
     fn server(&self) -> Result<Arc<Server>, HudDeliveryError> {
@@ -539,11 +552,7 @@ impl Huds {
             | HudCommand::Remove { handle } => *handle,
         };
         let player = self.player(&server, handle.viewer)?;
-        let content = self
-            .inner
-            .content
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let content = self.snapshot();
         let packed = content.has_pack(&server, handle.viewer);
         let rendered = match &command {
             HudCommand::Create { view, .. } | HudCommand::Update { view, .. } => {
@@ -670,11 +679,6 @@ impl Huds {
             let Some(player) = server.get_player_by_uuid(id) else {
                 continue;
             };
-            let content = self
-                .inner
-                .content
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
             let mut viewers = self.viewers();
             let Some(state) = viewers.get_mut(&id) else {
                 continue;
@@ -683,6 +687,7 @@ impl Huds {
                 .shown
                 .retain(|_, s| s.expires.is_none_or(|at| at > now));
             if !state.shown.is_empty() {
+                let content = self.snapshot();
                 let packed = content.has_pack(server, PlayerId(id));
                 state.refresh(&player, &content, packed, now);
             }
@@ -830,6 +835,32 @@ impl RunningEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delivery_holds_its_snapshot_without_blocking_a_hud_switch() {
+        let old = ReleaseId::generate();
+        let next = ReleaseId::generate();
+        let content = |release, direct_pack| HudContent {
+            release: Some(release),
+            direct_pack,
+            registry: Arc::default(),
+        };
+        let huds = Huds {
+            inner: Arc::new(Inner {
+                server: Weak::new(),
+                content: RwLock::new(content(old, false)),
+                viewers: Mutex::default(),
+            }),
+        };
+        let _delivery = huds.viewers();
+        let drawing = huds.snapshot();
+        assert!(huds.inner.content.try_write().is_ok());
+        huds.replace(content(next, true));
+        let current = huds.snapshot();
+        assert_eq!((drawing.release, drawing.direct_pack), (Some(old), false));
+        assert_eq!((current.release, current.direct_pack), (Some(next), true));
+        assert!(!Arc::ptr_eq(&drawing.registry, &current.registry));
+    }
 
     #[test]
     fn fallback_keeps_only_default_font_children() {
