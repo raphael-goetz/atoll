@@ -194,7 +194,7 @@ impl GamePlayers {
             .get(player)
             .and_then(|a| a.inventory.cooldowns.get(group))
             .is_some_and(|cooldown| !cooldown.expired(now));
-        if !state.inputs.active || state.inputs.ordinary.len() >= BACKLOG {
+        if state.inputs.owner.is_none() || state.inputs.ordinary.len() >= BACKLOG {
             return allowed && !cooling;
         }
         let Some(connection) = self.attached(player) else {

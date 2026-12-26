@@ -252,10 +252,11 @@ impl MatchActions<'_> {
         self.presentation.apply(&self.world, cue)
     }
 
-    /// Advance transient state once at the game boundary.
-    pub fn tick(&self, events: bool) -> Vec<atoll_types::play::MatchInput> {
+    /// Advance once at the game boundary. Only deliver observations captured
+    /// for the same (round, build generation). None disables capture.
+    pub fn tick(&self, owner: Option<(u32, u32)>) -> Vec<atoll_types::play::MatchInput> {
         self.presentation.tick(&self.world);
-        self.players.tick(&self.world, events)
+        self.players.tick(&self.world, owner)
     }
 
     /// Apply a player change or update the damage table synchronously.

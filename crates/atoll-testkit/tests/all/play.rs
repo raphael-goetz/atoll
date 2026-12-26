@@ -359,8 +359,8 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     build(&mut second, 2, true).await?;
     assert_eq!(view.block(ABOVE), Some((0, true)));
     boundary(&server, id, |_, game| {
-        game.tick(false);
-        game.tick(false);
+        game.tick(None);
+        game.tick(None);
         game.present(Presentation::Restrict(Restrictions {
             no_breaking: true,
             ..Default::default()

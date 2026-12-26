@@ -76,7 +76,7 @@ const BACKLOG: usize = 64;
 /// owns at most one pair, and its hit and down are delivered together.
 #[derive(Default)]
 struct Inputs {
-    active: bool,
+    owner: Option<(u32, u32)>,
     sequence: u64,
     ordinary: VecDeque<(u64, MatchInput)>,
     downs: VecDeque<Reserved>,
@@ -91,7 +91,7 @@ struct Reserved {
 
 impl Inputs {
     fn push(&mut self, event: MatchInput) {
-        if self.active && self.ordinary.len() < BACKLOG {
+        if self.owner.is_some() && self.ordinary.len() < BACKLOG {
             self.sequence += 1;
             self.ordinary.push_back((self.sequence, event));
         }
@@ -129,12 +129,16 @@ impl Inputs {
         });
     }
 
-    fn drain(&mut self, active: bool) -> Vec<MatchInput> {
-        if !active {
-            *self = Self::default();
+    fn drain(&mut self, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
+        // A restart can happen between engine ticks, without an intervening
+        // tick with input disabled. Discard the whole previous backlog.
+        if owner.is_none() || self.owner != owner {
+            *self = Self {
+                owner,
+                ..Self::default()
+            };
             return Vec::new();
         }
-        self.active = true;
         let mut batch = Vec::new();
         let backlog = self.ordinary.len() + 2 * self.downs.len() > INPUTS_PER_TICK;
         while batch.len() + 2 <= INPUTS_PER_TICK {
@@ -249,7 +253,7 @@ impl GamePlayers {
         Session::of(player).online(&world)
     }
 
-    pub(crate) fn tick(&self, world: &Arc<World>, events: bool) -> Vec<MatchInput> {
+    pub(crate) fn tick(&self, world: &Arc<World>, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
         let retired = lock(&self.retired);
         if *retired {
             return Vec::new();
@@ -257,7 +261,7 @@ impl GamePlayers {
         for player in world.players.load().iter() {
             self.expire(player);
         }
-        self.state().inputs.drain(events)
+        self.state().inputs.drain(owner)
     }
 
     pub(crate) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
@@ -461,7 +465,7 @@ impl PlayerPolicy for GamePlayers {
 
     fn hit(&self, victim: &Player, attacker: Option<&Player>, damage: f32, lethal: bool) -> bool {
         let mut state = self.state();
-        if !state.inputs.active {
+        if state.inputs.owner.is_none() {
             return false;
         }
         let Some(connection) = self.attached(victim) else {
@@ -490,7 +494,7 @@ impl PlayerPolicy for GamePlayers {
 
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
         let mut state = self.state();
-        if !state.inputs.active || self.attached(victim).is_none() {
+        if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
         state.inputs.push(MatchInput::Down {

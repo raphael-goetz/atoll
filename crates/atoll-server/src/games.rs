@@ -641,7 +641,7 @@ impl MatchGames {
                     .into_iter()
                     .filter_map(|(id, owner)| {
                         let actions = ctx.game_actions(id)?;
-                        let inputs = actions.tick(owner.is_some());
+                        let inputs = actions.tick(owner);
                         Some((
                             id,
                             Sample {

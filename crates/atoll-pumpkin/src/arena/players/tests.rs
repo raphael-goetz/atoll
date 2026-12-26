@@ -66,7 +66,7 @@ impl Fixture {
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         let game = Arc::new(GamePlayers::default());
         game.install(&world, Arc::default());
-        assert!(game.tick(&world, true).is_empty());
+        assert!(game.tick(&world, Some((1, 0))).is_empty());
         Ok(Self {
             _dir: dir,
             server,
@@ -164,9 +164,28 @@ impl Bot {
 }
 
 #[test]
+fn restarting_between_ticks_drops_the_old_rounds_entire_backlog() {
+    let mut inputs = Inputs::default();
+    let click = MatchInput::BlockUsed {
+        player: Uuid::new_v4(),
+        pos: [1, 2, 3],
+    };
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    for next in [(2, 0), (2, 1)] {
+        for _ in 0..BACKLOG {
+            inputs.push(click.clone());
+        }
+        inputs.reserve(Uuid::new_v4(), None, 25.0);
+        assert!(inputs.drain(Some(next)).is_empty());
+        inputs.push(click.clone());
+        assert_eq!(inputs.drain(Some(next)), [click.clone()]);
+    }
+}
+
+#[test]
 fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
     let mut inputs = Inputs::default();
-    assert!(inputs.drain(true).is_empty());
+    assert!(inputs.drain(Some((1, 0))).is_empty());
     let player = Uuid::new_v4();
     let bystander = Uuid::new_v4();
     let click = |player| MatchInput::BlockUsed {
@@ -179,7 +198,7 @@ fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
     inputs.push(click(player));
     inputs.leave(bystander);
     assert_eq!(
-        inputs.drain(true),
+        inputs.drain(Some((1, 0))),
         [
             click(player),
             MatchInput::Hit {
@@ -199,7 +218,7 @@ fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
 #[test]
 fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
     let mut inputs = Inputs::default();
-    assert!(inputs.drain(true).is_empty());
+    assert!(inputs.drain(Some((1, 0))).is_empty());
     let player = Uuid::new_v4();
     for _ in 0..1000 {
         inputs.push(MatchInput::BlockUsed {
@@ -209,15 +228,15 @@ fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
     }
     assert_eq!(inputs.ordinary.len(), BACKLOG);
     inputs.reserve(player, None, 42.);
-    let batch = inputs.drain(true);
+    let batch = inputs.drain(Some((1, 0)));
     assert_eq!(batch.len(), INPUTS_PER_TICK);
     assert!(matches!(
         batch[..2],
         [MatchInput::Hit { damage: 42., .. }, MatchInput::Down { .. }]
     ));
     inputs.leave(player);
-    assert!(inputs.drain(true).is_empty());
-    assert!(Inputs::default().drain(true).is_empty());
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    assert!(Inputs::default().drain(Some((1, 0))).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -250,7 +269,7 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
         )
     };
     assert!(!strike());
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     assert_eq!(target.living_entity.health.load(), 20.);
     f.apply(PlayerAction::Allow {
         from: 1,
@@ -263,7 +282,7 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
     assert!(target.is_movement_locked());
     assert!(!f.game.may_interact(&target));
     assert_eq!(
-        f.game.tick(&f.world, true),
+        f.game.tick(&f.world, Some((1, 0))),
         [
             MatchInput::Hit {
                 player,

@@ -20,7 +20,7 @@ async fn expired_cooldown_returns_its_group_and_cleanup_preserves_a_later_owner(
     f.apply(set(5));
     a.player.tick_counter.fetch_add(5, Relaxed);
     assert!(!a.player.is_on_cooldown("stick"));
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     assert_eq!(a.player.get_item_cooldown("stick"), Some(95));
     assert_eq!(a.read().await?.cooldowns, [100, 5, 95]);
     f.apply(set(8));
@@ -69,7 +69,7 @@ async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Re
     };
     a.input(&f.server, server::USE_ITEM, click(3))?;
     assert_eq!(
-        f.game.tick(&f.world, true),
+        f.game.tick(&f.world, Some((1, 0))),
         [
             MatchInput::BlockUsed {
                 player,
@@ -88,7 +88,7 @@ async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Re
         ticks: 20,
     });
     a.input(&f.server, server::USE_ITEM, click(4))?;
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     assert_eq!(a.read().await?.cooldowns, [20]);
     assert!(b.read().await?.cooldowns.is_empty());
     f.game.clear(&f.world, None);
@@ -100,6 +100,6 @@ async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Re
         enabled: true,
     });
     a.input(&f.server, server::USE_ITEM, click(5))?;
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     Ok(())
 }

@@ -24,10 +24,10 @@ async fn round_end_between_detachment_and_departure_restores_the_original_body()
     a.player.set_health(13.);
     f.game.departed(&f.world, &a.player);
     assert_eq!(a.player.living_entity.health.load(), 13.);
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     f.apply(PlayerAction::Intercept { enabled: true });
     assert!(!f.game.hit(&a.player, None, 20., true));
-    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     assert!(!a.player.is_movement_locked());
     Ok(())
 }
