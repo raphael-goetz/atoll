@@ -410,10 +410,9 @@ impl Agent {
         let settled = self
             .processes
             .reconcile(&snapshot.assignments, &self.config)?;
-        // A restored inventory can be expired or describe a different host.
-        // Refresh it before control decides whether to restart each lost
-        // generation. Keep the marker across a failed heartbeat or report.
-        if self.local_forwarding.is_some() && self.processes.restored && self.heartbeat_due() {
+        // Publish this host's inventory before asking for any restart.
+        // Lost-monitor receipts can outlive the one-time restore marker.
+        if self.last_sample.is_none() || (self.processes.restored && self.heartbeat_due()) {
             self.snapshot = Some(snapshot);
             return self.heartbeat().await;
         }

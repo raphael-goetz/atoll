@@ -817,6 +817,34 @@ async fn local_recovery(
         })
         .await?;
     assert_eq!(next[0].assignment.restarts, 1);
+    change(
+        owner,
+        "template.publish",
+        json!({
+            "network_id":network,"template_id":template["id"],
+            "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
+                "distro":"dev","capacity":{"players":10},
+                "resources":{"steady":budget,"startup":budget}}
+        }),
+    )
+    .await?;
+    let group = change(
+        owner,
+        "group.create",
+        json!({
+            "network_id":network,"name":"other","environment":"dev","kind":"dev",
+            "placement":{"required_labels":["fixture"]},
+            "template_id":template["id"],"revision":2,"policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await?;
+    let other = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: root.path().to_owned(),
+    };
+    other.until(&mut agent, ready).await?;
     agent.shutdown().await?;
     drop(agent);
 
@@ -861,6 +889,35 @@ async fn local_recovery(
     assert!(restored[0].transitions.iter().any(|t| {
         t.generation == 2 && t.phase == Phase::Failed && t.reason == atoll_node::MONITOR_LOST
     }));
+    // Interrupt again after the marker is gone. The other server's durable
+    // lost-monitor receipt still needs a fresh inventory to qualify for retry.
+    drop(agent);
+    let waiting = &other.instances().await?[0];
+    assert_eq!(waiting.assignment.generation, 1);
+    assert_eq!(
+        status(&other.dir(waiting))?["exit"],
+        atoll_node::MONITOR_LOST
+    );
+    previous.generation = client
+        .read::<Value>("node.assignments", &reference)
+        .await?
+        .output["generation"]
+        .as_u64()
+        .ok_or("missing cursor")?;
+    let plan = client.plan("node.heartbeat", &previous).await?;
+    client
+        .apply::<Timestamp>("node.heartbeat", &previous, plan.plan_id, None)
+        .await?;
+    let mut agent = open()?;
+    other
+        .until(&mut agent, |items| {
+            ready(items) && items[0].assignment.generation == 2
+        })
+        .await?;
+    other.scale(0).await?;
+    other
+        .until(&mut agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
     host.scale(0).await?;
     let stopped = host
         .until(&mut agent, |items| items[0].phase == Phase::Stopped)
