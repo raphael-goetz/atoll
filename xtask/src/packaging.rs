@@ -176,6 +176,12 @@ fn systemd_units_are_hardened_and_start_real_commands() -> Result<()> {
             states.split_whitespace().any(|s| s == state),
             "{name}: state"
         );
+        if state == "atoll/control" {
+            ensure!(
+                states.split_whitespace().any(|s| s == "atoll/backups"),
+                "{name}: create the backup repository outside the control directory"
+            );
+        }
         let exec = value(&unit, "Service", "ExecStart").context("ExecStart")?;
         let words: Vec<_> = exec.split_whitespace().collect();
         let program = words[0]
