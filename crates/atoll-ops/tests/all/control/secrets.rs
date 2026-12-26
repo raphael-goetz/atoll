@@ -147,6 +147,13 @@ async fn only_the_preparing_node_gets_its_groups_secrets_and_the_audit_never_get
         .unwrap_err();
     assert_eq!(race.code, ErrorCode::Conflict);
     assert_eq!(race.details["reason"], "secret_rotated");
+    let issued = admin
+        .read(
+            "secret.list",
+            json!({"environment":"dev","service":"scores"}),
+        )
+        .await;
+    assert_eq!(issued[0]["stale_generations"][0]["version"], 1);
     for phase in ["starting", "ready"] {
         f.node.report(&host, &a, phase).await;
         node.denied(NODE_SECRETS, request.clone()).await;

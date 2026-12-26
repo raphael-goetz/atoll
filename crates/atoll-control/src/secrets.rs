@@ -157,7 +157,7 @@ impl SecretRequest {
     }
 }
 
-/// Versions issued to a process that has started and has no confirmed exit.
+/// Versions issued for a startup that has no confirmed exit.
 pub struct RunningSecrets {
     /// Instance using the credentials.
     pub instance_id: InstanceId,
@@ -181,7 +181,14 @@ pub fn running_secrets(
     for a in state.desired.assignments.values() {
         if !matches!(
             a.phase(&state.observed),
-            Phase::Starting | Phase::Ready | Phase::Allocated | Phase::Draining | Phase::Saving
+            // A detached monitor may be running before the agent can
+            // acknowledge Starting, even after an agent crash.
+            Phase::Preparing
+                | Phase::Starting
+                | Phase::Ready
+                | Phase::Allocated
+                | Phase::Draining
+                | Phase::Saving
         ) || state
             .desired
             .manifest(a.template_id, a.revision)?
