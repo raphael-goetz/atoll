@@ -106,6 +106,15 @@ pub(super) struct Children {
 }
 
 impl Children {
+    /// Only reveal the interaction entities paired with this connection.
+    pub(super) fn visible(&self, viewer: ViewerId) -> &[atoll_model::rig::Volume] {
+        if self.players.contains_key(&viewer) {
+            self.feed.current()
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn new(
         actor: ActorId,
         boxes: Hitboxes,
