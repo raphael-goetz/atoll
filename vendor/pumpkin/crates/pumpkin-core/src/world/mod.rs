@@ -7158,7 +7158,13 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled
+            || (entity.get_entity().entity_type.id == EntityType::ITEM.id
+                && self
+                    .player_policy
+                    .get()
+                    .is_some_and(|policy| !policy.allow_drops()))
+        {
             return false;
         }
 
