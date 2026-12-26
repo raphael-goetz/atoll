@@ -40,9 +40,10 @@ the version in all three workflow files, plus the fixes for what the newer
 Clippy reports. Local work follows `rust-toolchain.toml`, which selects
 stable, so `rustc --version` can differ from the CI version.
 
-[bench.yml](../../.github/workflows/bench.yml) runs on manual dispatch only,
-until a baseline is committed. It compares the work counters and memory of every
-server distro at 20 bots with that baseline, see
+[bench.yml](../../.github/workflows/bench.yml) is started by hand and has no
+schedule, because a run costs a release build on a hosted runner. It compares the
+work counters and memory of every server distro at 20 bots with the committed
+baseline. It has not run on a hosted runner against that baseline yet, see
 [Benchmarks per distro](../architecture/benchmarks.md#check-a-run-against-the-baseline).
 
 ## Run the checks locally
