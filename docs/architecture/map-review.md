@@ -30,9 +30,9 @@ from the root to its dimension folder leaves its blocks unchanged.
 Identical region and chunk payloads bypass decoding. Palette indices and
 slot timestamps have no gameplay identity. The comparison uses block names
 and properties and treats Java air variants as unoccupied. A property that
-one side leaves out counts as its default. Empty and absent terrain chunks are
-alike, because the engine stores the surroundings that a builder looked at.
-Entity and POI chunks retain distinct coverage. Corrupt and unsupported data produces a
+one side leaves out counts as its default. A chunk that goes from absent to
+empty or back is not listed, because the engine stores the surroundings that a
+builder looked at and the empty entity lists of the chunks it unloads. Corrupt and unsupported data produces a
 diagnostic and no inferred additions or removals. The entity flag compares
 the multiset of raw NBT record payloads, including block entities. Changing
 tag order inside a record may set the flag. The metadata flag covers the

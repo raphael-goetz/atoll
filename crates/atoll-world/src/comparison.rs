@@ -218,9 +218,10 @@ fn compare_chunk(
     {
         return Ok(Some(diff));
     }
-    // The engine stores the empty surroundings that somebody looked at.
+    // The engine stores the empty surroundings that somebody looked at, and
+    // an empty list of entities for each chunk that it unloads.
     let nothing = |status| matches!(status, ChunkStatus::Absent | ChunkStatus::Empty);
-    if index.kind == ChunkKind::Terrain && nothing(diff.before) && nothing(diff.after) {
+    if nothing(diff.before) && nothing(diff.after) {
         return Ok(None);
     }
     let sides = [data(before), data(after)];
@@ -533,12 +534,16 @@ mod tests {
         };
         let check = |a: &Chunk, b: &Chunk| compare_chunk(&index, [0, 0], a, b).unwrap();
         let empty = entities(&[]);
-        let diff = check(&Chunk::Absent, &empty).unwrap();
-        assert_eq!(
-            (diff.before, diff.after),
-            (ChunkStatus::Absent, ChunkStatus::Empty)
-        );
+        assert!(check(&Chunk::Absent, &empty).is_none());
         let occupied = entities(&[1, 2]);
+        for (nothing, status) in [
+            (&Chunk::Absent, ChunkStatus::Absent),
+            (&empty, ChunkStatus::Empty),
+        ] {
+            let diff = check(nothing, &occupied).unwrap();
+            assert_eq!((diff.before, diff.after), (status, ChunkStatus::Present));
+            assert!(diff.entities);
+        }
         assert!(check(&occupied, &entities(&[2, 1])).is_none());
         let diff = check(&occupied, &entities(&[3, 1])).unwrap();
         assert!(diff.entities && !diff.metadata);
