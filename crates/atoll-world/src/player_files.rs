@@ -8,6 +8,7 @@ mod lists;
 mod reports;
 mod temporary;
 
+pub use entities::RegionCursor;
 pub use lists::{expired_lists, held_bans};
 pub use reports::{has_live_reports, live_report};
 pub use temporary::{has_scratch, temporary_name};
@@ -250,7 +251,7 @@ fn project(path: &Path, kind: &str) -> Result<Value> {
 }
 
 // The legacy layout is still a source: conversion moves it on first startup.
-fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> Result<bool> {
+fn profile(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> Result<bool> {
     if action == Action::Erase {
         temporary::files(root, true)?;
     }
@@ -309,10 +310,43 @@ fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> R
             }
         }
     }
+    Ok(found)
+}
+
+fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> Result<bool> {
+    let mut found = profile(root, who, action, rows)?;
     if action != Action::Find || !found {
         found |= entities::scan(root, who, action, rows)?;
     }
     Ok(found)
+}
+
+/// Read a managed live save in bounded region batches. Recovery copies are
+/// never exported. The post-commit writer cleans them under the world lease.
+pub fn inspect_page(
+    instance: &Path,
+    who: Selector,
+    now: Timestamp,
+    export: bool,
+    cursor: Option<RegionCursor>,
+) -> Result<(Vec<Value>, Option<RegionCursor>)> {
+    let action = if export { Action::Export } else { Action::Find };
+    let mut rows = Vec::new();
+    if cursor.is_none() {
+        lists::scan(instance, Some(who), now, action, &mut rows)?;
+    }
+    let root = instance.join("world");
+    if !directory(&root)? {
+        if cursor.is_some() {
+            return Err(damaged());
+        }
+        return Ok((rows, None));
+    }
+    if cursor.is_none() {
+        profile(&root, who, action, &mut rows)?;
+    }
+    let (_, next) = entities::window(&root, who, action, &mut rows, cursor, 4)?;
+    Ok((rows, next))
 }
 
 /// Discover even an interrupted save or a superseded checkpoint. Export only

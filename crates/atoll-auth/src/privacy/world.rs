@@ -2,11 +2,12 @@
 //! revokes the subject may create a pending erasure. Delivery and the world
 //! writer fence run outside the store writer.
 
-use atoll_control::server_privacy::{self as files, Erasure, Limits};
+use atoll_control::server_privacy::{self as files, Erasure, Limits, Mounts};
 use atoll_ops::privacy::{WORLD_ERASURES as PENDING, world_erased};
 use atoll_store::{BlobId, ReadTransaction, Snapshot, Storage, Store, WriteTransaction};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::{Retention, Source, Target, console::subject, handlers::project_rows, unavailable};
 use crate::players;
@@ -14,24 +15,25 @@ use crate::players;
 pub(super) const TABLES: &[&str] = &[PENDING.name];
 pub(super) const NAME: &str = "world";
 
-fn limits(policy: &Retention) -> Result<Limits, ApiError> {
+pub(super) fn limits(policy: &Retention) -> Result<Limits, ApiError> {
     Ok(Limits {
         now: policy.now,
         results_after: policy.cutoff(policy.policy.game_results)?,
     })
 }
 
-pub(super) fn binding(
-    tx: &impl ReadTransaction,
+pub(super) fn prepare(
     store: &Store,
-    who: Target,
-) -> Result<files::Binding, ApiError> {
-    files::binding(tx, store.data_dir(), who.subject.network).map_err(|_| {
-        ApiError::new(
-            ErrorCode::Unavailable,
-            "Check local node storage and mount every stopped remote node before this request.",
-        )
-    })
+    network: atoll_types::NetworkId,
+) -> Result<Arc<Mounts>, ApiError> {
+    store
+        .read(|tx| Ok(Arc::new(Mounts::open(tx, network)?)))
+        .map_err(|_| {
+            ApiError::new(
+                ErrorCode::Unavailable,
+                "Check local node storage and mount every stopped remote node before this request.",
+            )
+        })
 }
 
 fn inspect(
@@ -74,10 +76,11 @@ pub(super) fn source() -> Source {
                 ],
             )
         },
-        erase: |tx, who, _, job| {
+        erase: |tx, who, policy, job| {
             let names = players::known_names(tx, who.subject)?;
             let mut request = Erasure::for_profile(&subject(who, &names));
-            if request.bind(tx).map_err(|_| unavailable())? {
+            let mounts = policy.mounts.as_deref().ok_or_else(unavailable)?;
+            if request.bind(tx, mounts).map_err(|_| unavailable())? {
                 tx.put(PENDING, &job, &request, Some(0))?;
             }
             Ok(())
@@ -106,6 +109,7 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
     }
     let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
     let mut delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
+    store.read(|tx| Ok(delivery.refresh(tx, &jobs).map_err(inaccessible)?))?;
     store.write(|tx| {
         let complete = delivery.verify(tx, &jobs).map_err(inaccessible)?;
         Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, complete)?;
@@ -189,8 +193,10 @@ mod tests {
             Ok(())
         })?;
         let job = JobId::generate();
+        let mounts = prepare(&store, network)?;
         let issue = |tx: &mut atoll_store::WriteTx| -> atoll_store::Result<()> {
-            let limits = Retention::load(tx, now)?;
+            let mut limits = Retention::load(tx, now)?;
+            limits.mounts = Some(mounts.clone());
             (source.erase)(tx, who, &limits, job)?;
             Ok(())
         };
@@ -227,8 +233,10 @@ mod tests {
         let writer = fs::File::open(instance.join(".atoll.lock"))?;
         writer.lock()?;
         let next = JobId::generate();
+        let mounts = prepare(&store, network)?;
         store.write(|tx| {
-            let limits = Retention::load(tx, now)?;
+            let mut limits = Retention::load(tx, now)?;
+            limits.mounts = Some(mounts);
             (source.erase)(tx, who, &limits, next)?;
             Ok(())
         })?;
@@ -268,8 +276,10 @@ mod tests {
             ]))?,
         )?;
         let now = Timestamp::now();
+        let mounts = prepare(&store, network)?;
         store.write(|tx| {
-            let limits = Retention::load(tx, now)?;
+            let mut limits = Retention::load(tx, now)?;
+            limits.mounts = Some(mounts);
             (source().erase)(tx, who, &limits, JobId::generate())?;
             Ok(())
         })?;
@@ -326,8 +336,10 @@ mod tests {
             Ok(())
         })?;
         let job = JobId::generate();
+        let mounts = prepare(&store, network)?;
         store.write(|tx| {
-            let limits = Retention::load(tx, now)?;
+            let mut limits = Retention::load(tx, now)?;
+            limits.mounts = Some(mounts);
             (source().erase)(tx, who, &limits, job)?;
             Ok(())
         })?;
@@ -417,8 +429,10 @@ mod tests {
         collect(&store, next)?;
         assert!(!click.exists() && !refused.exists());
         assert!(live.exists() && round.exists());
+        let mounts = prepare(&store, network)?;
         store.write(|tx| {
-            let limits = Retention::load(tx, next)?;
+            let mut limits = Retention::load(tx, next)?;
+            limits.mounts = Some(mounts);
             atoll_control::privacy::erase(
                 tx,
                 &Subject {

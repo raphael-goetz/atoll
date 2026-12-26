@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use atoll_store::BlobId;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Action, Selector, damaged, directory, temporary};
@@ -54,12 +56,39 @@ pub(super) fn scan(
     action: Action,
     rows: &mut Vec<Value>,
 ) -> Result<bool> {
+    Ok(window(root, who, action, rows, None, usize::MAX)?.0)
+}
+
+/// Private resume point for a read-only survey. Never store a server path.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionCursor {
+    channel: usize,
+    region: usize,
+    consumed: usize,
+    layout: BlobId,
+}
+
+pub(super) fn window(
+    root: &Path,
+    who: Selector,
+    action: Action,
+    rows: &mut Vec<Value>,
+    cursor: Option<RegionCursor>,
+    mut budget: usize,
+) -> Result<(bool, Option<RegionCursor>)> {
     let mut links = Links::default();
-    for dir in channels(root)? {
+    let mut dirs = channels(root)?;
+    dirs.sort_unstable();
+    let start = cursor.map_or(0, |c| c.channel);
+    if cursor.is_some() && start >= dirs.len() {
+        return Err(damaged());
+    }
+    let mut next = None;
+    for (channel, dir) in dirs.into_iter().enumerate().skip(start) {
         let erase = action == Action::Erase;
         if temporary::files(&dir, erase)? && action == Action::Find {
             // An abandoned rewrite can still contain an older snapshot.
-            return Ok(true);
+            return Ok((true, None));
         }
         let mut sidecars = BTreeSet::new();
         let mut regions = Vec::new();
@@ -83,19 +112,46 @@ pub(super) fn scan(
                 regions.push(relative);
             }
         }
-        for path in regions {
-            let region = tree::parse_region(&path, true)?;
-            region.player_links(root, &path, &mut sidecars, who, &mut links, erase)?;
-            if action == Action::Find && links.any() {
-                return Ok(true);
+        regions.sort_unstable();
+        let resume = cursor.filter(|c| c.channel == channel);
+        let index = resume.map_or(0, |c| c.region);
+        let mut consumed = resume.map_or(0, |c| c.consumed);
+        let count = sidecars.len();
+        let end = index.saturating_add(budget).min(regions.len());
+        if resume.is_some() || end < regions.len() {
+            let layout =
+                BlobId::digest(&serde_json::to_vec(&(&regions, &sidecars)).map_err(|_| damaged())?);
+            if resume.is_some_and(|c| c.layout != layout) || index > end {
+                return Err(damaged());
+            }
+            if end < regions.len() {
+                next = Some(RegionCursor {
+                    channel,
+                    region: end,
+                    consumed,
+                    layout,
+                });
             }
         }
-        if !sidecars.is_empty() {
+        for path in &regions[index..end] {
+            let region = tree::parse_region(path, true)?;
+            region.player_links(root, path, &mut sidecars, who, &mut links, erase)?;
+            if action == Action::Find && links.any() {
+                return Ok((true, None));
+            }
+        }
+        budget -= end - index;
+        consumed += count - sidecars.len();
+        if let Some(cursor) = &mut next {
+            cursor.consumed = consumed;
+            break;
+        }
+        if consumed != count {
             return Err(damaged());
         }
     }
     if action == Action::Export && links.any() {
         rows.push(json!({"entity_links":links}));
     }
-    Ok(links.any())
+    Ok((links.any(), next))
 }

@@ -322,6 +322,8 @@ pub struct Inspect {}
 
 /// Trusted callbacks installed by the authority that owns the data inventory.
 pub trait Service: Send + Sync + 'static {
+    /// Lease the reviewed installation before entering a writer.
+    fn prepare(&self, ctx: &Context) -> Result<Context, ApiError>;
     /// Validate ownership, policy and the scope of the requested job.
     fn preview(
         &self,
@@ -394,6 +396,10 @@ impl<S: Service, const ERASE: bool> Operation for Job<S, ERASE> {
 
 impl<S: Service, const ERASE: bool> JobOperation for Job<S, ERASE> {
     const PRIVATE_REVIEW: bool = !ERASE;
+
+    fn prepare_review(&self, ctx: &Context, _: &Request) -> Result<Context, ApiError> {
+        self.0.prepare(ctx).map_err(retry_storage)
+    }
 
     fn preview(
         &self,

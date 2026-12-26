@@ -50,6 +50,7 @@ pub enum Disposition {
 
 /// One consistent view of policy and pending exceptions for all owners.
 pub struct Retention {
+    pub(super) mounts: Option<std::sync::Arc<atoll_control::server_privacy::Mounts>>,
     /// Policy effective in the current transaction.
     pub policy: Policy,
     /// Evaluation instant. A deadline equal to this instant has expired.
@@ -81,6 +82,7 @@ impl Retention {
             Ok(())
         })?;
         Ok(Self {
+            mounts: None,
             policy: policy(tx)?.1,
             now,
             holds,

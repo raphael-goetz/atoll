@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use atoll_control::server_privacy::Binding;
+use atoll_control::server_privacy::{Binding, Survey};
 use atoll_ops::{
     Context, PrincipalKind,
     jobs::{self, JobId, Step},
@@ -40,6 +40,10 @@ struct Files {
     link: Option<TokenId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     installation: Option<Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survey: Option<Survey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<BlobId>,
     sections: BTreeMap<String, Option<BlobId>>,
     archive: Option<BlobId>,
     published: Option<Timestamp>,
@@ -115,6 +119,12 @@ pub(super) struct Section {
     pub name: &'static str,
     pub section: Option<Value>,
     pub installation: Option<Binding>,
+    pub before: Option<Survey>,
+    pub after: Option<Survey>,
+}
+
+pub(super) fn resume(tx: &impl ReadTransaction, job: JobId) -> Result<Option<Survey>, ApiError> {
+    Ok(tx.get(FILES, &job)?.and_then(|row| row.value.survey))
 }
 
 pub(super) fn stage(
@@ -129,6 +139,8 @@ pub(super) fn stage(
         name,
         section,
         installation,
+        before,
+        after,
     } = projection;
     let bytes = section
         .as_ref()
@@ -137,6 +149,9 @@ pub(super) fn stage(
         .map_err(|_| unavailable())?;
     let owner = &ctx.principal;
     let binding = binding(who.reference, who.account)?;
+    let mounts = installation
+        .map(|_| world::prepare(store, who.subject.network))
+        .transpose()?;
     let commit = |hash| {
         store.write(|tx| {
             let current = target(tx, ctx, input, false)?;
@@ -147,7 +162,11 @@ pub(super) fn stage(
                 return Err(forbidden().into());
             }
             if let Some(expected) = installation
-                && world::binding(tx, store, who)? != expected
+                && mounts
+                    .as_ref()
+                    .ok_or_else(unavailable)?
+                    .checked(tx, who.subject.network)?
+                    != expected
             {
                 return Err(conflict("Mounted nodes changed during export").into());
             }
@@ -167,6 +186,8 @@ pub(super) fn stage(
                         None
                     },
                     installation: None,
+                    survey: None,
+                    pages: Vec::new(),
                     sections: BTreeMap::new(),
                     archive: None,
                     published: None,
@@ -179,9 +200,19 @@ pub(super) fn stage(
             // this call. Never replace a section that already committed.
             if !files.sections.contains_key(name) {
                 if installation.is_some() {
+                    if files.survey != before
+                        || (files.installation.is_some() && files.installation != installation)
+                    {
+                        return Err(conflict("World export progress changed").into());
+                    }
                     files.installation = installation;
+                    files.survey = after;
                 }
-                files.sections.insert(name.to_owned(), hash);
+                if after.is_some() {
+                    files.pages.extend(hash);
+                } else {
+                    files.sections.insert(name.to_owned(), hash);
+                }
                 tx.put(FILES, &job, &files, None)?;
             }
             Ok(())
@@ -217,6 +248,25 @@ fn archive(files: &Files, blobs: BlobStore, locale: Locale) -> Result<Vec<u8>, A
     write!(zip, r#"{{"locale":"{language}","sections":{{"#).map_err(|_| unavailable())?;
     let mut separator = "";
     for (name, id) in &files.sections {
+        if name == world::NAME && !files.pages.is_empty() {
+            write!(zip, r#"{separator}"world":["#).map_err(|_| unavailable())?;
+            let mut comma = "";
+            for page in files.pages.iter().chain(id) {
+                let bytes = blobs.get(*page).map_err(|_| unavailable())?;
+                let rows = bytes
+                    .strip_prefix(b"[")
+                    .and_then(|s| s.strip_suffix(b"]"))
+                    .ok_or_else(unavailable)?;
+                if !rows.is_empty() {
+                    zip.write_all(comma.as_bytes()).map_err(|_| unavailable())?;
+                    zip.write_all(rows).map_err(|_| unavailable())?;
+                    comma = ",";
+                }
+            }
+            zip.write_all(b"]").map_err(|_| unavailable())?;
+            separator = ",";
+            continue;
+        }
         if let Some(id) = id {
             // Section names are restricted to ASCII letters and underscores.
             write!(zip, r#"{separator}"{name}":"#).map_err(|_| unavailable())?;
@@ -238,7 +288,8 @@ pub(super) fn assemble(
     let row = store
         .read(|tx| tx.get(FILES, &job))?
         .ok_or_else(unavailable)?;
-    if row.value.sections.len() != sources.len()
+    if row.value.survey.is_some()
+        || row.value.sections.len() != sources.len()
         || sources
             .iter()
             .any(|source| !row.value.sections.contains_key(source.name))
@@ -276,7 +327,15 @@ pub(super) fn publish(
         return Err(forbidden());
     }
     if row.value.sections.contains_key(world::NAME)
-        && row.value.installation.take() != Some(world::binding(tx, store, who)?)
+        && row.value.installation.take()
+            != Some(
+                limits
+                    .mounts
+                    .as_ref()
+                    .ok_or_else(unavailable)?
+                    .checked(tx, who.subject.network)
+                    .map_err(|_| unavailable())?,
+            )
     {
         return Err(conflict("Mounted nodes changed during export"));
     }
@@ -290,6 +349,7 @@ pub(super) fn publish(
         .verify_referenced(id)
         .map_err(|_| unavailable())?;
     row.value.sections.clear();
+    row.value.pages.clear();
     row.value.published = Some(limits.now);
     let lifetime = Duration::from_secs(u64::from(limits.policy.export_hours) * 3600);
     row.value.expires = Some(limits.now.checked_add(lifetime).ok_or_else(unavailable)?);
@@ -365,6 +425,7 @@ pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
             let mut live = HashSet::new();
             tx.visit(FILES, |_, row| {
                 live.extend(row.value.archive);
+                live.extend(row.value.pages);
                 live.extend(row.value.sections.into_values().flatten());
                 Ok(())
             })?;
@@ -596,6 +657,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::new(),
             archive: None,
             published: None,
@@ -653,6 +716,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::from([("players".into(), Some(staged))]),
             archive: None,
             published: None,
@@ -793,6 +858,8 @@ mod tests {
             reason: Some(Reason::SubjectRequest),
             link: None,
             installation: None,
+            survey: None,
+            pages: Vec::new(),
             sections: BTreeMap::new(),
             archive: Some(id),
             published: Some(now),

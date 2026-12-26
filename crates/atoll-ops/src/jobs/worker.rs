@@ -59,6 +59,11 @@ pub trait JobOperation: Operation<Output = JobRef> {
     /// with a token always ends with the token.
     const OUTLIVES_SESSION: bool = false;
 
+    /// Acquire external preconditions before entering admission or publication.
+    fn prepare_review(&self, ctx: &Context, _: &Self::Input) -> Result<Context, ApiError> {
+        Ok(ctx.clone())
+    }
+
     /// Inspect domain preconditions and disclose the intended effects. Repeated
     /// inside both admission and publication transactions.
     fn preview(
@@ -127,6 +132,10 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
     const PRIVATE_REVIEW: bool = O::PRIVATE_REVIEW;
     const HUMAN_CONFIRMATION: bool = O::HUMAN_CONFIRMATION;
     const PRIVATE_EVENTS: bool = true;
+
+    fn prepare(&self, ctx: &Context, input: &O::Input) -> Result<Context, ApiError> {
+        self.0.prepare_review(ctx, input)
+    }
 
     fn related_grants(_: &O::Input, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(O::RELATED_GRANTS
@@ -344,7 +353,19 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             .value;
         let input: O::Input =
             serde_json::from_value(stage.input.clone()).map_err(|_| internal())?;
-        let step = self.0.step(&ctx, &input, stage.checkpoint.take())?;
+        let mut step = self.0.step(&ctx, &input, stage.checkpoint.clone())?;
+        if matches!(step, Step::Ready(_)) {
+            match self.0.prepare_review(&ctx, &input) {
+                Ok(prepared) => ctx = prepared,
+                Err(error) if error.retryable => {
+                    step = Step::Yield {
+                        checkpoint: stage.checkpoint.take(),
+                        retry_after: Duration::from_secs(5),
+                    };
+                }
+                Err(error) => return Err(error),
+            }
+        }
         claim.update(store, |record, tx| {
             ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
             for grant in O::RELATED_GRANTS {
@@ -517,22 +538,38 @@ impl Registry {
         store: Store,
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
     ) -> Result<(), ApiError> {
+        // A slow mounted volume must not occupy the only worker or hold up
+        // ordinary jobs during the post-commit cleanup pass.
         let restore = Arc::new(restore);
-        let mut next = tokio::time::Instant::now();
+        tokio::try_join!(
+            self.clone().maintain_loop(store.clone()),
+            self.clone().work_loop(store.clone(), restore.clone()),
+            self.work_loop(store, restore),
+        )?;
+        Ok(())
+    }
+
+    async fn maintain_loop(self: Arc<Self>, store: Store) -> Result<(), ApiError> {
+        loop {
+            let (registry, store) = (self.clone(), store.clone());
+            tokio::task::spawn_blocking(move || registry.run_maintenance(&store, Timestamp::now()))
+                .await
+                .map_err(|_| internal())??;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+
+    async fn work_loop(
+        self: Arc<Self>,
+        store: Store,
+        restore: Arc<impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static>,
+    ) -> Result<(), ApiError> {
         loop {
             let (registry, store, restore) = (self.clone(), store.clone(), restore.clone());
-            let due = tokio::time::Instant::now() >= next;
-            if due {
-                next = tokio::time::Instant::now() + Duration::from_secs(60);
-            }
-            let busy = tokio::task::spawn_blocking(move || {
-                if due {
-                    registry.run_maintenance(&store, Timestamp::now())?;
-                }
-                registry.run_job_step(&store, &*restore)
-            })
-            .await
-            .map_err(|_| internal())??;
+            let busy =
+                tokio::task::spawn_blocking(move || registry.run_job_step(&store, &*restore))
+                    .await
+                    .map_err(|_| internal())??;
             if !busy {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }

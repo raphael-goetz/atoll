@@ -132,7 +132,9 @@ fn projection_and_delivery_are_bound_to_the_original_world_across_restart() -> T
     assert!(found);
     assert_eq!(exported, [json!({"statistics":saved["stats"]})]);
     let mut request = Erasure::for_profile(&who);
-    assert!(store.write(|tx| Ok(request.bind(tx)?))?);
+    let mounts = store.read(|tx| Ok(Mounts::open(tx, network)?))?;
+    assert!(store.write(|tx| Ok(request.bind(tx, &mounts)?))?);
+    drop(mounts);
     let receipt = BlobId::digest(b"fixture");
     let bytes = serde_json::to_vec(&request)?;
     assert!(!String::from_utf8_lossy(&bytes).contains(PLAYER));
@@ -156,17 +158,39 @@ fn projection_and_delivery_are_bound_to_the_original_world_across_restart() -> T
     assert!(stats.join(format!("{PEER}.json")).exists());
     assert!(File::open(root.join("agent.lock"))?.try_lock().is_err());
     fs::rename(&root, &original)?;
+    store.read(|tx| Ok(delivery.refresh(tx, &jobs)?))?;
     assert!(!store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
     assert!(delivery.deferred.contains(&receipt));
     drop(delivery);
     fs::rename(&original, &root)?;
     let mut delivery = deliver(&store, limits, &jobs)?;
+    store.read(|tx| Ok(delivery.refresh(tx, &jobs)?))?;
     assert!(store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
     drop(delivery);
     // A lost store acknowledgment is safe even if a player saves again.
     fs::write(&copy, serde_json::to_vec(&saved)?)?;
     assert!(deliver(&store, limits, &jobs)?.pending.is_empty());
     assert!(copy.exists());
+    Ok(())
+}
+
+#[test]
+fn writer_checks_the_enrollment_snapshot_without_reopening_a_mount() -> Test {
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let network = NetworkId::generate();
+    let node = NodeId::generate();
+    enroll(&store, network, node, false)?;
+    let root = data.path().join(DETACHED).join(node.to_string());
+    mount(&root, network, node)?;
+    let mounts = store.read(|tx| Ok(Mounts::open(tx, network)?))?;
+    fs::rename(&root, data.path().join("detached"))?;
+    store.write(|tx| {
+        assert!(mounts.checked(tx, network).is_ok());
+        tx.delete(DESIRED, &network, None)?;
+        assert!(mounts.checked(tx, network).is_err());
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -192,7 +216,8 @@ fn post_commit_enrollment_and_unrelated_missing_hosts_do_not_strand_erasures() -
         fs::write(&file, br#"{"stats":{}}"#)?;
         saves.push((root, file));
         let mut job = Erasure::new(network, PLAYER.parse()?);
-        assert!(store.write(|tx| Ok(job.bind(tx)?))?);
+        let mounts = store.read(|tx| Ok(Mounts::open(tx, network)?))?;
+        assert!(store.write(|tx| Ok(job.bind(tx, &mounts)?))?);
         jobs.push((BlobId::digest(&[index]), job));
         if index == 1 {
             store.write(|tx| {
@@ -217,6 +242,7 @@ fn post_commit_enrollment_and_unrelated_missing_hosts_do_not_strand_erasures() -
     assert!(delivery.deferred.contains(&jobs[0].0));
     assert!(!delivery.deferred.contains(&jobs[1].0));
     assert!(!saves[1].1.exists());
+    store.read(|tx| Ok(delivery.refresh(tx, &jobs)?))?;
     assert!(!store.write(|tx| Ok(delivery.verify(tx, &jobs)?))?);
     fs::rename(&missing, &saves[0].0)?;
     assert!(saves[0].1.exists());
