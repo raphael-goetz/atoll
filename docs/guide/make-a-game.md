@@ -172,13 +172,33 @@ Set damage rules before combat. The engine applies them immediately and
 reports what happened on a later callback. To handle a lethal hit without a
 death screen, grant `combat`, `events` and `watching`, then call
 `ctx.intercept(true)` when the round starts. On `Down`, choose `watch` or
-`revive`. Until then the downed player cannot act. A block click while
-holding an item can report both `BlockUsed` and `ItemUsed`.
+`revive`. The server closes the player's inventory and holds them still.
+After 100 ticks without an answer, the host lets them watch and writes a
+line in the game log. A player eliminated this way returns to world spawn
+when released. A voluntary watcher returns to the place they left.
+Use `revive` to choose another destination. It clears falls, fire and frost.
+
+A real death also reports `Down`. Until the player clicks Respawn, the host
+refuses `set_health`, `heal`, `watch` and `revive` with `InvalidArgument`.
+Locked slots survive a normal respawn while the lock is active. The server
+restores the selected hotbar slot when it hands control back.
+
+`hide` leaves the player's name in the tab list. A viewer who cannot see
+the player cannot hear their footsteps or hurt sounds, land a hit on them
+or hit them with an arrow. The arrow can hit someone behind them. A watcher
+also disappears from the tab list and cannot interact. A player on hold
+can still turn to look around.
+
+A block click while holding an item can report both `BlockUsed` and
+`ItemUsed`. Each player can have up to eight ordinary inputs queued at
+once. Deaths have priority when the match is busy.
 
 Item and outline feedback targets Java clients. Use a namespaced vanilla
 item name for cooldowns. A custom item that reaches the game reports its
 content ID. While a kit slot is locked the server also blocks bulk transfers,
-pick item and recipe autofill that could move its contents.
+pick item, recipe autofill and transfers to item frames or armour stands
+that could move its contents. The building restrictions cover frames,
+paintings and armour stands. `no_placing` also stops boats and rafts.
 
 For example, to let the holder of a stick step forward, grant `positions`,
 `world-view`, `teleport`, `items`, `sounds` and `events`. Call this helper
@@ -205,10 +225,13 @@ fn step(ctx: &Ctx, used: ItemUse) -> Result<(), HostError> {
 The host can refuse a call with `Denied`, `InvalidHandle`, `InvalidArgument`
 or `LimitExceeded`. Earlier accepted calls still count. A successful call
 queues a change. A scene has priority over the game's title while it owns
-the screen. A title skipped then is never replayed. The host clears the
-game's player controls and displays on departure, round or match end, a
-build swap or a trap. See the [game host](../architecture/game-host.md)
-for budgets.
+the screen. A title skipped then is never replayed. You can show the result
+in `round_ended`. Controls and world rules reset immediately. Titles finish
+their fade, action bars last 60 ticks from the last update, and the host
+removes any remaining boss bars and stops sounds after 100 ticks. Updating
+a bar or replaying a sound gives it to the new round. Departure, match end,
+a build swap or a trap clears outstanding cues immediately. See the
+[game host](../architecture/game-host.md) for budgets.
 
 Existing components run unchanged. The extra event export is optional.
 To use it in an older project, create a fresh project alongside yours with
