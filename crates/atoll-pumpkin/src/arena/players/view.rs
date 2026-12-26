@@ -15,17 +15,19 @@ use super::{GamePlayers, Session};
 struct Watching {
     mode: GameMode,
     listed: bool,
-    position: Vector3<f64>,
-    rotation: (f32, f32),
+    // Only a voluntary watcher has a safe place to return to.
+    origin: Option<(Vector3<f64>, f32, f32)>,
 }
 
 impl Watching {
-    fn start(player: &Arc<Player>) -> Option<Self> {
+    fn start(player: &Arc<Player>, down: bool) -> Option<Self> {
         let saved = Self {
             mode: player.gamemode.load(),
             listed: player.tab_list_listed.load(Relaxed),
-            position: player.position(),
-            rotation: player.rotation(),
+            origin: (!down).then(|| {
+                let (yaw, pitch) = player.rotation();
+                (player.position(), yaw, pitch)
+            }),
         };
         if !switch(player, GameMode::Spectator) {
             return None;
@@ -51,9 +53,19 @@ impl Watching {
             player.set_tab_list_listed(true);
         }
         if place && spectator {
-            player.request_teleport(self.position, self.rotation.0, self.rotation.1);
+            let (at, yaw, pitch) = self
+                .origin
+                .unwrap_or_else(|| crate::tick::spawn_pose(&player.world()));
+            player.request_teleport(at, yaw, pitch);
         }
         true
+    }
+}
+
+pub(super) fn return_to_spawn(world: &World, player: &Arc<Player>) {
+    if !player.is_observing() && Session::of(player).online(world).is_some() {
+        let (at, yaw, pitch) = crate::tick::spawn_pose(world);
+        player.request_teleport(at, yaw, pitch);
     }
 }
 
@@ -188,15 +200,15 @@ impl GamePlayers {
         enabled: bool,
         restore_place: bool,
     ) -> bool {
+        let (down, watching) = self
+            .state()
+            .get(player)
+            .map_or((false, false), |actor| (actor.down, actor.view.watching()));
         if enabled {
-            if self
-                .state()
-                .get(player)
-                .is_some_and(|actor| actor.view.watching())
-            {
+            if watching {
                 return true;
             }
-            let Some(saved) = Watching::start(player) else {
+            let Some(saved) = Watching::start(player, down) else {
                 return false;
             };
             self.state().actor(player).view.watching = Some(saved);
@@ -207,6 +219,9 @@ impl GamePlayers {
             {
                 self.state().actor(player).view.watching = Some(saved);
                 return false;
+            }
+            if down && restore_place {
+                return_to_spawn(world, player);
             }
         }
         {
