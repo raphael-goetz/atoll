@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -127,7 +127,7 @@ impl std::fmt::Debug for Huds {
 
 struct Inner {
     server: Weak<Server>,
-    content: HudContent,
+    content: RwLock<HudContent>,
     viewers: Mutex<HashMap<Uuid, Viewer>>,
 }
 
@@ -145,6 +145,7 @@ struct Shown {
     surface: HudSurface,
     component: TextComponent,
     plain: String,
+    packed: bool,
     expires: Option<Instant>,
     order: u64,
 }
@@ -197,31 +198,29 @@ fn empty() -> TextComponent {
     TextComponent::text("")
 }
 
-impl Inner {
+impl HudContent {
     fn has_pack(&self, server: &Server, viewer: PlayerId) -> bool {
-        let Some(release) = self.content.release else {
-            return self.content.direct_pack;
+        let Some(release) = self.release else {
+            return self.direct_pack;
         };
         match crate::packs::current(server, viewer) {
             Some(gate) => gate.base_usable(release),
-            None => self.content.direct_pack,
+            None => self.direct_pack,
         }
     }
 
     fn render(
         &self,
-        server: &Server,
-        viewer: PlayerId,
+        packed: bool,
         view: &HudView,
     ) -> Result<(HudSurface, TextComponent, String), HudDeliveryError> {
-        if self.content.release.is_some_and(|r| r != view.release) {
+        if self.release.is_some_and(|r| r != view.release) {
             return Err(HudDeliveryError::Release);
         }
         let preview = self
-            .content
             .registry
             .preview(view.hud, &view.locale, &view.values)?;
-        let json = if self.has_pack(server, viewer) {
+        let json = if packed {
             preview.component
         } else {
             fallback(&preview.component)
@@ -231,9 +230,56 @@ impl Inner {
         let plain = component.clone().get_text();
         Ok((preview.surface, component, plain))
     }
+
+    fn expiry(&self, view: &HudView, now: Instant) -> Option<Instant> {
+        self.registry
+            .hud(view.hud)?
+            .hud
+            .duration_ticks
+            .map(|t| now + Duration::from_millis(u64::from(t) * 50))
+    }
 }
 
 impl Viewer {
+    // Re-render only on a release or pack transition. Layout runs on the
+    // ordinary HUD worker, away from the simulation. Keep notice deadlines,
+    // scope, stacking order and the latest values supplied by the host.
+    fn refresh(&mut self, player: &Player, content: &HudContent, packed: bool, now: Instant) {
+        let stale: Vec<_> = self
+            .shown
+            .iter()
+            .filter_map(|(id, shown)| {
+                (shown.packed != packed || content.release.is_some_and(|r| r != shown.view.release))
+                    .then_some(*id)
+            })
+            .collect();
+        for id in stale {
+            let Some(mut shown) = self.shown.remove(&id) else {
+                continue;
+            };
+            if let Some(release) = content.release {
+                shown.view.release = release;
+            }
+            let Ok((surface, component, plain)) = content.render(packed, &shown.view) else {
+                // Deleted definitions and layouts with incompatible inputs
+                // release their surface. The next show can reuse the slot.
+                self.hide(player, &shown);
+                continue;
+            };
+            let moved = shown.surface != surface;
+            if moved {
+                self.hide(player, &shown);
+                shown.expires = content.expiry(&shown.view, now);
+            }
+            shown.surface = surface;
+            shown.component = component;
+            shown.plain = plain;
+            shown.packed = packed;
+            self.shown.insert(id, shown);
+            self.show(player, id, moved);
+        }
+    }
+
     // The newest live line of a single-line surface. A notice covers the action bar.
     fn top(&self, surfaces: &[HudSurface]) -> Option<&Shown> {
         surfaces.iter().find_map(|surface| {
@@ -394,6 +440,16 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    /// Switch the prepared fonts and layouts at a content boundary. Existing
+    /// handles are redrawn on the normal delivery sweep.
+    pub fn replace(&self, content: HudContent) {
+        *self
+            .inner
+            .content
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = content;
+    }
+
     fn server(&self) -> Result<Arc<Server>, HudDeliveryError> {
         self.inner
             .server
@@ -483,9 +539,15 @@ impl Huds {
             | HudCommand::Remove { handle } => *handle,
         };
         let player = self.player(&server, handle.viewer)?;
+        let content = self
+            .inner
+            .content
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let packed = content.has_pack(&server, handle.viewer);
         let rendered = match &command {
             HudCommand::Create { view, .. } | HudCommand::Update { view, .. } => {
-                Some(self.inner.render(&server, handle.viewer, view)?)
+                Some(content.render(packed, view)?)
             }
             HudCommand::Remove { .. } => None,
         };
@@ -502,20 +564,15 @@ impl Huds {
                 if state.shown.contains_key(&handle.id) {
                     return Err(HudDeliveryError::Handle);
                 }
-                let duration = self
-                    .inner
-                    .content
-                    .registry
-                    .hud(view.hud)
-                    .and_then(|h| h.hud.duration_ticks);
                 state.next += 1;
                 let shown = Shown {
                     handle,
+                    expires: content.expiry(&view, now),
                     view,
                     surface,
                     component,
                     plain,
-                    expires: duration.map(|t| now + Duration::from_millis(u64::from(t) * 50)),
+                    packed,
                     order: state.next,
                 };
                 state.shown.insert(handle.id, shown);
@@ -535,10 +592,12 @@ impl Huds {
                         .ok_or(HudDeliveryError::Handle)?;
                     state.hide(&player, &old);
                     let shown = Shown {
+                        expires: content.expiry(&view, now),
                         view,
                         surface,
                         component,
                         plain,
+                        packed,
                         ..old
                     };
                     state.shown.insert(handle.id, shown);
@@ -546,6 +605,7 @@ impl Huds {
                     shown.view = view;
                     shown.component = component;
                     shown.plain = plain;
+                    shown.packed = packed;
                 }
                 state.show(&player, handle.id, moved);
             }
@@ -610,6 +670,11 @@ impl Huds {
             let Some(player) = server.get_player_by_uuid(id) else {
                 continue;
             };
+            let content = self
+                .inner
+                .content
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
             let mut viewers = self.viewers();
             let Some(state) = viewers.get_mut(&id) else {
                 continue;
@@ -617,6 +682,10 @@ impl Huds {
             state
                 .shown
                 .retain(|_, s| s.expires.is_none_or(|at| at > now));
+            if !state.shown.is_empty() {
+                let packed = content.has_pack(server, PlayerId(id));
+                state.refresh(&player, &content, packed, now);
+            }
             state.flush(&player, now, false);
         }
     }
@@ -718,7 +787,7 @@ impl RunningEngine {
     pub fn install_huds(&self, content: HudContent) -> Result<Huds, EngineError> {
         let inner = Arc::new(Inner {
             server: Arc::downgrade(&self.server),
-            content,
+            content: RwLock::new(content),
             viewers: Mutex::new(HashMap::new()),
         });
         if self.server.stop_token.is_cancelled() {

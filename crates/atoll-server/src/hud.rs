@@ -15,7 +15,7 @@ use atoll_pumpkin::{HudContent, HudDeliveryError, HudScope, Huds, RunningEngine}
 use atoll_types::{PlayerId, ReleaseId};
 
 /// HUD runtime of one managed generation and the slots shown through the relay.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Commands {
     huds: Option<Huds>,
     scopes: BTreeMap<PlayerId, HudScopeId>,
@@ -25,28 +25,18 @@ pub(crate) struct Commands {
 /// Load fonts and HUDs from the release's private registry artifact, or from
 /// `staged`, the verified registry of its Java build, and install them.
 /// Viewers see icons only once the proxy reports the same release applied;
-/// others get the text runs. A release without HUDs installs nothing.
+/// others get the text runs. Pinned servers keep the same hooks for later
+/// releases even if the first one has no HUDs.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
     staged: Option<&[u8]>,
 ) -> Result<Commands> {
-    let Some((view, release)) = active else {
+    let Some(active) = active else {
         return Ok(Commands::default());
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
-        return Ok(Commands::default());
-    };
-    let registry = release_hud_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    if registry.huds().next().is_none() {
-        return Ok(Commands::default());
-    }
     let huds = engine
-        .install_huds(HudContent {
-            registry: Arc::new(registry),
-            release: Some(*release),
-            direct_pack: false,
-        })
+        .install_huds(load(active, staged)?)
         .context("installing HUDs")?;
     Ok(Commands {
         huds: Some(huds),
@@ -54,7 +44,34 @@ pub(crate) fn install(
     })
 }
 
+fn load((view, release): &(View, ReleaseId), staged: Option<&[u8]>) -> Result<HudContent> {
+    let registry = view
+        .artifact(REGISTRY_ARTIFACT)
+        .or(staged)
+        .map(release_hud_registry)
+        .transpose()
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?
+        .unwrap_or_default();
+    Ok(HudContent {
+        registry: Arc::new(registry),
+        release: Some(*release),
+        direct_pack: false,
+    })
+}
+
 impl Commands {
+    /// Validate the complete registry away from the tick. The relay and its
+    /// scopes and slot handles stay in place when the boundary runs.
+    pub(crate) fn reload(
+        &self,
+        active: &(View, ReleaseId),
+        staged: Option<&[u8]>,
+    ) -> Result<impl FnOnce() + Send + 'static> {
+        let huds = self.huds.clone().context("HUD runtime not installed")?;
+        let content = load(active, staged)?;
+        Ok(move || huds.replace(content))
+    }
+
     /// The installed runtime, for inspection.
     #[cfg(test)]
     pub(crate) fn huds(&self) -> Option<&Huds> {
@@ -177,18 +194,29 @@ mod tests {
         let store = Store::open(root.path().join("publisher"))?;
         let blobs = store.blobs();
         let hud = ContentId::generate();
-        let set = serde_json::from_value(json!({
-            "assets":{},
-            "entries":[
-                {"id":hud,"schema_version":1,"key":"demo:coins","definition":{"kind":"hud","data":{
-                    "surface":"action_bar",
-                    "elements":[{"anchor":"center","parts":[
-                        {"kind":"text","packaged":"Coins ","translations":{"de":"Münzen "}},
-                        {"kind":"number","value":"coins"}
-                    ]}]}}}
-            ]
-        }))?;
-        let pack = compile(&set, blobs, CompileOptions::new(Target::Java26_4_1))?;
+        let source = |german: &str| {
+            serde_json::from_value(json!({
+                "assets":{},
+                "entries":[
+                    {"id":hud,"schema_version":1,"key":"demo:coins","definition":{"kind":"hud","data":{
+                        "surface":"action_bar",
+                        "elements":[{"anchor":"center","parts":[
+                            {"kind":"text","packaged":"Coins ","translations":{"de":german}},
+                            {"kind":"number","value":"coins"}
+                        ]}]}}}
+                ]
+            }))
+        };
+        let pack = compile(
+            &source("Münzen ")?,
+            blobs,
+            CompileOptions::new(Target::Java26_4_1),
+        )?;
+        let edited = compile(
+            &source("Taler ")?,
+            blobs,
+            CompileOptions::new(Target::Java26_4_1),
+        )?;
         let artifacts =
             BTreeMap::from([(REGISTRY_ARTIFACT.to_owned(), blobs.put(&pack.registry)?)]);
         let pin =
@@ -250,7 +278,10 @@ mod tests {
         assert!(commands.handle(&line(&Command::Clear { player, slot: None })?)?);
         bot.wait_for(bar(""), WAIT).await?;
         assert_eq!(commands.huds().map(|h| h.shown(player).len()), Some(0));
-        bot.disconnect().await?;
+        assert!(commands.handle(&line(&show(Some("de"), 7))?)?);
+        bot.wait_for(bar("Münzen 7"), WAIT).await?;
+        let huds = commands.huds().cloned().context("missing HUDs")?;
+        let handle = huds.shown(player)[0].handle;
 
         // A release without the artifact takes the registry of its Java build.
         let data = root.path().join("staged");
@@ -276,9 +307,28 @@ mod tests {
         .await?
         .context("no verified release")?;
         let pinned = (active.view, active.release);
-        assert!(install(&engine, Some(&pinned), None)?.huds().is_none());
-        let staged = install(&engine, Some(&pinned), Some(&pack.registry))?;
-        assert!(staged.huds().is_some());
+        assert!(commands.reload(&pinned, Some(b"broken")).is_err());
+        assert_eq!(huds.shown(player)[0].text, "Münzen 7");
+        let switch = commands.reload(&pinned, Some(&edited.registry))?;
+        engine
+            .commands()
+            .try_enqueue(move |_| switch())?
+            .wait()
+            .await?;
+        bot.wait_for(bar("Taler 7"), WAIT).await?;
+        assert_eq!(huds.shown(player)[0].handle, handle);
+        assert!(commands.handle(&line(&show(None, 9))?).is_err());
+
+        let empty = (pinned.0.clone(), ReleaseId::generate());
+        let remove = commands.reload(&empty, None)?;
+        engine
+            .commands()
+            .try_enqueue(move |_| remove())?
+            .wait()
+            .await?;
+        bot.wait_for(bar(""), WAIT).await?;
+        assert!(huds.shown(player).is_empty());
+        bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
     }
