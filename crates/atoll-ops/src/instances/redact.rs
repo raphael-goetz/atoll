@@ -105,6 +105,14 @@ fn email(word: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.')
 }
 
+/// The name of a published checkpoint or blob, `digest=<64 hex digits>`. It
+/// opens nothing, and an operator needs it to find the files.
+fn content_digest(word: &str) -> bool {
+    word.strip_prefix("digest=").is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn opaque(word: &str) -> bool {
     let core = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
     core.len() >= 32
@@ -223,7 +231,7 @@ pub fn redact(text: &str) -> (String, bool) {
             Some("[redacted]".to_owned())
         } else if let Some(masked) = mask_uuids(word) {
             Some(masked)
-        } else if opaque(word) {
+        } else if opaque(word) && !content_digest(word) {
             Some("[token]".to_owned())
         } else {
             None
@@ -338,5 +346,23 @@ mod tests {
         }
         let plain = "Done (1.2s)! For help, type help\twith  spaces";
         assert_eq!(redact(plain), (plain.to_owned(), false));
+    }
+
+    #[test]
+    fn only_a_complete_digest_field_keeps_its_value() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let published = format!("world checkpoint published digest={hash} elapsed_ms=4");
+        assert_eq!(redact(&published), (published.clone(), false));
+        for hidden in [
+            format!("digest={hash}ab"),
+            format!("digest={}", hash.to_ascii_uppercase()),
+            format!("key={hash}"),
+        ] {
+            assert_eq!(redact(&hidden), ("[token]".into(), true), "{hidden}");
+        }
+        assert_eq!(
+            redact(&format!("token_digest={hash}")),
+            ("[token]".into(), true)
+        );
     }
 }
