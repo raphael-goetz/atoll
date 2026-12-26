@@ -56,6 +56,8 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 
 #[derive(Default)]
 struct Sample {
+    owner: Option<(u32, u32)>,
+    inputs: Vec<atoll_game_host::MatchInput>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
@@ -615,7 +617,15 @@ impl MatchGames {
         commands: &CommandQueue,
     ) -> Result<Option<StepReport>, CommandError> {
         let _step = self.stepping.lock().await;
-        let ids: Vec<MatchId> = self.lock().keys().copied().collect();
+        let ids: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(&id, game)| {
+                let owner = (game.round_active() && game.accepts_input())
+                    .then(|| (game.round(), game.reloads()));
+                (id, owner)
+            })
+            .collect();
         if ids.is_empty() && self.pending().is_empty() {
             return Ok(None);
         }
@@ -628,12 +638,14 @@ impl MatchGames {
                 let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|id| {
+                    .filter_map(|(id, owner)| {
                         let actions = ctx.game_actions(id)?;
-                        actions.tick();
+                        let inputs = actions.tick(owner.is_some());
                         Some((
                             id,
                             Sample {
+                                owner,
+                                inputs,
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -701,6 +713,15 @@ impl MatchGames {
             for player in present {
                 game.set_position(player.uuid, player.position);
                 game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
+            }
+            if let Some(sample) = sample {
+                for event in &sample.inputs {
+                    if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
+                    {
+                        break;
+                    }
+                    game.input(event.clone());
+                }
             }
             game.tick();
             ticked += 1;
@@ -883,7 +904,7 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
             }
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
-                Effect::Player(_) => false,
+                Effect::Player(action) => actions.player(action),
                 Effect::Clear(player) => {
                     actions.clear(player);
                     true
