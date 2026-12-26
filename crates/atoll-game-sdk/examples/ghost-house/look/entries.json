@@ -1,0 +1,697 @@
+[
+  {
+    "key": "ghost_house:ghost",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "The mourner"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/ghost.json",
+        "hash": "9bc99c70ddb56e79be96a6a4d712b662213a6f6f7307ae40a6b0cb631ecd6231"
+      },
+      "components": {
+        "max_stack_size": 1,
+        "equippable": {
+          "slot": "head"
+        }
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "The mourner"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:key_red",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Red key · Square"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/key_red.json",
+        "hash": "48f6e6cd638e8de6d4409ad79960b7d02f73a19e746d53a2ca4983f8d05e8086"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Red key · Square"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:key_blue",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Blue key · Diamond"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/key_blue.json",
+        "hash": "fc5fdec2ddcf4e1331b22229c32370d7e181e19e460cfcd3d9b655e025599aaa"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Blue key · Diamond"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:key_yellow",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Yellow key · Sun"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/key_yellow.json",
+        "hash": "5d7be323aa46b99a2f1506c28e8f9521851ae13bf698256df13702338da2b913"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Yellow key · Sun"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:key_green",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Green key · Cross"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/key_green.json",
+        "hash": "fffd02fbe3ecb21b6d47ad5baa00ac052fd889ec59b6037c28f8e924f7978d41"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Green key · Cross"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:poker",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Fire poker"
+        }
+      ],
+      "material": "minecraft:iron_sword",
+      "model": {
+        "path": "ghost_house:models/poker.json",
+        "hash": "933b30470696bd61c8f59bf2c05be0977f933b875366c8e93f218487d0eb4e88"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:iron_sword",
+        "label": "Fire poker"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:axe",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Wood axe"
+        }
+      ],
+      "material": "minecraft:iron_axe",
+      "model": {
+        "path": "ghost_house:models/axe.json",
+        "hash": "9e473bbcd8ec436560e75c663012a2faa3a70035d9aad77ee5dfeae5c92ade33"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:iron_axe",
+        "label": "Wood axe"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:sickle",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Sickle"
+        }
+      ],
+      "material": "minecraft:iron_hoe",
+      "model": {
+        "path": "ghost_house:models/sickle.json",
+        "hash": "7e198005c19d5c48c48e3577e9f8770011a70c41ef040606284aacd112d21046"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:iron_hoe",
+        "label": "Sickle"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:runner",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Runner"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/runner.json",
+        "hash": "21c8ef660ebefa23c4cb5af85f1ed76b8b6f150319cc40b83b8ebaca96e48a32"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Runner"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:shade",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Shade"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/shade.json",
+        "hash": "3fac27a9cda3b4fde0efd2bf66e9093b44cc2aa63eff89b21080c7b579faa4f7"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Shade"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:medium",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Medium"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/medium.json",
+        "hash": "a823e2d56ec13d42a75bb22dcb07605f3d41c0ae9ff7ab008df79fd3e3011908"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Medium"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:locksmith",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Locksmith"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/locksmith.json",
+        "hash": "21a24d235f39d3844c81cd5603ae4b7ba9332153ebc0b5d2d126cec44e103164"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Locksmith"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:medic",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Medic"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/medic.json",
+        "hash": "518f6ba3d356814e5db93d621c5a5f03b4c92762ef0df34bf01e29bd0d4349ac"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Medic"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:trapper",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Trapper"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/trapper.json",
+        "hash": "3974cab5662cb820329811f6bc50e05b8039b13d41675521112a8b052fa776e9"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Trapper"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:shriek",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Shriek"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/shriek.json",
+        "hash": "fa7bef980bf567c6b959ddddf31f074ab21b3317604181afb10cd316e0e7d00f"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Shriek"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:soul_sight",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Soul sight"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/soul_sight.json",
+        "hash": "e1ba606f3164ab016997dc1b7e36de14ae1797f1fb9c730e4049e4af9959b56a"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Soul sight"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:frenzy",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Frenzy"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/frenzy.json",
+        "hash": "015ce616f9d564c1d9a5532df1b04f8b9f640fd930fd4a058f8b3d8a9b5e0f33"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Frenzy"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:phantom_step",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Phantom step"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/phantom_step.json",
+        "hash": "f4be9cfedf52dd37ccea3679b9c2106af67f9c55b586fa05437962671cde3f0f"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Phantom step"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:sound/heart_far",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A heart beats in the distance",
+      "variants": [
+        {
+          "volume": 0.3,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/heart_far.ogg",
+              "hash": "a728d9bc5c992158ea18d75af5f24786cd2b3923757189484ff3296ce005783b"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/heart_near",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A heart pounds close by",
+      "variants": [
+        {
+          "volume": 0.72,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/heart_near.ogg",
+              "hash": "a750bba6e4350fdc00e121aa6c9ce8f5eb04ea8c0905b0482c2220690928720a"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/breath",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "Somebody breathes behind you",
+      "variants": [
+        {
+          "volume": 0.46,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/breath.ogg",
+              "hash": "d4c7823438f64cdfc0c2c9a90f2cd51280901f95312760aa424b8e5451c43eda"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/whisper",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "Somebody whispers at your shoulder",
+      "variants": [
+        {
+          "volume": 0.41,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/whisper.ogg",
+              "hash": "6c4bf519ef49ea557a9eda385a57ee90399186a0e2d41dbeb5e4d4e1808389c3"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/hunt",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A low drone fills the house",
+      "variants": [
+        {
+          "volume": 0.16,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/hunt.ogg",
+              "hash": "e501c28dd8fe6f0f48d5bbf8c3eac5b9081e2ce25305a68ed81015a4161f53e1"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/music_box",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A music box plays in the distance",
+      "variants": [
+        {
+          "volume": 0.37,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/music_box.ogg",
+              "hash": "8b8545d52efbdd735cf5c03923327041aff674928de278017c200dba02dafe8e"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/shriek",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "The ghost shrieks",
+      "variants": [
+        {
+          "volume": 0.56,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/shriek.ogg",
+              "hash": "f965f4cfc93b2ed566328c7bde974374070811ff997759f8122cb2ce4e80cede"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/creak",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A door creaks open",
+      "variants": [
+        {
+          "volume": 0.53,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/creak.ogg",
+              "hash": "a8236fd10eb86fa50680990ce3ebfbb8f521e2094b4df195d092e9f484e09ed0"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/clock",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "The hall clock strikes",
+      "variants": [
+        {
+          "volume": 0.69,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/clock.ogg",
+              "hash": "3532f0895f47613dfb954cc14cb6e2ce991e2bd000da7a34f11e723b175b5908"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/key",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "You pick up a key",
+      "variants": [
+        {
+          "volume": 0.54,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/key.ogg",
+              "hash": "e010ce819dfdc7ced0e6605142a404d2b23afa4a8043cdc4d8379ce595d0331d"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:sound/lock",
+    "schema": "atoll.sound",
+    "version": 1,
+    "payload": {
+      "subtitle": "A lock clicks open",
+      "variants": [
+        {
+          "volume": 0.62,
+          "source": {
+            "kind": "file",
+            "asset": {
+              "path": "ghost_house:sounds/lock.ogg",
+              "hash": "8041669bfac3c1eaad727b845c20f7fbf52a420d4b83105c1c256db023241c55"
+            },
+            "preload": true,
+            "attenuation_distance": 24
+          }
+        }
+      ]
+    }
+  },
+  {
+    "key": "ghost_house:face",
+    "schema": "atoll.font",
+    "version": 1,
+    "payload": {
+      "glyphs": {
+        "caught": {
+          "kind": "bitmap",
+          "source": {
+            "path": "ghost_house:textures/font/face.png",
+            "hash": "7958f61e035658de05eb8608d5117a27bdf0391dde11df8ee126fdf78932233d"
+          },
+          "height": 100,
+          "ascent": 47
+        }
+      }
+    }
+  }
+]
