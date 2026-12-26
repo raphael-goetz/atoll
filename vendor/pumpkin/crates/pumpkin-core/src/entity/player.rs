@@ -9838,14 +9838,10 @@ impl EntityBase for Player {
     fn play_entity_sound(&self, sound: Sound, volume: f32, pitch: f32) {
         let entity = self.get_entity();
         if !entity.is_silent() {
-            entity.world.load().play_sound_raw_expect(
-                self,
-                sound as u16,
-                self.sound_source(),
-                &entity.pos.load(),
-                volume,
-                pitch,
-            );
+            entity
+                .world
+                .load()
+                .play_player_sound(self, sound, volume, pitch, false);
         }
     }
 

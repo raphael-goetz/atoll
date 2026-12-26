@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hidden_steps_and_hurt_are_private_but_the_player_hears_their_own_hurt() -> Result {
+    use pumpkin_core::entity::EntityBase;
+    use pumpkin_data::Block;
+
+    let f = Fixture::new().await?;
+    let mut body = f.bot(4.)?;
+    let mut hidden_from = f.bot(5.)?;
+    let mut witness = f.bot(6.)?;
+    let hide = |hidden| PlayerAction::Hide {
+        player: body.id(),
+        viewer: Some(hidden_from.id()),
+        hidden,
+    };
+    let show = hide(false);
+    f.apply(hide(true));
+    body.read().await?;
+    witness.read().await?;
+    hidden_from.read().await?;
+    body.player
+        .play_block_step_sound(Block::STONE.default_state);
+    assert!(body.player.damage_generic(1.));
+    let sounds = witness.read().await?.sounds;
+    assert!(
+        sounds.iter().any(|name| name.ends_with("stone.step")),
+        "{sounds:?}"
+    );
+    assert!(
+        sounds.iter().any(|name| name.ends_with(".hurt")),
+        "{sounds:?}"
+    );
+    assert!(hidden_from.read().await?.sounds.is_empty());
+    let own = body.read().await?.sounds;
+    assert!(!own.iter().any(|name| name.ends_with(".step")));
+    assert!(own.iter().any(|name| name.ends_with(".hurt")));
+    f.apply(show);
+    body.player
+        .play_block_step_sound(Block::STONE.default_state);
+    assert!(
+        hidden_from
+            .read()
+            .await?
+            .sounds
+            .iter()
+            .any(|name| name.ends_with("stone.step"))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lava_down_returns_to_spawn_but_a_voluntary_watcher_keeps_their_place() -> Result {
     use pumpkin_data::Block;
     use pumpkin_world::world::BlockFlags;

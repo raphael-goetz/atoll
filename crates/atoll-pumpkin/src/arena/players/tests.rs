@@ -103,6 +103,7 @@ struct Observed {
     closed: Vec<i32>,
     selected: Vec<i32>,
     corrections: Vec<atoll_wire::PositionSync>,
+    sounds: Vec<String>,
     glow: Vec<(i32, bool)>,
     cooldowns: Vec<i32>,
     removed: Vec<i32>,
@@ -183,6 +184,9 @@ impl Bot {
                     && let atoll_wire::PlayPacket::PositionSync(sync) = atoll_wire::decode_play(&frame)?
                 {
                     observed.corrections.push(sync);
+                }
+                if let Some(atoll_wire::sounds::SoundPacket::Play { name, .. }) = atoll_wire::sounds::decode(&frame)? {
+                    observed.sounds.push(name);
                 }
                 if matches!(atoll_wire::hud::decode(&frame)?, Some(HudPacket::ActionBar(text)) if text == marker) {
                     return Ok(observed);

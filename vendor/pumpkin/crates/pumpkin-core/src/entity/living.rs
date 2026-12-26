@@ -460,13 +460,14 @@ impl LivingEntity {
         if self.entity.is_silent() {
             return;
         }
-        self.entity.world.load().play_sound_fine(
-            sound,
-            category,
-            &self.entity.pos.load(),
-            volume,
-            pitch,
-        );
+        let world = self.entity.world.load();
+        if self.entity.entity_type == &EntityType::PLAYER && world.player_policy.get().is_some() {
+            if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+                world.play_player_sound(&player, sound, volume, pitch, true);
+            }
+        } else {
+            world.play_sound_fine(sound, category, &self.entity.pos.load(), volume, pitch);
+        }
     }
 
     fn play_secondary_hurt_sound(&self, caller: &dyn EntityBase, damage_type: DamageType) {
