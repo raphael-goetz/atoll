@@ -78,6 +78,7 @@ struct Wisp {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Power {
     ready: [u64; 4],
+    path_checked: [Option<u64>; 2],
     pub(super) frenzy_until: u64,
     hindered_until: u64,
     // At most one timer for the current shade or sight effect.

@@ -105,6 +105,14 @@ pub(super) fn ghost(
     i: usize,
     slot: usize,
 ) -> Result<bool, HostError> {
+    // A blocked step has no cooldown. Even 16 queued clicks can ask for
+    // just one sweep per path and ghost against this tick's world snapshot.
+    if matches!(slot, 0 | 3) {
+        let last = &mut seats[i].power.path_checked[usize::from(slot == 3)];
+        if last.replace(ctx.tick()) == Some(ctx.tick()) {
+            return Ok(false);
+        }
+    }
     let seat = &seats[i];
     let id = seat.id;
     let start = seat.pos;

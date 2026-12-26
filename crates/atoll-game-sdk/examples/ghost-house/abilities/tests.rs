@@ -137,18 +137,27 @@ fn sight_is_private_and_frenzy_has_an_independent_clock() {
 
 #[test]
 fn step_uses_the_swept_endpoint_and_a_failed_query_does_not_spend_it() {
-    let (mut game, _) = start(Kind::Runner, 2);
+    let (mut game, now) = start(Kind::Runner, 2);
     let ghost = seats(&game)[0].id;
     let item = assets::GHOST_ITEMS[3];
     game.mock().destination = None;
-    click(&mut game, ghost, item, 4);
+    for _ in 0..16 {
+        click(&mut game, ghost, item, 4);
+    }
+    let blocked = game.mock().take();
+    assert_eq!(
+        blocked
+            .iter()
+            .filter(|a| matches!(a, Action::FreeWay(..)))
+            .count(),
+        1
+    );
     assert!(
-        !game
-            .mock()
-            .take()
+        !blocked
             .iter()
             .any(|a| matches!(a, Action::Teleport(..) | Action::ItemCooldown(..)))
     );
+    game.tick(now + 1);
     let wall = Vec3 {
         x: HALL.x + 1.75,
         ..HALL
