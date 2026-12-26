@@ -328,6 +328,10 @@ struct BackupExpiry {
     expire_at: Timestamp,
 }
 
+fn backup_subject(reference: PlayerRef) -> BlobId {
+    BlobId::digest(reference.to_string().as_bytes())
+}
+
 pub(super) fn schedule_backup_expiry(
     tx: &mut WriteTx,
     who: Target,
@@ -339,7 +343,7 @@ pub(super) fn schedule_backup_expiry(
         .checked_add(retention::days(limits.policy.backups))
         .ok_or_else(unavailable)?;
     let entry = BackupExpiry {
-        subject: BlobId::digest(who.reference.to_string().as_bytes()),
+        subject: backup_subject(who.reference),
         erased_at: limits.now,
         expire_at,
     };
@@ -382,7 +386,11 @@ pub(super) fn source() -> Source {
                     return Ok(true);
                 }
             }
-            Ok(false)
+            let subject = backup_subject(who.reference);
+            Ok(tx
+                .scan(BACKUPS)?
+                .iter()
+                .any(|(_, row)| row.value.subject == subject))
         },
         export: |tx, who, limits| {
             let mut rows = Vec::new();
@@ -395,9 +403,24 @@ pub(super) fn source() -> Source {
                     rows.push(json!({"created_at":file.published,"expires_at":end}));
                 }
             }
+            let subject = backup_subject(who.reference);
+            tx.visit(BACKUPS, |_, row| {
+                let entry = row.value;
+                if entry.subject == subject && entry.expire_at > limits.now {
+                    rows.push(
+                        json!({"erased_at":entry.erased_at,"backup_expires_at":entry.expire_at}),
+                    );
+                }
+                Ok(())
+            })?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
-        redact: |_, rows| super::handlers::project_rows(rows, &["created_at", "expires_at"]),
+        redact: |_, rows| {
+            super::handlers::project_rows(
+                rows,
+                &["created_at", "expires_at", "erased_at", "backup_expires_at"],
+            )
+        },
         erase: |tx, who, _, _| {
             for (id, row) in tx.scan(FILES)? {
                 if row.value.matches(who)? {
@@ -431,6 +454,47 @@ mod tests {
         InstanceId, NetworkId, OperationId,
         players::{Destination, Profile},
     };
+
+    #[test]
+    fn a_returning_player_can_check_only_their_own_unexpired_backup_deadline()
+    -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let who = Target {
+            subject: Subject {
+                network: NetworkId::generate(),
+                player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            },
+            reference: PlayerRef::generate(),
+            account: None,
+        };
+        let now = Timestamp::now();
+        let end = store.write(|tx| {
+            let job = JobId::generate();
+            let limits = Retention::load(tx, now)?;
+            schedule_backup_expiry(tx, who, job, &limits)?;
+            // A second erasure must leave the first deadline in force.
+            (source().erase)(tx, who, &limits, JobId::generate())?;
+            Ok(tx.get(BACKUPS, &job)?.unwrap().value.expire_at)
+        })?;
+        store.read(|tx| {
+            let other = Target {
+                reference: PlayerRef::generate(),
+                ..who
+            };
+            assert!((source().discover)(tx, who)?);
+            assert!(!(source().discover)(tx, other)?);
+            let limits = Retention::load(tx, now)?;
+            assert!((source().export)(tx, other, &limits)?.is_none());
+            let rows = (source().export)(tx, who, &limits)?.unwrap();
+            assert_eq!(
+                (source().redact)(who, rows)?,
+                json!([{"erased_at":now, "backup_expires_at":end}])
+            );
+            assert!((source().export)(tx, who, &Retention::load(tx, end)?)?.is_none());
+            Ok(())
+        })
+    }
 
     #[test]
     fn account_erasure_covers_staff_exports_for_a_previous_link() {
