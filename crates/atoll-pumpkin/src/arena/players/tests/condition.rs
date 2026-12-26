@@ -3,6 +3,36 @@ use atoll_types::play::Status;
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn round_end_between_detachment_and_departure_restores_the_original_body() -> Result {
+    let f = Fixture::new().await?;
+    let a = f.bot(4.)?;
+    let player = a.id();
+    f.apply(PlayerAction::Hold {
+        player,
+        still: true,
+    });
+    f.apply(PlayerAction::Health {
+        player,
+        current: 8.,
+        maximum: 10.,
+    });
+    // Reproduce the two sides of World::remove_player without a timing race.
+    f.world.players.store(Arc::default());
+    f.game.clear(&f.world, None);
+    assert!(!a.player.is_movement_locked());
+    assert_eq!(a.player.living_entity.health.load(), 20.);
+    a.player.set_health(13.);
+    f.game.departed(&f.world, &a.player);
+    assert_eq!(a.player.living_entity.health.load(), 13.);
+    assert!(f.game.tick(&f.world, true).is_empty());
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(!f.game.hit(&a.player, None, 20., true));
+    assert!(f.game.tick(&f.world, true).is_empty());
+    assert!(!a.player.is_movement_locked());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn effects_health_and_movement_are_restored_once_on_departure() -> Result {
     let f = Fixture::new().await?;
     let a = f.bot(4.)?;

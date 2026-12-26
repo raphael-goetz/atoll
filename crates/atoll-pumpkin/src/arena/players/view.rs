@@ -138,7 +138,7 @@ impl GamePlayers {
     pub(super) fn hide(
         &self,
         world: &World,
-        player: &Player,
+        player: &Arc<Player>,
         viewer: Option<Uuid>,
         hidden: bool,
     ) -> bool {
@@ -168,7 +168,7 @@ impl GamePlayers {
         true
     }
 
-    pub(super) fn glow(&self, world: &World, player: &Player, viewer: &Player, glowing: bool) {
+    pub(super) fn glow(&self, world: &World, player: &Arc<Player>, viewer: &Player, glowing: bool) {
         let changed = set(
             &mut self.state().actor(player).view.glowing_for,
             Session::of(viewer),

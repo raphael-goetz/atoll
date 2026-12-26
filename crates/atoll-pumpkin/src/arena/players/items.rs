@@ -1,7 +1,10 @@
 //! Slot policy uses the authoritative hand and inventory index, never predicted
 //! changes supplied by a client. Cooldowns use the engine's own group names.
 
-use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
 
 use atoll_types::play::MatchInput;
 use pumpkin_core::{entity::player::Player, world::player_policy::PlayerPolicy};
@@ -81,7 +84,7 @@ impl Inventory {
 }
 
 impl GamePlayers {
-    pub(super) fn cooldown(&self, player: &Player, name: &str, ticks: u32) -> bool {
+    pub(super) fn cooldown(&self, player: &Arc<Player>, name: &str, ticks: u32) -> bool {
         let Some(item) = Item::from_registry_key(name) else {
             return false;
         };
@@ -156,7 +159,10 @@ impl GamePlayers {
         if !state.inputs.active || state.inputs.ordinary.len() >= BACKLOG {
             return allowed && !cooling;
         }
-        let inventory = &mut state.actor(player).inventory;
+        let Some(connection) = self.attached(player) else {
+            return false;
+        };
+        let inventory = &mut state.actor(&connection).inventory;
         let fresh = inventory.new_click(at.is_some(), slot, stack.item.id, sequence, now);
         if let Some(pos) = at {
             state.inputs.push(MatchInput::BlockUsed {

@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Weak, atomic::Ordering::Relaxed},
+    sync::{Arc, Weak, atomic::Ordering::Relaxed},
 };
 
 use atoll_types::play::Status;
@@ -113,7 +113,7 @@ impl Condition {
 }
 
 impl GamePlayers {
-    pub(super) fn effect(&self, player: &Player, kind: Status, ticks: u32, level: u8) -> bool {
+    pub(super) fn effect(&self, player: &Arc<Player>, kind: Status, ticks: u32, level: u8) -> bool {
         let Ok(duration) = i32::try_from(ticks) else {
             return false;
         };
@@ -154,7 +154,7 @@ impl GamePlayers {
         true
     }
 
-    pub(super) fn hold(&self, player: &Player, still: bool) {
+    pub(super) fn hold(&self, player: &Arc<Player>, still: bool) {
         {
             let mut state = self.state();
             let actor = state.actor(player);

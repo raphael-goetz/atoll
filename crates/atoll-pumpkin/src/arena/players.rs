@@ -7,7 +7,7 @@ mod view;
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::Ordering::Relaxed},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, atomic::Ordering::Relaxed},
 };
 
 use atoll_types::play::{MatchInput, PlayerAction};
@@ -49,6 +49,7 @@ impl Session {
 
 #[derive(Default)]
 struct Actor {
+    connection: Weak<Player>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -151,8 +152,13 @@ impl State {
         self.actors.get_mut(&Session::of(player))
     }
 
-    fn actor(&mut self, player: &Player) -> &mut Actor {
-        self.actors.entry(Session::of(player)).or_default()
+    fn actor(&mut self, player: &Arc<Player>) -> &mut Actor {
+        self.actors
+            .entry(Session::of(player))
+            .or_insert_with(|| Actor {
+                connection: Arc::downgrade(player),
+                ..Actor::default()
+            })
     }
 
     fn take(&mut self, session: Session) -> (Option<Actor>, Vec<Session>) {
@@ -185,12 +191,14 @@ pub(crate) struct GamePlayers {
     // A hit, use or tracker callback must never wait for an engine operation.
     retired: Mutex<bool>,
     state: Mutex<State>,
+    world: OnceLock<Uuid>,
     presentation: OnceLock<Arc<GamePresentation>>,
 }
 
 impl GamePlayers {
     pub(super) fn install(self: &Arc<Self>, world: &World, presentation: Arc<GamePresentation>) {
-        if self.presentation.set(presentation).is_err()
+        if self.world.set(world.uuid).is_err()
+            || self.presentation.set(presentation).is_err()
             || world.player_policy.set(self.clone()).is_err()
         {
             tracing::error!("A match world already has a player policy");
@@ -199,6 +207,16 @@ impl GamePlayers {
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    // Called with State locked. A concurrent departure either already removed
+    // the connection or will reclaim the actor and purge these observations.
+    fn attached(&self, player: &Player) -> Option<Arc<Player>> {
+        let world = player.world();
+        if self.world.get() != Some(&world.uuid) || player.is_observing() {
+            return None;
+        }
+        Session::of(player).online(&world)
     }
 
     pub(crate) fn tick(&self, world: &Arc<World>, events: bool) -> Vec<MatchInput> {
@@ -247,8 +265,10 @@ impl GamePlayers {
         };
         // Release ownership before restoring. Engine transitions may themselves
         // synchronously check this policy, and a repeated cleanup must do nothing.
-        for (session, actor) in released {
-            if let Some(player) = session.online(world) {
+        // A transfer can already have removed the body from World::players
+        // while its departure hook waits here. Restore the original socket.
+        for actor in released.into_values() {
+            if let Some(player) = actor.connection.upgrade() {
                 actor.restore(world, &player);
             }
         }
@@ -414,10 +434,13 @@ impl PlayerPolicy for GamePlayers {
         if !state.inputs.active {
             return false;
         }
+        let Some(connection) = self.attached(victim) else {
+            return false;
+        };
         let player = victim.gameprofile.id;
         let attacker = attacker.map(|p| p.gameprofile.id);
         if lethal && state.intercept {
-            let actor = state.actor(victim);
+            let actor = state.actor(&connection);
             if !actor.down {
                 actor.down = true;
                 actor.condition.down(victim);
@@ -436,7 +459,11 @@ impl PlayerPolicy for GamePlayers {
     }
 
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
-        self.state().inputs.push(MatchInput::Down {
+        let mut state = self.state();
+        if !state.inputs.active || self.attached(victim).is_none() {
+            return;
+        }
+        state.inputs.push(MatchInput::Down {
             player: victim.gameprofile.id,
             attacker: attacker.map(|p| p.gameprofile.id),
         });
