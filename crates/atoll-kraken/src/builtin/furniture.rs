@@ -116,6 +116,42 @@ impl Furniture {
     }
 }
 
+/// What a person should know before a release with these pieces goes out. The
+/// entries are valid, but players could not place something the way it looks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn furniture_warnings<'a>(
+    entries: impl IntoIterator<Item = (&'a crate::RevisionMetadata, serde_json::Value)>,
+) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut placed = std::collections::BTreeMap::new();
+    for (row, payload) in entries {
+        if row.schema == FURNITURE {
+            if let Ok(piece) = super::validation::decode::<Furniture>(&payload) {
+                pieces.push((&row.key, piece));
+            }
+        } else if row.schema == super::BLOCK
+            && let Ok(item) = serde_json::from_value::<ContentId>(payload["item"].clone())
+        {
+            placed.insert(item, &row.key);
+        }
+    }
+    let mut warnings = Vec::new();
+    for (key, piece) in pieces {
+        let below = piece.shape.cells(0.).iter().any(|[_, y, _]| *y < 0);
+        if below {
+            warnings.push(format!(
+                "{key}: a collision box starts below 0 and fills the block that the piece stands on. Players can never place it on top of a block."
+            ));
+        }
+        if let Some(block) = placed.get(&piece.item) {
+            warnings.push(format!(
+                "{key}: its item also places the block {block}. The item places the furniture, so nobody can place that block."
+            ));
+        }
+    }
+    warnings
+}
+
 /// One item can place one kind of furniture. With two, the server would have
 /// to guess.
 #[cfg(not(target_arch = "wasm32"))]

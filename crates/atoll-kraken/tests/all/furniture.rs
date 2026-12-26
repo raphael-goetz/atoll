@@ -6,10 +6,12 @@ use atoll_content::Definition;
 use atoll_kraken::{
     BuildOutput, DraftEdit, Kraken, Schema,
     builtin::{
-        BindingCatalog, FURNITURE, FURNITURE_VERSION, INTERACTION_VERSION, ITEM, KIT, MENU, VERSION,
+        BLOCK, BindingCatalog, FURNITURE, FURNITURE_VERSION, INTERACTION_VERSION, ITEM, KIT, MENU,
+        VERSION,
     },
+    operations::{Actor, Change, Publish, Submission},
 };
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use atoll_types::{AccountId, ContentId, ErrorCode, NetworkId};
 use serde_json::{Value, json};
 
@@ -87,6 +89,69 @@ fn drafts_report_the_field_that_a_server_could_not_place() -> TestResult {
         p["shape"]["collision_boxes"] = json!([]);
         p["shape"]["interaction_boxes"] = json!([]);
     });
+    Ok(())
+}
+
+/// Valid entries that players could not use as meant. Whoever submits and
+/// whoever publishes reads it.
+#[test]
+fn a_review_names_furniture_that_can_hardly_be_placed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms =
+        Kraken::new(store.clone(), NetworkId::generate()).with_binding_permissions(["cms.write"]);
+    cms.register_builtins(&BindingCatalog::default())?;
+    let [good, low, shared] = [("good", 0.), ("low", -0.1), ("shared", 0.)].map(|(name, floor)| {
+        let item = cms.create(
+            format!("harbor:{name}_item").parse()?,
+            ITEM,
+            VERSION,
+            ticket(),
+        )?;
+        let mut payload = bench(item.id);
+        payload["shape"]["collision_boxes"][0]["min"][1] = json!(floor);
+        let key = format!("harbor:{name}").parse()?;
+        let piece = cms.create(key, FURNITURE, FURNITURE_VERSION, payload)?;
+        Ok::<_, Box<dyn std::error::Error>>((item, piece))
+    });
+    let (good, low, shared) = (good?, low?, shared?);
+    let block = json!({"carrier": "note_block", "collision": "full", "hardness": 1.5,
+        "model": {"path": "harbor:crate.json", "hash": hash()}, "item": shared.0.id});
+    let block = cms.create("harbor:crate".parse()?, BLOCK, VERSION, block)?;
+    let author = AccountId::generate();
+    let staff = || Actor {
+        account: author,
+        agent: None,
+        staff: true,
+    };
+    let draft = cms.create_draft("dev", "Harbor", author)?;
+    let rows = [
+        &good.0, &good.1, &low.0, &low.1, &shared.0, &shared.1, &block,
+    ];
+    let pins = rows.map(|row| DraftEdit::Pin(row.reference()));
+    let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+    let check = |warnings: &[String]| {
+        let about = |key: &str| warnings.iter().filter(|text| text.starts_with(key)).count();
+        assert_eq!(about("harbor:good:"), 0, "{warnings:?}");
+        assert_eq!(about("harbor:low: a collision box"), 1, "{warnings:?}");
+        assert_eq!(
+            about("harbor:shared: its item also places the block harbor:crate"),
+            1
+        );
+    };
+    let submit: Submission =
+        serde_json::from_value(json!({"draft_id": draft.id, "expected": draft.edit_version}))?;
+    store.read(|tx| {
+        check(&submit.preview(tx, &cms, staff())?.impact.warnings);
+        Ok(())
+    })?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let publish: Publish =
+        serde_json::from_value(json!({"draft_id": draft.id, "candidate": candidate.digest}))?;
+    store.read(|tx| {
+        check(&publish.preview(tx, &cms, staff())?.impact.warnings);
+        Ok(())
+    })?;
     Ok(())
 }
 
