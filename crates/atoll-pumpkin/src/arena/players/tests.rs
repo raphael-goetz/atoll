@@ -503,7 +503,7 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
-    for owner in [Some((1, 0)), None] {
+    for (owner, clear) in [(Some((1, 0)), true), (Some((1, 0)), false), (None, false)] {
         let mut bot = f.bot(4.)?;
         let player = bot.id();
         f.game.tick(&f.world, owner);
@@ -536,13 +536,14 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
             inputs.iter().any(|e| matches!(e, MatchInput::Down { .. })),
             owner.is_some()
         );
-        if owner.is_some() {
+        if clear {
             f.game.clear(&f.world, None);
-        }
-        // An immediate next round may queue its start while the engine is
-        // still finding a spawn. No respawn command is sent by this client.
-        if owner.is_some() {
+            // An immediate next round may queue its start while the engine is
+            // still finding a spawn. No respawn command is sent by this client.
             assert!(f.game.teleport(&f.world, player, [7., 65., 7.]));
+        } else if owner.is_some() {
+            // No owned changes, no clear, no start teleport and no idle tick.
+            f.game.tick(&f.world, Some((2, 0)));
         }
         bot.ack_respawn(&f.server).await?;
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -552,7 +553,7 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
         })
         .await?;
         f.game.tick(&f.world, Some((2, 0)));
-        if owner.is_some() {
+        if clear {
             assert_eq!(bot.player.position(), Vector3::new(7., 65., 7.));
         }
         assert!(f.game.may_interact(&bot.player));
