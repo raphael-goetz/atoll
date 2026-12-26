@@ -6,7 +6,7 @@
 //! The caller supplies the clock and the cutoff.
 
 use atoll_store::{ReadTransaction, WriteTransaction};
-use atoll_types::{AccountId, ApiError, AppealId, NetworkId};
+use atoll_types::{AccountId, ApiError, AppealId, NetworkId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{APPEALS, Appeal, BY_SANCTION};
@@ -52,15 +52,21 @@ pub fn discover(tx: &impl ReadTransaction, who: Subject) -> Result<bool, ApiErro
 }
 
 /// The player's own statements and outcomes, and a staff member's role.
-pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, ApiError> {
+pub fn export(
+    tx: &impl ReadTransaction,
+    who: Subject,
+    cutoff: Timestamp,
+) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
     tx.visit(APPEALS, |(network, _), row| {
         let appeal = row.value;
+        if due(&appeal, cutoff, Protection::Ordinary) {
+            return Ok(());
+        }
         if own(network, &appeal, who) {
             rows.push(json!({"role":"appellant","at":appeal.filed_at,
                 "statement":appeal.statement,
-                "outcome":appeal.verdict.as_ref().map(|v| v.outcome),
-                "response":appeal.verdict.as_ref().map(|v| v.response.clone())}));
+                "outcome":appeal.verdict.as_ref().map(|v| v.outcome)}));
         } else if staff(&appeal, who) {
             rows.push(json!({"role":"staff","at":appeal.filed_at}));
         }

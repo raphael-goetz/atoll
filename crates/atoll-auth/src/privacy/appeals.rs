@@ -35,16 +35,16 @@ pub(super) fn source() -> Source {
         name: NAME,
         tables: owner::TABLES,
         discover: |tx, who| owner::discover(tx, subject(who)),
-        export: |tx, who, _| {
-            let rows = owner::export(tx, subject(who))?;
+        export: |tx, who, limits| {
+            let rows = owner::export(tx, subject(who), limits.cutoff(limits.policy.audit)?)?;
             Ok((!rows.is_empty()).then_some(Value::Array(rows)))
         },
-        redact: |_, rows| project_rows(rows, &["role", "at", "statement", "outcome", "response"]),
+        redact: |_, rows| project_rows(rows, &["role", "at", "statement", "outcome"]),
         erase: |tx, who, limits, _| {
             let outcome = owner::erase(tx, subject(who), |key| protection(limits, key))?;
             // A pending appeal still needs its statement. Review it monthly.
             for key in outcome.deferred {
-                if limits.disposition(NAME, &key)? == Disposition::Protected {
+                if limits.disposition(NAME, &key)? != Disposition::Ordinary {
                     continue;
                 }
                 let review = limits.now.checked_add(days(30)).ok_or_else(unavailable)?;

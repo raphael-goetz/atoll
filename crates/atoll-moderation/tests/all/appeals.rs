@@ -433,7 +433,10 @@ fn appeal_texts_follow_retention_and_erasure() {
         account: None,
     };
     let ordinary = |_| Ok(privacy::Protection::Ordinary);
-    let rows = net.store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+    let rows = net
+        .store
+        .read(|tx| Ok(privacy::export(tx, who, net.now)?))
+        .unwrap();
     assert_eq!(rows[0]["statement"], "I did not do this");
     // A pending appeal is deferred and survives retention.
     let outcome = net
@@ -450,6 +453,17 @@ fn appeal_texts_follow_retention_and_erasure() {
 
     net.claim(case_id, net.reviewer, net.now).unwrap();
     net.decide(appeal, net.reviewer, net.reviewer, Outcome::Uphold, net.now)
+        .unwrap();
+    net.store
+        .read(|tx| {
+            let before = net.now.checked_sub(Duration::from_secs(1)).unwrap();
+            let rows = privacy::export(tx, who, before)?;
+            assert_eq!(rows[0]["outcome"], "uphold");
+            assert!(rows[0].get("response").is_none());
+            assert!(privacy::export(tx, who, net.now)?.is_empty());
+            assert!(privacy::discover(tx, who)?);
+            Ok(())
+        })
         .unwrap();
     // The reviewer's identity is replaced; the decided appeal goes on erasure.
     let staff = privacy::Subject {
