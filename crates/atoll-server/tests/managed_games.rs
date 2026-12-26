@@ -10,12 +10,16 @@
 //! no arena command is sent by hand).
 //! `sounds` plays no game: a release with sounds placed on two lobby templates
 //! and on a published map reaches one server of each through the same path.
+//! `dev` runs a private overlay, a tick profile and live game replacements.
 //! Pass a scenario name to run only that one; all run by default.
 //!
 //! Every wait is bounded by an event the game produces. The bounds are far
 //! below the game's own time limits, so a slow machine can fail a wait but
 //! never lets a round end by its clock instead of the rule under test.
 
+#[cfg(feature = "dev")]
+#[path = "support/managed_dev.rs"]
+mod dev;
 #[path = "support/native_map.rs"]
 mod native_map;
 #[path = "support/managed_sounds.rs"]
@@ -93,6 +97,11 @@ async fn main() -> Result<()> {
     if wanted("sounds") {
         timeout(Duration::from_secs(300), sounds::placed_sounds()).await??;
         println!("sounds: each server played only the sounds of its place");
+    }
+    #[cfg(feature = "dev")]
+    if wanted("dev") {
+        timeout(Duration::from_secs(300), dev::session()).await??;
+        println!("dev: private diagnostics and game reload passed");
     }
     Ok(())
 }
@@ -586,8 +595,13 @@ fn budget(servers: u32) -> Value {
 
 /// Control and an enrolled node with room for `servers` servers, but no group
 /// yet. Returns the pin of the server executable.
-#[allow(clippy::too_many_lines)]
 async fn install(servers: u32) -> Result<(Host, BlobId)> {
+    install_on(servers, 0).await
+}
+
+/// A nonzero control port reserves the following ports for the node.
+#[allow(clippy::too_many_lines)]
+async fn install_on(servers: u32, port: u16) -> Result<(Host, BlobId)> {
     let root = tempfile::tempdir()?;
     let data = root.path();
     #[cfg(unix)]
@@ -600,7 +614,7 @@ async fn install(servers: u32) -> Result<(Host, BlobId)> {
     let credential = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &credential)?;
     let session = auth.login("owner", &credential, "fixture")?;
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let router = Api::new(atoll_auth::registry()?, store.clone())
         .with_origin(origin.clone())
@@ -642,8 +656,15 @@ async fn install(servers: u32) -> Result<(Host, BlobId)> {
     .await?;
     // A spare port: a restarted generation may bind while the old one drains.
     let sockets = (0..=servers)
-        .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
-        .collect::<std::io::Result<Vec<_>>>()?;
+        .map(|index| {
+            let game_port = if port == 0 {
+                0
+            } else {
+                port + 1 + u16::try_from(index)?
+            };
+            Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, game_port))?)
+        })
+        .collect::<Result<Vec<_>>>()?;
     let ports: Vec<Value> = sockets
         .iter()
         .map(|socket| {

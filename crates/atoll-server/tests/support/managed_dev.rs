@@ -1,0 +1,328 @@
+//! Exercise a development session through the registry and two Java clients.
+//! The node already has the server executable, as on a warm installation.
+
+use atoll_control::{DevReport, RuntimeReport};
+use atoll_types::ErrorCode;
+use atoll_wire::hud::HudPacket;
+
+use super::*;
+
+const CONTROL_PORT: u16 = 23291;
+const WAIT: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(100);
+const ORIGINAL: &str = "You are on team";
+const REPLACEMENT: &str = "Replacement team";
+
+/// Publish the launch build, a distinguishable second component and an
+/// intact blob whose contents the game host must reject.
+async fn publish(host: &Host, runtime: BlobId) -> Result<(Value, BlobId, BlobId)> {
+    let network = host.network;
+    let template = apply(
+        &host.owner,
+        "template.create",
+        json!({"network_id":network, "name":"workshop"}),
+    )
+    .await?;
+    let config = host.store.blobs().put(
+        br#"
+        [server]
+        online_mode = false
+        april_fools = false
+        view_distance = 2
+        simulation_distance = 2
+        [server.arena]
+        matches = 2
+        pinned_radius = 1
+        "#,
+    )?;
+    let mut component = fs::read(fixtures()?.ring)?;
+    let first = host.store.blobs().put(&component)?;
+    // An empty custom section changes the digest without a compiler round trip.
+    component.extend(b"\0\x04\x03dev");
+    let second = host.store.blobs().put(&component)?;
+    let invalid = host.store.blobs().put(b"not a game component")?;
+    let original = ring_manifest("3");
+    let replacement = ring_manifest("3").with_setting("text.team", "Replacement team {team}");
+    for (game, manifest) in [
+        (first, &original),
+        (second, &replacement),
+        (invalid, &replacement),
+    ] {
+        let pin = host.store.blobs().put(&serde_json::to_vec(manifest)?)?;
+        apply(&host.owner, "template.publish", json!({
+            "network_id":network, "template_id":template["id"],
+            "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
+                "distro":"dev", "game":game, "game_manifest":pin,
+                "capacity":{"players":8,"matches":2},
+                "resources":{"steady":budget(1), "startup":budget(1)}}
+        }))
+        .await?;
+    }
+    let mut group = json!({
+        "network_id":network, "name":"workshop", "environment":"production", "kind":"dev",
+        "template_id":template["id"], "revision":1, "policy":{"fixed":{"replicas":1}}
+    });
+    apply(
+        &host.owner,
+        "environment.create",
+        json!({"network_id":network, "name":"production", "production":true}),
+    )
+    .await?;
+    let refused = host.owner.plan("group.create", &group).await.unwrap_err();
+    ensure!(
+        refused.code == ErrorCode::InvalidInput && refused.details["path"] == "environment",
+        "production must refuse the development distro: {refused:?}"
+    );
+    group["environment"] = json!("dev");
+    Ok((group, first, second))
+}
+
+async fn wait_for_runtime(host: &mut Host, check: impl Fn(&RuntimeReport) -> bool) -> Result<()> {
+    timeout(WAIT, async {
+        loop {
+            host.tick().await?;
+            let instance = host.instance().await?;
+            ensure!(instance.phase != Phase::Failed, "dev server failed");
+            if instance
+                .serving_runtime(Timestamp::now())
+                .is_some_and(&check)
+            {
+                return anyhow::Ok(());
+            }
+            sleep(POLL).await;
+        }
+    })
+    .await
+    .context("waiting for the current development runtime")?
+}
+
+/// Observe the server acknowledgement, including negative acknowledgements.
+/// A successful plan and apply only mean the command reached control.
+async fn command(
+    host: &mut Host,
+    target: &Value,
+    name: &str,
+    fields: Value,
+    accepted: bool,
+) -> Result<DevReport> {
+    let mut input = target.clone();
+    for (key, value) in fields.as_object().context("missing command fields")? {
+        input[key] = value.clone();
+    }
+    let receipt = apply(&host.owner, name, input).await?;
+    let sequence = receipt["sequence"].as_u64().context("no sequence")?;
+    wait_for_runtime(host, |runtime| {
+        runtime.dev.as_ref().is_some_and(|d| d.sequence == sequence)
+    })
+    .await
+    .with_context(|| format!("waiting for {name}"))?;
+    let report = host
+        .owner
+        .read::<DevReport>("dev.profile.get", target)
+        .await?
+        .output;
+    ensure!(
+        report.sequence == sequence && report.accepted == accepted,
+        "{name} returned {report:?}"
+    );
+    Ok(report)
+}
+
+async fn packet(
+    host: &mut Host,
+    bot: &mut Bot,
+    accept: impl FnMut(&BotEvent) -> bool,
+) -> Result<BotEvent> {
+    let event = bot.wait_for(accept, WAIT);
+    tokio::pin!(event);
+    loop {
+        tokio::select! {
+            result = &mut event => return Ok(result?),
+            _ = sleep(POLL) => host.tick().await?,
+        }
+    }
+}
+
+/// A later message on the same connection proves the observer actually
+/// received packets during this interval, even on a slow server.
+async fn barrier(host: &mut Host, target: &Value, other: &mut Bot, marker: &str) -> Result<()> {
+    host.console(target, &format!("say {marker}")).await?;
+    let event = packet(host, other, |event| {
+        matches!(event, BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) if text.contains(marker))
+            || matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text.starts_with("DEV "))
+    })
+    .await?;
+    ensure!(!matches!(event, BotEvent::Hud(_)), "private overlay leaked");
+    Ok(())
+}
+
+async fn diagnostics(
+    host: &mut Host,
+    target: &Value,
+    viewer: &mut Bot,
+    other: &mut Bot,
+    first: BlobId,
+) -> Result<()> {
+    command(
+        host,
+        target,
+        "dev.profile.start",
+        json!({"seconds":60}),
+        true,
+    )
+    .await?;
+    let viewer_id = viewer.uuid();
+    let toggle = |enabled| json!({"player":viewer_id, "enabled":enabled});
+    command(host, target, "dev.overlay.set", toggle(true), true).await?;
+    let hud = packet(host, viewer, |event| {
+        matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text.starts_with("DEV "))
+    })
+    .await?;
+    let BotEvent::Hud(HudPacket::ActionBar(text)) = hud else {
+        bail!("missing diagnostic action bar");
+    };
+    for word in [
+        "ms",
+        "entities",
+        "chunks",
+        "release",
+        &first.to_string()[..8],
+    ] {
+        ensure!(text.contains(word), "incomplete overlay: {text}");
+    }
+    barrier(host, target, other, "private overlay checked").await?;
+    command(host, target, "dev.overlay.set", toggle(false), true).await?;
+    packet(
+        host,
+        viewer,
+        |event| matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text.is_empty()),
+    )
+    .await?;
+    let profile = command(host, target, "dev.profile.stop", json!({}), true)
+        .await?
+        .profile
+        .context("missing profile")?;
+    ensure!(
+        profile.valid() && !profile.active && profile.ticks > 0 && profile.max_ns > 0,
+        "empty or unbounded profile: {profile:?}"
+    );
+    for name in ["commands", "simulation", "players", "chunks"] {
+        ensure!(
+            profile.systems.iter().any(|s| s.name == name),
+            "missing {name}"
+        );
+    }
+    Ok(())
+}
+
+/// Assign the launch pin, as a queue does. Place the next pair of players
+/// before login and wait for an ordered console message to confirm delivery.
+async fn allocate(
+    host: &mut Host,
+    target: &Value,
+    other: &mut Bot,
+    names: [&str; 2],
+) -> Result<u32> {
+    let id = host.arena("arena.match.create", target.clone()).await?;
+    let mut assign = target.clone();
+    assign["match_id"] = json!(id);
+    assign["build"] = json!(host.game);
+    host.arena("arena.match.game", assign).await?;
+    let [one, two] = names.map(offline_uuid);
+    host.console(target, &format!("game place {id} {one} {two}"))
+        .await?;
+    barrier(host, target, other, &format!("placed match {id}")).await?;
+    Ok(id)
+}
+
+async fn play(
+    host: &mut Host,
+    assignment: &Assignment,
+    id: u32,
+    names: [&str; 2],
+    greeting: &str,
+) -> Result<Vec<Bot>> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, assignment.port));
+    let mut players = Vec::new();
+    for name in names {
+        players.push(Bot::connect(address, BotOptions::named(name)).await?);
+    }
+    wait_for_runtime(host, |runtime| {
+        runtime
+            .arena
+            .as_ref()
+            .is_some_and(|arena| arena.matches.iter().any(|m| m.id == id && m.players == 2))
+    })
+    .await?;
+    host.console(&host.target(assignment), &format!("game start {id}"))
+        .await?;
+    for bot in &mut players {
+        host.message(bot, greeting).await?;
+    }
+    Ok(players)
+}
+
+pub(super) async fn session() -> Result<()> {
+    let (mut host, runtime) = install_on(1, CONTROL_PORT).await?;
+    let (request, first, second) = publish(&host, runtime).await?;
+    let started = Instant::now();
+    let group = apply(&host.owner, "group.create", request).await?;
+    host.group = json!({"network_id":host.network, "group_id":group["id"]});
+    host.game = Some(first);
+    let assignment = host.instance().await?.assignment;
+    host.ready(&assignment).await?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, assignment.port));
+    let mut viewer = Bot::connect(address, BotOptions::named("Viewer")).await?;
+    println!(
+        "dev: warm group.create request to bot join took {:?}",
+        started.elapsed()
+    );
+    let mut other = Bot::connect(address, BotOptions::named("Bystander")).await?;
+    let target = host.target(&assignment);
+    wait_for_runtime(&mut host, |runtime| {
+        runtime.connections == Some(2) && runtime.capabilities.contains("distro.dev")
+    })
+    .await?;
+    diagnostics(&mut host, &target, &mut viewer, &mut other, first).await?;
+
+    let names = ["LiveOne", "LiveTwo"];
+    let id = allocate(&mut host, &target, &mut other, names).await?;
+    let next = command(
+        &mut host,
+        &target,
+        "game.reload",
+        json!({"revision":2}),
+        true,
+    )
+    .await?;
+    let digest = second.to_string();
+    ensure!(next.build.as_ref() == Some(&digest));
+    // The existing match still starts on the old build.
+    let mut players = play(&mut host, &assignment, id, names, ORIGINAL).await?;
+    command(
+        &mut host,
+        &target,
+        "game.reload",
+        json!({"revision":2, "match_id":id}),
+        true,
+    )
+    .await?;
+    for bot in &mut players {
+        host.message(bot, REPLACEMENT).await?;
+    }
+    let refused = command(
+        &mut host,
+        &target,
+        "game.reload",
+        json!({"revision":3, "match_id":id}),
+        false,
+    )
+    .await?;
+    ensure!(refused.build.as_ref() == Some(&digest));
+    // A real new match on this generation remains joinable after the refusal.
+    let names = ["NextOne", "NextTwo"];
+    let id = allocate(&mut host, &target, &mut other, names).await?;
+    players.extend(play(&mut host, &assignment, id, names, REPLACEMENT).await?);
+    players.extend([viewer, other]);
+    host.finish(players, &assignment).await
+}
