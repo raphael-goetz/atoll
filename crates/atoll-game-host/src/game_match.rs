@@ -58,6 +58,8 @@ pub struct GameMatch {
 /// Sealed rounds a match keeps while its sink refuses them.
 const OUTBOX: usize = 64;
 
+const INPUT_CALLBACK: &str = "on-input";
+
 fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
     MatchInfo {
         match_id: id,
@@ -90,7 +92,8 @@ fn new_store(
     store
 }
 
-/// Run one callback with a fresh fuel budget. Classifies a failure.
+/// Run one callback. The whole batch of clicks and hits shares one fuel
+/// allowance, so a busy match cannot multiply its compute budget by 16.
 fn run<R>(
     store: &mut Store<MatchState>,
     instance: &Game,
@@ -98,12 +101,17 @@ fn run<R>(
     call: impl FnOnce(&Game, &mut Store<MatchState>) -> wasmtime::Result<R>,
 ) -> Result<R, EndReason> {
     store.data_mut().begin_callback();
-    let fuel = store.data().budget.fuel_per_callback;
+    let budget = store.data().budget.fuel_per_callback;
+    let fuel = if callback == INPUT_CALLBACK {
+        budget.saturating_sub(store.data().data.play.input_fuel)
+    } else {
+        budget
+    };
     store.set_fuel(fuel).map_err(|error| EndReason::Trap {
         callback,
         message: store.data().diagnostic(&format!("{error:#}")),
     })?;
-    call(instance, store).map_err(|error| {
+    let value = call(instance, store).map_err(|error| {
         if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
             EndReason::FuelExhausted { callback }
         } else if store.data().memory_exceeded {
@@ -120,7 +128,15 @@ fn run<R>(
                     .diagnostic(&format!("{}: {error:#}", error.root_cause())),
             }
         }
-    })
+    })?;
+    if callback == INPUT_CALLBACK {
+        let left = store.get_fuel().map_err(|error| EndReason::Trap {
+            callback,
+            message: store.data().diagnostic(&format!("{error:#}")),
+        })?;
+        store.data_mut().data.play.input_fuel = budget.saturating_sub(left);
+    }
+    Ok(value)
 }
 
 /// Instantiate a build and deliver `match-created`.
@@ -313,7 +329,7 @@ impl GameMatch {
             return false;
         };
         self.data_mut().play.inputs += 1;
-        let delivered = self.deliver("on-input", |_, store| callback.call(store, (event,)));
+        let delivered = self.deliver(INPUT_CALLBACK, |_, store| callback.call(store, (event,)));
         self.settle();
         delivered
     }
@@ -329,7 +345,11 @@ impl GameMatch {
             None => Some(None),
         };
         Some(match input {
-            MatchInput::ItemUsed { player, item, slot } if item.len() <= 128 && slot <= 40 => {
+            MatchInput::ItemUsed { player, item, slot }
+                if matches!(slot, 0..=8 | 40)
+                    && (crate::state::identifier(&item, true)
+                        || item.parse::<atoll_types::ContentId>().is_ok()) =>
+            {
                 InputEvent::ItemUsed(ItemUse {
                     player: handle(player)?,
                     item,
@@ -339,10 +359,15 @@ impl GameMatch {
             MatchInput::BlockUsed {
                 player,
                 pos: [x, y, z],
-            } => InputEvent::BlockUsed(BlockUse {
-                player: handle(player)?,
-                pos: BlockPos { x, y, z },
-            }),
+            } if x.unsigned_abs() <= 29_999_984
+                && z.unsigned_abs() <= 29_999_984
+                && (-64..320).contains(&y) =>
+            {
+                InputEvent::BlockUsed(BlockUse {
+                    player: handle(player)?,
+                    pos: BlockPos { x, y, z },
+                })
+            }
             MatchInput::Hit {
                 player,
                 attacker,

@@ -487,7 +487,7 @@ impl scores::Host for MatchState {
 }
 
 /// A namespaced ID such as `minecraft:iron_sword` or a kit ID such as `red`.
-fn identifier(text: &str, namespaced: bool) -> bool {
+pub(crate) fn identifier(text: &str, namespaced: bool) -> bool {
     let allowed = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c);
     match text.split_once(':') {
         Some((namespace, path)) => {

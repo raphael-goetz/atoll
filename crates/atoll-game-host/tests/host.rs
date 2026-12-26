@@ -640,6 +640,25 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
         ),
         "{effects:?}"
     );
+    assert!(!game.input(MatchInput::ItemUsed {
+        player: runner,
+        item: "minecraft:stick".into(),
+        slot: 30,
+    }));
+    assert!(!game.input(MatchInput::BlockUsed {
+        player: runner,
+        pos: [0, i32::MAX, 0],
+    }));
+    let hit = MatchInput::Hit {
+        player: runner,
+        attacker: Some(pursuer),
+        damage: 1.0,
+    };
+    for _ in 0..16 {
+        assert!(game.input(hit.clone()));
+    }
+    assert!(!game.input(hit));
+    game.tick();
     assert!(game.input(click.clone()));
     let effects = game.take_effects();
     assert!(
