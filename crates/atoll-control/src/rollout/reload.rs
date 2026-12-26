@@ -64,7 +64,10 @@ pub(super) fn replacement_reason(
             "Adding or removing the first content snapshot requires a new server.".into(),
         ));
     };
-    if matches!(group.kind, GroupKind::Game | GroupKind::Arena) || before.game.is_some() {
+    if matches!(group.kind, GroupKind::Game | GroupKind::Arena)
+        || before.game.is_some()
+        || (group.kind == GroupKind::Dev && before.capacity.matches > 0)
+    {
         return Ok(Some(
             "Each match keeps its starting release and resource pack.".into(),
         ));

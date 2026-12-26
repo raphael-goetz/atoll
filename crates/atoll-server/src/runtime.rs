@@ -315,9 +315,9 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
+    // A match keeps the release it started on, also on a development server.
     let reload = if let Some(sounds) = &sounds
-        && map.is_none()
-        && games.is_none()
+        && !report.capabilities.contains(ARENA_CAPABILITY)
     {
         report
             .capabilities
