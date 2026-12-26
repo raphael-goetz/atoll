@@ -20,7 +20,7 @@ use atoll_wire::{
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -62,6 +62,8 @@ struct Play<'a> {
     client: Client,
     target: Target<'a>,
     entered: bool,
+    // Set for good with the first world. The login limit ends there.
+    arrived: watch::Sender<bool>,
     waiting: Option<Waiting<'a>>,
 }
 
@@ -132,6 +134,7 @@ impl<'a> Session<'a> {
                 client,
                 target,
                 entered: false,
+                arrived: watch::Sender::new(false),
                 waiting: None,
             },
             profile,
@@ -147,20 +150,30 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Bring the player into the first world, or into a fallback.
+    /// Bring the player into the first world, or into a fallback. The deadline
+    /// is for a client that does not finish its login. Once the player stands
+    /// in a world, the server's proof and the seat take the time they need:
+    /// the claim's own expiry ends them, and then the player moves elsewhere.
     pub(super) async fn begin(&mut self, deadline: Instant) -> Result<(), ProxyError> {
-        let entered = timeout_at(deadline, async {
-            match self.play.enter(&mut self.registration, &self.host).await {
-                Err(ProxyError::Backend) => self.recover(true).await,
-                Ok(()) => {
-                    self.confirm();
-                    Ok(())
+        let arrived = self.play.arrived.subscribe();
+        let entered = {
+            let entering = async {
+                match self.play.enter(&mut self.registration, &self.host).await {
+                    Err(ProxyError::Backend) => self.recover(true).await,
+                    Ok(()) => {
+                        self.confirm();
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
+            };
+            tokio::pin!(entering);
+            match timeout_at(deadline, &mut entering).await {
+                Ok(result) => result,
+                Err(_) if *arrived.borrow() => entering.await,
+                Err(_) => Err(ProxyError::Timeout),
             }
-        })
-        .await
-        .unwrap_or(Err(ProxyError::Timeout));
+        };
         if let Err(error) = &entered {
             self.play.farewell(error).await;
         }
@@ -917,6 +930,7 @@ impl Play<'_> {
             result => result?,
         }
         self.entered = true;
+        self.arrived.send_replace(true);
         if let Some(reason) = self.client.pending_notice.take() {
             self.client.link.send(limbo::status(&reason)?).await?;
         }
