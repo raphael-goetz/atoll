@@ -1170,12 +1170,12 @@ pub(crate) mod tests {
         let until = |end| move |now| (1_000..end).contains(&now).then(|| at(1_000));
         assert_eq!(ended(&until(21_000)), Some(25_000 - 25));
         assert_eq!(ended(&until(u64::MAX)), Some(35_000));
-        // Blocked again and again, with a second in between: 30 seconds in all.
+        // Blocked again and again, with a second in between. The seconds add up.
         let again = |now: u64| (now % 10_000 >= 1_000).then(|| at(now / 10_000 * 10_000 + 1_000));
-        assert_eq!(ended(&again), Some(35_000));
-        // Every write is slow, and there is hardly a pause.
+        assert_eq!(ended(&again), Some(31_925));
+        // Every write is slow, and there is hardly a pause: 30 seconds in all.
         let slow = |now: u64| (now % 3_000 >= 25).then(|| at(now / 3_000 * 3_000 + 25));
-        assert!(ended(&slow).is_some_and(|end| (30_000..=36_000).contains(&end)));
+        assert_eq!(ended(&slow), Some(35_000));
 
         // A server that answers in between has its 30 seconds again.
         let mut health = Health::new(start);
@@ -1188,7 +1188,7 @@ pub(crate) mod tests {
             health.excuse_disk(at(millis), again(millis));
             health.lost(at(millis))
         });
-        assert_eq!(first, Some(65_000));
+        assert_eq!(first, Some(61_925));
     }
 
     /// A monitor thread over a stand-in for the server, with a disk whose
