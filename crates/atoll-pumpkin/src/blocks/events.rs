@@ -206,28 +206,23 @@ impl Hooks {
             return;
         }
         let mut rng = rand::rng();
+        let items = self.0.installed_items();
         for drop in &block.block.drops {
             if rng.random::<f32>() >= drop.chance {
                 continue;
             }
             let mut remaining = rng.random_range(drop.min..=drop.max);
-            let limit = self
-                .0
-                .content
-                .items
-                .get(drop.item)
-                .and_then(|item| item.patch.max_stack_size)
-                .map_or(1, u16::from)
-                .max(1);
+            let Ok(template) = items.stack(drop.item, 1) else {
+                continue;
+            };
+            let limit = u16::from(template.get_max_stack_size()).max(1);
             while remaining > 0 {
                 let count = remaining.min(limit);
                 remaining -= count;
                 let Ok(count) = u8::try_from(count) else {
                     break;
                 };
-                if let Some(stack) = self.0.stack(drop.item, count) {
-                    world.drop_stack(position, stack);
-                }
+                world.drop_stack(position, template.copy_with_count(count));
             }
         }
     }

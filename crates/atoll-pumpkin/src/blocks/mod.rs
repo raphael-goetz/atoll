@@ -100,7 +100,9 @@ struct Planned {
 }
 
 pub(crate) struct BlockRuntime {
-    content: BlockContent,
+    registry: Arc<BlockRegistry>,
+    release: Mutex<Option<ReleaseId>>,
+    direct_pack: bool,
     /// Use policy and events of the items that place blocks.
     items: Arc<ItemRuntime>,
     /// The items that this release's blocks place or drop, while the engine has
@@ -195,7 +197,9 @@ impl BlockRuntime {
             to_engine,
             from_engine,
             chunks: Mutex::new(store::load(&path)?),
-            content,
+            registry: content.registry,
+            release: Mutex::new(content.release),
+            direct_pack: content.direct_pack,
             items,
             fallback: Arc::new(fallback),
             path,
@@ -203,15 +207,18 @@ impl BlockRuntime {
     }
 
     fn registry(&self) -> &BlockRegistry {
-        &self.content.registry
+        &self.registry
     }
 
     /// The complete stack of a release item, as the item policy expects it.
     fn stack(&self, item: ContentId, count: u8) -> Option<ItemStack> {
+        self.installed_items().stack(item, count).ok()
+    }
+
+    fn installed_items(&self) -> Arc<Installed> {
         self.items
             .current()
-            .and_then(|active| active.stack(item, count).ok())
-            .or_else(|| self.fallback.stack(item, count).ok())
+            .unwrap_or_else(|| Arc::clone(&self.fallback))
     }
 
     fn chunks(&self) -> std::sync::MutexGuard<'_, HashMap<(i32, i32), BlockChunk>> {
@@ -331,7 +338,7 @@ impl BlockWriteGuard for BlockRuntime {
             return false;
         }
         let entry = chunks.entry(chunk).or_default();
-        match entry.prepare(planned.revision, [planned.edit], &self.content.registry) {
+        match entry.prepare(planned.revision, [planned.edit], self.registry()) {
             Ok(prepared) => {
                 prepared.commit();
                 true
@@ -361,10 +368,24 @@ impl Slot {
 const SIDECAR: &str = "atoll-blocks.json";
 
 impl RunningEngine {
+    /// Prepare a tick-boundary change of the viewer pack pin. The host must
+    /// first check that all block definitions and allocations are unchanged.
+    pub fn repin_blocks(&self, release: ReleaseId) -> impl FnOnce() + Send + 'static {
+        let runtime = self.blocks.runtime();
+        move || {
+            if let Some(runtime) = runtime {
+                *runtime
+                    .release
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(release);
+            }
+        }
+    }
+
     /// Install custom blocks for the overworld before admitting players.
     ///
     /// Requires writable storage. Loads the saved sidecar, installs the write
-    /// guard and the placement, break and viewer hooks. One release per run.
+    /// guard and the placement, break and viewer hooks. One allocation per run.
     pub fn install_blocks(&self, content: BlockContent) -> Result<(), EngineError> {
         let worlds = self.server.worlds.load_full();
         let world = worlds

@@ -616,6 +616,60 @@ async fn a_required_replacement_blocks_switch_completion_until_loaded() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() -> Result {
+    use atoll_wire::blocks::ChunkColumn;
+
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let before = publish_base(&store, true)?;
+        let after = publish(&store, true, "updated", None)?;
+        let mut blocks = crate::blocks::blocks(true, false)?;
+        blocks.release = Some(before);
+        server.install_blocks(blocks)?;
+        let (edge, mut directory, _) = serve(
+            key,
+            &store,
+            vec![backend("lobby", server, before)],
+            Default::default(),
+            WAIT,
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, BotOptions {
+            observe_chunks: true,
+            ..script("Builder", vec![vec![Status::Loaded]])
+        }).await?;
+        gate(server, &bot, |g| g.base_usable(before)).await?;
+        let [x, _, z] = bot.position().map(|n| (n.floor() as i32).div_euclid(16));
+        let here = |e: &BotEvent| matches!(e, BotEvent::Chunk {position, ..} if *position == [x,z]);
+        bot.wait_for(here, WAIT).await?;
+        let at = [x * 16 + 3, 80, z * 16 + 3];
+        server.set_custom_blocks(vec![(at, Some(crate::blocks::lamp()))]).await?;
+        let carrier = server.loaded_block_state(at).ok_or("missing block")?;
+        assert_ne!(carrier, 1);
+        bot.wait_for(
+            |e| matches!(e, BotEvent::BlocksChanged { states, .. } if states.contains(&(at, carrier))),
+            WAIT,
+        ).await?;
+        let switch = server.repin_blocks(after);
+        server.commands().try_enqueue(move |_| switch())?.wait().await?;
+        let cell = |event| -> Result<u16> {
+            let BotEvent::Chunk { packet, .. } = event else { return Err("missing chunk".into()) };
+            Ok(ChunkColumn::decode(&packet[1..])?.get(3, 80, 3, -64).ok_or("missing block")?)
+        };
+        assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, 1);
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, after)])?)?;
+        let pack = push(&mut bot, true).await?;
+        bot.respond_pack(pack.uuid, Status::Loaded).await?;
+        gate(server, &bot, |g| g.base_usable(after)).await?;
+        assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, carrier);
+        assert_eq!(server.loaded_block_state(at), Some(carrier));
+        bot.disconnect().await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_registry_change_waits_for_a_heartbeat_and_reuses_the_applied_pack() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;
