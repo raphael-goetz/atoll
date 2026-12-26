@@ -1124,16 +1124,17 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(&pos)
-                    || saved_chunk.live.load(Ordering::Acquire)
-                    || ((level.capabilities.chunk_saving || level.keep_changes)
-                        && saved_chunk.is_dirty())
-                {
+                if loading.ticket.contains_key(&pos) {
                     continue;
                 }
 
+                // Asked while the entry is locked. A snapshot marks the chunk dirty and then
+                // looks it up, so it finds it here or knows that it is gone.
                 if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
                     && Arc::ptr_eq(entry.get(), &saved_chunk)
+                    && !saved_chunk.live.load(Ordering::Acquire)
+                    && !((level.capabilities.chunk_saving || level.keep_changes)
+                        && saved_chunk.is_dirty())
                 {
                     entry.remove();
                 }
@@ -2053,6 +2054,36 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    /// The chunk was clean when it was chosen and gets records just before it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cleaning_keeps_an_entity_chunk_that_changes_at_the_last_moment() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(0, 0);
+        level.spawn_entity_generation(pos);
+        let chunk = level.get_entity_chunk(pos).await;
+        chunk.mark_dirty(false);
+        {
+            // The removal waits for this look at the map.
+            let cached = level.loaded_entity_chunks.get(&pos).unwrap();
+            level.clean_entity_chunks([pos]);
+            std::thread::sleep(Duration::from_millis(300));
+            cached.data.lock().unwrap().push(NbtCompound::new());
+            cached.mark_dirty(true);
+        }
+        level.tasks.close();
+        level.tasks.wait().await;
+        let cached = level.get_entity_chunk_sync(&pos).unwrap();
+        assert!(Arc::ptr_eq(&chunk, &cached));
+        level.shutdown().await;
     }
 
     #[tokio::test]

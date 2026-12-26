@@ -157,11 +157,12 @@ impl PumpFile {
             let count = sector_count(len);
             let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
             if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
+                // There was a chunk. Skipping the entry would let an empty one replace it.
                 warn!(
-                    "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
-                    path.display()
+                    "Pump region {},{} has an invalid entry at index {index}: offset {offset}, len {len}",
+                    region.x, region.y
                 );
-                continue;
+                return Err(ChunkReadingError::InvalidHeader);
             }
             this.offsets[index] = offset;
             this.lengths[index] = len;

@@ -73,11 +73,16 @@ impl<'de> Deserialize<'de> for Date {
 pub(super) fn decode(bytes: &[u8]) -> Result<BTreeMap<Identifier, Progress>, AdvancementDataError> {
     let json: serde_json::Value =
         serde_json::from_slice(bytes).map_err(AdvancementDataError::Json)?;
-    if json.get("DataVersion").is_some() {
-        let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-        if file.data_version != WORLD_VERSION {
-            return Err(AdvancementDataError::Version(file.data_version));
+    if let Some(version) = json.get("DataVersion") {
+        // Another version may have another shape, so its number comes first.
+        if let Some(version) = version
+            .as_i64()
+            .and_then(|number| i32::try_from(number).ok())
+            && version != WORLD_VERSION
+        {
+            return Err(AdvancementDataError::Version(version));
         }
+        let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
         return Ok(file.progress);
     }
 

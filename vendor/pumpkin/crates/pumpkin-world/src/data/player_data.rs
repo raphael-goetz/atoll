@@ -1,5 +1,5 @@
 use pumpkin_nbt::compound::NbtCompound;
-use std::fs::{File, create_dir_all, remove_file, rename};
+use std::fs::{File, create_dir_all, remove_file, rename, symlink_metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use tracing::{debug, error};
@@ -91,36 +91,26 @@ impl PlayerDataStorage {
             return Ok((false, NbtCompound::new()));
         }
 
-        // If not in cache, load from disk
-        let mut path = self.get_player_data_path(uuid);
-        if let Some(base) = &self.base
-            && !path.try_exists()?
-        {
-            path = base.join(format!("{uuid}.dat"));
-        }
-        if !path.try_exists()? {
-            debug!("No player data file found for {uuid}");
-            return Ok((false, NbtCompound::new()));
-        }
-
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                error!("Failed to open player data file for {uuid}: {e}");
-                return Err(PlayerDataError::Io(e));
-            }
-        };
-
-        match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file) {
-            Ok(nbt) => {
-                debug!("Loaded player data for {uuid} from disk");
-                Ok((true, nbt))
-            }
-            Err(e) => {
-                error!("Failed to read player data for {uuid}: {e}");
-                Err(PlayerDataError::Nbt(e.to_string()))
+        // The base answers only for a player without a file of their own.
+        let own = self.get_player_data_path(uuid);
+        let base = self.base.as_ref().map(|b| b.join(format!("{uuid}.dat")));
+        for (layer, path) in [("own", Some(own)), ("base", base)] {
+            let Some(path) = path else { continue };
+            match read_player_data(&path) {
+                Ok(Some(nbt)) => {
+                    debug!("Loaded player data for {uuid} from disk");
+                    return Ok((true, nbt));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // The path names the player and the host's folders.
+                    error!(layer, "Cannot read a player data file: {e}");
+                    return Err(e);
+                }
             }
         }
+        debug!("No player data file found for {uuid}");
+        Ok((false, NbtCompound::new()))
     }
 
     /// Saves player data to NBT file and updates cache.
@@ -168,7 +158,7 @@ impl PlayerDataStorage {
         if let Some(parent) = path.parent()
             && let Err(e) = create_dir_all(parent)
         {
-            error!("Failed to create player data directory for {uuid}: {e}");
+            error!("Failed to create player data directory: {e}");
             return Err(PlayerDataError::Io(e));
         }
 
@@ -179,12 +169,25 @@ impl PlayerDataStorage {
         match &result {
             Ok(()) => debug!("Saved player data for {uuid} to disk"),
             Err(e) => {
-                error!("Failed to save player data for {uuid}: {e}");
+                error!("Failed to save player data: {e}");
                 let _ = remove_file(&new);
             }
         }
         result
     }
+}
+
+/// `None` only if there is no file. A link to a missing file is a failed read:
+/// a save would replace the link.
+fn read_player_data(path: &Path) -> Result<Option<NbtCompound>, PlayerDataError> {
+    match symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    pumpkin_nbt::nbt_compress::read_gzip_compound_tag(File::open(path)?)
+        .map(Some)
+        .map_err(|e| PlayerDataError::Nbt(e.to_string()))
 }
 
 fn write_player_data(path: &Path, data: NbtCompound, sync: bool) -> Result<(), PlayerDataError> {

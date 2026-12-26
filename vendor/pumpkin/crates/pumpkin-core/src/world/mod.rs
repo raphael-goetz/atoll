@@ -406,6 +406,10 @@ pub struct World {
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Entities of the running world that a save wrote into a chunk that is not live. The
+    /// world owns them, so their records only count until the next save or activation.
+    /// Locked after the records of the chunk.
+    lent_records: std::sync::Mutex<FxHashMap<Vector2<i32>, FxHashSet<uuid::Uuid>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -657,6 +661,7 @@ impl World {
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            lent_records: std::sync::Mutex::default(),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -1374,13 +1379,21 @@ impl World {
 
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
     /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
-    /// even when nothing is left in them; a chunk that never went live keeps its records.
+    /// even when nothing is left in them; a chunk that never went live keeps its records,
+    /// except those that an earlier save lent it. `scope` limits which of these chunks are
+    /// looked at: `entities` must hold every entity that is saved in them.
+    ///
+    /// Returns the chunks whose stored records cannot be read. They have no cached chunk that
+    /// a later flush would write, so their entities are not saved.
+    #[must_use = "the entities of the returned chunks exist only in memory"]
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
+        scope: Option<&FxHashSet<Vector2<i32>>>,
         unloading: bool,
-    ) {
+    ) -> FxHashSet<Vector2<i32>> {
+        let mut unsaved = FxHashSet::default();
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
@@ -1402,8 +1415,18 @@ impl World {
             groups.entry(pos).or_default().0 = true;
         }
 
+        let lent: FxHashSet<_> = self
+            .lent_records()
+            .keys()
+            .filter(|pos| scope.is_none_or(|scope| scope.contains(pos)))
+            .copied()
+            .collect();
+        for pos in &lent {
+            groups.entry(*pos).or_default();
+        }
+
         for (pos, (was_live, records)) in groups {
-            let chunk = if records.is_empty() {
+            let chunk = if records.is_empty() && !lent.contains(&pos) {
                 let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                     continue;
                 };
@@ -1416,17 +1439,45 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let live = chunk.live.load(Relaxed);
-            if !live && records.is_empty() {
+            if !live && records.is_empty() && !self.lent_records().contains_key(&pos) {
                 continue;
+            }
+            chunk.mark_dirty(true);
+            // The chunk is dirty and its records are locked, so nothing can evict it now.
+            if !self
+                .level
+                .get_entity_chunk_sync(&pos)
+                .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk))
+            {
+                unsaved.insert(pos);
+                continue;
+            }
+            // Whoever left since the last save must not come back from its record.
+            if let Some(gone) = self.lent_records().remove(&pos)
+                && !live
+            {
+                data.retain(|record| record.get_uuid("UUID").is_none_or(|id| !gone.contains(&id)));
+            }
+            if !live && !unloading && !records.is_empty() {
+                let ids = records.iter().filter_map(|record| record.get_uuid("UUID"));
+                self.lent_records().insert(pos, ids.collect());
             }
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
-            chunk.mark_dirty(true);
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
             }
         }
+        unsaved
+    }
+
+    fn lent_records(
+        &self,
+    ) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, FxHashSet<uuid::Uuid>>> {
+        self.lent_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -6207,8 +6258,19 @@ impl World {
         }
 
         let entity_nbts = std::mem::take(&mut *data);
+        // The world has these already, or somebody picked them up since they were saved.
+        let lent = self
+            .lent_records()
+            .remove(&Vector2::new(chunk.x, chunk.z))
+            .unwrap_or_default();
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
+            if entity_nbt
+                .get_uuid("UUID")
+                .is_some_and(|id| lent.contains(&id))
+            {
+                continue;
+            }
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -7359,8 +7421,31 @@ impl World {
             new_entities
         });
 
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
+        let unsaved = self
+            .save_entities_by_chunk(
+                &entities_to_remove,
+                chunks_set.iter().copied(),
+                Some(&chunks_set),
+                true,
+            )
             .await;
+        if !unsaved.is_empty() {
+            // Memory holds the only copy. The next sweep or checkpoint tries again.
+            let kept: Vec<_> = entities_to_remove
+                .extract_if(.., |entity| {
+                    unsaved.contains(&saved_chunk_pos(entity.as_ref()))
+                })
+                .collect();
+            self.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.extend(
+                    kept.iter()
+                        .filter(|entity| !entity.get_entity().is_removed())
+                        .cloned(),
+                );
+                new_entities
+            });
+        }
         drop(save_guard);
 
         for entity in entities_to_remove {
@@ -10462,18 +10547,28 @@ impl World {
             tokio::task::yield_now().await;
         };
 
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
+        let unsaved = if save_all_entities {
+            self.save_entities_by_chunk(&entities, live, None, false)
+                .await
         } else {
             let arena_entities: Vec<_> = entities
                 .iter()
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&arena_entities, live, false)
-                .await;
+            self.save_entities_by_chunk(&arena_entities, live, Some(&positions), false)
+                .await
+        };
+        if unsaved.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut chunks: Vec<_> = unsaved.iter().map(|pos| (pos.x, pos.y)).collect();
+        chunks.sort_unstable();
+        chunks.truncate(8);
+        Err(format!(
+            "Entities were not saved in {} chunk(s) whose stored entities cannot be read: {chunks:?}",
+            unsaved.len()
+        ))
     }
 
     async fn snapshot_dragon_fight(
@@ -10524,7 +10619,11 @@ impl World {
     }
 
     async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        self.write_dimension_data(save_all_entities).await?;
+        let written = self.write_dimension_data(save_all_entities).await;
+        written.and(self.check_dragon_fight())
+    }
+
+    fn check_dragon_fight(&self) -> Result<(), String> {
         if self.dragon_fight.is_none()
             && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
         {
@@ -10535,6 +10634,11 @@ impl World {
 
     async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
+        self.write_dimension_data_locked(save_all_entities).await
+    }
+
+    /// The caller holds `dimension_data_save_lock`.
+    async fn write_dimension_data_locked(&self, save_all_entities: bool) -> Result<(), String> {
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock
@@ -10588,11 +10692,17 @@ impl World {
         }
         // Attempt every flush. Events and successful replies must wait for all
         // of them, including any unloads already queued ahead of the checkpoint.
-        self.save_forced_chunks()
-            .await
-            .and(self.save_dimension_data(true).await)
+        let forced = self.save_forced_chunks().await;
+        // Held until the regions are written. A chunk that is activated in between would
+        // hand its records to the world and be written without them.
+        let saving = self.dimension_data_save_lock.lock().await;
+        let dimension = self.write_dimension_data_locked(true).await;
+        forced
+            .and(dimension)
+            .and(self.check_dragon_fight())
             .and(self.save_auxiliary_data())
             .and(self.level.checkpoint().await)?;
+        drop(saving);
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
         );
