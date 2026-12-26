@@ -236,7 +236,10 @@ server does not become ready.
 - **Another release in the data directory:** the node fills a new cache in
   `kraken-live-v1/staging` and replaces the old one when it is complete, so
   the server cannot restore a different slot. If a file cannot be fetched or
-  does not match, the earlier release stays and can still start.
+  does not match, the earlier release stays and can still start. The same
+  holds for a failure or a crash while the new cache takes its place: the
+  earlier one waits in `kraken-live-v1/previous` until the new one is
+  recorded. During the download the disk needs room for both.
 
 The instance status (`instance.list`, and so the CLI, MCP and Studio)
 reports the release assigned to the lifetime as `content_release` and the

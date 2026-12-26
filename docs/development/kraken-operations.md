@@ -81,7 +81,8 @@ applies `kraken.schema.install_builtins` with `{}` once.
 Two types need more than an entry. A map comes from a published world through
 `Kraken::import_map`, never from a draft, and a game needs such a map. A
 route in the network settings can name any group in a draft. The review
-request refuses one that does not exist, if the draft changed that entry. A
+request refuses one that does not exist, if the draft adds or changes that
+route. A
 Rust host can allow only certain groups and set more bindings and more
 actions in its own [catalog](kraken-gameplay.md), and it then calls
 `Kraken::register_builtins` instead of the operation.
@@ -217,7 +218,9 @@ does not migrate existing entries or move an environment head.
    missing file, bone or clip. The error names the entry, the field and the
    file. The plan of the submission also names each entry that the draft uses
    but does not hold, if the release under the draft has another version of
-   it or none.
+   it or none. The checks and the plan of the publication say the same, and all
+   three list the files of the asset library that have other contents than in
+   the running release.
 
 ## Review and release
 
