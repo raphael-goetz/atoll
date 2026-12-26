@@ -5,7 +5,7 @@ use atoll_control::{
     Change, DevAction, DevCommand, DevRequest, DevTarget, GroupKind, ListInstances, ListTemplates,
     MapTemplateRef, PublishMapTemplate, Query,
 };
-use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,49 @@ struct ReloadInput {
 
 struct Candidate {
     request: DevRequest,
+    /// Names that the replacement asks for and this server already holds.
+    secrets: Vec<String>,
     publication: Option<(PublishMapTemplate, Vec<u8>)>,
+}
+
+/// The part of a stored game manifest that decides about credentials.
+#[derive(Deserialize)]
+struct Requested {
+    #[serde(default)]
+    secrets: Vec<String>,
+}
+
+fn requested(store: &Store, manifest: BlobId) -> Result<Vec<String>, ApiError> {
+    store
+        .blobs()
+        .clone()
+        .with_max_bytes(1 << 20)
+        .get(manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Requested>(&bytes).ok())
+        .map(|manifest| manifest.secrets)
+        .ok_or_else(|| conflict("A verified game manifest of at most 1 MiB is required"))
+}
+
+/// A process keeps the values that it got at its start. A build can lose
+/// access by a reload, but a name it newly asks for needs a deployment.
+fn held_secrets(
+    requested: Vec<String>,
+    granted: &[String],
+    deployed: &[String],
+) -> Result<Vec<String>, ApiError> {
+    if let Some(name) = requested
+        .iter()
+        .find(|name| !granted.contains(name) && !deployed.contains(name))
+    {
+        return Err(conflict(format!(
+            "This build asks for the secret {name}, which this server did not get at its start. Deploy the game to grant it"
+        )));
+    }
+    Ok(requested
+        .into_iter()
+        .filter(|name| granted.contains(name))
+        .collect())
 }
 
 impl ReloadInput {
@@ -77,7 +119,7 @@ impl ReloadInput {
         let world = instance.runtime.as_ref().and_then(|r| r.map);
         let incompatible = || conflict("The world or runtime changed. Deploy the game instead");
         let mut publication = None;
-        let (build, manifest) = match (&self.key, self.revision) {
+        let (build, manifest, asks) = match (&self.key, self.revision) {
             (Some(key), None) => {
                 if kraken::network(ctx)? != network_id {
                     return Err(ApiError::new(
@@ -115,13 +157,18 @@ impl ReloadInput {
                         guest,
                     ));
                 }
-                (build, manifest)
+                (build, manifest, now.guest.secrets.clone())
             }
             (None, Some(revision)) => {
                 let next = template
                     .revisions
                     .get(&revision)
                     .ok_or_else(|| conflict("Choose a revision of this server's template"))?;
+                if next.secrets != assigned.secrets {
+                    return Err(conflict(
+                        "This revision grants other secrets than the running server got at its start. Roll it out instead",
+                    ));
+                }
                 let mut expected = assigned.clone();
                 expected.game = next.game;
                 expected.game_manifest = next.game_manifest;
@@ -147,9 +194,11 @@ impl ReloadInput {
                 if (current.is_none() && assigned.map != world) || contract(revision)? != current {
                     return Err(incompatible());
                 }
-                next.game
+                let (build, manifest) = next
+                    .game
                     .zip(next.game_manifest)
-                    .ok_or_else(|| conflict("Choose a revision that pins a game and manifest"))?
+                    .ok_or_else(|| conflict("Choose a revision that pins a game and manifest"))?;
+                (build, manifest, requested(store, manifest)?)
             }
             _ => {
                 return Err(ApiError::new(
@@ -157,6 +206,16 @@ impl ReloadInput {
                     "Supply either a game key or a template revision",
                 ));
             }
+        };
+        let secrets = if asks.is_empty() {
+            Vec::new()
+        } else {
+            let deployed = assigned
+                .game_manifest
+                .map(|manifest| requested(store, manifest))
+                .transpose()?
+                .unwrap_or_default();
+            held_secrets(asks, &assigned.secrets, &deployed)?
         };
         store
             .blobs()
@@ -193,6 +252,7 @@ impl ReloadInput {
                         .transpose()?,
                 },
             },
+            secrets,
             publication,
         })
     }
@@ -205,7 +265,7 @@ impl Operation for Reload {
     type Output = DevCommand;
     const NAME: &'static str = "game.reload";
     const SUMMARY: &'static str = "Try a replacement game on one running development server";
-    const DESCRIPTION: &'static str = "Choose a scaffolded game key after game.build.push or a revision of the same template. The server validates the candidate before switching new matches. Supply match_id to restart that match's guest too. Check the sequence, accepted flag and build in dev.profile.get. Restarting the process restores the deployment.";
+    const DESCRIPTION: &'static str = "Choose a scaffolded game key after game.build.push or a revision of the same template. The server validates the candidate before switching new matches. Supply match_id to restart that match's guest too. The build keeps the secrets that the server got at its start. A build that asks for another one needs game.deploy. Check the sequence, accepted flag and build in dev.profile.get. Restarting the process restores the deployment.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -216,11 +276,12 @@ impl Mutation for Reload {
         crate::encode(input)
     }
 
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &ReloadInput,
-        _: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        Ok(if input.key.is_some() {
+        tx: &impl ReadTransaction,
+    ) -> Result<crate::ReviewRules, ApiError> {
+        let mut related_grants: Vec<String> = if input.key.is_some() {
             vec![
                 kraken::READ.into(),
                 "maps.read".into(),
@@ -228,6 +289,18 @@ impl Mutation for Reload {
             ]
         } else {
             Vec::new()
+        };
+        // New code reads existing credentials, as in a deployment. The
+        // preview reports why there is no candidate.
+        if input
+            .candidate(ctx, tx)
+            .is_ok_and(|candidate| !candidate.secrets.is_empty())
+        {
+            related_grants.push("secrets.manage".into());
+        }
+        Ok(crate::ReviewRules {
+            related_grants,
+            ..Default::default()
         })
     }
 
@@ -244,6 +317,7 @@ impl Mutation for Reload {
             .preview(tx, store, boundary(ctx)?, Timestamp::now())?;
         let mut impact = prepared.impact;
         impact.approvals.extend(consent(ctx));
+        impact.changes["secrets"] = json!(candidate.secrets);
         if let Some((publication, _)) = candidate.publication {
             impact.changes["publish_template_revision"] = json!(publication);
             impact
