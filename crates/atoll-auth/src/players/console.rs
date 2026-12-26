@@ -111,6 +111,9 @@ struct Directory {
     /// Matching players, including those beyond the limit.
     total: u32,
     as_of: Timestamp,
+    // A session filter can reveal information even when it matches no row.
+    #[serde(skip)]
+    sessions: bool,
 }
 
 struct List;
@@ -127,6 +130,14 @@ impl Operation for List {
 }
 
 impl ReadOperation for List {
+    fn read_grants(output: &Directory) -> &'static [&'static str] {
+        if output.sessions {
+            &[SESSIONS_GRANT]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: DirectoryQuery) -> Result<Directory, ApiError> {
         let network = network(ctx)?;
         let sessions = ctx.principal.allows(SESSIONS_GRANT);
@@ -207,6 +218,7 @@ fn list(
         players,
         total,
         as_of: Timestamp::now(),
+        sessions,
     })
 }
 
@@ -331,6 +343,10 @@ fn start_checks(
 }
 
 impl Mutation for StartObservation {
+    fn related_grants(_: &Start, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(vec![SESSIONS_GRANT.into()])
+    }
+
     fn preview(
         &self,
         ctx: &Context,
