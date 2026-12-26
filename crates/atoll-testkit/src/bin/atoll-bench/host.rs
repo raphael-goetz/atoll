@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     Args, baseline, bot_name,
-    bots::{self, Expected, Load, Role, Tally},
+    bots::{self, Expected, Load, Places, Role, Tally},
     fresh_dir, prepared,
     procs::{self, Proc, Usage},
     record::{self, Observation, Players, Process, Snapshot, Step, Ticks},
@@ -59,8 +59,13 @@ const HOST_MIB: f64 = 8.0 * 1024.0;
 /// p99 below 50 ms: less than one in a hundred ticks may take longer.
 const LATE_SHARE: f64 = 0.01;
 
-/// Longest wait for a server to start or a game to pass its test.
-const PATIENCE: Duration = Duration::from_secs(600);
+/// Longest wait for one call of an operation. None of them waits for a server.
+const ANSWER: Duration = Duration::from_secs(60);
+/// Longest wait for a game to pass its test.
+const PATIENCE: Duration = Duration::from_secs(300);
+/// Longest wait for servers to start or stop. The control plane gives up on a
+/// start after the same time.
+const SERVERS: Duration = Duration::from_secs(180);
 
 /// What a bot of the scenario is there for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,13 +154,15 @@ async fn with_password(mut command: Command, password: &str) -> Result<()> {
 
 impl Control {
     async fn call(&self, name: &str, input: &Value, how: &[&str]) -> Result<Value> {
-        let output = atoll(&self.program, &self.home)
+        let answer = atoll(&self.program, &self.home)
             .args(["--json", "--server", &self.server, "--scope", &self.scope])
             .args(["ops", "call", name, "--input", &input.to_string()])
             .args(how)
             .stdin(Stdio::null())
-            .output()
-            .await?;
+            .output();
+        let output = timeout(ANSWER, answer)
+            .await
+            .with_context(|| format!("waited {ANSWER:?} for the answer of {name}"))??;
         if output.status.success() {
             let mut answer: Value = serde_json::from_slice(&output.stdout)
                 .with_context(|| format!("reading the answer of {name}"))?;
@@ -232,18 +239,62 @@ impl Control {
         let start = Instant::now();
         loop {
             let rows = self.instances().await?;
-            let live: Vec<Value> = rows
-                .iter()
-                .filter(|row| row["phase"] != "stopped" && row["phase"] != "failed")
-                .cloned()
-                .collect();
+            let live: Vec<Value> = rows.iter().filter(|row| !ended(row)).cloned().collect();
             if live.len() == servers && live.iter().all(serving) {
                 return Ok(live);
             }
             ensure!(
-                start.elapsed() < PATIENCE,
-                "{} of {servers} servers run after {PATIENCE:?}: {}",
+                start.elapsed() < SERVERS,
+                "{} of {servers} servers run after {SERVERS:?}: {}",
                 live.len(),
+                phases(&rows)
+            );
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn servers_of(&self, group: &Value) -> Result<Vec<Value>> {
+        let mut rows = self.instances().await?;
+        rows.retain(|row| row["group_id"] == *group);
+        Ok(rows)
+    }
+
+    /// Wait until the only server of a group runs.
+    async fn opened(&self, group: &Value, name: &str) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let rows = self.servers_of(group).await?;
+            if rows.iter().any(serving) {
+                return Ok(());
+            }
+            // A server that starts again gets its next phase in the same write.
+            ensure!(
+                !rows.iter().any(|row| row["phase"] == "failed"),
+                "the server of {name} did not start: {}",
+                phases(&rows)
+            );
+            ensure!(
+                start.elapsed() < SERVERS,
+                "waited {SERVERS:?} for the server of {name} to run: {}",
+                phases(&rows)
+            );
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Stop the servers of a group. The control plane keeps a server that it does
+    /// not know to be empty yet and forgets the request, so ask until it stops.
+    async fn close(&self, group: &Value, name: &str) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            self.scale(group, 0).await?;
+            let rows = self.servers_of(group).await?;
+            if rows.iter().all(ended) {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < SERVERS,
+                "waited {SERVERS:?} for the server of {name} to stop: {}",
                 phases(&rows)
             );
             sleep(Duration::from_secs(2)).await;
@@ -325,8 +376,8 @@ impl Control {
     }
 
     /// Create a game from the capture template, test it and start an arena
-    /// with it while `running` other servers run.
-    async fn arena(&self, key: &str, running: usize) -> Result<Value> {
+    /// with it.
+    async fn arena(&self, key: &str) -> Result<Value> {
         self.change(
             "game.scaffold",
             json!({
@@ -349,17 +400,25 @@ impl Control {
                     sleep(Duration::from_secs(1)).await;
                 }
                 Some("committed") => break,
+                Some(state @ ("queued" | "running")) => {
+                    bail!("waited {PATIENCE:?} for the test of {key}, which is {state}")
+                }
                 state => bail!("the test of {key} ended as {}", state.unwrap_or("nothing")),
             }
         }
-        // A deployment runs on the development profile, with creative players,
-        // mobs and weather. Players fight on the arena profile, so the same
-        // game and map are published for that and the other server stops.
         self.change("game.deploy", json!({"key": key})).await?;
         let game = self.read("game.get", &json!({"key": key})).await?;
-        self.scale(&game["group_id"], 0).await?;
-        self.settled(running).await?;
+        let group = &game["group_id"];
+        self.opened(group, key).await?;
         let deployed = self.template(&format!("game-{key}")).await?;
+        // Older programs deploy to the arena profile.
+        if deployed["revisions"]["1"]["distro"] == "arena" {
+            return Ok(group.clone());
+        }
+        // Newer ones run a deployment on the development profile, with creative
+        // players, mobs and weather. Players fight on the arena profile, so the
+        // same game and map are published for that and the other server stops.
+        self.close(group, key).await?;
         let first = json!({
             "network_id": self.network, "template_id": deployed["id"], "revision": 1,
         });
@@ -379,7 +438,7 @@ impl Control {
         )
         .await?;
         let group = self.serve(key, "arena", &template).await?;
-        self.settled(running + 1).await?;
+        self.opened(&group, key).await?;
         Ok(group)
     }
 }
@@ -390,11 +449,24 @@ fn serving(row: &Value) -> bool {
     up(&row["phase"]) && up(&row["runtime"]["phase"])
 }
 
+fn ended(row: &Value) -> bool {
+    row["phase"] == "stopped" || row["phase"] == "failed"
+}
+
+/// The phase of each server, with the reason that the node gave last.
 fn phases(rows: &[Value]) -> String {
-    let phases: Vec<&str> = rows
+    let phases: Vec<String> = rows
         .iter()
-        .filter_map(|row| row["phase"].as_str())
+        .map(|row| {
+            let last = row["transitions"].as_array().and_then(|all| all.last());
+            let reason = last.and_then(|last| last["reason"].as_str());
+            let phase = row["phase"].as_str().unwrap_or("unknown");
+            format!("{phase} ({})", reason.unwrap_or("no reason"))
+        })
         .collect();
+    if phases.is_empty() {
+        return "no server is listed".into();
+    }
     phases.join(", ")
 }
 
@@ -627,7 +699,7 @@ impl Network {
         let mut names = Vec::new();
         for key in ARENAS {
             eprintln!("[bench] testing and starting {key}");
-            let arena = control.arena(key, names.len()).await?;
+            let arena = control.arena(key).await?;
             names.push((arena, key));
         }
         let share = json!({"cpu_millis": 500, "memory_mib": 512});
@@ -949,7 +1021,10 @@ impl Loads {
                 center: Some([0.5, 0.5]),
                 ..place(LOBBY)
             }),
-            survival: Arc::new(place(SURVIVAL)),
+            survival: Arc::new(Load {
+                placed: true,
+                ..place(SURVIVAL)
+            }),
         }
     }
 
@@ -995,6 +1070,137 @@ fn expected(
         .zip(walks)
         .map(|((name, fights), (_, walks))| (name, fights.plus(walks)))
         .collect()
+}
+
+/// Blocks from the spawn of survival, in each direction, over which its bots are
+/// spread. Most of them stay in view of each other.
+const RANGE: u32 = 50;
+
+/// How long the spread may take. The node fetches a command every few seconds.
+const SPREADING: Duration = Duration::from_secs(15);
+
+/// Bots that touch one of them before the driver spreads them during a step. The
+/// engine hurts a player who touches 24 others.
+const CROWD: usize = 12;
+
+/// The console command that puts players on the surface, three blocks apart.
+fn spread_command([x, z]: [f64; 2], players: &str) -> String {
+    format!("spreadplayers {x:.1} {z:.1} 3 {RANGE} false {players}")
+}
+
+/// Everybody who stands at this place.
+fn players_at([x, y, z]: [f64; 3]) -> String {
+    format!("@a[x={x:.1},y={y:.1},z={z:.1},distance=..2]")
+}
+
+/// Whether two players touch. One is 0.6 blocks wide.
+fn touch(a: &[f64; 3], b: &[f64; 3]) -> bool {
+    (a[0] - b[0]).abs() < 0.6 && (a[2] - b[2]).abs() < 0.6
+}
+
+/// How many others touch the bot at this place.
+fn touching(places: &Places, at: &[f64; 3]) -> usize {
+    let there = places.values().filter(|other| touch(at, other)).count();
+    there.saturating_sub(1)
+}
+
+/// The place that most bots share, and how many others touch the one there.
+fn busiest(places: &Places) -> Option<([f64; 3], usize)> {
+    places
+        .values()
+        .map(|at| (*at, touching(places, at)))
+        .max_by_key(|(_, others)| *others)
+}
+
+/// Bots that still stand where they stood before the spread, or touch another.
+fn unplaced(before: &Places, now: &Places) -> usize {
+    now.iter()
+        .filter(|(index, at)| {
+            before.get(*index).is_some_and(|old| touch(old, at)) || touching(now, at) > 0
+        })
+        .count()
+}
+
+/// Name of the operation behind Studio's console.
+const CONSOLE: &str = "instance.console.send";
+
+/// A line for the console of the survival server, as input of [`CONSOLE`].
+async fn console_input(
+    control: &Control,
+    servers: &BTreeMap<String, String>,
+    line: String,
+) -> Result<Value> {
+    let rows = control.instances().await?;
+    let survival = |row: &&Value| {
+        let name = row["id"].as_str().and_then(|id| servers.get(id));
+        name.is_some_and(|name| name == SURVIVAL)
+    };
+    let row = rows
+        .iter()
+        .find(survival)
+        .context("the survival server is not listed")?;
+    Ok(json!({
+        "network_id": control.network, "group_id": row["group_id"],
+        "instance_id": row["id"], "generation": row["generation"], "command": line,
+    }))
+}
+
+/// Spread the bots in survival. All of them join on one block, where the engine's
+/// rule against crowding would kill them over and over. `waiting` bots are in the
+/// waiting room, where no command reaches them.
+async fn spread(
+    network: &Network,
+    servers: &BTreeMap<String, String>,
+    tally: &Tally,
+    spawn: [f64; 2],
+    waiting: usize,
+) -> Result<()> {
+    let before = tally.places();
+    let control = &network.control;
+    let input = console_input(control, servers, spread_command(spawn, "@a")).await?;
+    control.change(CONSOLE, input).await?;
+    // A few can join, die or come back from the lobby in the meantime.
+    let done = || {
+        let now = tally.places();
+        unplaced(&before, &now) <= now.len() / 10 + waiting
+    };
+    if !bots::settle(SPREADING, done).await {
+        let now = tally.places();
+        bail!(
+            "{} of {} bots in survival do not stand apart {SPREADING:?} after the command to \
+             spread them, see the log of the server {SURVIVAL}",
+            unplaced(&before, &now),
+            now.len()
+        );
+    }
+    eprintln!(
+        "[bench] {} bots in survival stand apart",
+        tally.places().len()
+    );
+    Ok(())
+}
+
+/// Bots that come over from the lobby during a step join on the spawn. Spread
+/// them before they are a crowd, and leave everybody else in place.
+async fn disperse(
+    network: &Network,
+    servers: &BTreeMap<String, String>,
+    tally: &Tally,
+    spawn: [f64; 2],
+) {
+    let Some((at, _)) = busiest(&tally.places()).filter(|(_, others)| *others >= CROWD) else {
+        return;
+    };
+    // One attempt, because a longer one would hold up the look at the servers.
+    let sent = async {
+        let control = &network.control;
+        let line = spread_command(spawn, &players_at(at));
+        let input = console_input(control, servers, line).await?;
+        control.apply(CONSOLE, &input).await
+    };
+    if let Err(error) = sent.await {
+        eprintln!("[bench] could not spread the bots that came to survival: {error:#}");
+    }
 }
 
 fn snapshot(members: &[Member], tally: &Tally) -> Result<Snapshot> {
@@ -1048,6 +1254,7 @@ async fn run(
     let (stop, halt) = watch::channel(false);
     let mut players = JoinSet::new();
     let mut present = 0;
+    let mut spawn = None;
     let mut result = Ok(());
     for &count in counts {
         let joined = Instant::now();
@@ -1109,7 +1316,7 @@ async fn run(
             loads: &loads,
             roles: &roles[..count],
         };
-        match measure(args, &step, network, &measured, &tally).await {
+        match measure(args, &step, network, &measured, &tally, &mut spawn).await {
             Ok(record) => {
                 let broke = record["host"]["broke"].as_str().map(String::from);
                 result = save(record);
@@ -1209,6 +1416,7 @@ async fn measure(
     network: &Network,
     about: &Measured<'_>,
     tally: &Tally,
+    spawn: &mut Option<[f64; 2]>,
 ) -> Result<Value> {
     bots::settle(Duration::from_secs(5), || {
         tally.online() + tally.failed.load(Relaxed) + tally.disconnected.load(Relaxed) >= step.bots
@@ -1216,17 +1424,21 @@ async fn measure(
     .await;
     // One refused bot makes everybody behind it wait too, about a second each.
     let start = Instant::now();
-    loop {
+    let waiting = loop {
         let waiting = network.control.waiting().await?;
         if waiting == 0 {
-            break;
+            break waiting;
         }
         if start.elapsed() > SEATING {
             eprintln!("[bench] {waiting} bots are still in the waiting room");
-            break;
+            break waiting;
         }
         sleep(Duration::from_secs(1)).await;
-    }
+    };
+    // Before the first spread everybody stands on the spawn.
+    let ([x, _, z], _) = busiest(&tally.places()).context("no bot plays in survival")?;
+    let spawn = *spawn.get_or_insert([x, z]);
+    spread(network, about.servers, tally, spawn, waiting).await?;
     eprintln!(
         "[bench] {} of {} bots joined in {:.1} s, warming up {} s",
         tally.online(),
@@ -1234,7 +1446,12 @@ async fn measure(
         step.join_seconds,
         args.warmup
     );
-    sleep(Duration::from_secs(args.warmup)).await;
+    let warm = Instant::now() + Duration::from_secs(args.warmup);
+    while Instant::now() < warm {
+        let left = warm.saturating_duration_since(Instant::now());
+        sleep(left.min(Duration::from_secs(5))).await;
+        disperse(network, about.servers, tally, spawn).await;
+    }
     let members = network.members(about.servers).await?;
     let first = snapshot(&members, tally)?;
     let mut heard: BTreeMap<String, Heard> = about
@@ -1261,6 +1478,7 @@ async fn measure(
                 Ok(bots) => waiting.push(bots as f64),
                 Err(error) => eprintln!("[bench] skipped one look at the queue: {error:#}"),
             }
+            disperse(network, about.servers, tally, spawn).await;
         }
         looks += 1;
         // The next answer holds the same counters, so one failed read loses nothing.
@@ -1390,6 +1608,31 @@ mod tests {
     }
 
     #[test]
+    fn bots_on_the_spawn_are_a_crowd_until_they_are_spread() {
+        let spawn = [-7.5, 71.0, 8.5];
+        assert_eq!(
+            spread_command([spawn[0], spawn[2]], "@a"),
+            "spreadplayers -7.5 8.5 3 50 false @a"
+        );
+        assert_eq!(players_at(spawn), "@a[x=-7.5,y=71.0,z=8.5,distance=..2]");
+        let before: Places = (0..20).map(|index| (index, spawn)).collect();
+        assert_eq!(busiest(&before), Some((spawn, 19)));
+        assert_eq!(busiest(&Places::new()), None);
+        assert_eq!(unplaced(&before, &before), 20);
+        let mut now: Places = (0..20)
+            .map(|index| (index, [index as f64 * 2.0 + 0.5, 70.0, 20.5]))
+            .collect();
+        assert_eq!(unplaced(&before, &now), 0);
+        // One died and is back on the spawn. Two others stand in one place.
+        now.insert(0, spawn);
+        now.insert(1, [4.5, 70.0, 20.5]);
+        assert_eq!(unplaced(&before, &now), 3);
+        // A single bot that was not moved is not spread either.
+        let alone = Places::from([(36, spawn)]);
+        assert_eq!(unplaced(&alone, &alone), 1);
+    }
+
+    #[test]
     fn every_process_below_the_network_gets_its_name() {
         let list = "    1     0 init\n\
                     40     1 /b/atoll up --json --data-dir /w/data\n\
@@ -1415,6 +1658,20 @@ mod tests {
                 named(51, "bench-lobby"),
             ]
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_server_names_its_phase_and_the_reason() {
+        let starting = json!({"phase": "starting", "transitions": [
+            {"reason": "verifying_artifacts"}, {"reason": "process_started"},
+        ]});
+        let failed = json!({"phase": "failed", "transitions": [{"reason": "port_busy"}]});
+        assert!(!ended(&starting) && !serving(&starting) && ended(&failed));
+        assert_eq!(
+            phases(&[starting, failed]),
+            "starting (process_started), failed (port_busy)"
+        );
+        assert_eq!(phases(&[]), "no server is listed");
     }
 
     #[test]

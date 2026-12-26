@@ -83,6 +83,9 @@ pub(crate) struct Load {
     pub(crate) center: Option<[f64; 2]>,
     /// The bots wait in a queue first and play once a server has taken them.
     pub(crate) queued: bool,
+    /// The driver places the bots with a command. They only stand and look, so a
+    /// position from the server corrects nothing, and [`Tally::places`] has theirs.
+    pub(crate) placed: bool,
 }
 
 /// What everybody does in the scenarios that only one kind of server serves.
@@ -102,6 +105,7 @@ impl Default for Load {
             host: None,
             center: None,
             queued: false,
+            placed: false,
         }
     }
 }
@@ -150,7 +154,12 @@ pub(crate) struct Tally {
     undecoded: Mutex<Kinds>,
     /// Fighters by (server, arena): bot index and world-local entity ID.
     targets: Mutex<Arenas>,
+    /// Where the bots of a [`Load::placed`] are, by bot index.
+    places: Mutex<Places>,
 }
+
+/// Positions by bot index.
+pub(crate) type Places = HashMap<usize, [f64; 3]>;
 
 type Arenas = HashMap<(String, usize), Vec<(usize, i32)>>;
 
@@ -186,6 +195,23 @@ impl Tally {
         .into_iter()
         .map(|(name, counter)| (name, counter.load(Relaxed)))
         .collect()
+    }
+
+    /// Where the bots stand that the driver placed.
+    pub(crate) fn places(&self) -> Places {
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Note where a placed bot stands, or that it stands there no longer.
+    fn stand(&self, index: usize, at: Option<[f64; 3]>) {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        match at {
+            Some(at) => places.insert(index, at),
+            None => places.remove(&index),
+        };
     }
 
     /// Packets that did not decode since the session began.
@@ -545,6 +571,7 @@ pub(crate) async fn play(
     }
     tally.connected.fetch_add(1, Relaxed);
     let mut waiting = load.queued;
+    let mut placed = load.placed;
     if role == Role::Fight && !waiting {
         if let Some(target) = &load.arena_server
             && *target != server
@@ -606,7 +633,7 @@ pub(crate) async fn play(
                 Ok(BotEvent::PositionSync { position, .. }) => {
                     motion.arrive(position, role, &load);
                     // The one that belongs to an arrival corrects nothing.
-                    if !std::mem::take(&mut motion.respawning) && !waiting {
+                    if !std::mem::take(&mut motion.respawning) && !waiting && !placed {
                         tally.corrections.fetch_add(1, Relaxed);
                     }
                 }
@@ -630,6 +657,10 @@ pub(crate) async fn play(
                 tally.seated.fetch_add(1, Relaxed);
             }
             waiting = false;
+            // A waiting room only leads to a lobby, where nobody places bots.
+            if std::mem::take(&mut placed) {
+                tally.stand(index, None);
+            }
             motion.arrive(bot.position(), role, &load);
             motion.waypoint = None;
             // A game moves its players to their places next.
@@ -637,6 +668,9 @@ pub(crate) async fn play(
             if role == Role::Fight {
                 tally.register((server.clone(), arena), index, bot.entity_id());
             }
+        }
+        if placed {
+            tally.stand(index, Some(motion.position));
         }
         if waiting {
             // Nothing to do in a waiting room but to stay connected.
@@ -733,7 +767,10 @@ pub(crate) async fn wander(
         };
         let halted = tokio::select! {
             // The connection ended, which `play` has counted.
-            () = &mut playing => return,
+            () = &mut playing => {
+                tally.stand(index, None);
+                return;
+            }
             () = stay => false,
             _ = stop.changed() => true,
         };
@@ -742,6 +779,7 @@ pub(crate) async fn wander(
         }
         let _ = leave.send(true);
         playing.await;
+        tally.stand(index, None);
         if halted {
             return;
         }
