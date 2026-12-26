@@ -20,6 +20,7 @@ const FRIEND: &str =
 const PARTY: &str = "Use /party <list|create|leave|disband>, /party <invite|kick|transfer|mute|unmute> <name>, or /party <accept|decline|revoke> <invitation>";
 const PRIVACY: &str =
     "Use /privacy <presence|requests|invites|messages|follow> <everyone|friends|nobody>";
+const LINK: &str = "Use /link discord to link a Discord account and /link discord remove to undo it. Staff use /link <code> with a code from Studio, /link confirm or /link remove";
 const DENIED: &str = "Social action unavailable";
 
 fn parse(command: &str) -> Option<Result<Command, &'static str>> {
@@ -31,6 +32,7 @@ fn parse(command: &str) -> Option<Result<Command, &'static str>> {
         "friend" => FRIEND,
         "party" if action != Some("chat") => PARTY,
         "privacy" => PRIVACY,
+        "link" => LINK,
         _ => return None,
     };
     if args.next().is_some() || command.len() > 128 {
@@ -38,6 +40,11 @@ fn parse(command: &str) -> Option<Result<Command, &'static str>> {
     }
     let invitation = |id: &str| id.parse::<InviteId>().map_err(|_| PARTY);
     Some(match (verb, action, target) {
+        ("link", Some("confirm"), None) => Ok(Command::ConfirmLink),
+        ("link", Some("discord"), None) => Ok(Command::LinkDiscord),
+        ("link", Some("discord"), Some("remove")) => Ok(Command::RemoveDiscord),
+        ("link", Some("remove"), None) => Ok(Command::RemoveLink),
+        ("link", Some(code), None) => Ok(Command::Link(code.into())),
         ("friend", None | Some("list"), None) => Ok(Command::Friends),
         ("friend", Some("lookup"), Some(name)) => Ok(Command::Lookup(name.into())),
         ("friend", Some(action), Some(name)) => {
@@ -208,6 +215,25 @@ mod tests {
             Some(Err(_))
         ));
         assert!(matches!(parse("privacy hide everyone"), Some(Err(_))));
+        assert!(matches!(parse("link"), Some(Err(_))));
+        assert!(matches!(parse("link ABC"), Some(Ok(Command::Link(code))) if code == "ABC"));
+        assert!(matches!(
+            parse("link confirm"),
+            Some(Ok(Command::ConfirmLink))
+        ));
+        assert!(matches!(
+            parse("link remove"),
+            Some(Ok(Command::RemoveLink))
+        ));
+        assert!(matches!(
+            parse("link discord"),
+            Some(Ok(Command::LinkDiscord))
+        ));
+        assert!(matches!(
+            parse("link discord remove"),
+            Some(Ok(Command::RemoveDiscord))
+        ));
+        assert!(matches!(parse("link discord ABC"), Some(Err(_))));
         assert!(matches!(
             parse("party transfer Beta"),
             Some(Ok(Command::Transfer(_)))

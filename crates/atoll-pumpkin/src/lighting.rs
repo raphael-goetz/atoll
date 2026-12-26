@@ -24,15 +24,30 @@ use pumpkin_world::{
 
 use crate::{EngineError, RunningEngine, setup_error};
 
+/// Which part of the overworld a snapshot stores.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Coverage {
+    /// No chunk at all.
+    Empty,
+    /// Chunks, but no complete one at the spawn.
+    Elsewhere,
+    /// A complete chunk at the spawn.
+    Spawn,
+}
+
 /// The adapter enables only the overworld. Visit one chunk at a time from the
 /// locked base, using the same legacy/canonical path selection as the loader.
-/// Return whether a complete chunk covers the configured spawn.
-pub(crate) fn validate_snapshot(root: &Path, [sx, _, sz]: [i32; 3]) -> Result<bool, EngineError> {
+/// Return whether the map has chunks and whether a complete one covers the
+/// configured spawn.
+pub(crate) fn validate_snapshot(
+    root: &Path,
+    [sx, _, sz]: [i32; 3],
+) -> Result<Coverage, EngineError> {
     let spawn = ChunkPos::new(sx.div_euclid(16), sz.div_euclid(16));
-    let mut present = false;
+    let mut coverage = Coverage::Empty;
     let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
     if !regions.try_exists()? {
-        return Ok(false);
+        return Ok(coverage);
     }
     for entry in fs::read_dir(regions)? {
         let entry = entry?;
@@ -52,6 +67,9 @@ pub(crate) fn validate_snapshot(root: &Path, [sx, _, sz]: [i32; 3]) -> Result<bo
             let Some(frame) = file.read_chunk(index).map_err(setup_error)? else {
                 continue;
             };
+            if coverage == Coverage::Empty {
+                coverage = Coverage::Elsewhere;
+            }
             let pos = ChunkPos::new(
                 x + (index % REGION_SIZE) as i32,
                 z + (index / REGION_SIZE) as i32,
@@ -62,11 +80,13 @@ pub(crate) fn validate_snapshot(root: &Path, [sx, _, sz]: [i32; 3]) -> Result<bo
             // refuses those tickets before publishing any terrain.
             if chunk.status == ChunkStatus::Full {
                 validate_chunk(&chunk)?;
-                present |= pos == spawn;
+                if pos == spawn {
+                    coverage = Coverage::Spawn;
+                }
             }
         }
     }
-    Ok(present)
+    Ok(coverage)
 }
 
 fn validate_chunk(chunk: &ChunkData) -> Result<(), EngineError> {
@@ -279,8 +299,9 @@ pub(crate) mod fixture {
     fn check_coverage_of_the_spawn_chunk() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         publish(directory.path())?;
-        assert!(validate_snapshot(directory.path(), [15, 64, 0])?);
-        assert!(!validate_snapshot(directory.path(), [-1, 64, 0])?);
+        let covered = |spawn| validate_snapshot(directory.path(), spawn);
+        assert_eq!(covered([15, 64, 0])?, Coverage::Spawn);
+        assert_eq!(covered([-1, 64, 0])?, Coverage::Elsewhere);
         Ok(())
     }
 

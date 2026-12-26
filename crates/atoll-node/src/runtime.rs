@@ -19,9 +19,10 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_types::{
-    InstanceId,
+    InstanceId, TemplateId,
     instances::{MAX_COMMAND, console_command},
 };
+use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -89,11 +90,22 @@ fn refused() -> io::Error {
     )
 }
 
+// A node from before a variable does not set it.
+fn optional<T: std::str::FromStr>(name: &str) -> io::Result<Option<T>> {
+    match env::var(name) {
+        Ok(value) => value.parse().map(Some).map_err(|_| refused()),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(refused()),
+    }
+}
+
 /// Process-local channel to the owning node monitor. A registration is consumed
 /// once, before world loading. Subsequent reports use the same ordered stream.
 pub struct RuntimeLink {
     stream: Option<tokio::net::TcpStream>,
     assignment: (InstanceId, u64),
+    template: Option<TemplateId>,
+    map: Option<MapId>,
     requirements: RuntimeRequirements,
     draining: bool,
     console: VecDeque<String>,
@@ -122,6 +134,8 @@ impl RuntimeLink {
             port,
             key: bootstrap.key,
         };
+        let template = optional("ATOLL_TEMPLATE_ID")?;
+        let map = optional("ATOLL_MAP_ID")?;
         let stream = timeout(
             TIMEOUT,
             tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, bootstrap.endpoint)),
@@ -130,18 +144,31 @@ impl RuntimeLink {
         let mut link = Self {
             stream: Some(stream),
             assignment: (registration.instance, registration.generation),
+            template,
+            map,
             requirements: bootstrap.requirements,
             draining: false,
             console: VecDeque::new(),
             arena: None,
         };
-        link.exchange(&registration).await?;
+        link.exchange(encode(&registration)?).await?;
         Ok(Some(link))
     }
 
     /// Validated replica identity and generation for matching arrival grants.
     pub fn assignment(&self) -> (InstanceId, u64) {
         self.assignment
+    }
+
+    /// Server template of this replica, unless the node is too old to name it.
+    pub fn template(&self) -> Option<TemplateId> {
+        self.template
+    }
+
+    /// Permanent identity of the assigned map. Absent without a published map
+    /// and when the node is too old to name it.
+    pub fn map(&self) -> Option<MapId> {
+        self.map
     }
 
     /// The immutable requirements of this exact generation.
@@ -156,8 +183,10 @@ impl RuntimeLink {
 
     /// Send one sample and receive the current instruction. A timeout or any
     /// transport error invalidates this stream. Do not retry on a new socket.
+    /// Leaves the mobs out when the sample would not fit into a frame with them.
     pub async fn report(&mut self, report: &RuntimeReport) -> io::Result<()> {
-        self.exchange(report).await
+        let bytes = report_bytes(report)?;
+        self.exchange(bytes).await
     }
 
     /// Operator console lines received since the last call, oldest first.
@@ -172,8 +201,7 @@ impl RuntimeLink {
         self.arena.take()
     }
 
-    async fn exchange(&mut self, value: &impl Serialize) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(value).map_err(|_| refused())?;
+    async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
         }
@@ -435,6 +463,23 @@ impl MonitorLink {
     }
 }
 
+fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| refused())
+}
+
+// A failed report ends the server. The mobs are only a display, so a server
+// with many kinds reports without them instead.
+fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
+    let bytes = encode(report)?;
+    if bytes.len() < MAX_FRAME || report.mobs.is_none() {
+        return Ok(bytes);
+    }
+    encode(&RuntimeReport {
+        mobs: None,
+        ..report.clone()
+    })
+}
+
 fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {
     use RuntimePhase::*;
     match old {
@@ -507,18 +552,26 @@ mod tests {
             },
         ] {
             let mut peer = send(endpoint, &invalid)?;
-            for _ in 0..100 {
+            peer.set_nonblocking(true)?;
+            // The listener may see the connection only after a few polls, so
+            // wait for the refusal itself: the closed stream.
+            let start = Instant::now();
+            loop {
                 assert!(
                     link.poll(&launch, None, false, Instant::now(), &mut Vec::new())?
                         .is_none()
                 );
-                if link.peer.is_none() {
-                    break;
+                match peer.read(&mut [0]) {
+                    Ok(count) => {
+                        assert_eq!(count, 0);
+                        break;
+                    }
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
                 }
+                assert!(start.elapsed() < TIMEOUT);
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(link.pending.is_some() && link.peer.is_none());
-            assert_eq!(peer.read(&mut [0])?, 0);
         }
         let mut peer = send(endpoint, &hello)?;
         let preparing = loop {
@@ -604,6 +657,61 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_report_leaves_mobs_out_when_they_do_not_fit_into_the_frame() -> io::Result<()> {
+        use atoll_control::{ArenaReport, MAX_ARENA_MATCHES, MAX_MOB_KINDS, MatchReport, MobTally};
+
+        let mobs = |kinds: usize| {
+            let tally = MobTally {
+                live: 512,
+                saved: 512,
+            };
+            Some(
+                (0..kinds)
+                    .map(|_| (atoll_types::ContentId::generate(), tally))
+                    .collect(),
+            )
+        };
+        let sent = |report: &RuntimeReport| -> io::Result<RuntimeReport> {
+            let bytes = report_bytes(report)?;
+            assert!(bytes.len() < MAX_FRAME, "{} bytes", bytes.len());
+            serde_json::from_slice(&bytes).map_err(|_| refused())
+        };
+        let mut report = RuntimeReport {
+            phase: RuntimePhase::Serving,
+            capabilities: (0..24).map(|n| format!("capability-{n:02}")).collect(),
+            release: Some(atoll_types::ReleaseId::generate()),
+            mobs: mobs(64),
+            ..Default::default()
+        };
+        assert_eq!(sent(&report)?, report);
+
+        // The most matches a report may list, each with long numbers, and the
+        // most kinds of mobs.
+        report.arena = Some(ArenaReport {
+            capacity: MAX_ARENA_MATCHES,
+            matches: (1..=MAX_ARENA_MATCHES.into())
+                .map(|id| MatchReport {
+                    id,
+                    map: "a".repeat(64),
+                    revision: u32::MAX.into(),
+                    state: "resetting".into(),
+                    resets: u32::MAX.into(),
+                    players: 1000,
+                })
+                .collect(),
+            last_command: None,
+        });
+        report.mobs = mobs(MAX_MOB_KINDS);
+        assert!(encode(&report)?.len() >= MAX_FRAME);
+        let expected = RuntimeReport {
+            mobs: None,
+            ..report.clone()
+        };
+        assert_eq!(sent(&report)?, expected);
+        Ok(())
+    }
+
     // Drive the async runtime end and the polled monitor end on one thread.
     async fn exchange(
         runtime: &mut RuntimeLink,
@@ -642,6 +750,8 @@ mod tests {
         peer.read_exact(&mut ack)?;
         peer.set_nonblocking(true)?;
         let runtime = RuntimeLink {
+            map: None,
+            template: None,
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,

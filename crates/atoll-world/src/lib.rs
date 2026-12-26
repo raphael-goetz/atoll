@@ -12,6 +12,7 @@ pub mod chunk;
 mod comparison;
 mod delivery;
 mod metadata;
+mod platform;
 mod region;
 mod release;
 mod review;
@@ -27,10 +28,12 @@ pub use catalog::*;
 pub use comparison::*;
 pub use delivery::*;
 pub use metadata::*;
+pub use platform::{Cuboid, Platform};
 pub use region::{ChunkObject, RegionIndex};
 pub use release::*;
 pub use review::*;
 pub use snapshot::*;
+pub use tree::nearly_full;
 pub use validation::*;
 pub use workspace::*;
 
@@ -67,6 +70,18 @@ pub enum WorldError {
     /// Stale head, occupied lease, invalid generation or concurrent edit.
     #[error("map state changed or workspace is in use")]
     Conflict,
+    /// A build session holds the branch. Only that session may change it.
+    #[error("branch \"{branch}\" is open in a build session")]
+    InUse {
+        /// The held branch.
+        branch: String,
+    },
+    /// The last save of a build session has not finished, or failed.
+    #[error("the last save of branch \"{branch}\" has not finished")]
+    Unsaved {
+        /// The held branch.
+        branch: String,
+    },
     /// The caller can read the branch, but edited an older manifest.
     #[error("map revision changed to {current}")]
     StaleRevision {
@@ -121,6 +136,11 @@ pub enum WorldError {
     Json(#[from] serde_json::Error),
 }
 
+/// Detail of a refusal that names the branch held by a build session.
+const SESSION: &str = "build_session";
+/// Detail that says that the session's last save has not finished.
+const UNSAVED: &str = "unsaved";
+
 fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
     WorldError::Invalid {
         path: path.into(),
@@ -134,6 +154,14 @@ impl From<atoll_store::Error> for WorldError {
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::Forbidden => Self::Forbidden,
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => {
                 // A failed standalone commit crossed the store's rollback boundary.
+                if let Some(branch) = e.details[SESSION].as_str() {
+                    let branch = branch.into();
+                    return if e.details[UNSAVED] == true {
+                        Self::Unsaved { branch }
+                    } else {
+                        Self::InUse { branch }
+                    };
+                }
                 let revision = |name: &str| e.details[name].as_str()?.parse().ok();
                 match (revision("expected_revision"), revision("current_revision")) {
                     (Some(expected), Some(current)) => Self::StaleRevision { expected, current },
@@ -154,6 +182,26 @@ impl From<WorldError> for ApiError {
             WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),
             WorldError::Conflict => {
                 Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")
+            }
+            WorldError::InUse { branch } => {
+                let mut error = Self::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "Branch \"{branch}\" is open in a build session. It can be changed when that session has been saved and closed, about a minute after the last builder or edit in it."
+                    ),
+                );
+                error.details = serde_json::json!({ SESSION: branch });
+                error
+            }
+            WorldError::Unsaved { branch } => {
+                let mut error = Self::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "The last save of branch \"{branch}\" in a build session has not finished. If it failed, build.abandon decides what happens to that work, and nothing else can change the branch before."
+                    ),
+                );
+                error.details = serde_json::json!({ SESSION: branch, UNSAVED: true });
+                error
             }
             WorldError::StaleRevision { expected, current } => {
                 let mut error = Self::new(

@@ -17,7 +17,10 @@ use atoll_types::{
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::timeout,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -87,6 +90,8 @@ pub(crate) struct Request {
     action: Check,
     instance: Option<String>,
     group: Option<String>,
+    /// Replicas that would soon move the player again.
+    avoid: Vec<String>,
     guard: Option<Guard>,
     pub(crate) reply: oneshot::Sender<Result<(), SwitchError>>,
 }
@@ -96,6 +101,7 @@ impl Request {
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
         route.group.clone_from(&self.group);
+        route.excluded.extend_from_slice(&self.avoid);
         let action =
             if self.guard.is_some() && self.action == Check::QuickJoin && route.party_size > 1 {
                 Check::PartyMove
@@ -109,6 +115,30 @@ impl Request {
             _ => Purpose::StaffMove,
         };
         action
+    }
+
+    /// Whether the player moves only because their server is being replaced.
+    pub(crate) fn evacuates(&self) -> bool {
+        self.drain_source.is_some()
+    }
+
+    /// Allow the avoided replicas after a refusal that waiting may not change.
+    /// Returns whether another attempt makes sense. An unavailable destination
+    /// is worth waiting for. `Restricted` can also mean that access cannot be
+    /// verified now. If that ends between the two attempts, the player may go
+    /// to an old lobby and move once more.
+    pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
+        if self.avoid.is_empty()
+            || !matches!(
+                refusal,
+                ProxyError::Full | ProxyError::Denied | ProxyError::Restricted(_)
+            )
+        {
+            return false;
+        }
+        self.avoid.clear();
+        self.id = RequestId::generate();
+        true
     }
 
     pub(crate) fn check(
@@ -180,6 +210,19 @@ impl Request {
     }
 }
 
+/// A system line for one session. The session picks the language.
+pub(crate) enum Mail {
+    Text(String),
+    /// A staff reply. The session answers once it wrote the line.
+    Reply {
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
+        shown: oneshot::Sender<()>,
+    },
+    /// The player may have missed a staff reply.
+    Unread,
+}
+
 struct Entry {
     fence: tokio::sync::watch::Sender<bool>,
     inbox: mpsc::Sender<Notification>,
@@ -187,7 +230,10 @@ struct Entry {
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
+    mail: mpsc::Sender<Mail>,
     destination: Option<Arc<Claim>>,
+    /// The destination's seat belongs to the hosted authority.
+    hosted: bool,
 }
 
 #[derive(Default)]
@@ -255,6 +301,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
@@ -274,12 +321,60 @@ impl SwitchHandle {
     /// Trusted local recovery inventory for the admission authority. Claims
     /// contain private session bindings and must never be logged or published.
     /// A session in transit is omitted until the destination confirms it.
+    /// Seats on engines that this process hosts are not the authority's and
+    /// are left out.
     pub fn occupied(&self) -> Vec<Claim> {
+        self.occupied_in(false)
+    }
+
+    pub(crate) fn occupied_in(&self, hosted: bool) -> Vec<Claim> {
         self.sessions()
             .active
             .values()
+            .filter(|entry| entry.hosted == hosted)
             .filter_map(|entry| entry.destination.as_deref().cloned())
             .collect()
+    }
+
+    /// Show a player on this listener a system message, also while they
+    /// change servers. False if they are offline or have too many unread ones.
+    pub fn tell(&self, player: Uuid, text: String) -> bool {
+        self.sessions()
+            .active
+            .get(&player)
+            .is_some_and(|entry| entry.mail.try_send(Mail::Text(text)).is_ok())
+    }
+
+    /// Show a staff reply in this exact session. The receiver resolves when
+    /// the line was written. Drop it to withdraw a line not shown yet.
+    pub(crate) fn answer(
+        &self,
+        player: PlayerId,
+        epoch: SessionEpoch,
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
+    ) -> Option<oneshot::Receiver<()>> {
+        let sessions = self.sessions();
+        let entry = sessions.active.get(&player.0)?;
+        if !entry.confirmed || entry.identity.is_none_or(|(_, current)| current != epoch) {
+            return None;
+        }
+        let (shown, receipt) = oneshot::channel();
+        let mail = Mail::Reply {
+            ticket,
+            message,
+            shown,
+        };
+        entry.mail.try_send(mail).ok()?;
+        Some(receipt)
+    }
+
+    /// Point a player who just logged in to a reply they may have missed.
+    pub(crate) fn unread(&self, player: PlayerId) {
+        if let Some(entry) = self.sessions().active.get(&player.0) {
+            // A full inbox drops the hint. The next login repeats it.
+            let _ = entry.mail.try_send(Mail::Unread);
+        }
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -376,6 +471,7 @@ impl SwitchHandle {
                 .send
                 .try_send(Request {
                     drain_source: None,
+                    avoid: Vec::new(),
                     migration: Some(Migration {
                         destination,
                         epoch,
@@ -401,6 +497,11 @@ impl SwitchHandle {
     /// Dropping the caller does not cancel an already submitted move.
     pub async fn switch(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
         self.request(player, replica, Check::Transfer).await
+    }
+
+    /// Move a staff character for an observation the control plane approved.
+    pub(crate) async fn observe(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::StaffTransfer).await
     }
 
     /// Direct join from the player's current server or the waiting room.
@@ -465,6 +566,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: None,
                 id,
@@ -520,10 +622,50 @@ impl SwitchHandle {
         )
     }
 
+    /// Register a new login. A player whose client reconnects at once can be
+    /// faster than the end of their own old session, so wait `patience` for
+    /// it. One profile never has two sessions. The time spent here is added to
+    /// `deadline`, because the later steps of a login count on theirs.
+    pub(crate) async fn admit(
+        &self,
+        profile: &Profile,
+        patience: Duration,
+        deadline: &watch::Sender<tokio::time::Instant>,
+    ) -> Result<Registration, ProxyError> {
+        let (started, planned) = (Instant::now(), *deadline.borrow());
+        deadline.send_replace(planned + patience);
+        let admitted = async {
+            loop {
+                let ending = self
+                    .sessions()
+                    .active
+                    .get(&profile.id)
+                    .map(|entry| entry.fence.subscribe());
+                if let Some(mut ending) = ending {
+                    // The channel closes when the old session unregisters.
+                    while ending.changed().await.is_ok() {}
+                }
+                match self.register(profile) {
+                    // Another login of this profile was faster.
+                    Err(_) if !self.sessions().draining => {}
+                    result => return result,
+                }
+            }
+        };
+        let result = timeout(patience, admitted).await.unwrap_or_else(|_| {
+            Err(ProxyError::Refused(
+                "Your previous connection is still open. Wait a moment and reconnect.".into(),
+            ))
+        });
+        deadline.send_replace(planned + started.elapsed());
+        result
+    }
+
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
         let (fence, stale) = tokio::sync::watch::channel(false);
         let (send, requests) = mpsc::channel(1);
         let (inbox, notifications) = mpsc::channel(1);
+        let (mail, messages) = mpsc::channel(8);
         let mut sessions = self.sessions();
         if sessions.draining || sessions.active.contains_key(&profile.id) {
             return Err(ProxyError::Denied);
@@ -548,12 +690,15 @@ impl SwitchHandle {
                 identity: None,
                 name: profile.name.clone(),
                 send,
+                mail,
                 destination: None,
+                hosted: false,
             },
         );
         Ok(Registration {
             stale,
             notifications: Some(notifications),
+            messages: Some(messages),
             identity: None,
             standalone_epoch: SessionEpoch::generate(),
             owner: self.clone(),
@@ -568,6 +713,7 @@ impl SwitchHandle {
 pub(crate) struct Registration {
     pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
+    pub(crate) messages: Option<mpsc::Receiver<Mail>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
@@ -593,6 +739,17 @@ impl Registration {
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
             entry.confirmed = false;
             entry.destination = None;
+        }
+    }
+
+    /// Say whose seat the next confirmed destination holds. Call it before
+    /// [`Self::confirm`], so that no inventory shows it to the wrong authority.
+    pub(crate) fn located_in(&self, hosted: bool) {
+        if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
+            if entry.hosted != hosted {
+                entry.destination = None;
+            }
+            entry.hosted = hosted;
         }
     }
 
@@ -736,6 +893,47 @@ mod tests {
         );
         check?;
         assert_eq!(outcome, MoveOutcome::Stale);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn told_messages_are_bounded_and_end_with_the_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let profile = Profile::offline("Visitor");
+        assert!(!handle.tell(profile.id, "nobody".into()));
+        let mut session = handle.register(&profile)?;
+        for n in 0..8 {
+            assert!(handle.tell(profile.id, n.to_string()));
+        }
+        assert!(!handle.tell(profile.id, "too many".into()));
+        let messages = session.messages.as_mut().ok_or("no inbox")?;
+        assert!(matches!(messages.recv().await, Some(Mail::Text(text)) if text == "0"));
+        assert!(handle.tell(profile.id, "next".into()));
+        drop(session);
+        assert!(!handle.tell(profile.id, "gone".into()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_old_session_costs_a_login_no_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let profile = Profile::offline("Visitor");
+        let old = handle.register(&profile)?;
+        let started = tokio::time::Instant::now();
+        let held = Duration::from_millis(100);
+        // The login limit ends before the old session does.
+        let limit = started + held / 2;
+        let deadline = watch::Sender::new(limit);
+        let login = handle.admit(&profile, Duration::from_secs(60), &deadline);
+        let (admitted, ()) = tokio::join!(crate::within(&deadline, login), async {
+            tokio::time::sleep(held).await;
+            drop(old);
+        });
+        admitted??;
+        let extended = *deadline.borrow() - limit;
+        assert!(extended >= held && extended <= started.elapsed());
         Ok(())
     }
 

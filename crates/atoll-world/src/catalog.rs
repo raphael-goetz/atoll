@@ -7,7 +7,7 @@ use atoll_types::OperationId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dependencies, Generator, MapStore, Prepared, Result, WorldError, leased};
+use crate::{Dependencies, Generator, MapStore, Prepared, Result, WorldError};
 
 atoll_types::define_id!(MapId, "map");
 atoll_types::define_id!(UploadId, "upl");
@@ -338,6 +338,7 @@ impl MapStore {
         let next = self.stage_dependencies(expected, dependencies)?;
         self.store.write(|tx| {
             crate::access::require_unrestricted(tx, scope, map)?;
+            crate::workspace::unheld(tx, scope, map, branch)?;
             Ok(advance(tx, scope, map, branch, expected, &next)?)
         })?;
         Ok(next.id())
@@ -525,9 +526,7 @@ impl MapEdit {
                     return Err(WorldError::Conflict);
                 }
                 for branch in row.value.branches.keys() {
-                    if leased(tx, scope, *map, branch)? {
-                        return Err(WorldError::Conflict);
-                    }
+                    crate::workspace::unheld(tx, scope, *map, branch)?;
                 }
                 row
             }

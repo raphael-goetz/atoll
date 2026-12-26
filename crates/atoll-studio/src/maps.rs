@@ -4,6 +4,7 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod camera;
+pub(super) use camera::focus;
 mod comparison;
 mod discussion;
 mod markers;
@@ -11,6 +12,8 @@ mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod viewport;
+
+pub(super) use camera::reduced_motion;
 
 use std::{collections::BTreeMap, rc::Rc};
 

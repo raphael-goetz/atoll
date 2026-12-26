@@ -45,6 +45,7 @@ in its manifest; the host answers `HostError::Denied` otherwise.
 | `objectives` | per-player scores mirrored to the host, targets, rankings with shared ranks, team totals, leaders or ties | `scores` |
 | `cooldowns` | per-player cooldowns by key, pausable countdowns, both in match ticks | none |
 | `progress` | statistic changes and the round `Outcome` (winner or draw, placements, summary) | `stats`, `results` |
+| `zones` | box regions parsed from settings, `contains` for player positions (`Ctx::position`) | `positions` |
 
 Progress never leaves the guest directly. The host validates statistics and
 the result against the roster, accepts one result per round, and seals the
@@ -54,6 +55,30 @@ CMS can change them without a new build.
 
 ## Examples
 
+- `examples/capture.rs`: reference minigame. Balanced teams with kits are
+  moved to their bases; players on the hill score for their team at most once
+  per interval; the first team to the target wins. The zone, bases, kits,
+  target, timings and texts all come from settings, so the CMS defines the
+  map, kits and texts. `crates/atoll-server/tests/games.rs` plays it in an
+  arena with bots and checks the real inventories;
+  `crates/atoll-server/tests/managed_games.rs` plays a full round on a
+  managed arena launched by the node agent and reads the durable result back
+  from control.
+- `examples/ring.rs`: team elimination, best of three. After a countdown a
+  player who leaves the ring zone or drops below the floor is out; the last
+  team standing wins the round, the first team to a majority of rounds wins
+  the match, which is the committed result. Ring, floor, bases, spectator
+  spot, kits, round count, timings and texts come from settings.
+- `examples/parkour.rs`: the lobby parkour course, played as a game in an
+  arena match with per-player runs. Leaving the start zone starts a run timed
+  in match ticks; checkpoint zones count in order; dropping below the fall
+  height returns the player to the last checkpoint; the finish ends the run.
+  At most 21 players run at once; more wait for a free place. The round result
+  ranks players by their best time. Each new best is recorded when the run
+  finishes, as the statistic `best_ticks`, which `game.results.best` reads across rounds and
+  restarts. Both games are played by bots on a managed arena in
+  `crates/atoll-server/tests/managed_games.rs` (scenarios `ring` and
+  `parkour`).
 - `examples/skirmish.rs`: two balanced teams with kits, a warm-up timer, hits
   under a cooldown, a team target or a time limit, statistics and a committed
   result. `crates/atoll-game-host/tests/stdlib.rs` plays it through the host.

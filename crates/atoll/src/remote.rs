@@ -1,6 +1,7 @@
 //! Remote dispatch shares the CLI's input parsing with local registry calls.
 
 use std::{
+    collections::HashSet,
     env,
     io::{self, IsTerminal, Read, Write},
     time::Duration,
@@ -9,38 +10,260 @@ use std::{
 use atoll_client::Client;
 use atoll_ops::Call;
 use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Mode, Plan};
-use clap::ArgMatches;
+use clap::{Arg, ArgMatches, Command, arg};
 use serde_json::Value;
 
-use crate::invalid;
+use crate::{invalid, session::Saved};
+
+/// Every option that selects a remote host, its credential and its scope.
+pub(super) const OPTIONS: [&str; 3] = ["server", "token", "scope"];
+
+fn definition(id: &str) -> Arg {
+    match id {
+        "server" => {
+            arg!(--server <URL> "Running host to use (or ATOLL_SERVER, or the last sign-in)")
+        }
+        "token" => arg!(--token <TOKEN> "API token (prefer ATOLL_TOKEN)"),
+        _ => arg!(--scope <JSON> "Exact scope, for example '{\"network\":\"net_...\"}'"),
+    }
+}
+
+/// Offer remote options on a command and everything below it.
+pub(super) fn options(command: Command, ids: &[&str]) -> Command {
+    command.args(ids.iter().map(|id| definition(id).global(true)))
+}
+
+/// Accept the same options in front of the command name. They stay out of the
+/// top-level help because most commands there work on this machine only.
+pub(super) fn leading_options() -> impl Iterator<Item = Arg> {
+    OPTIONS.iter().map(|id| definition(id).hide(true))
+}
+
+/// Refuse a leading option that the chosen command does not list in its help.
+/// `cli` must be the built command that produced `matches`.
+pub(super) fn check_leading(cli: &Command, matches: &ArgMatches) -> Result<(), ApiError> {
+    let given: Vec<_> = OPTIONS
+        .into_iter()
+        .filter(|id| matches.try_contains_id(id).unwrap_or(false))
+        .collect();
+    let (mut command, mut args) = (cli, matches);
+    let mut taken = Vec::new();
+    let mut path = Vec::new();
+    while let Some((name, child)) = args.subcommand() {
+        let Some(next) = command.find_subcommand(name) else {
+            break;
+        };
+        taken.extend(next.get_arguments().map(|arg| arg.get_id().as_str()));
+        path.push(name);
+        (command, args) = (next, child);
+    }
+    match given.iter().find(|id| !taken.contains(id)) {
+        None => Ok(()),
+        Some(id) => Err(invalid(&format!(
+            "atoll {} does not take --{id}. atoll ops call reaches every operation of a remote host",
+            path.join(" ")
+        ))),
+    }
+}
+
+/// The value given closest to the command that runs.
+pub(super) fn option(mut args: &ArgMatches, id: &str) -> Option<String> {
+    let get = |args: &ArgMatches| args.try_get_one::<String>(id).ok().flatten().cloned();
+    let mut found = get(args);
+    while let Some((_, child)) = args.subcommand() {
+        found = get(child).or(found);
+        args = child;
+    }
+    found
+}
+
+/// A credential from a variable or option belongs to one server, and it is
+/// not sent to the server of the saved sign-in or to a default address.
+pub(super) fn unnamed_server(credential: &str) -> ApiError {
+    invalid(&format!(
+        "{credential} is set, but not the server it belongs to. Name it with --server or ATOLL_SERVER, or drop {credential} to use the sign-in of atoll auth login"
+    ))
+}
+
+/// Where the command takes an explicit credential from. It wins over the
+/// saved sign-in, so signing in alone does not replace it.
+fn explicit(args: &ArgMatches) -> Option<&'static str> {
+    if option(args, "token").is_some() {
+        return Some("--token");
+    }
+    ["ATOLL_TOKEN", "ATOLL_SESSION"]
+        .into_iter()
+        .find(|name| env::var(name).is_ok_and(|value| !value.is_empty()))
+}
+
+/// The next step after a host refused an explicit credential.
+pub(super) fn replace_advice(source: &str) -> String {
+    let drop = if source.starts_with("--") {
+        "Leave it out"
+    } else {
+        "Unset it"
+    };
+    format!(
+        "Replace the credential in {source}. A new sign-in does not change it. {drop} to use the sign-in of atoll auth login."
+    )
+}
+
+/// The next step for a command that only a staff session may run.
+fn staff_advice(source: Option<&str>) -> String {
+    match source {
+        Some(source) if source.starts_with("--") => {
+            format!("Leave out {source}, then sign in with atoll auth login or set ATOLL_SESSION.")
+        }
+        Some(source) => {
+            format!(
+                "Unset {source} first, then sign in with atoll auth login or set ATOLL_SESSION."
+            )
+        }
+        None => "Sign in with atoll auth login, or set ATOLL_SESSION.".into(),
+    }
+}
+
+/// Tell a rejected caller how to go on with the credential they used.
+pub(super) fn sign_in_advice(error: ApiError, args: &ArgMatches) -> ApiError {
+    if error.code != ErrorCode::Unauthorized {
+        return error;
+    }
+    error.with_guidance(match explicit(args) {
+        Some(source) => replace_advice(source),
+        None => "Sign in with atoll auth login.".into(),
+    })
+}
+
+/// Whether the command uses an API token, which cannot confirm a plan.
+pub(super) fn uses_token(args: &ArgMatches) -> bool {
+    option(args, "token").is_some() || env::var("ATOLL_TOKEN").is_ok_and(|token| !token.is_empty())
+}
+
+/// How to apply a plan that a command printed. A plan is only useful with
+/// that command. None for any other output, plan.get included.
+pub(super) fn next_step(result: &Value, token: bool) -> Option<String> {
+    let id = result["plan_id"].as_str()?;
+    let digest = result["digest"].as_str()?;
+    if !result["impact"].is_object() || !result["operation"].is_null() {
+        return None;
+    }
+    let protected = result["impact"]["approvals"]
+        .as_array()
+        .is_some_and(|needed| !needed.is_empty());
+    Some(if protected && token {
+        format!(
+            "Review the plan. An API token cannot confirm it. Ask a staff member to confirm it with atoll ops call plan.approve --review, with this plan_id and digest as input. Then repeat the command with --apply {id} in place of --plan"
+        )
+    } else if protected {
+        format!(
+            "Review the plan. To apply it, repeat the command with --apply {id} --approve-plan {digest} in place of --plan"
+        )
+    } else {
+        format!(
+            "Review the plan. To apply it, repeat the command with --apply {id} in place of --plan"
+        )
+    })
+}
+
+/// Say that `atoll ops list` without a scope leaves out what works on one
+/// network. None if nothing is missing, or if this machine gave the list.
+pub(super) async fn left_out(args: &ArgMatches, listed: &Value) -> Option<String> {
+    if option(args, "scope").is_some() {
+        return None;
+    }
+    let client = Remote::from_args(args).ok()??.client;
+    let input = serde_json::json!({});
+    let Ok(networks) = client.read::<Vec<Value>>("network.list", &input).await else {
+        return Some(
+            "Operations that need a network are not listed. Add --scope '{\"network\":\"<network ID>\"}' to see them".into(),
+        );
+    };
+    let Some(first) = networks.output.first() else {
+        return Some(
+            "Operations that need a network are not listed. Create one with network.create first"
+                .into(),
+        );
+    };
+    let scope = serde_json::json!({"network": first["id"]});
+    let scoped = client.with_scope(serde_json::from_value(scope.clone()).ok()?);
+    let known: HashSet<_> = listed
+        .as_array()?
+        .iter()
+        .filter_map(|op| op["name"].as_str())
+        .collect();
+    let hidden = scoped.discover().await.ok()?;
+    let hidden = hidden
+        .iter()
+        .filter(|op| !known.contains(op.name.as_str()))
+        .count();
+    (hidden > 0).then(|| {
+        format!("{hidden} more operations need a network. Add --scope '{scope}' to see them")
+    })
+}
+
+/// Name the host in the error of a command that a person may expect to be
+/// answered by this machine.
+fn at_host(server: &str, mut error: ApiError) -> ApiError {
+    if matches!(error.code, ErrorCode::Unavailable | ErrorCode::Unauthorized) {
+        error.message = format!("{} ({server})", error.message);
+        if error.code == ErrorCode::Unavailable {
+            return error.with_guidance(format!(
+                "Check that Atoll runs at {server}, or choose another host with --server. After atoll auth logout --server {server}, and without ATOLL_SERVER, this command answers from this machine."
+            ));
+        }
+    }
+    error
+}
 
 pub(super) struct Remote {
+    server: String,
     client: Client,
+    /// Source of an explicit credential, None for the saved sign-in.
+    credential: Option<&'static str>,
     staff_session: bool,
 }
 
 impl Remote {
     pub(super) fn from_args(args: &ArgMatches) -> Result<Option<Self>, ApiError> {
-        let option = |flag, key| {
-            args.get_one::<String>(flag)
-                .cloned()
-                .or_else(|| env::var(key).ok())
+        let setting = |flag, key| {
+            option(args, flag).or_else(|| env::var(key).ok().filter(|value| !value.is_empty()))
         };
-        let token = option("token", "ATOLL_TOKEN");
-        let session = env::var("ATOLL_SESSION").ok();
-        let Some(server) = option("server", "ATOLL_SERVER") else {
-            if token.is_some() || session.is_some() || args.contains_id("scope") {
+        let token = setting("token", "ATOLL_TOKEN");
+        let session = env::var("ATOLL_SESSION")
+            .ok()
+            .filter(|value| !value.is_empty());
+        let scope = option(args, "scope");
+        // An explicit credential replaces the saved sign-in entirely.
+        let saved = if token.is_none() && session.is_none() {
+            Saved::load()?
+        } else {
+            Saved::default()
+        };
+        let Some(server) = setting("server", "ATOLL_SERVER").or_else(|| saved.current.clone())
+        else {
+            if session.is_some() {
+                return Err(unnamed_server("ATOLL_SESSION"));
+            }
+            if token.is_some() {
+                return Err(unnamed_server(if option(args, "token").is_some() {
+                    "--token"
+                } else {
+                    "ATOLL_TOKEN"
+                }));
+            }
+            if scope.is_some() {
                 return Err(invalid(
-                    "Supply --server or ATOLL_SERVER for remote operations",
+                    "Supply --server or ATOLL_SERVER, or run atoll auth login",
                 ));
             }
             return Ok(None);
         };
+        let session = session.or_else(|| saved.token(&server).map(str::to_owned));
         let mut client = Client::new(&server)?;
         // Token issuance is a staff operation at installation scope. The
         // requested delegation scope belongs in the typed operation input.
         if args.subcommand_name() != Some("agent")
-            && let Some(raw) = args.get_one::<String>("scope")
+            && let Some(raw) = &scope
         {
             client = client
                 .with_scope(serde_json::from_str(raw).map_err(|_| invalid("Invalid scope JSON"))?);
@@ -56,14 +279,33 @@ impl Remote {
             (None, None) => {}
         }
         Ok(Some(Self {
+            server,
             client,
+            credential: explicit(args),
             staff_session,
         }))
     }
 
     pub(super) async fn catalog(&self) -> Result<Value, ApiError> {
-        serde_json::to_value(self.client.discover().await?)
+        let operations = self
+            .client
+            .discover()
+            .await
+            .map_err(|error| at_host(&self.server, error))?;
+        serde_json::to_value(operations)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot serialize operation metadata"))
+    }
+
+    /// Run a generated command such as `system info`, which looks local.
+    pub(super) async fn generated(
+        self,
+        name: &str,
+        args: &ArgMatches,
+        call: Call,
+    ) -> Result<Value, ApiError> {
+        let server = self.server.clone();
+        let result = self.invoke(name, args, call).await;
+        Ok(result.map_err(|error| at_host(&server, error))?["output"].take())
     }
 
     pub(super) async fn invoke(
@@ -72,20 +314,47 @@ impl Remote {
         args: &ArgMatches,
         call: Call,
     ) -> Result<Value, ApiError> {
+        // Generated commands offer fewer options than `ops call`.
+        let text = |id: &str| args.try_get_one::<String>(id).ok().flatten();
         let request = CallRequest {
             input: call.input,
             mode: call.mode,
             plan_id: call.plan_id,
-            idempotency_key: args
-                .get_one::<String>("idempotency-key")
+            idempotency_key: text("idempotency-key")
                 .map(|s| s.parse().map_err(|_| invalid("Invalid idempotency key")))
                 .transpose()?,
-            cursor: args.get_one::<String>("cursor").map(Cursor::new),
+            cursor: text("cursor").map(Cursor::new),
         };
-        if args.get_flag("review") {
+        if matches!(args.try_get_one::<bool>("review"), Ok(Some(true))) {
             return self.review(name, request).await;
         }
-        self.send(name, &request).await
+        self.approve(name, text("approve-plan"), &request).await
+    }
+
+    /// Send a call that may carry the digest of a plan its caller has read.
+    /// The host compares it with the stored plan before anything changes.
+    pub(super) async fn approve(
+        mut self,
+        name: &str,
+        digest: Option<&String>,
+        request: &CallRequest,
+    ) -> Result<Value, ApiError> {
+        if let Some(digest) = digest {
+            if !self.staff_session {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Only a staff session can confirm a plan",
+                )
+                .with_guidance(staff_advice(self.credential)));
+            }
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid(
+                    "Pass --approve-plan the digest exactly as --plan printed it",
+                ));
+            }
+            self.client = self.client.confirm(digest);
+        }
+        self.send(name, request).await
     }
 
     pub(super) async fn review(
@@ -93,11 +362,18 @@ impl Remote {
         name: &str,
         mut request: CallRequest,
     ) -> Result<Value, ApiError> {
-        if !self.staff_session || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !self.staff_session {
+            return Err(
+                ApiError::new(ErrorCode::Forbidden, "Review requires a staff session")
+                    .with_guidance(staff_advice(self.credential)),
+            );
+        }
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
-                "Review requires a staff session and an interactive terminal",
-            ));
+                "Review requires an interactive terminal",
+            )
+            .with_guidance(SCRIPTED_REVIEW));
         }
         let plan = self.client.plan(name, &request.input).await?;
         confirm(name, &plan)?;
@@ -121,10 +397,20 @@ impl Remote {
     ) -> Result<Value, ApiError> {
         let plan = client.plan(name, input).await?;
         if !plan.impact.approvals.is_empty() {
-            return Err(ApiError::new(
+            // An upload in the input stays usable for the confirmed plan.
+            let mut error = ApiError::new(
                 ErrorCode::Forbidden,
-                "This change needs a reviewer. Use ops call with --plan and ask staff to confirm it.",
-            ));
+                "This change needs a reviewer. Ask staff to confirm the plan in the details, then apply it.",
+            );
+            error.details = serde_json::json!({
+                "plan_id": plan.plan_id,
+                "digest": plan.digest,
+                "input": input,
+            });
+            return Err(error.with_guidance(format!(
+                "Staff confirms with atoll ops call plan.approve --review and this plan_id and digest. Then run atoll ops call {name} --apply {} with the input from the details.",
+                plan.plan_id
+            )));
         }
         let client = if self.staff_session {
             client.clone().confirm(&plan.digest)
@@ -153,7 +439,7 @@ impl Remote {
             Some(kind) => kind.to_owned(),
             None => serde_json::to_value(
                 atoll_ops::assets::AssetUse::from_name(name)
-                    .ok_or_else(|| invalid("Add --as: texture, item_texture, block_texture, font, sound, model or blockbench"))?,
+                    .ok_or_else(|| invalid("Add --as: texture, item_texture, block_texture, font, sound, model, blockbench or schematic"))?,
             )
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -174,6 +460,21 @@ impl Remote {
             }
             error
         })
+    }
+
+    /// Upload a component and pin it as the development build of a game.
+    pub(super) async fn push_game(
+        self,
+        component: &std::path::Path,
+        mut input: Value,
+    ) -> Result<Value, ApiError> {
+        let receipt = self
+            .send_file("asset", component, Some("game.wasm"))
+            .await?;
+        input["upload"] = receipt["upload"].clone();
+        // The host starts the component once for the plan and once to apply it.
+        let patient = self.client.clone().with_timeout(FINISH_TIMEOUT);
+        self.change_with(&patient, "game.build.push", &input).await
     }
 
     /// Upload a world ZIP, stage it and import it as a new map.
@@ -316,6 +617,8 @@ impl Remote {
     }
 }
 
+const SCRIPTED_REVIEW: &str = "In a script, run the same command with --plan first and check the printed plan. Then run it with --apply <plan_id> --approve-plan <digest>.";
+
 fn confirm(name: &str, plan: &Plan) -> Result<(), ApiError> {
     let failed = |_| invalid("Unable to read or display the confirmation");
     let mut terminal = io::stderr().lock();
@@ -409,5 +712,37 @@ mod tests {
         }
         assert_eq!(lengths, [PART_BYTES, PART_BYTES, PART_BYTES, 12_345]);
         assert_eq!(reader.largest, PART_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_next_step_fits_the_credential() {
+        let plan = |approvals: &[&str]| json!({"plan_id":"plan_1", "digest":"abc", "impact":{"approvals":approvals}});
+        let staff = next_step(&plan(&["Human confirmation"]), false).unwrap();
+        assert!(staff.contains("--apply plan_1 --approve-plan abc"));
+        let token = next_step(&plan(&["Human confirmation"]), true).unwrap();
+        assert!(token.contains("plan.approve") && token.contains("--apply plan_1"));
+        assert!(!token.contains("--approve-plan"));
+        for token in [false, true] {
+            let open = next_step(&plan(&[]), token).unwrap();
+            assert!(!open.contains("approve"), "{open}");
+        }
+        let mut read = plan(&[]);
+        read["operation"] = json!("role.create");
+        assert!(next_step(&read, false).is_none());
+        assert!(next_step(&json!([1]), false).is_none());
+    }
+
+    #[test]
+    fn a_credential_without_a_server_is_told_how_to_go_on() {
+        let error = unnamed_server("ATOLL_TOKEN");
+        assert!(error.message.contains("--server"));
+        assert!(error.message.contains("drop ATOLL_TOKEN"));
     }
 }

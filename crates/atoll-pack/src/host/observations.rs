@@ -19,7 +19,8 @@ const LIMIT: usize = 512;
 pub struct Application {
     /// Random connection identifier, replaced at reconnect.
     pub session: Uuid,
-    /// Unique layer push ID.
+    /// Layer push ID, equal for the same content on every first push of a
+    /// connection. Together with `session` it names one push.
     pub push: Uuid,
     /// Java protocol phase at push time.
     pub phase: String,

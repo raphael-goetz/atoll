@@ -101,10 +101,18 @@ impl Profiles {
     /// Read the operator-owned JSON mapping file named by `ATOLL_OCTOPUS_CONFIG`.
     pub fn from_env() -> Result<Self> {
         let path = std::env::var_os("ATOLL_OCTOPUS_CONFIG")
-            .ok_or_else(|| invalid("Octopus import is not configured"))?;
-        let json = super::source::unique_json(&read(Path::new(&path), 1024 * 1024)?)
-            .map_err(|_| invalid("Invalid Octopus profile configuration"))?;
-        serde_json::from_value(json).map_err(|_| invalid("Invalid Octopus profile configuration"))
+            .ok_or_else(|| {
+                invalid("Octopus import is not configured: ATOLL_OCTOPUS_CONFIG is not set")
+                    .with_guidance(
+                        "Set the environment variable ATOLL_OCTOPUS_CONFIG to a JSON file with import profiles before starting atoll up or atoll api serve, then restart it. A profile can also read an offline export or dump instead of a running Octopus. The format is in docs/development/octopus-import.md.",
+                    )
+            })?;
+        let json =
+            super::source::unique_json(&read(Path::new(&path), 1024 * 1024)?).map_err(|_| {
+                invalid("Invalid Octopus profile configuration in ATOLL_OCTOPUS_CONFIG")
+            })?;
+        serde_json::from_value(json)
+            .map_err(|_| invalid("Invalid Octopus profile configuration in ATOLL_OCTOPUS_CONFIG"))
     }
 
     /// Fetch one bounded source snapshot without opening a store transaction.
@@ -160,5 +168,20 @@ impl Profiles {
             mappings: config.mappings.clone(),
             records,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_missing_configuration_names_the_variable() {
+        // Nothing in this process sets it; a developer's shell might.
+        if std::env::var_os("ATOLL_OCTOPUS_CONFIG").is_some() {
+            return;
+        }
+        let error = super::Profiles::from_env().err().unwrap();
+        assert!(error.message.contains("ATOLL_OCTOPUS_CONFIG"));
+        let guidance = error.details["guidance"].as_str().unwrap();
+        assert!(guidance.contains("offline export"), "{guidance}");
     }
 }

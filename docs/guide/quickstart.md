@@ -55,7 +55,24 @@ Replace the archive name with the one for your platform from
    Minecraft Java 26.4.1 client to `localhost:25565`. **Overview** shows the
    lobby and its player count.
 
-6. Press Ctrl-C in the first terminal. Atoll drains the lobby, saves it and
+   A fresh lobby is an empty world with a stone platform of 9 by 9 blocks at
+   the spawn. Players who step off it are put back on it. A lobby that Atoll
+   deploys cannot bring a map yet. A server that you start yourself can, and
+   then has no platform, see
+   [Serving a lobby](../architecture/distros.md#serving-a-lobby).
+
+6. To use the command line, sign in once. The password prompt stays hidden and
+   the session is saved for your user only. Later commands use this host until
+   `./atoll auth logout`, or until the session ends after 30 minutes without
+   use or 12 hours in total.
+
+   ```sh
+   ./atoll auth login
+   ./atoll system info
+   ./atoll ops list
+   ```
+
+7. Press Ctrl-C in the first terminal. Atoll drains the lobby, saves it and
    stops; `./atoll status` then reports `unavailable: Atoll is not running in
    this data directory`. Starting it again reuses the network, its keys and
    the saved lobby target.
@@ -65,7 +82,8 @@ Atoll keeps its data in `~/.atoll/control`. Pass the same `--data-dir DIR` to
 25565 is taken, add `--listen-api 127.0.0.1:PORT` or
 `--listen-public 127.0.0.1:PORT` to `atoll up`. For isolated tests on one
 machine, `atoll up --offline-dev` skips Mojang account verification and
-accepts only loopback players.
+accepts only loopback players. [Test bots](test-bots.md) can join such a
+network and be steered from a file.
 
 Next steps:
 

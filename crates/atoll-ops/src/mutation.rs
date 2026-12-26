@@ -4,7 +4,7 @@ use std::{
 };
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +60,30 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
+/// Audit reference of the resources a mutation touches, without their names.
+fn hashed(resources: &[String]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for resource in resources {
+        hash.update(&(resource.len() as u64).to_le_bytes());
+        hash.update(resource.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+/// The player a refused `observe.start` named, written as for an accepted one.
+pub(super) fn observation_target(name: &str, input: &Value) -> Option<String> {
+    if name != "observe.start" {
+        return None;
+    }
+    let player = input
+        .get("target")?
+        .get("reference")?
+        .as_str()?
+        .parse::<PlayerRef>()
+        .ok()?;
+    Some(hashed(&[player.to_string()]))
+}
+
 /// A mutation with a side-effect-free preview and a short transactional commit.
 /// Both methods run on a blocking worker. Stage external work through the outbox.
 pub trait Mutation: Operation {
@@ -76,6 +100,10 @@ pub trait Mutation: Operation {
     const DOMAIN_EVENT_ONLY: bool = false;
     /// Restrict review summaries to the requester even for staff reviewers.
     const PRIVATE_REVIEW: bool = Self::PRIVATE_EVENTS;
+    /// Fields of `impact.changes` that a server reports all the time. A plan
+    /// shows them, and its fingerprint leaves them out, so it stays valid when
+    /// they change. Never name a field here that the change depends on.
+    const REPORTED: &'static [&'static str] = &[];
 
     /// Canonical wire action for the request fingerprint. Override to encode
     /// typed defaults or aliases together. Object keys are sorted centrally.
@@ -112,12 +140,7 @@ pub trait Mutation: Operation {
         if impact.resources.is_empty() {
             return Self::NAME.into();
         }
-        let mut hash = blake3::Hasher::new();
-        for resource in &impact.resources {
-            hash.update(&(resource.len() as u64).to_le_bytes());
-            hash.update(resource.as_bytes());
-        }
-        hash.finalize().to_hex().to_string()
+        hashed(&impact.resources)
     }
 
     /// Inspect every dependency of the change, including policy and revisions.
@@ -320,6 +343,9 @@ fn token_denied() -> ApiError {
         ErrorCode::Forbidden,
         "Apply requires the approval token issued with this plan to this caller",
     )
+    .with_guidance(
+        "Pass the approval_token that mode=plan returned with this plan_id (REST: the header X-Atoll-Approval-Token), with unchanged input and the same credential. If it is lost, create a new plan.",
+    )
 }
 
 // A plan issued with a token can only be applied with it, through any
@@ -419,6 +445,16 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
     Ok(hash.to_hex().to_string())
 }
 
+/// Whether every plan of this operation needs a member of staff to confirm it.
+pub(crate) fn always_confirmed<O: Mutation>() -> bool {
+    matches!(O::RISK, Risk::Destructive | Risk::Production)
+        || O::HUMAN_CONFIRMATION
+        || matches!(
+            O::CAPABILITY,
+            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
+        )
+}
+
 pub(crate) fn inspect<O: Mutation>(
     op: &O,
     ctx: &Context,
@@ -428,23 +464,24 @@ pub(crate) fn inspect<O: Mutation>(
     let mut preview = op.preview(ctx, input, state)?;
     if matches!(O::RISK, Risk::Destructive | Risk::Production) {
         preview.impact.approvals.push("ops.production".into());
-    } else if O::HUMAN_CONFIRMATION
-        || matches!(
-            O::CAPABILITY,
-            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
-        )
-    {
+    } else if always_confirmed::<O>() {
         preview.impact.approvals.push("Human confirmation".into());
     }
     Ok(preview)
 }
 
-fn plan_digest(
+fn plan_digest<O: Mutation>(
     request: &str,
     preview: &Preview,
     expires_at: Timestamp,
 ) -> Result<String, ApiError> {
-    digest((request, &preview.observed, &preview.impact, expires_at))
+    let mut impact = std::borrow::Cow::Borrowed(&preview.impact);
+    if !O::REPORTED.is_empty()
+        && let Some(changes) = impact.to_mut().changes.as_object_mut()
+    {
+        changes.retain(|name, _| !O::REPORTED.contains(&name.as_str()));
+    }
+    digest((request, &preview.observed, &*impact, expires_at))
 }
 
 fn conflict() -> ApiError {
@@ -496,7 +533,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Invalid plan lifetime"))?;
     let plan = Plan {
         plan_id: PlanId::generate(),
-        digest: plan_digest(&request, &preview, expires_at)?,
+        digest: plan_digest::<O>(&request, &preview, expires_at)?,
         expires_at,
         impact: preview.impact,
     };
@@ -580,7 +617,7 @@ impl WriteServices {
                 }
                 check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
                 let preview = inspect(op, ctx, &input, tx)?;
-                if pending.digest != plan_digest(&request, &preview, pending.expires_at)?
+                if pending.digest != plan_digest::<O>(&request, &preview, pending.expires_at)?
                     || pending.expires_at <= Timestamp::now()
                 {
                     return Err(conflict().into());
@@ -625,6 +662,7 @@ impl WriteServices {
                             ErrorCode::Forbidden,
                             "Independent reviewer required: you took part in the original decision. Another staff member with the same grant in this scope must plan and apply this change, or confirm your plan with plan.approve",
                         )
+                        .with_guidance(atoll_moderation::decisions::INDEPENDENT_ADVICE)
                         .into());
                     }
                     committing = committing.with_service(VerifiedReview {
@@ -708,7 +746,11 @@ fn check_approval<'a, O: Mutation>(
     if impact.approvals.is_empty() {
         return Ok(None);
     }
-    let denied = || ApiError::new(ErrorCode::Forbidden, "Staff approval required");
+    let denied = || {
+        ApiError::new(ErrorCode::Forbidden, "Staff approval required").with_guidance(
+            "The confirmation does not match this plan. Confirm the digest that belongs to this plan_id, in the scope where it was planned, from a staff session.",
+        )
+    };
     let approval = ctx.approval.as_ref().ok_or_else(denied)?;
     let reviewer = &approval.reviewer;
     if reviewer.kind() != PrincipalKind::Staff
@@ -724,7 +766,13 @@ fn check_approval<'a, O: Mutation>(
     }
     for requirement in &impact.approvals {
         match requirement.as_str() {
-            "ops.production" => reviewer.authorize("ops.production", Some(tx))?,
+            "ops.production" => reviewer
+                .authorize("ops.production", Some(tx))
+                .map_err(|error| {
+                    error.with_guidance(
+                        "Production and destructive changes need a reviewer with ops.production. Ask one to confirm this plan with plan.approve in the same scope, then apply it again without a confirmation of your own.",
+                    )
+                })?,
             "Human confirmation" => (),
             _ => return Err(denied()),
         }

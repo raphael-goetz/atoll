@@ -13,8 +13,8 @@ use std::{
 };
 
 use atoll_game_host::{
-    Capability, GameHost, GameManifest, HostPolicy, KitSlot, MatchStatus, ProgressSink,
-    RoundOutcome, RoundRecord, testing,
+    Capability, Effect, GameHost, GameManifest, GameMatch, HostPolicy, KitSlot, MatchStatus,
+    ProgressSink, RoundOutcome, RoundRecord, testing,
 };
 use uuid::Uuid;
 
@@ -288,5 +288,140 @@ fn progress_without_its_capability_is_refused() -> Result {
     );
     assert_eq!(records[0].result, None);
     assert!(records[0].stats.is_empty());
+    Ok(())
+}
+
+/// A straight course: start around x 0, finish around x 10, no checkpoints.
+fn parkour(runs: &str) -> Result<GameHost> {
+    let bytes = fs::read(testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?.parkour)?;
+    let mut manifest = [
+        Capability::Messages,
+        Capability::Teleport,
+        Capability::Stats,
+        Capability::Results,
+        Capability::Positions,
+    ]
+    .into_iter()
+    .fold(
+        GameManifest::new("parkour", "1"),
+        GameManifest::with_capability,
+    );
+    for (key, value) in [
+        ("spawn", "0.5 150 0.5"),
+        ("start", "-1 148 -1 2 160 2"),
+        ("finish", "9 148 -1 11 160 2"),
+        ("fall_y", "147"),
+        ("runs", runs),
+        ("progress", "0"),
+    ] {
+        manifest = manifest.with_setting(key, value);
+    }
+    let host = GameHost::new(HostPolicy::default())?;
+    host.activate(manifest, &bytes)?;
+    Ok(host)
+}
+
+const START: [f64; 3] = [0.5, 150.0, 0.5];
+const COURSE: [f64; 3] = [5.0, 150.0, 0.5];
+const FINISH: [f64; 3] = [10.0, 150.0, 0.5];
+
+/// Run the course once: `ticks` match ticks from start to finish.
+fn run(game: &mut GameMatch, players: &[Uuid], ticks: usize) {
+    let at = |game: &mut GameMatch, position| {
+        for player in players {
+            game.set_position(*player, position);
+        }
+        game.tick();
+    };
+    at(game, START);
+    for _ in 0..ticks {
+        at(game, COURSE);
+    }
+    at(game, FINISH);
+}
+
+#[test]
+fn a_parkour_player_who_leaves_early_keeps_the_best_time() -> Result {
+    let host = parkour("3")?;
+    let mut game = host.create_match(1, 1, "parkour")?;
+    let (runner, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    game.player_joined(runner, "Runner");
+    game.player_joined(other, "Other");
+    game.start_round();
+    run(&mut game, &[runner], 30);
+    run(&mut game, &[runner], 12);
+    run_slow_then_leave(&mut game, runner);
+    assert!(game.round_active(), "the other player still runs");
+    // Back in the same round, a slower run does not change the best time.
+    game.player_joined(runner, "Runner");
+    run(&mut game, &[runner], 20);
+    game.player_left(runner);
+    // The last player leaves too: the round ends with the time it holds.
+    game.player_left(other);
+    game.tick();
+    assert!(!game.round_active());
+    let records = game.take_unsettled();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, RoundOutcome::Finished);
+    assert_eq!(records[0].stats[&runner]["best_ticks"], 12);
+    assert!(!records[0].stats.contains_key(&other));
+    Ok(())
+}
+
+/// Leave in the middle of another run.
+fn run_slow_then_leave(game: &mut GameMatch, player: Uuid) {
+    game.set_position(player, START);
+    game.tick();
+    game.set_position(player, COURSE);
+    game.tick();
+    game.player_left(player);
+}
+
+#[test]
+fn a_full_parkour_refuses_more_players_and_serves_everyone_on_it() -> Result {
+    let host = parkour("1")?;
+    let mut game = host.create_match(1, 1, "parkour")?;
+    let players: Vec<Uuid> = (1..=22).map(Uuid::from_u128).collect();
+    for (index, player) in players.iter().enumerate() {
+        game.player_joined(*player, &format!("P{index}"));
+    }
+    let (extra, seated) = players.split_last().ok_or("no players")?;
+    assert_eq!(
+        game.take_effects(),
+        [Effect::Message {
+            player: *extra,
+            text: "The course is full: at most 21 players. You take the next free place.".into()
+        }]
+    );
+    game.start_round();
+    let effects = game.take_effects();
+    let moved = |effects: &[Effect]| -> Vec<Uuid> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Teleport { player, .. } => Some(*player),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(moved(&effects), seated);
+
+    // Whoever leaves gives the place to the one who waits.
+    game.player_left(seated[0]);
+    assert_eq!(moved(&game.take_effects()), [*extra]);
+
+    // The busiest tick: all 21 finish at once, three effects each.
+    run(&mut game, &players[1..], 5);
+    let done = game
+        .take_effects()
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Message { text, .. } if text == "course done"))
+        .count();
+    assert_eq!(done, 21);
+    let records = game.take_unsettled();
+    assert_eq!(records.len(), 1);
+    let result = records[0].result.as_ref().ok_or("no result")?;
+    assert_eq!(result.placements.len(), 21);
+    assert_eq!(records[0].stats.len(), 21);
     Ok(())
 }

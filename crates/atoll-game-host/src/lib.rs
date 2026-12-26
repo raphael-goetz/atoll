@@ -45,13 +45,17 @@ use std::{
 use uuid::Uuid;
 use wasmtime::{
     Config, Engine,
-    component::{Component, HasSelf, Linker, types::ComponentItem},
+    component::{Component, HasSelf, Linker, Resource, types::ComponentItem},
 };
+use wasmtime_wasi::p2::DynPollable;
 
 pub use game_match::{GameMatch, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
-pub use progress::{KitSlot, Loadout, Placement, ProgressSink, RoundRecord, RoundResult};
+pub use progress::{
+    KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement, ProgressSink, RoundRecord,
+    RoundResult,
+};
 
 use state::MatchState;
 
@@ -128,6 +132,22 @@ pub enum Effect {
         pos: [i32; 3],
         /// Vanilla block state ID.
         state: u16,
+    },
+    /// Replace a player's inventory with a kit.
+    Equip {
+        /// Player.
+        player: Uuid,
+        /// Kit identifier.
+        kit: String,
+        /// Filled slots in slot order; every other slot is cleared.
+        slots: Vec<KitSlot>,
+    },
+    /// Show or remove an NPC or hologram of the release in the match world.
+    Figure {
+        /// Content ID as the game gave it.
+        entry: String,
+        /// Show it, or remove it.
+        shown: bool,
     },
     /// A player's score for an objective changed.
     Score {
@@ -290,6 +310,29 @@ pub struct GameHost {
     progress: Option<Arc<dyn ProgressSink>>,
 }
 
+/// End a match that waits. A waiting callback uses no fuel, so it would hold
+/// the server for as long as it likes. The clocks of a match move with ticks,
+/// so nothing it could wait for happens during a callback.
+fn refuse_waiting(linker: &mut Linker<MatchState>) -> wasmtime::Result<()> {
+    const WAITING: &str = "a callback must not sleep or wait";
+    linker.allow_shadowing(true);
+    let mut poll = linker.instance("wasi:io/poll@0.2.12")?;
+    poll.func_wrap(
+        "poll",
+        |_, (_,): (Vec<Resource<DynPollable>>,)| -> wasmtime::Result<(Vec<u32>,)> {
+            Err(wasmtime::Error::msg(WAITING))
+        },
+    )?;
+    poll.func_wrap(
+        "[method]pollable.block",
+        |_, (_,): (Resource<DynPollable>,)| -> wasmtime::Result<()> {
+            Err(wasmtime::Error::msg(WAITING))
+        },
+    )?;
+    linker.allow_shadowing(false);
+    Ok(())
+}
+
 impl GameHost {
     /// Create a host with this policy.
     pub fn new(policy: HostPolicy) -> Result<Self, BuildError> {
@@ -306,6 +349,7 @@ impl GameHost {
         // Validation rejects filesystem and socket imports before a component
         // reaches this linker. The context also grants neither.
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+            .and_then(|()| refuse_waiting(&mut linker))
             .map_err(|error| component_error(&error))?;
         Ok(Self {
             engine,

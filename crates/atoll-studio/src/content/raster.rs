@@ -49,6 +49,16 @@ impl Camera {
         }
     }
 
+    /// The angle of a block in the game's inventory: north on the right, east
+    /// on the left and the top above.
+    pub(crate) fn inventory(self) -> Self {
+        Self {
+            yaw: 135.,
+            pitch: 30.,
+            ..self
+        }
+    }
+
     /// Apply a drag in pixels.
     pub(crate) fn orbit(&mut self, dx: f64, dy: f64) {
         self.yaw = (self.yaw - dx * 0.5).rem_euclid(360.);
@@ -192,7 +202,7 @@ pub(crate) struct Line {
 
 /// The twelve edges of an axis-aligned box.
 pub(crate) fn box_edges(min: [f64; 3], max: [f64; 3], color: [u8; 3]) -> Vec<Line> {
-    let corner = |i: usize| -> [f64; 3] {
+    let corner = |i: usize| {
         std::array::from_fn(|axis| {
             if i >> axis & 1 == 1 {
                 max[axis]
@@ -201,14 +211,20 @@ pub(crate) fn box_edges(min: [f64; 3], max: [f64; 3], color: [u8; 3]) -> Vec<Lin
             }
         })
     };
+    corner_edges(std::array::from_fn(corner), color)
+}
+
+/// The twelve edges of a box that may be turned. Bit 0 of a corner's index is
+/// its X side, bit 1 its Y side and bit 2 its Z side.
+pub(crate) fn corner_edges(corners: [[f64; 3]; 8], color: [u8; 3]) -> Vec<Line> {
     let mut lines = Vec::with_capacity(12);
     for i in 0..8usize {
         for axis in 0..3 {
             let j = i | 1 << axis;
             if j != i {
                 lines.push(Line {
-                    from: corner(i),
-                    to: corner(j),
+                    from: corners[i],
+                    to: corners[j],
                     color,
                 });
             }
@@ -332,7 +348,9 @@ pub(crate) fn render(
                 let (l0, l1, l2) = (w0 / area, w1 / area, w2 / area);
                 let inv_z = l0 * a[2] + l1 * b[2] + l2 * c[2];
                 let slot = y * width + x;
-                if inv_z <= depth[slot] {
+                // At equal depth the later element wins, as in game. Cut-out
+                // overlays share the faces of the element under them.
+                if inv_z < depth[slot] {
                     continue;
                 }
                 let u =
@@ -355,8 +373,8 @@ pub(crate) fn render(
                         [t[0], t[1], t[2]]
                     }
                     None => {
-                        MISSING[((u * 2.).floor() as i64 + (v * 2.).floor() as i64).rem_euclid(2)
-                            as usize]
+                        let odd = |c: f64| (c * 2.).floor().rem_euclid(2.) >= 1.;
+                        MISSING[usize::from(odd(u) != odd(v))]
                     }
                 };
                 depth[slot] = inv_z;

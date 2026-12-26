@@ -276,7 +276,7 @@ fn Build(
                     div {class:"k-stack",
                         p {"{source.label} · {target}"}
                         if name=="pack.publish" {
-                            p {"Publication exposes the verified ZIPs at immutable URLs. The active environment and player offers stay unchanged."}
+                            p {"Publication exposes the verified ZIPs at immutable URLs. The active environment stays unchanged. Players see a new offer only on servers that already run this release."}
                         }else{
                             p {"The build is bound to this release and target. Its archives stay private until publication."}
                         }

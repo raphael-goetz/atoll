@@ -260,7 +260,7 @@ impl<'a> Waiting<'a> {
                 } else {
                     "Queue ticket expired"
                 };
-                client.send(limbo::disconnect(reason)?).await?;
+                client.dismiss(limbo::disconnect(reason)?).await?;
                 return Err(ProxyError::Denied);
             }
         };

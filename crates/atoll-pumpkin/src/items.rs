@@ -7,47 +7,62 @@
 //! registry on join, so renames and tooltip edits reach saved stacks while the
 //! identity stays fixed. See `docs/architecture/items.md`.
 
+mod clicks;
 #[cfg(test)]
-mod containers;
+pub(crate) mod containers;
 mod extra;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
 };
 
 use atoll_content::{
-    ContentId, ItemComponents, ItemIdentity, ItemRegistry, ItemText, Key, StackError,
+    ContentId, EquipmentSlot, ItemComponents, ItemIdentity, ItemRegistry, ItemText, Key, StackError,
 };
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::player::Player,
-    item::hooks::{ItemAction, ItemHook},
-    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    item::{
+        hooks::{ItemAction, ItemHook},
+        items::projectile_weapon::ProjectileWeaponItem,
+    },
+    net::ClientPlatform,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{
+            player_interact_at_entity::PlayerInteractAtEntityEvent, player_login::PlayerLoginEvent,
+        },
+    },
     server::Server,
 };
 use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::{
-        CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl, ItemModelImpl, LoreImpl,
-        read_data,
+        ChargedProjectilesImpl, CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl,
+        EquipmentSlot as EngineSlot, ItemModelImpl, LoreImpl, read_data,
     },
     item::Item,
     item_stack::ItemStack,
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Inventory, player::player_inventory::PlayerInventory};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::{permission::PermissionLvl, text::TextComponent};
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetPlayerInventory,
+};
+use pumpkin_util::{Hand, permission::PermissionLvl, text::TextComponent};
 use uuid::Uuid;
 
 use crate::RunningEngine;
+use clicks::{Clicks, Outcome, TickEnd};
 
 pub use atoll_wire::items::SlotStack;
 
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
 const INERT: &str = "atoll:inert";
+const ICON: &str = "atoll:menu_icon";
 /// Model shown for a stack whose definition is retired or unknown.
 pub const RETIRED_MODEL: &str = "minecraft:barrier";
 
@@ -78,6 +93,116 @@ pub enum ItemError {
     /// The engine stopped before the delivery ran.
     #[error("engine unavailable")]
     Unavailable,
+}
+
+/// One stack of a delivery and the place it should go to.
+#[derive(Clone, Copy, Debug)]
+pub struct GivenStack {
+    /// Permanent item ID.
+    pub item: ContentId,
+    /// Stack count.
+    pub count: u8,
+    /// Preferred inventory slot, 0 to 35.
+    pub slot: Option<u8>,
+    /// Equipment slot to wear it in.
+    pub worn: Option<EquipmentSlot>,
+}
+
+/// Cloneable handle for deliveries, independent of the engine's owner.
+#[derive(Clone)]
+pub struct ItemGiver {
+    items: Arc<ItemRuntime>,
+    server: Weak<Server>,
+    commands: crate::CommandQueue,
+}
+
+fn worn_slot(slot: EquipmentSlot) -> Option<EngineSlot> {
+    Some(match slot {
+        EquipmentSlot::Head => EngineSlot::HEAD,
+        EquipmentSlot::Chest => EngineSlot::CHEST,
+        EquipmentSlot::Legs => EngineSlot::LEGS,
+        EquipmentSlot::Feet => EngineSlot::FEET,
+        EquipmentSlot::OffHand => EngineSlot::OFF_HAND,
+        _ => return None,
+    })
+}
+
+impl ItemGiver {
+    /// Give all stacks to an online player at the next tick boundary, or
+    /// change nothing. A stack whose place is taken goes to the first free
+    /// inventory slot.
+    pub async fn give_all(&self, player: Uuid, stacks: &[GivenStack]) -> Result<(), ItemError> {
+        let release = self.items.current().ok_or(ItemError::NoRegistry)?;
+        let stacks = stacks
+            .iter()
+            .map(|given| Ok((*given, release.stack(given.item, given.count)?)))
+            .collect::<Result<Vec<_>, ItemError>>()?;
+        let runtime = Arc::clone(&self.items);
+        let server = self.server.clone();
+        let receipt = self
+            .commands
+            .try_enqueue(move |_| {
+                let server = server.upgrade().ok_or(ItemError::Unavailable)?;
+                // A release switch may already be ahead of this command.
+                let active = runtime.current().ok_or(ItemError::NoRegistry)?;
+                if !Arc::ptr_eq(&release, &active) {
+                    return Err(ItemError::Unavailable);
+                }
+                let online = server
+                    .get_player_by_uuid(player)
+                    .ok_or(ItemError::Offline)?;
+                if stacks
+                    .iter()
+                    .any(|(given, _)| !active.visible(given.item, &server, player))
+                {
+                    return Err(ItemError::PackUnavailable);
+                }
+                let inventory = online.inventory();
+                let mut slots = inventory
+                    .main_inventory
+                    .write()
+                    .map_err(|_| ItemError::Unavailable)?;
+                let mut worn = inventory
+                    .entity_equipment
+                    .lock()
+                    .map_err(|_| ItemError::Unavailable)?;
+                // Work on copies, so a kit without enough room changes nothing.
+                let mut next = slots.clone();
+                let mut wear = Vec::new();
+                let mut rest = Vec::new();
+                for (given, stack) in stacks {
+                    if let Some(slot) = given.worn.and_then(worn_slot)
+                        && worn.get(&slot).is_empty()
+                        && wear.iter().all(|(other, _)| *other != slot)
+                    {
+                        wear.push((slot, stack));
+                    } else if let Some(slot) = given.slot.and_then(|i| next.get_mut(usize::from(i)))
+                        && slot.is_empty()
+                    {
+                        *slot = stack;
+                    } else {
+                        rest.push(stack);
+                    }
+                }
+                for stack in rest {
+                    *next
+                        .iter_mut()
+                        .find(|old| old.is_empty())
+                        .ok_or(ItemError::InventoryFull)? = stack;
+                }
+                *slots = next;
+                // The engine announces new equipment with its next tick.
+                for (slot, stack) in wear {
+                    worn.put(&slot, stack);
+                }
+                drop(worn);
+                drop(slots);
+                online.sync_inventory_to_client();
+                Ok(())
+            })
+            .map_err(|_| ItemError::Unavailable)?;
+        receipt.wait().await.map_err(|_| ItemError::Unavailable)?.1
+    }
 }
 
 /// How an engine stack relates to the installed registry.
@@ -124,6 +249,20 @@ fn classify(stack: &ItemStack) -> Classified {
         },
         _ => Classified::Malformed,
     }
+}
+
+/// Mark a menu icon that borrows a custom item's model. It has no identity, so
+/// it counts as malformed and is never usable, and a client cannot create it.
+pub(crate) fn icon() -> CustomDataImpl {
+    let mut data = NbtCompound::new();
+    data.put_byte(ICON, 1);
+    CustomDataImpl::new(data)
+}
+
+fn is_icon(stack: &ItemStack) -> bool {
+    stack
+        .get_data_component::<CustomDataImpl>()
+        .is_some_and(|data| data.data.child_tags.len() == 1 && data.data.get_byte(ICON).is_some())
 }
 
 fn component(id: DataComponent, data: Box<dyn DataComponentImpl>) -> ComponentEntry {
@@ -188,28 +327,30 @@ fn encode_inner(
     if depth > 16 {
         return Err(ItemError::Unsupported("minecraft:use_remainder"));
     }
-    let mut patch = vec![
-        identity(stack.custom_data, false)?,
-        component(
+    let mut patch = vec![identity(stack.custom_data, false)?];
+    // Without a custom model the base material's own look applies.
+    if let Some(model) = &stack.item_model {
+        patch.push(component(
             DataComponent::ItemModel,
             ItemModelImpl {
-                id: stack.item_model.to_string().into(),
+                id: model.to_string().into(),
             }
             .to_dyn(),
-        ),
-        component(
-            DataComponent::CustomName,
-            CustomNameImpl {
-                name: text(&stack.display_name)?,
-            }
-            .to_dyn(),
-        ),
-    ];
+        ));
+    }
+    patch.extend([component(
+        DataComponent::CustomName,
+        CustomNameImpl {
+            name: text(&stack.display_name)?,
+        }
+        .to_dyn(),
+    )]);
     if !stack.lore.is_empty() {
         let lines = stack.lore.iter().map(text).collect::<Result<_, _>>()?;
         patch.push(component(DataComponent::Lore, LoreImpl { lines }.to_dyn()));
     }
-    components(&stack.patch, &stack.item_model, &mut patch)?;
+    let own = own_group(stack.item_model.as_ref(), stack.custom_data.id);
+    components(&stack.patch, &own, &mut patch)?;
     extra::components(registry, locale, &stack.patch, depth, &mut patch)?;
     Ok(ItemStack::new_with_component(
         stack.count,
@@ -220,7 +361,7 @@ fn encode_inner(
 
 fn components(
     patch: &ItemComponents,
-    model: &Key,
+    own_group: &str,
     out: &mut Vec<ComponentEntry>,
 ) -> Result<(), ItemError> {
     use DataComponent as C;
@@ -332,7 +473,7 @@ fn components(
     if let Some(cooldown) = &patch.use_cooldown {
         let mut compound = NbtCompound::new();
         compound.put_float("seconds", cooldown.seconds);
-        compound.put_string("cooldown_group", cooldown_group(patch, model));
+        compound.put_string("cooldown_group", cooldown_group(patch, own_group));
         out.push(decoded(
             C::UseCooldown,
             "minecraft:use_cooldown",
@@ -342,19 +483,28 @@ fn components(
     Ok(())
 }
 
-/// The explicit group, or the item's own selector so that items sharing a
+/// The explicit group, or the item's own group so that items sharing a
 /// material never share a cooldown.
-fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
+fn cooldown_group(patch: &ItemComponents, own_group: &str) -> String {
     patch
         .use_cooldown
         .as_ref()
         .and_then(|cooldown| cooldown.group.as_ref())
-        .unwrap_or(model)
-        .to_string()
+        .map_or_else(|| own_group.to_owned(), Key::to_string)
 }
 
-/// A canonical stack with the server-recorded wear of `damage`. Wear is the
-/// only mutable state a custom stack carries. It is valid only below the
+/// An item's own cooldown group: its model selector, or for an item without
+/// a model a group named after its permanent ID, never its base material.
+fn own_group(model: Option<&Key>, id: ContentId) -> String {
+    model.map_or_else(
+        || format!("atoll:item/{id}").to_ascii_lowercase(),
+        Key::to_string,
+    )
+}
+
+/// A canonical stack with the server-recorded wear of `damage`. Wear and the
+/// load of a crossbow are the only mutable state a custom stack carries. Wear
+/// is valid only below the
 /// definition's durability, so neither a refresh nor a release switch can
 /// repair, break or invent it. Clients cannot write it: creative input of
 /// custom stacks is refused, and every other path copies server stacks.
@@ -369,6 +519,36 @@ fn worn(canonical: ItemStack, damage: i32) -> Option<ItemStack> {
     let mut stack = canonical;
     stack.set_data_component(DamageImpl { damage });
     Some(stack)
+}
+
+/// `canonical` with the projectile that the engine loaded into the crossbow
+/// `stack`: one arrow or firework rocket. Anything else is no valid load and is
+/// left out, so the stack does not match and a refresh unloads it. Clients
+/// cannot write a load, for the same reason as wear.
+fn loaded(mut canonical: ItemStack, stack: &ItemStack) -> ItemStack {
+    let load = stack
+        .patch
+        .iter()
+        .find(|(id, _)| *id == DataComponent::ChargedProjectiles)
+        .and_then(|(_, data)| data.as_ref());
+    let one_projectile = stack
+        .get_data_component::<ChargedProjectilesImpl>()
+        .is_some_and(|charged| match charged.projectiles.as_slice() {
+            [projectile] => ItemStack::read_item_stack(projectile).is_some_and(|projectile| {
+                projectile.item_count == 1
+                    && ProjectileWeaponItem::is_arrow_or_firework(projectile.item)
+            }),
+            _ => false,
+        });
+    if let Some(load) = load
+        && canonical.item.id == Item::CROSSBOW.id
+        && one_projectile
+    {
+        canonical
+            .patch
+            .push((DataComponent::ChargedProjectiles, Some(load.clone())));
+    }
+    canonical
 }
 
 /// The defined fallback for a retired or unknown definition. Material, count,
@@ -477,7 +657,7 @@ pub trait ItemListener: Send + Sync {
 
 /// Encode every definition off the tick thread before publishing a release.
 /// Never advertise a registry if a Java component cannot be represented.
-struct Installed {
+pub(crate) struct Installed {
     release: Option<ReleaseId>,
     registry: Arc<ItemRegistry>,
     templates: BTreeMap<ContentId, ItemStack>,
@@ -485,19 +665,34 @@ struct Installed {
 }
 
 impl Installed {
-    fn prepare(
+    pub(crate) fn prepare(
         release: Option<ReleaseId>,
         registry: Arc<ItemRegistry>,
         locale: &str,
+    ) -> Result<Self, ItemError> {
+        Self::prepare_only(release, registry, locale, |_| true)
+    }
+
+    /// Encode only the `wanted` definitions. Every other item stays unknown, so
+    /// one that the engine cannot encode does not fail the ones in use.
+    pub(crate) fn prepare_only(
+        release: Option<ReleaseId>,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+        wanted: impl Fn(ContentId) -> bool,
     ) -> Result<Self, ItemError> {
         let locale =
             atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
         let mut templates = BTreeMap::new();
         let mut selectors = BTreeSet::new();
-        for item in registry.iter() {
+        for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
-            selectors.insert(item.item_model.to_string());
+            // Items without a model reserve nothing: their stacks carry no
+            // item_model, and vanilla stacks of the material stay usable.
+            if let Some(model) = &item.item_model {
+                selectors.insert(model.to_string());
+            }
         }
         Ok(Self {
             release,
@@ -507,7 +702,7 @@ impl Installed {
         })
     }
 
-    fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
+    pub(crate) fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
         let template = self.templates.get(&id).ok_or(StackError::UnknownId)?;
         if count == 0 || count > template.get_max_stack_size() {
             return Err(StackError::Count);
@@ -515,8 +710,17 @@ impl Installed {
         Ok(template.copy_with_count(count))
     }
 
-    fn visible(&self, server: &Server, player: Uuid) -> bool {
-        server.pack_channel.get().is_none()
+    /// Does showing this item depend on the resource pack? One without a
+    /// model has the look of its material on every client.
+    fn needs_pack(&self, id: ContentId) -> bool {
+        self.registry
+            .get(id)
+            .is_none_or(|item| item.item_model.is_some())
+    }
+
+    fn visible(&self, id: ContentId, server: &Server, player: Uuid) -> bool {
+        !self.needs_pack(id)
+            || server.pack_channel.get().is_none()
             || self.release.is_some_and(|release| {
                 crate::packs::current(server, PlayerId(player))
                     .is_some_and(|gate| gate.base_usable(release))
@@ -529,7 +733,7 @@ impl Installed {
     }
 
     /// The stack this release defines for a saved or held stack: the same ID
-    /// and count, the template's components and the stack's valid wear.
+    /// and count, the template's components and the stack's valid wear and load.
     /// `None` when the definition is absent, incompatible or cannot hold
     /// the count or wear.
     fn canonical(&self, identity: ItemIdentity, stack: &ItemStack) -> Option<ItemStack> {
@@ -537,22 +741,64 @@ impl Installed {
             .get(identity.id)
             .filter(|item| item.schema_version == identity.schema_version)?;
         let canonical = self.stack(identity.id, stack.item_count).ok()?;
-        worn(canonical, stack.get_damage())
+        worn(loaded(canonical, stack), stack.get_damage())
+    }
+}
+
+/// A refused event for a stack without a usable definition.
+fn refusal(player: &Player, action: ItemActionKind, item: ContentId) -> ItemEvent {
+    ItemEvent {
+        player: player.gameprofile.id,
+        item,
+        key: None,
+        action,
+        refused: Some(Refusal::Inert),
     }
 }
 
 /// Definitions and listeners shared by the hook and the login handler.
+#[derive(Default)]
 pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
+    clicks: Clicks,
+}
+
+/// A use that passed every check, before its effects.
+pub(crate) struct Accepted {
+    event: ItemEvent,
+    /// Cooldown group and ticks, if the definition has a cooldown.
+    cooldown: Option<(String, i32)>,
+    consumable: bool,
 }
 
 impl ItemRuntime {
-    fn current(&self) -> Option<Arc<Installed>> {
+    pub(crate) fn current(&self) -> Option<Arc<Installed>> {
         self.registry
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Engine stacks for `count` of an item, split at its stack limit. Empty
+    /// without an installed release or for an item it does not have.
+    pub(crate) fn stacks(&self, id: ContentId, count: u16) -> Vec<ItemStack> {
+        let Some(installed) = self.current() else {
+            return Vec::new();
+        };
+        let limit = installed
+            .templates
+            .get(&id)
+            .map_or(1, ItemStack::get_max_stack_size)
+            .max(1);
+        let mut left = count;
+        let mut stacks = Vec::new();
+        while left > 0 {
+            let part = left.min(u16::from(limit)) as u8;
+            left -= u16::from(part);
+            stacks.extend(installed.stack(id, part));
+        }
+        stacks
     }
 
     fn emit(&self, event: &ItemEvent) {
@@ -593,6 +839,7 @@ impl ItemRuntime {
         changed
     }
 
+    /// Decide one interaction of the engine hook and report it.
     fn decide(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
         let kind = match action {
             ItemAction::Use(_) | ItemAction::UseOnBlock(_) => ItemActionKind::Use,
@@ -600,37 +847,131 @@ impl ItemRuntime {
             ItemAction::Consume(_) => ItemActionKind::Consume,
             ItemAction::Equip(_) => ItemActionKind::Equip,
         };
+        // Vanilla items too: the interact event of a use may name a custom
+        // block, which must not swallow the throw of an ordinary pearl.
+        if matches!(action, ItemAction::Use(_)) {
+            self.clicks.seen_use(player);
+        }
         let (identity, inert) = match classify(stack) {
             Classified::Vanilla => return !self.reserved_model(stack),
             // An Atoll marker without a valid identity never gets behavior.
             Classified::Malformed => return false,
             Classified::Custom { identity, inert } => (identity, inert),
         };
-        let uuid = player.gameprofile.id;
-        let mut event = ItemEvent {
-            player: uuid,
-            item: identity.id,
-            key: None,
-            action: kind,
-            refused: Some(Refusal::Inert),
+        // The second packet of one right click repeats no decision.
+        let earlier = match action {
+            ItemAction::Use(hand) => self.clicks.on_use(player, *hand, identity.id),
+            _ => None,
         };
-        let (Some(active), Some(server)) = (self.current(), player.world().server.upgrade()) else {
-            self.emit(&event);
+        if earlier == Some(Outcome::Done) {
             return false;
+        }
+        let consuming = match action {
+            ItemAction::Consume(hand) => Some(*hand),
+            _ => None,
+        };
+        let checked = if consuming
+            .is_some_and(|hand| !same_stack(stack, &player.inventory().get_stack_in_hand(hand)))
+        {
+            Err(refusal(player, kind, identity.id))
+        } else {
+            let again = earlier == Some(Outcome::Accepted);
+            self.check(self.current(), player, kind, identity, inert, stack, again)
+        };
+        if let ItemAction::UseOnBlock(hand) = action {
+            let outcome = if checked.is_ok() {
+                Outcome::Accepted
+            } else {
+                Outcome::Done
+            };
+            self.clicks.on_block(player, *hand, identity.id, outcome);
+        }
+        let accepted = match checked {
+            Ok(accepted) => accepted,
+            Err(event) => {
+                self.emit(&event);
+                return false;
+            }
+        };
+        // The engine starts the cooldown of consumables when they finish. For
+        // other uses it follows the carrier's own use, which a running
+        // cooldown would block. A click on a block may still have that use
+        // ahead of it, in its second packet. If nobody is eating by then, the
+        // use alone starts the cooldown of a consumable.
+        let meal = match action {
+            ItemAction::Use(hand) if accepted.consumable => Some(*hand),
+            _ => None,
+        };
+        if earlier.is_some() {
+            if let (Some((group, _)), Some(hand)) = (&accepted.cooldown, meal) {
+                self.clicks.may_eat(player, group, hand);
+            }
+            return true;
+        }
+        let on_block = matches!(action, ItemAction::UseOnBlock(_));
+        if let Some((group, ticks)) = accepted.cooldown {
+            self.clicks.note(player, group, ticks, on_block, meal);
+        }
+        self.emit(&accepted.event);
+        // An accepted custom block interaction belongs to the host. Placing
+        // or consuming the vanilla carrier would also spend the custom stack.
+        !on_block
+    }
+
+    /// Decide the use of a held stack on an entity and report it. An accepted
+    /// use goes on to the entity with the carrier's own effect.
+    fn decide_on_entity(&self, player: &Player, hand: Hand) -> bool {
+        let stack = player.inventory().get_stack_in_hand(hand);
+        let (identity, inert) = match classify(&stack) {
+            Classified::Vanilla => return !self.reserved_model(&stack),
+            Classified::Malformed => return false,
+            Classified::Custom { identity, inert } => (identity, inert),
+        };
+        let kind = ItemActionKind::Use;
+        let checked = self.check(self.current(), player, kind, identity, inert, &stack, false);
+        let outcome = if checked.is_ok() {
+            Outcome::Accepted
+        } else {
+            Outcome::Done
+        };
+        self.clicks.on_entity(player, hand, identity.id, outcome);
+        match checked {
+            Ok(accepted) => {
+                if let Some((group, ticks)) = accepted.cooldown {
+                    self.clicks.note(player, group, ticks, true, None);
+                }
+                self.emit(&accepted.event);
+                true
+            }
+            Err(event) => {
+                self.emit(&event);
+                false
+            }
+        }
+    }
+
+    /// Check the complete stack, the pack, the permission and, for a use that
+    /// is not `again` the same click, the cooldown. Reports and starts nothing.
+    #[expect(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        active: Option<Arc<Installed>>,
+        player: &Player,
+        kind: ItemActionKind,
+        identity: ItemIdentity,
+        inert: bool,
+        stack: &ItemStack,
+        again: bool,
+    ) -> Result<Accepted, ItemEvent> {
+        let uuid = player.gameprofile.id;
+        let mut event = refusal(player, kind, identity.id);
+        let (Some(active), Some(server)) = (active, player.world().server.upgrade()) else {
+            return Err(event);
         };
         let Some(item) = active.registry.get(identity.id).filter(|_| {
-            !inert
-                && active.matches(identity, stack)
-                && active.visible(&server, uuid)
-                && match action {
-                    ItemAction::Consume(hand) => {
-                        same_stack(stack, &player.inventory().get_stack_in_hand(*hand))
-                    }
-                    _ => true,
-                }
+            !inert && active.matches(identity, stack) && active.visible(identity.id, &server, uuid)
         }) else {
-            self.emit(&event);
-            return false;
+            return Err(event);
         };
         event.key = Some(item.key.clone());
         if let Some(node) = &item.item.permission {
@@ -638,29 +979,72 @@ impl ItemRuntime {
             let allowed = server.permission_manager.has_permission(&uuid, node, level);
             if !allowed {
                 event.refused = Some(Refusal::Permission);
-                self.emit(&event);
-                return false;
+                return Err(event);
             }
         }
-        if kind == ItemActionKind::Use
-            && let Some(cooldown) = &item.patch.use_cooldown
+        let cooldown = item
+            .patch
+            .use_cooldown
+            .as_ref()
+            .filter(|_| kind == ItemActionKind::Use)
+            .map(|cooldown| {
+                // Cut off a started tick, as the engine does when it starts the
+                // cooldown itself.
+                let ticks = (cooldown.seconds * 20.0) as i32;
+                let own = own_group(item.item_model.as_ref(), item.id);
+                (cooldown_group(&item.patch, &own), ticks)
+            });
+        if let Some((group, _)) = &cooldown
+            && !again
+            && (player.is_on_cooldown(group) || self.clicks.noted(player, group))
         {
-            let group = cooldown_group(&item.patch, &item.item_model);
-            if player.is_on_cooldown(&group) {
-                event.refused = Some(Refusal::Cooldown);
-                self.emit(&event);
-                return false;
-            }
-            // The engine starts the cooldown of consumables when they finish.
-            if item.patch.consumable.is_none() {
-                player.start_cooldown(group, (cooldown.seconds * 20.0).ceil() as i32);
-            }
+            event.refused = Some(Refusal::Cooldown);
+            return Err(event);
         }
         event.refused = None;
-        self.emit(&event);
-        // An accepted custom block interaction belongs to the host. Placing
-        // or consuming the vanilla carrier would also spend the custom stack.
-        !matches!(action, ItemAction::UseOnBlock(_))
+        Ok(Accepted {
+            event,
+            cooldown,
+            consumable: item.patch.consumable.is_some(),
+        })
+    }
+
+    /// Check the use that places a block with the stack in `hand`. A refusal
+    /// is reported here. Call [`Self::placed`] once the block is committed; a
+    /// placement that fails is no use, so it reports and starts nothing.
+    /// `fallback` defines the items of an engine without an item registry.
+    pub(crate) fn placing(
+        &self,
+        fallback: &Arc<Installed>,
+        player: &Player,
+        hand: pumpkin_util::Hand,
+        stack: &ItemStack,
+    ) -> Option<Accepted> {
+        let Classified::Custom { identity, inert } = classify(stack) else {
+            return None;
+        };
+        // Whatever happens to the block, the click ends here.
+        self.clicks
+            .on_block(player, hand, identity.id, Outcome::Done);
+        let active = self.current().unwrap_or_else(|| Arc::clone(fallback));
+        let kind = ItemActionKind::Use;
+        self.check(Some(active), player, kind, identity, inert, stack, false)
+            .inspect_err(|event| self.emit(event))
+            .ok()
+    }
+
+    /// Start the cooldown of a committed placement and report the use.
+    pub(crate) fn placed(&self, player: &Player, accepted: Accepted) {
+        if let Some((group, ticks)) = accepted.cooldown {
+            player.start_cooldown(group, ticks);
+        }
+        self.emit(&accepted.event);
+    }
+
+    /// Whether the engine is handling a use without a block target. Its
+    /// interact event may still name a block that the player looks at.
+    pub(crate) fn is_untargeted_use(&self, player: &Player) -> bool {
+        self.clicks.is_use(player)
     }
 
     fn reserved_model(&self, stack: &ItemStack) -> bool {
@@ -716,7 +1100,8 @@ impl ItemHook for Hook {
     fn allow_move(&self, stack: &ItemStack) -> bool {
         match classify(stack) {
             Classified::Vanilla => !self.0.reserved_model(stack),
-            Classified::Malformed => false,
+            // Its menu answers the click and never lets the icon move.
+            Classified::Malformed => is_icon(stack),
             Classified::Custom {
                 identity,
                 inert: true,
@@ -739,6 +1124,45 @@ impl ItemHook for Hook {
     }
 }
 
+/// Show the acting client what it really holds, in case it predicted a change.
+pub(crate) fn show_held(player: &Player, hand: Hand) {
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return;
+    };
+    let inventory = player.inventory();
+    let slot = match hand {
+        Hand::Right => i32::from(inventory.get_selected_slot()),
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
+    };
+    let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
+    client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
+}
+
+/// Right clicks on entities. The item hook of the engine does not cover them,
+/// but the pinned protocol always names the hand and a position on the entity,
+/// so this event sees every one before the entity or the item reacts. Actors
+/// of the host are no entities of the engine and never get here.
+struct OnEntity(Arc<ItemRuntime>);
+
+impl EventRwHandler<PlayerInteractAtEntityEvent> for OnEntity {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerInteractAtEntityEvent,
+    ) -> BoxFuture<'a, ()> {
+        let hand = if event.hand == 0 {
+            Hand::Right
+        } else {
+            Hand::Left
+        };
+        if !self.0.decide_on_entity(&event.player, hand) {
+            event.cancelled = true;
+            show_held(&event.player, hand);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
 struct Login(Arc<ItemRuntime>);
 
 impl EventRwHandler<PlayerLoginEvent> for Login {
@@ -755,10 +1179,7 @@ impl EventRwHandler<PlayerLoginEvent> for Login {
 
 /// Install the hook and join refresh once per server.
 pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
-    let runtime = Arc::new(ItemRuntime {
-        registry: RwLock::new(None),
-        listeners: Mutex::new(Vec::new()),
-    });
+    let runtime = Arc::<ItemRuntime>::default();
     if server
         .item_hook
         .set(Arc::new(Hook(Arc::clone(&runtime))))
@@ -767,6 +1188,16 @@ pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
         server.plugin_manager.register_blocking(
             Arc::new(Login(Arc::clone(&runtime))),
             EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(OnEntity(Arc::clone(&runtime))),
+            EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(TickEnd(Arc::clone(&runtime))),
+            EventPriority::Normal,
             None,
         );
     }
@@ -850,6 +1281,15 @@ impl RunningEngine {
             .set_permission(player, node, allowed);
     }
 
+    /// A handle that delivers several stacks at once.
+    pub fn item_giver(&self) -> ItemGiver {
+        ItemGiver {
+            items: Arc::clone(&self.items),
+            server: Arc::downgrade(&self.server),
+            commands: self.commands(),
+        }
+    }
+
     /// Give a stack to an online player at the next tick boundary. The whole
     /// stack lands in the inventory, or nothing changes.
     pub async fn give_item(
@@ -874,7 +1314,7 @@ impl RunningEngine {
                 let online = server
                     .get_player_by_uuid(player)
                     .ok_or(ItemError::Offline)?;
-                if !active.visible(&server, player) {
+                if !active.visible(id, &server, player) {
                     return Err(ItemError::PackUnavailable);
                 }
                 let inventory = online.inventory();
@@ -951,5 +1391,53 @@ impl RunningEngine {
                 ))
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pack_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{Distro, Engine, EngineConfig, EngineError};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_item_without_a_model_is_usable_without_the_pack() -> Result<(), EngineError> {
+        let (plain, modeled) = (ContentId::generate(), ContentId::generate());
+        let set: atoll_content::ContentSet = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": "a".repeat(64)},
+            "entries": [
+                {"id": plain, "key": "demo:blade", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Blade"}], "material": "minecraft:iron_sword"}}},
+                {"id": modeled, "key": "demo:coin", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                        "model": {"path": "demo:coin.json", "hash": "a".repeat(64)}}}},
+            ]
+        }))
+        .unwrap();
+        let selectors = BTreeMap::from([(modeled, "demo:coin".parse().unwrap())]);
+        let registry = Arc::new(ItemRegistry::compile(&set, &selectors).unwrap());
+        let active = Installed::prepare(Some(ReleaseId::generate()), registry, "en").unwrap();
+        let data = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            port: 0,
+            online_mode: false,
+            data_dir: data.path().to_owned(),
+            ..Distro::Lobby.settings()
+        })
+        .await?;
+        let player = Uuid::from_u128(1);
+        // A direct server has no pack gate.
+        assert!(active.visible(modeled, &engine.server, player));
+        // Behind the proxy this player has no usable pack.
+        crate::packs::install(&engine.server)?;
+        assert!(!active.visible(modeled, &engine.server, player));
+        assert!(active.visible(plain, &engine.server, player));
+        // An unknown ID is never usable by accident.
+        assert!(!active.visible(ContentId::generate(), &engine.server, player));
+        engine.shutdown().await
     }
 }

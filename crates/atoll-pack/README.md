@@ -141,9 +141,10 @@ Use one `PackSession` per authenticated connection. Keep a single ordered
 queue for registration, response processing, timer events and returned actions.
 The engine adapter owns packet encoding, prompts, timers and viewer updates.
 
-1. Pin the destination release and target. Obtain a fresh `Delivery` from
-   `pack.delivery` or `HostedRelease::delivery`. Never reuse a previous
-   attempt's UUIDs. The same bytes keep the same URL and delivery hash.
+1. Pin the destination release and target. Obtain a `Delivery` from
+   `pack.delivery` or `HostedRelease::delivery`. The same bytes keep the same
+   UUID, URL and delivery hash in every delivery. Only `PackSession::renew`
+   gives a layer another UUID, for a second push on one connection.
 2. Before sending any packet, call `register(delivery.release, &delivery.packs,
    phase, now, deadline)`. Both times are monotonic durations from the same
    origin. Process actions in order. On `Hold`, suspend dependent visuals and
@@ -162,7 +163,8 @@ The engine adapter owns packet encoding, prompts, timers and viewer updates.
    identical prefix keeps its actual client UUIDs. The old suffix is removed
    top-down before the replacement is pushed in order, including when assets
    were deleted. A required failure withdraws the stack and leaves the gate
-   held. Retry or roll back with fresh UUIDs, or disconnect. A transport
+   held. Call `PackSession::renew` before a retry or
+   rollback, or disconnect. A transport
    failure while executing actions must also keep the viewer safely suspended.
 
 See [session replays](tests/all/offer.rs), [publication tests](../atoll-ops/tests/all/packs.rs)

@@ -51,7 +51,7 @@ fn registry() -> Result<Arc<ItemRegistry>> {
 }
 
 /// Run `work` on the tick thread with the overworld.
-async fn on_tick<T: Send + 'static>(
+pub(crate) async fn on_tick<T: Send + 'static>(
     engine: &RunningEngine,
     work: impl FnOnce(&Arc<World>) -> T + Send + 'static,
 ) -> Result<T> {
@@ -65,7 +65,7 @@ async fn on_tick<T: Send + 'static>(
 }
 
 /// Place a block with its block entity, as a player placement would.
-fn place(world: &Arc<World>, position: BlockPos, block: &'static Block) {
+pub(crate) fn place(world: &Arc<World>, position: BlockPos, block: &'static Block) {
     world.set_block_state(&position, block.default_state.id, BlockFlags::NOTIFY_ALL);
     if world.get_block_entity(&position).is_none() {
         let entity: Arc<dyn BlockEntity> = match block.id {
@@ -78,17 +78,17 @@ fn place(world: &Arc<World>, position: BlockPos, block: &'static Block) {
     }
 }
 
-fn inventory(world: &Arc<World>, position: BlockPos) -> Option<Arc<dyn Inventory>> {
+pub(crate) fn inventory(world: &Arc<World>, position: BlockPos) -> Option<Arc<dyn Inventory>> {
     HopperBlockEntity::get_container_at(world, &position)
 }
 
-fn stack_at(world: &Arc<World>, position: BlockPos, slot: usize) -> ItemStack {
+pub(crate) fn stack_at(world: &Arc<World>, position: BlockPos, slot: usize) -> ItemStack {
     inventory(world, position).map_or(ItemStack::EMPTY.clone(), |inv| inv.get_stack(slot))
 }
 
 /// Poll the world on tick boundaries until `done` holds. On timeout, report
 /// the block state and first slot of every position in `watch`.
-async fn until(
+pub(crate) async fn until(
     engine: &RunningEngine,
     label: &str,
     watch: &[BlockPos],
@@ -261,7 +261,7 @@ async fn containers_move_custom_stacks_and_dispensers_refuse_their_behavior() ->
     Ok(())
 }
 
-async fn keep_loaded(engine: &RunningEngine) -> Result {
+pub(crate) async fn keep_loaded(engine: &RunningEngine) -> Result {
     {
         let worlds = engine.server.worlds.load();
         let mut tickets = worlds[0]

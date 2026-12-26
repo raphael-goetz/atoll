@@ -11,14 +11,19 @@ mod checkpoint;
 mod config;
 mod console;
 mod distro;
+mod edits;
+mod figures;
+pub mod furniture;
 mod hud;
 mod instance;
 pub mod items;
 mod lighting;
 mod lobby;
 mod menus;
+pub mod mobs;
 mod packs;
 mod settings;
+mod sounds;
 mod storage;
 #[cfg(all(test, feature = "full"))]
 mod survival_tests;
@@ -26,6 +31,7 @@ mod tick;
 #[cfg(test)]
 mod tracking_tests;
 mod transport;
+mod wand;
 mod world;
 
 use std::{
@@ -58,14 +64,29 @@ pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::{BackgroundSave, SaveOutcome, Stalls};
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
+pub use edits::{
+    BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
+    EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
+    import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
+    turn_state,
+};
+pub use figures::{
+    Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
+    FigureStats, Figures, MAX_CHOICES, MAX_FIGURES,
+};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
-pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
+pub use menus::{
+    EMIT_PERMISSION, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView,
+    MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
+};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
+pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};
+pub use wand::{BuilderPose, WandClick, WandListener};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +153,15 @@ pub enum EngineError {
     /// A filesystem or listener operation failed.
     #[error("server I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// Saved records are damaged or were written by a newer version. Nothing
+    /// replaces the file.
+    #[error("cannot read {}, which is damaged or from a newer version: {source}", path.display())]
+    Records {
+        /// The file to restore or to open with the newer version.
+        path: std::path::PathBuf,
+        /// What did not fit.
+        source: serde_json::Error,
+    },
     /// The new world could not be initialized with the requested terrain.
     #[error("could not load or persist the selected world preset")]
     Preset,
@@ -201,10 +231,11 @@ impl Engine {
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
         let lobby = config.lobby;
+        let seed = basic.seed;
         let storage = Arc::new(
             tokio::task::spawn_blocking(move || {
                 if let Some(policy) = lobby {
-                    storage_config.open_static(&root, policy.spawn)
+                    storage_config.open_static(&root, policy.spawn, seed)
                 } else {
                     storage_config.open(&root)
                 }
@@ -240,6 +271,9 @@ impl Engine {
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let items = items::install(&server);
+        if let Some(policy) = lobby {
+            lobby::install_rescue(&server, policy);
+        }
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -272,6 +306,10 @@ impl Engine {
         let active_storage = Arc::downgrade(&storage);
         let blocks = Arc::new(blocks::Slot::default());
         let saved_blocks = Arc::clone(&blocks);
+        let furniture = Arc::new(furniture::Slot::default());
+        let saved_furniture = Arc::clone(&furniture);
+        let mobs = Arc::new(mobs::Slot::default());
+        let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
@@ -302,6 +340,10 @@ impl Engine {
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
             transport::verify_disconnects(&pumpkin.server, &local_clients)?;
             saved_blocks.save()?;
+            if let Some(records) = saved_furniture.hold() {
+                records.close()?;
+            }
+            saved_mobs.close()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -320,6 +362,8 @@ impl Engine {
             ticks,
             storage: active_storage,
             blocks,
+            furniture,
+            mobs,
             arena,
             items,
             outcome: None,
@@ -365,6 +409,8 @@ pub struct RunningEngine {
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
+    furniture: Arc<furniture::Slot>,
+    mobs: Arc<mobs::Slot>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
@@ -506,15 +552,23 @@ impl RunningEngine {
         }
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
+        let furniture = Arc::clone(&self.furniture);
+        let mobs = Arc::clone(&self.mobs);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
             };
             writer.check()?;
+            // A piece and the player who pays for it belong to one save.
+            let records = furniture.hold();
             server
                 .runtime
                 .block_on(server.checkpoint(|| {
                     blocks.save().map_err(|e| e.to_string())?;
+                    if let Some(records) = &records {
+                        records.save().map_err(|e| e.to_string())?;
+                    }
+                    mobs.save().map_err(|e| e.to_string())?;
                     storage.publish().map_err(|e| e.to_string())
                 }))
                 .map_err(EngineError::Checkpoint)

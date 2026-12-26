@@ -8,6 +8,7 @@ use std::{
 
 use atoll_ops::{
     auth::{Assignment, Role, Scope},
+    build::MAPS_AUDIT,
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
@@ -15,6 +16,19 @@ use atoll_types::{ApiError, ErrorCode};
 
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
+
+/// Retired. Its account issued the API token that confirmed Discord links
+/// before a signed interaction proved them. Existing assignments still name it.
+pub(crate) const DISCORD_INTEGRATION: &str = "integration.discord";
+
+/// Grants that no operation asks for any more. Put a grant here in the change
+/// that removes its last operation, and never use the name again: custom roles
+/// stored before may still hold it. Nobody holds a retired grant, so without
+/// this such a role could be neither assigned nor taken away.
+const RETIRED: &[&str] = &[
+    // Confirmed Discord links before a signed interaction proved them.
+    "discord.link",
+];
 
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
@@ -47,8 +61,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         &[
             "support.read",
             "support.respond",
+            "support.notes",
             "players.read",
-            "discord.link",
         ],
     );
     add(
@@ -57,10 +71,13 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.read",
             "moderation.evidence",
             "moderation.sanction",
+            "moderation.chat",
+            "moderation.observe",
             "players.read",
             "players.sessions",
-            "discord.link",
             "moderation.assist",
+            "support.read",
+            "support.assign",
         ],
     );
     // Custom role names cannot contain dots. Adding a duty must never turn
@@ -73,10 +90,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.sanctions", &["players.read", "moderation.sanction"]);
     add("duty.appeals", &["players.read", "moderation.appeal"]);
     add("duty.privacy", &["privacy.export", "privacy.erase"]);
-    add("duty.audit", &["audit.read"]);
+    // No content grant: tokens and linked characters could use it as well.
+    add("duty.audit", &["audit.read", "cms.audit", MAPS_AUDIT]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
+    add(DISCORD_INTEGRATION, &[]);
     add(
         "builder",
         &[
@@ -117,14 +136,18 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "content.publish",
             "cms.write",
             "cms.review",
+            "cms.audit",
             "assistant.use",
             "assistant.manage",
             "maps.read",
             "maps.write",
             "maps.release",
+            MAPS_AUDIT,
             "webhooks.read",
             "webhooks.manage",
             "webhooks.replay",
+            // Names the application whose signature proves a Discord account.
+            "discord.manage",
             // Taking and checking backups is routine administration.
             // Changing where they go or deleting generations is not.
             "backups.read",
@@ -133,6 +156,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "secrets.manage",
             "moderation.assist.manage",
             "moderation.staff",
+            "support.read",
+            "support.assign",
+            // Removes what players placed. An owner confirms every removal.
+            "furniture.manage",
         ],
     );
 
@@ -147,6 +174,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "ops.production",
             "content.import",
             "webhooks.private",
+            "assistant.private",
             "auth.agent_policy",
             "moderation.permanent",
             "audit.export",
@@ -165,6 +193,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     roles
 });
 
+/// Grants to reach loopback and private addresses from this host. Only an
+/// owner of the whole installation holds them, never a custom or scoped role.
+pub(crate) fn private_target(grant: &str) -> bool {
+    matches!(grant, "webhooks.private" | "assistant.private")
+}
+
 pub(crate) fn roles(state: &impl ReadTransaction) -> Result<Vec<Role>, ApiError> {
     let mut all: Vec<_> = BUILTINS.values().cloned().collect();
     if let Some(names) = state.get(NAMES, &())? {
@@ -179,10 +213,13 @@ pub(crate) fn role(state: &impl ReadTransaction, name: &str) -> Result<Role, Api
     if let Some(role) = BUILTINS.get(name) {
         return Ok(role.clone());
     }
-    state
+    let mut role = state
         .get(CUSTOM, name)?
         .map(|r| r.value)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))?;
+    role.capabilities
+        .retain(|grant| !RETIRED.contains(&grant.as_str()));
+    Ok(role)
 }
 
 fn valid_segment(segment: &str) -> bool {
@@ -204,7 +241,7 @@ pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<
     if role.name.len() > 64
         || !role.name.split('-').all(valid_segment)
         || role.capabilities.len() > 256
-        || role.capabilities.contains("webhooks.private")
+        || role.capabilities.iter().any(|grant| private_target(grant))
         || !role.capabilities.iter().all(|grant| valid_grant(grant))
     {
         return Err(ApiError::new(
@@ -240,7 +277,7 @@ pub(crate) fn grants(
         }
         let role = role(state, &assignment.role)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
-            if grant == "webhooks.private" {
+            if private_target(grant) {
                 return !scoped && assignment.role == "owner";
             }
             !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
@@ -262,15 +299,27 @@ mod tests {
         assert!(!has("supporter", "moderation.sanction"));
         assert!(has("supporter", "support.respond"));
         assert!(!has("moderator", "support.respond"));
+        assert!(has("supporter", "support.notes") && !has("supporter", "support.assign"));
+        for role in ["moderator", "admin"] {
+            assert!(has(role, "support.read") && has(role, "support.assign"));
+            assert!(!has(role, "support.respond") && !has(role, "support.notes"));
+        }
         assert!(!has("moderator", "moderation.appeal"));
         assert!(!has("moderator", "moderation.permanent"));
         assert!(has("admin", "auth.admin"));
         assert!(has("admin", "audit.read"));
         assert!(!has("admin", "audit.export"));
+        // Whoever may read the audit log may see who built what and who
+        // changed which content, nobody else.
+        for &name in BUILTINS.keys() {
+            assert_eq!(has(name, MAPS_AUDIT), has(name, "audit.read"), "{name}");
+            assert_eq!(has(name, "cms.audit"), has(name, "audit.read"), "{name}");
+        }
         assert!(has("admin", "webhooks.manage"));
         assert!(!has("viewer", "webhooks.read"));
         for &name in BUILTINS.keys() {
             assert_eq!(has(name, "webhooks.private"), name == "owner");
+            assert_eq!(has(name, "assistant.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
             assert!(
                 BUILTINS[name]
@@ -341,6 +390,9 @@ mod tests {
         );
         let stale: Vec<_> = excused.difference(&used).collect();
         assert!(stale.is_empty(), "excused but unused: {stale:?}");
+        for grant in RETIRED {
+            assert!(!granted.contains(grant) && !used.contains(grant), "{grant}");
+        }
     }
 
     #[test]
@@ -358,6 +410,22 @@ mod tests {
         for role in ["viewer", "supporter", "moderator"] {
             assert!(!has(role, "assistant.use"), "{role}");
         }
+    }
+
+    #[test]
+    fn nobody_confirms_discord_links_and_only_admins_name_the_application() {
+        for (&name, role) in BUILTINS.iter() {
+            assert!(!role.capabilities.contains("discord.link"), "{name}");
+            assert_eq!(
+                role.capabilities.contains("discord.manage"),
+                ["admin", "owner"].contains(&name),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            BUILTINS[DISCORD_INTEGRATION].capabilities,
+            BUILTINS["viewer"].capabilities
+        );
     }
 
     #[test]
@@ -408,6 +476,7 @@ mod tests {
                 }];
                 let allowed = grants(tx, &scoped, Some(&scope))?;
                 assert!(allowed.contains("network.write"));
+                assert!(allowed.contains(MAPS_AUDIT));
                 assert!(!allowed.contains("auth.admin"));
                 assert!(!allowed.contains("auth.tokens"));
                 assert!(!allowed.contains("audit.read"));

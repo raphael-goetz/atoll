@@ -1,7 +1,10 @@
 //! Drive real dispatches against a virtual server clock. All text is synthetic.
 #![cfg(test)]
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use atoll_chat::{
     Audience, Enforcement, Pipeline, Preference,
@@ -93,12 +96,92 @@ impl<const N: usize> Audience for Peers<N> {
     fn visible(&self, viewer: PlayerRef, other: PlayerRef) -> bool {
         viewer != self.0[2] && other != self.0[2]
     }
-    fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
-        if player == self.0[1] {
-            Preference::Mask
-        } else {
-            Preference::Receive
-        }
+    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
+        Preference::Receive
+    }
+}
+
+#[test]
+fn an_erased_player_leaves_every_buffer_and_is_not_captured_again() {
+    let network = NetworkId::generate();
+    let mut config = Configuration::default();
+    let limit = Window {
+        seconds: 60,
+        ..Window::default()
+    };
+    capture(&mut config, "direct", Some(limit));
+    let mut pipe = Pipeline::new(network, config).unwrap();
+    let peers = Peers::new();
+    let [erased, other, _] = peers.0;
+    let history = pipe.history();
+    let theirs = peers.send(&mut pipe, erased, Route::Public, "synthetic one", 0);
+    let private = peers.send(&mut pipe, erased, Route::Direct(other), "synthetic two", 1);
+    let kept = peers.send(&mut pipe, other, Route::Public, "synthetic three", 2);
+    let shown = |history: &atoll_chat::evidence::History, id| {
+        let evidence = history.public(network, id, at(9)).unwrap();
+        serde_json::to_string(&evidence).unwrap()
+    };
+    assert!(shown(&history, kept.record.id).contains(&erased.to_string()));
+
+    let players = BTreeSet::from([erased]);
+    fails(
+        history.forget(NetworkId::generate(), &players),
+        ErrorCode::Forbidden,
+    );
+    let before = history.expire(at(9)).unwrap();
+    history.forget(network, &players).unwrap();
+    fails(
+        history.public(network, theirs.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    fails(
+        history.participant(network, other, private.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    let text = shown(&history, kept.record.id);
+    assert!(text.contains("synthetic three"));
+    assert!(!text.contains(&erased.to_string()));
+    let after = history.expire(at(9)).unwrap();
+    assert_eq!((before.entries, after.entries), (2, 1));
+    assert!(after.bytes < before.bytes);
+
+    // A session that ends a moment later does not refill the buffer.
+    let late = peers.send(&mut pipe, erased, Route::Public, "synthetic four", 3);
+    let reply = peers.send(&mut pipe, other, Route::Public, "synthetic five", 4);
+    history.forget(network, &players).unwrap();
+    fails(
+        history.public(network, late.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    assert!(!shown(&history, reply.record.id).contains(&erased.to_string()));
+
+    // Usage accounting still empties the buffer exactly.
+    assert_eq!(history.expire(at(999_000)).unwrap(), Occupancy::default());
+}
+
+#[test]
+fn erasure_rows_outlive_the_longest_window_and_are_pruned() {
+    use atoll_chat::privacy;
+    use atoll_store::{Storage, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    store
+        .write(|tx| Ok(privacy::erase(tx, network, player, at(0))?))
+        .unwrap();
+    let hours = |n: u64| at(n * 3_600_000);
+    for (now, rows) in [(hours(24), 1), (hours(25), 0)] {
+        let due = store.read(|tx| Ok(privacy::preview(tx, now)?)).unwrap();
+        let pruned = store.write(|tx| Ok(privacy::retain(tx, now)?)).unwrap();
+        assert_eq!((due, pruned), (1 - rows, 1 - rows));
+        let erased = store.read(|tx| Ok(privacy::erased(tx, network)?)).unwrap();
+        assert_eq!(erased.len(), rows);
+        let elsewhere = store
+            .read(|tx| Ok(privacy::erased(tx, NetworkId::generate())?))
+            .unwrap();
+        assert!(elsewhere.is_empty());
     }
 }
 
@@ -357,10 +440,10 @@ fn private_capture_is_opt_in_and_disabling_it_discards_old_entries() {
 }
 
 #[test]
-fn only_the_acknowledged_variant_or_an_exact_live_grant_permits_private_reads() {
+fn only_an_acknowledged_delivery_or_an_exact_live_grant_permits_private_reads() {
     let network = NetworkId::generate();
     let peers = Peers::new();
-    let [plain, masked, hidden] = peers.0;
+    let [first, second, hidden] = peers.0;
     let mut config = Configuration::default();
     capture(&mut config, "party", Some(Window::default()));
     let mut pipe = Pipeline::new(network, config).unwrap();
@@ -369,11 +452,11 @@ fn only_the_acknowledged_variant_or_an_exact_live_grant_permits_private_reads() 
     let route = Route::Party(ChatGroupId::generate());
     let sent = peers.send(&mut pipe, sender, route, "sample", 0);
     let id = sent.record.id;
-    let view = history.participant(network, masked, id, at(0)).unwrap();
+    let view = history.participant(network, second, id, at(0)).unwrap();
     assert_eq!(view.displays.len(), 1);
-    assert_ne!(view.displays[0].text, "sample");
+    assert_eq!(view.displays[0].text, "sample");
     let encoded = serde_json::to_string(&view).unwrap();
-    for player in [plain, sender, hidden, masked] {
+    for player in [first, sender, hidden, second] {
         assert!(!encoded.contains(&player.to_string()));
     }
     fails(
@@ -468,5 +551,77 @@ fn private_pressure_cannot_displace_public_or_other_private_evidence() {
     assert_eq!(
         history.records(network, 100, now).unwrap(),
         vec![public.record]
+    );
+}
+
+#[test]
+fn the_staff_stream_resumes_after_its_cursor_and_reports_evicted_history() {
+    let network = NetworkId::generate();
+    let mut config = Configuration::default();
+    config.public_window.bytes = 8_192;
+    let mut pipe = Pipeline::new(network, config).unwrap();
+    let peers = Peers::new();
+    let [first, second, _] = peers.0;
+    let history = pipe.history();
+    assert_eq!(history.latest(network).unwrap(), 0);
+    for i in 0..4u64 {
+        let sender = if i % 2 == 0 { first } else { second };
+        peers.send(
+            &mut pipe,
+            sender,
+            Route::Public,
+            &format!("line {i}"),
+            i * 1_000,
+        );
+    }
+    let all = history
+        .public_since(network, 0, 10, |_| true, at(10_000))
+        .unwrap();
+    assert_eq!(all.items.len(), 4);
+    assert!(!all.gap);
+    assert_eq!(all.next, history.latest(network).unwrap());
+    // Everybody was shown the same text, so there is one variant.
+    assert_eq!(all.items[0].texts, ["line 0"]);
+    // A filtered page still advances over the entries it skipped.
+    let mine = history
+        .public_since(network, 0, 10, |r| r.sender == second, at(10_000))
+        .unwrap();
+    assert_eq!(mine.items.len(), 2);
+    assert_eq!(mine.next, all.next);
+    let resumed = history
+        .public_since(network, all.items[1].cursor, 1, |_| true, at(10_000))
+        .unwrap();
+    assert_eq!(resumed.items.len(), 1);
+    assert_eq!(resumed.items[0].texts[0], "line 2");
+    assert_eq!(resumed.next, all.items[2].cursor);
+    let empty = history
+        .public_since(network, all.next, 10, |_| true, at(10_000))
+        .unwrap();
+    assert!(empty.items.is_empty() && !empty.gap);
+    // A cursor from before a host restart: start over and say so.
+    let restarted = history
+        .public_since(network, all.next + 1, 10, |_| true, at(10_000))
+        .unwrap();
+    assert!(restarted.gap);
+    assert_eq!(restarted.items, all.items);
+    assert_eq!(restarted.next, all.next);
+    // Fill the window: the oldest entries go and an old cursor learns of the gap.
+    for i in 4..200u64 {
+        peers.send(
+            &mut pipe,
+            first,
+            Route::Public,
+            &format!("line {i}"),
+            i * 1_000,
+        );
+    }
+    let late = history
+        .public_since(network, all.items[0].cursor, 5, |_| true, at(300_000))
+        .unwrap();
+    assert!(late.gap);
+    assert!(late.items[0].cursor > all.next);
+    fails(
+        history.public_since(NetworkId::generate(), 0, 1, |_| true, at(0)),
+        ErrorCode::Forbidden,
     );
 }

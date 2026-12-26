@@ -1,0 +1,207 @@
+//! Hands the menu clicks of this node's servers to the control plane and
+//! writes the network values it answers with for each server.
+
+use std::{
+    fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use atoll_control::{
+    CLICKS_DIR, CLICKS_PER_EXCHANGE, Intent, LIVE_FILE, LiveExchange, LiveFile, LiveValues,
+    MenuClick,
+};
+use atoll_ops::control::NODE_LIVE;
+use atoll_types::{InstanceId, Timestamp};
+use tracing::warn;
+
+use crate::{Agent, artifacts};
+
+/// Pause between two exchanges without a click.
+const PAUSE: Duration = Duration::from_secs(2);
+/// Pause while a click is under way.
+const SOON: Duration = Duration::from_millis(400);
+/// How long an exchanged click is followed that closely.
+const FOLLOW: Duration = Duration::from_secs(10);
+/// Largest click file a server writes.
+const FILE_BYTES: u64 = 4096;
+
+/// When the next exchange is due.
+#[derive(Default)]
+pub(crate) struct Clock {
+    last: Option<Instant>,
+    click: Option<Instant>,
+}
+
+impl Clock {
+    fn due(&self) -> bool {
+        let pause = match self.click {
+            Some(at) if at.elapsed() < FOLLOW => SOON,
+            _ => PAUSE,
+        };
+        self.last.is_none_or(|at| at.elapsed() >= pause)
+    }
+}
+
+struct Server {
+    instance: InstanceId,
+    generation: u64,
+    data: PathBuf,
+}
+
+/// The clicks a server wrote, in their order. A file that is not a click of
+/// this lifetime is deleted, so it cannot block the others.
+fn clicks(server: &Server) -> Vec<(PathBuf, MenuClick)> {
+    let Ok(entries) = fs::read_dir(server.data.join(CLICKS_DIR)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    let mut found = Vec::new();
+    for path in files {
+        let click = fs::symlink_metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() <= FILE_BYTES)
+            .and_then(|_| serde_json::from_slice::<MenuClick>(&fs::read(&path).ok()?).ok())
+            .filter(|c| c.instance_id == server.instance && c.generation == server.generation);
+        match click {
+            Some(click) => found.push((path, click)),
+            None => remove(&path),
+        }
+    }
+    found
+}
+
+fn remove(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        warn!(%error, "menu click file not removed");
+    }
+}
+
+fn store(data: &Path, file: &LiveFile) -> io::Result<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(data)?;
+    temporary.write_all(&serde_json::to_vec(file)?)?;
+    temporary.persist(data.join(LIVE_FILE))?;
+    Ok(())
+}
+
+impl Agent {
+    /// The running servers with a content release. Others have no menus.
+    fn menu_servers(&self) -> Vec<Server> {
+        self.snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.assignments)
+            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.content_release.is_some())
+            .map(|w| Server {
+                instance: w.assignment.id,
+                generation: w.assignment.generation,
+                data: artifacts::data_dir(&self.processes.directory(w)),
+            })
+            .filter(|server| server.data.is_dir())
+            .collect()
+    }
+
+    /// Whether an exchange should not wait for the next full pass.
+    pub(crate) fn clicks_waiting(&self) -> bool {
+        if !self.live.due() {
+            return false;
+        }
+        self.live.click.is_some_and(|at| at.elapsed() < FOLLOW)
+            || self.menu_servers().iter().any(|server| {
+                fs::read_dir(server.data.join(CLICKS_DIR))
+                    .is_ok_and(|mut entries| entries.next().is_some())
+            })
+    }
+
+    /// Exchange clicks and values if it is time. A failure only delays them:
+    /// the click files stay, and values that get too old are not shown.
+    pub(crate) async fn exchange_live(&mut self) {
+        let servers = self.menu_servers();
+        if servers.is_empty() || !self.live.due() {
+            return;
+        }
+        self.live.last = Some(Instant::now());
+        let (files, clicks): (Vec<_>, Vec<_>) = servers
+            .iter()
+            .flat_map(clicks)
+            .take(CLICKS_PER_EXCHANGE)
+            .unzip();
+        if !clicks.is_empty() {
+            self.live.click = self.live.last;
+        }
+        let request = LiveExchange {
+            network_id: self.config.network_id,
+            node_id: self.config.node_id,
+            sent_at: Timestamp::now(),
+            clicks,
+        };
+        let answer = self
+            .client
+            .read::<Vec<LiveValues>>(NODE_LIVE, &request)
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer.output,
+            Err(error) => {
+                warn!(code = %error.code, "network values not read");
+                return;
+            }
+        };
+        // Handed over. Sending one again would change nothing.
+        for path in &files {
+            remove(path);
+        }
+        let at = Timestamp::now();
+        for values in answer {
+            let Some(server) = servers
+                .iter()
+                .find(|s| s.instance == values.instance_id && s.generation == values.generation)
+            else {
+                continue;
+            };
+            if let Err(error) = store(&server.data, &LiveFile { at, values }) {
+                warn!(%error, "network values not written");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_keep_their_order_and_foreign_files_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server {
+            instance: InstanceId::generate(),
+            generation: 3,
+            data: dir.path().to_owned(),
+        };
+        let spool = dir.path().join(CLICKS_DIR);
+        fs::create_dir(&spool).unwrap();
+        let click = |sequence, generation| MenuClick {
+            instance_id: server.instance,
+            generation,
+            sequence,
+            player: atoll_types::PlayerId(Default::default()),
+            menu: atoll_types::ContentId::generate(),
+            page: 0,
+            slot: 4,
+            at: Timestamp::now(),
+        };
+        for (sequence, generation) in [(12, 3), (2, 3), (5, 2)] {
+            let bytes = serde_json::to_vec(&click(sequence, generation)).unwrap();
+            fs::write(spool.join(format!("{sequence:020}.json")), bytes).unwrap();
+        }
+        fs::write(spool.join("broken.json"), b"{").unwrap();
+        let found: Vec<_> = clicks(&server).iter().map(|(_, c)| c.sequence).collect();
+        assert_eq!(found, [2, 12]);
+        assert_eq!(fs::read_dir(&spool).unwrap().count(), 2);
+    }
+}

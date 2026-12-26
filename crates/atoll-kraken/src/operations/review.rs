@@ -1,6 +1,10 @@
 use super::*;
-use crate::{Candidate, ReleaseKind, ReviewDecision, publish};
-use atoll_types::ReleaseId;
+use crate::{
+    Candidate, ReleaseKind, ReviewDecision,
+    distribution::{rollout, settle},
+    publish,
+};
+use atoll_types::{ReleaseId, Timestamp};
 
 /// Inspect the edit version and resolve its complete release graph.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -37,6 +41,19 @@ impl From<&Candidate> for Validation {
     }
 }
 
+fn furniture_warnings(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Result<Vec<String>> {
+    use crate::builtin::{BLOCK, FURNITURE};
+    let rows = || manifest.content.values();
+    if !rows().any(|row| row.schema == FURNITURE) {
+        return Ok(Vec::new());
+    }
+    let entries = rows()
+        .filter(|row| [BLOCK, FURNITURE].contains(&row.schema.as_str()))
+        .map(|row| Ok((row, cms.payload(row.digest)?)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::builtin::furniture_warnings(entries))
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -61,18 +78,18 @@ fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Res
     Ok(json!({"added":added,"updated":updated,"removed":removed}))
 }
 
-impl Query for Submission {
-    type Output = Validation;
-    fn query(
-        &self,
-        tx: &impl ReadTransaction,
-        cms: &Kraken,
-        grant: Option<&Grant>,
-    ) -> Result<Validation> {
-        authoring(grant)?;
+impl Submission {
+    /// Name a draft at the edit version its reader saw.
+    pub fn new(draft_id: DraftId, expected: u64) -> Self {
+        Self { draft_id, expected }
+    }
+
+    /// The release this draft proposes: the frozen candidate once it was
+    /// submitted, and what a submission would freeze before that.
+    pub fn candidate(&self, tx: &impl ReadTransaction, cms: &Kraken) -> Result<Candidate> {
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         item.check_version(self.expected)?;
-        let candidate = if let Some(digest) = item.candidate {
+        Ok(if let Some(digest) = item.candidate {
             // Validate what the reviewer will see, including the exact pinned
             // dependencies, even after a new authoring revision is available.
             let frozen = publish::candidate(tx, cms.network, digest)?;
@@ -89,8 +106,20 @@ impl Query for Submission {
                 cap == "content.read" || cms.binding_permissions.contains(cap)
             })?;
             proposal
-        };
-        Ok(Validation::from(&candidate))
+        })
+    }
+}
+
+impl Query for Submission {
+    type Output = Validation;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Validation> {
+        authoring(grant)?;
+        Ok(Validation::from(&self.candidate(tx, cms)?))
     }
 }
 
@@ -172,10 +201,14 @@ pub(super) fn prepare_submission(
             "entries": effects(tx, n, &proposal)?,
         }),
     );
-    if promotion && env.name == "production" {
+    impact
+        .warnings
+        .extend(furniture_warnings(cms, &proposal.manifest)?);
+    if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
     let id = item.id;
+    let routes = release_routes(cms, &proposal.manifest)?;
     Ok(Prepared::new(observed, impact, move |tx| {
         if promotion {
             draft::insert(tx, n, &item)?;
@@ -184,6 +217,7 @@ pub(super) fn prepare_submission(
             tx, n, &item, &proposal,
         )?))
     })
+    .leading_to(routes)
     .tracking(history::Resource::Draft(id)))
 }
 
@@ -254,6 +288,10 @@ pub struct Publish {
     draft_id: DraftId,
     #[schemars(with = "String")]
     candidate: BlobId,
+    /// Publish to every consumer at once although the guarded rollout of this
+    /// draft expired. Only accepted for such a draft.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    drop_guard: bool,
 }
 
 /// Receipt for a committed publication. Read the immutable manifest separately.
@@ -296,15 +334,29 @@ impl Change for Publish {
         impact
             .warnings
             .push("Consumers activate this generation at their next safe boundary.".into());
+        impact
+            .warnings
+            .extend(furniture_warnings(cms, &proposal.manifest)?);
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
-        if item.environment == "production" || !retirements.is_empty() {
+        if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());
         }
         let name = item.environment.clone();
-        let gate = crate::distribution::rollout::Policy::load(tx, &(n, name.clone()))?;
+        let routes = release_routes(cms, &proposal.manifest)?;
+        let scope = (n, name.clone());
+        let gate = rollout::Policy::load(tx, &scope)?;
+        let mut current = gate.clone();
+        settle::expire(tx, &scope, &mut current, Timestamp::now())?;
+        if rollout::check_guard(&current, item.id, self.drop_guard)? {
+            impact.warnings.push(
+                "The guarded rollout of this draft expired. This publication reaches every consumer at once, without a canary and without automatic recovery."
+                    .into(),
+            );
+        }
+        let drop_guard = self.drop_guard;
         Ok(
             Prepared::new(json!((&item, &proposal, rows, gate)), impact, move |tx| {
-                publish::commit(tx, n, &item, &proposal, actor.account)?;
+                publish::commit(tx, n, &item, &proposal, actor.account, drop_guard)?;
                 let m = &proposal.manifest;
                 Ok(Publication {
                     release_id: m.release,
@@ -313,6 +365,7 @@ impl Change for Publish {
                     digest: m.digest.to_string(),
                 })
             })
+            .leading_to(routes)
             .tracking(history::Resource::Environment(name)),
         )
     }

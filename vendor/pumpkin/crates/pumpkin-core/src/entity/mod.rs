@@ -362,6 +362,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().write_passengers(nbt);
     }
 
+    /// Whether chunk saves include this entity. False for one that its host
+    /// makes again whenever it is needed.
+    fn is_saved(&self) -> bool {
+        true
+    }
+
     fn write_custom_nbt(&self, _nbt: &mut NbtCompound) {}
 
     fn get_max_air_supply(&self) -> i32 {

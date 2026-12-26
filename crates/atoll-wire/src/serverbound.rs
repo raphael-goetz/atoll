@@ -4,6 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pumpkin_data::packet::serverbound::play::CLIENT_INFORMATION;
 use pumpkin_protocol::{
     ConnectionState, VarInt,
     java::server::{
@@ -59,19 +60,60 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 /// Like a real client, the packet ends with the particle preference that the
 /// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
+    client_information_with("en_us", ClientSettings::default(), false)
+}
+
+/// Which chat a client asks for, in wire order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatMode {
+    /// All chat.
+    #[default]
+    Enabled,
+    /// "Commands Only": system messages, but no player chat.
+    Commands,
+    /// "Hidden": no player chat either.
+    Hidden,
+}
+
+/// The settings of [`client_information_with`] that a test varies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientSettings {
+    /// The player's chat visibility.
+    pub chat_mode: ChatMode,
+    /// Ask for filtered text. A real client copies this from the profanity
+    /// filter of the Microsoft account.
+    pub text_filtering: bool,
+}
+
+/// [`client_information`] with this language, such as `de_de`, and settings,
+/// for configuration or, as after a change in the options screen, for play.
+pub fn client_information_with(
+    locale: &str,
+    settings: ClientSettings,
+    in_play: bool,
+) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
-        locale: "en_us",
+        locale,
         view_distance: 4,
-        chat_mode: VarInt(0),
+        chat_mode: VarInt(settings.chat_mode as i32),
         chat_colors: true,
         skin_parts: 0x7f,
         main_hand: VarInt(1),
-        text_filtering: false,
+        text_filtering: settings.text_filtering,
         server_listing: true,
     })?;
     // Particle status "all".
     crate::write_varint(&mut packet, 0)?;
-    Ok(packet)
+    if !in_play {
+        return Ok(packet);
+    }
+    // Both states use the same fields under different packet IDs.
+    let mut fields = packet.as_slice();
+    crate::read_varint(&mut fields)?;
+    let mut play = Vec::new();
+    crate::write_varint(&mut play, CLIENT_INFORMATION.0)?;
+    play.extend_from_slice(fields);
+    Ok(play)
 }
 
 /// Report no cached packs so that the server sends complete registries.
@@ -217,6 +259,9 @@ pub fn move_look(
     })
 }
 
+/// The sneak key in the held movement keys.
+pub const SNEAK: i8 = play::SPlayerInput::SNEAK;
+
 /// Report held movement keys as a bit set of [`play::SPlayerInput`] flags.
 pub fn input(flags: i8) -> Result<Vec<u8>, WireError> {
     encode(&play::SPlayerInput { input: flags })
@@ -244,6 +289,19 @@ pub fn swing() -> Result<Vec<u8>, WireError> {
 pub fn attack(entity_id: i32) -> Result<Vec<u8>, WireError> {
     encode(&play::SAttack {
         entity_id: VarInt(entity_id),
+    })
+}
+
+/// Use an entity by its world-local ID with the main hand. The packet also
+/// claims a hit position, which a server must not trust, and says whether the
+/// player sneaks, which a server takes over from it.
+pub fn interact(entity_id: i32, claimed: [f64; 3], sneaking: bool) -> Result<Vec<u8>, WireError> {
+    encode(&play::SInteract {
+        entity_id: VarInt(entity_id),
+        r#type: VarInt(play::ActionType::InteractAt as i32),
+        target_position: Some(coordinates(claimed)?),
+        hand: Some(VarInt(0)),
+        sneaking,
     })
 }
 
@@ -333,6 +391,15 @@ mod tests {
             decode::<play::SChatCommand>(&command("//wand")?)?.command,
             "/wand"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_use_of_an_entity_says_whether_the_player_sneaks() -> Result<(), WireError> {
+        for sneaking in [false, true] {
+            let packet = decode::<play::SInteract>(&interact(7, [0.; 3], sneaking)?)?;
+            assert_eq!((packet.entity_id.0, packet.sneaking), (7, sneaking));
+        }
         Ok(())
     }
 

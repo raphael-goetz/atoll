@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, GAME, GROUPS, Game, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC,
-    NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, FURNITURE, FURNITURE_VERSION, Furniture, GAME, GROUPS, Game, HOLOGRAM,
+    Hologram, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC,
+    NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -57,11 +58,14 @@ pub(super) fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn supported(id: &str) -> bool {
-    matches!(
-        id,
-        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC
-    )
+pub(crate) fn supported(id: &str, version: u32) -> bool {
+    match id {
+        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM => true,
+        // An earlier entry is a shape alone. Releases may keep it, and
+        // servers leave it out.
+        FURNITURE => version >= FURNITURE_VERSION,
+        _ => false,
+    }
 }
 
 /// Validate a complete editor payload and its direct references. Run for each
@@ -107,7 +111,10 @@ pub(crate) fn local(
     match schema.id.as_str() {
         GAME => decode::<Game>(payload)?.validate(),
         MAP => decode::<Map>(payload)?.validate().map(|()| Vec::new()),
-        NETWORK_SETTINGS => decode::<NetworkSettings>(payload)?.validate(&catalog(schema, GROUPS)?),
+        NETWORK_SETTINGS => {
+            let groups: Option<_> = catalog(schema, GROUPS)?;
+            decode::<NetworkSettings>(payload)?.validate(groups.as_ref())
+        }
         KIT => decode::<Kit>(payload)?.validate(),
         REWARD => decode::<Reward>(payload)?.validate(),
         MENU => decode::<Menu>(payload)?.validate(
@@ -120,10 +127,27 @@ pub(crate) fn local(
             &catalog(schema, BINDINGS)?,
             allows,
         ),
+        FURNITURE => decode::<Furniture>(payload)?.validate(&catalog(schema, ACTIONS)?, allows),
+        HOLOGRAM => decode::<Hologram>(payload)?.validate(
+            &catalog(schema, ACTIONS)?,
+            &catalog(schema, BINDINGS)?,
+            allows,
+        ),
         _ => Err(Problem::new(
             "/schema",
             "select a gameplay or network definition",
         )),
+    }
+}
+
+/// The newest version of a built-in family that this build installs. Entries
+/// of every earlier one stay valid.
+fn newest(schema: &str) -> u32 {
+    match schema {
+        MENU => INTERACTION_VERSION,
+        NPC => NPC_VERSION,
+        FURNITURE => FURNITURE_VERSION,
+        _ => VERSION,
     }
 }
 
@@ -135,11 +159,13 @@ fn resolved(
 ) -> Result<(), Problem> {
     for edge in edges {
         if targets.get(&edge.id).is_none_or(|target| {
-            target.schema != edge.schema || target.schema_version != VERSION || target.revision == 0
+            target.schema != edge.schema
+                || !(VERSION..=newest(&target.schema)).contains(&target.schema_version)
+                || target.revision == 0
         }) {
             return Err(Problem::new(
                 &edge.path,
-                "select a live revision of the required v1 family",
+                "select a live revision of the required family in a version this build knows",
             ));
         }
     }
@@ -149,6 +175,8 @@ fn resolved(
         REWARD => decode::<Reward>(payload)?.check_resolved(targets),
         MENU => decode::<Menu>(payload)?.check_resolved(targets),
         NPC => decode::<Npc>(payload)?.check_resolved(targets),
+        FURNITURE => decode::<Furniture>(payload)?.check_resolved(targets),
+        HOLOGRAM => decode::<Hologram>(payload)?.check_resolved(targets),
         _ => Ok(()),
     }
 }
@@ -200,7 +228,10 @@ mod native {
         mut load: impl FnMut(&ContentRevision<P>) -> crate::Result<Json>,
     ) -> crate::Result<()> {
         let mut targets = Targets::new();
-        let checked = || rows.values().filter(|row| supported(&row.schema));
+        let checked = || {
+            rows.values()
+                .filter(|row| supported(&row.schema, row.schema_version))
+        };
         for row in checked() {
             for id in std::iter::once(row.id).chain(row.dependencies.iter().map(|edge| edge.id)) {
                 if let std::collections::btree_map::Entry::Vacant(slot) = targets.entry(id)
@@ -222,7 +253,8 @@ mod native {
             resolved(&row.schema, &target.payload, &row.dependencies, &targets)
                 .map_err(|problem| problem.api(row.id))?;
         }
-        Ok(())
+        crate::builtin::check_places(&targets).map_err(|(id, problem)| problem.api(id))?;
+        crate::builtin::check_items(&targets).map_err(|(id, problem)| problem.api(id))
     }
 }
 

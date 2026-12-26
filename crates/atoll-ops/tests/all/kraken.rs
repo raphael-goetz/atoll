@@ -613,3 +613,229 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
     assert_eq!(live.content[&leaf.id].reference(), leaf.reference());
     assert_eq!(json!(live.digest), before["digest"]);
 }
+
+// A fresh installation: built-in schemas, and an author with only the grants
+// of the developer role.
+#[tokio::test]
+async fn authors_can_bind_every_menu_action_except_rewards() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for op in ["schema.install_packs", "schema.install_interactions"] {
+        staff.change(&format!("kraken.{op}"), json!({})).await;
+    }
+    let account = AccountId::generate();
+    let author = f.client_with_grants(account, PrincipalKind::Staff, ["content.read", "cms.write"]);
+    let reader = f.client_with_grants(account, PrincipalKind::Staff, ["content.read"]);
+    let draft = author
+        .change(
+            "kraken.draft.create",
+            json!({"environment": "dev", "name": "Shop"}),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let add = |key: &str, expected: u64, schema: &str, payload: Value| {
+        let version = if schema == builtin::MENU { 2 } else { 1 };
+        json!({"draft_id": id, "expected": expected, "key": key, "schema": schema,
+            "version": version, "payload": payload})
+    };
+    let icon = author
+        .change(
+            "kraken.draft.add",
+            add(
+                "hub:ticket",
+                0,
+                builtin::ITEM,
+                json!({
+                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
+                    "model": {"path": "hub:ticket.json", "hash": "1".repeat(64)}
+                }),
+            ),
+        )
+        .await["entry_id"]
+        .clone();
+    let menu = |action: Value| {
+        json!({
+            "locales": {"network_default": "en", "required": []},
+            "opened_by": [icon],
+            "pages": [{
+                "title": {"translations": {}, "packaged": "Shop"}, "rows": 1,
+                "slots": [{"index": 0, "item": icon, "action": action,
+                    "label": {"translations": {}, "packaged": "Ticket"}}]
+            }]
+        })
+    };
+    let target = author
+        .change(
+            "kraken.draft.add",
+            add("hub:games", 1, builtin::MENU, menu(Value::Null)),
+        )
+        .await["entry_id"]
+        .clone();
+    let open = menu(json!({"kind": "open_menu", "menu": target}));
+    author
+        .change("kraken.draft.add", add("hub:shop", 2, builtin::MENU, open))
+        .await;
+    let check = json!({"draft_id": id, "expected": 3});
+    author
+        .inspect("kraken.draft.validate", check.clone())
+        .await
+        .unwrap();
+    // Validating never lends a reader the author's authority.
+    let denied = reader.inspect("kraken.draft.validate", check).await;
+    assert_eq!(
+        denied.unwrap_err().details["path"],
+        "/pages/0/slots/0/action/menu"
+    );
+
+    // Nothing carries out a reward yet, so no author may promise one.
+    let call = Call {
+        mode: Mode::Plan,
+        input: add(
+            "hub:refused",
+            3,
+            builtin::MENU,
+            menu(json!({"kind": "give_reward", "reward": target})),
+        ),
+        plan_id: None,
+    };
+    let error = author
+        .ops
+        .dispatch(&author.ctx.fresh(), "kraken.draft.add", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.details["path"], "/pages/0/slots/0/action/reward");
+
+    // The remaining kinds need the schemas of a game, a kit and the network.
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    let kit = json!({"inventory_slots": 9, "entries": [
+        {"id": "kitentry_01J00000000000000000000001", "slot": 0, "item": icon, "quantity": 1}]});
+    let kit = author
+        .change("kraken.draft.add", add("hub:kit", 3, builtin::KIT, kit))
+        .await["entry_id"]
+        .clone();
+    let routes = json!({"routes": {"duel": atoll_types::GroupId::generate()}});
+    let settings = author
+        .change(
+            "kraken.draft.add",
+            add("hub:network", 4, builtin::NETWORK_SETTINGS, routes),
+        )
+        .await["entry_id"]
+        .clone();
+    for (n, action) in [
+        json!({"kind": "give_kit", "kit": kit}),
+        json!({"kind": "transfer", "network": settings, "route": "duel"}),
+        json!({"kind": "run_operation", "operation": "group.scale", "parameters": {"replicas": 1}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = add(
+            &format!("hub:menu{n}"),
+            5 + n as u64,
+            builtin::MENU,
+            menu(action),
+        );
+        author.change("kraken.draft.add", input).await;
+    }
+    author.submit(id, 8).await;
+}
+
+// The state of every host that installed the menu schema before this build.
+#[tokio::test]
+async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    staff.change("kraken.schema.install_packs", json!({})).await;
+    for mut schema in builtin::BindingCatalog::default().schemas() {
+        if [builtin::MENU, builtin::NPC].contains(&schema.id.as_str()) {
+            schema.version = 1;
+            schema.migrations.clear();
+            let actions = &mut schema.json_schema["x-atoll-actions"];
+            actions.as_object_mut().unwrap().remove("unlisted").unwrap();
+            for (kind, grant) in [("give_kit", "kits.give"), ("transfer", "routes.transfer")] {
+                actions["destinations"][kind]["permission"] = json!(grant);
+            }
+            f.cms.register_schema(schema).unwrap();
+        }
+    }
+    let draft = staff
+        .change(
+            "kraken.draft.create",
+            json!({"environment": "dev", "name": "Shop"}),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let icon = staff
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id": id, "expected": 0, "key": "hub:gem", "schema": builtin::ITEM,
+                "version": 1, "payload": {
+                    "display_name": [{"text": "Gem"}], "material": "minecraft:emerald"}}),
+        )
+        .await["entry_id"]
+        .clone();
+    let text = json!({"translations": {}, "packaged": "Shop"});
+    let menu = json!({"locales": {"network_default": "en", "required": []},
+        "pages": [{"title": text, "rows": 1, "slots": [
+            {"index": 0, "item": icon, "label": text, "action": null}]}]});
+    let menu = staff
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id": id, "expected": 1, "key": "hub:shop", "schema": builtin::MENU,
+                "version": 1, "payload": menu}),
+        )
+        .await["entry_id"]
+        .clone();
+    let action = json!([{"path": "/pages/0/slots/0/action", "value":
+        {"kind": "run_operation", "operation": "group.scale", "parameters": {}}}]);
+    let edit = |edits: &Value, version: Value| json!({"draft_id": id, "expected": 2, "id": menu, "edits": edits, "version": version});
+    // The first version has no operations, and the second is not there yet.
+    let patch = "kraken.draft.patch";
+    let refused = staff.inspect(patch, edit(&action, Value::Null)).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+    let refused = staff.inspect(patch, edit(&action, json!(2))).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+
+    let install = "kraken.schema.install_interactions";
+    let added = staff.change(install, json!({})).await;
+    assert_eq!(
+        added["added"],
+        json!([builtin::MENU, builtin::NPC, builtin::HOLOGRAM])
+    );
+    assert_eq!(staff.change(install, json!({})).await["added"], json!([]));
+
+    // The menu of the first version is still valid as it is. It takes the new
+    // actions once an edit moves it to the second version.
+    let check = json!({"draft_id": id, "expected": 2});
+    staff.inspect("kraken.draft.validate", check).await.unwrap();
+    staff
+        .inspect(patch, edit(&json!([]), Value::Null))
+        .await
+        .unwrap_err();
+    staff.change(patch, edit(&action, json!(2))).await;
+    let check = json!({"draft_id": id, "expected": 3});
+    staff.inspect("kraken.draft.validate", check).await.unwrap();
+}
+
+// Schema versions are immutable, and mobs gained fields within version 1.
+#[tokio::test]
+async fn an_older_mob_type_does_not_stop_the_pack_types() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    let schemas = builtin::BindingCatalog::default().schemas();
+    let mut old = schemas
+        .into_iter()
+        .find(|schema| schema.id == builtin::MOB)
+        .unwrap();
+    let fields = old.json_schema["properties"].as_object_mut().unwrap();
+    fields.remove("animations").unwrap();
+    f.cms.register_schema(old).unwrap();
+
+    let done = staff.change("kraken.schema.install_packs", json!({})).await;
+    assert_eq!(done["differing"], json!([builtin::MOB]));
+    let added = done["added"].as_array().unwrap();
+    assert!(added.contains(&json!(builtin::RIG)), "{done}");
+    assert!(!added.contains(&json!(builtin::MOB)), "{done}");
+}

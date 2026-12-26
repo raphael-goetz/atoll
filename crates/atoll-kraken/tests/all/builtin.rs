@@ -3,8 +3,8 @@
 use atoll_kraken::{
     Kraken,
     builtin::{
-        BindingCatalog, Kind, MESSAGE, MOTD, Preview, SERVER_LIST, SIDEBAR, Scope, TAB_LIST,
-        VERSION, Value, Values, preview,
+        BindingCatalog, Kind, MENU, MESSAGE, MOTD, Preview, SERVER_LIST, SIDEBAR, Scope, TAB_LIST,
+        VERSION, Value, Values, is_current, preview,
     },
 };
 use atoll_store::Store;
@@ -379,5 +379,37 @@ fn preview_requires_object_fields_and_reports_missing_keys() -> TestResult {
         catalog.compile(MESSAGE, &payload).unwrap_err().path,
         "/text/packaged"
     );
+    Ok(())
+}
+
+#[test]
+fn an_earlier_menu_definition_is_told_from_a_customised_one() -> TestResult {
+    assert!(BindingCatalog::default().schemas().iter().all(is_current));
+    let mut custom = BindingCatalog::default();
+    custom.register("coins", Kind::Int, Scope::Viewer)?;
+    let mut menu = custom
+        .schemas()
+        .into_iter()
+        .find(|schema| schema.id == MENU)
+        .ok_or("no menu schema")?;
+    menu.json_schema["x-atoll-actions"] = json!({});
+    assert!(is_current(&menu), "bindings and actions may differ");
+    // A reworded doc comment changes no field.
+    menu.json_schema["description"] = json!("Earlier words");
+    menu.json_schema["properties"]["pages"]["description"] = json!("Earlier words");
+    menu.json_schema["$defs"]["MenuSlot"]["properties"]["index"]["description"] = json!("Before");
+    assert!(is_current(&menu), "descriptions may differ");
+    // A field that happens to be called description is not an annotation.
+    let mut field = menu.clone();
+    field.json_schema["properties"]["description"] = json!({"type":"string"});
+    assert!(!is_current(&field));
+    // As installed before a menu could be opened by an item.
+    let fields = menu.json_schema["properties"].as_object_mut();
+    assert!(
+        fields
+            .and_then(|fields| fields.remove("opened_by"))
+            .is_some()
+    );
+    assert!(!is_current(&menu));
     Ok(())
 }

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, Principal, PrincipalKind, ReadOperation,
-    RegistrationError, Registry, Risk, WriteServices, encode,
+    RegistrationError, Registry, Risk, WriteServices, context::needs_network, encode,
 };
 
 /// Transactional identity checks implemented by the installation's player registry.
@@ -41,6 +41,12 @@ pub trait Directory: Send + Sync + 'static {
 pub trait PlayerReferences: Send + Sync + 'static {
     /// Whether the opaque reference belongs to a player of this network.
     fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
+
+    /// Every retained name of the player, so that callers can remove them
+    /// from text. `None` for an unknown player, such as one whose data was
+    /// erased: their names can no longer be looked for. Never show the result.
+    fn names(&self, network: NetworkId, player: PlayerRef)
+    -> Result<Option<Vec<String>>, ApiError>;
 }
 
 fn denied() -> ApiError {
@@ -52,7 +58,7 @@ fn network(principal: &Principal) -> Result<NetworkId, ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)
+        .ok_or_else(|| needs_network(denied(), principal))
 }
 
 fn player<D: Directory>(

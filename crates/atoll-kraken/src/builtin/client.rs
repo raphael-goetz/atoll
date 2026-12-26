@@ -1,10 +1,13 @@
 use atoll_types::{ApiError, ContentId, ErrorCode};
+use serde::de::IgnoredAny;
 
 use super::{
-    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
-    MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NetworkSettings,
-    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, ServerList, Sidebar,
-    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, FURNITURE, FURNITURE_VERSION,
+    Furniture, GAME, Game, HOLOGRAM, HUD, Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU,
+    MESSAGE, MOB, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION,
+    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND,
+    SOUND_EMITTER, ServerList, ShapeOnlyFurniture, Sidebar, SidebarPreview, TAB_LIST, TabList,
+    VERSION, Values,
 };
 use crate::{
     Result,
@@ -13,6 +16,16 @@ use crate::{
 };
 
 impl Compiler {
+    /// The compiler of a game server on a managed network: the built-in
+    /// families it reads, with packs delivered by the proxy. The node, the
+    /// server and the server's grant all start from this one profile.
+    pub fn server(catalog: &BindingCatalog) -> Result<Self> {
+        let mut compiler = Self::default();
+        compiler.register_builtins(catalog)?;
+        compiler.external_packs();
+        Ok(compiler)
+    }
+
     /// Stage policy and presentation changes live, gameplay at the next match,
     /// and pack-dependent content after pack acceptance. Install the
     /// bindings this consumer actually provides. Staging and offline recovery
@@ -52,15 +65,30 @@ impl Compiler {
         self.register::<Map>(MAP, VERSION, Boundary::NextMatch)?;
         self.register::<Kit>(KIT, VERSION, Boundary::NextMatch)?;
         self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;
-        self.register::<Menu>(MENU, VERSION, Boundary::Live)?;
-        self.register::<Npc>(NPC, VERSION, Boundary::Live)?;
+        for version in VERSION..=INTERACTION_VERSION {
+            self.register::<Menu>(MENU, version, Boundary::Live)?;
+        }
+        for version in VERSION..=NPC_VERSION {
+            self.register::<Npc>(NPC, version, Boundary::Live)?;
+        }
+        self.register::<Hologram>(HOLOGRAM, VERSION, Boundary::Live)?;
+        for version in VERSION..FURNITURE_VERSION {
+            self.register_with(FURNITURE, version, Boundary::Live, |_: IgnoredAny| {
+                Ok(ShapeOnlyFurniture)
+            })?;
+        }
+        self.register::<Furniture>(FURNITURE, FURNITURE_VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Item>(ITEM, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Rig>(RIG, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Mob>(MOB, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
-            .filter(|schema| super::validation::supported(&schema.id))
+            .filter(|schema| super::validation::supported(&schema.id, schema.version))
             .map(|schema| (schema.id.clone(), schema))
             .collect();
         Ok(())

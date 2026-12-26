@@ -3,13 +3,16 @@
 Use [Kraken CMS → Packs](pack-studio.md) in the network created by
 `atoll up`. Build a reviewed release for Java 26.4.1 and publish its ZIPs.
 Copy the release ID (`rel_…`) from the release selector. The manifest hash,
-ZIP digest and push UUID are different identifiers.
+ZIP digest and push UUID are different identifiers. The push UUID follows from the layer's
+name and digest: a client that joins again finds its download under it.
 
 ## Bundled lobby
 
-The first-run lobby has no runtime content pin. Publishing does not
-automatically opt the lobby into new content. Stop the local installation
-cleanly and restart it with the same data directory and an explicit offer.
+The bundled lobby [follows](content-delivery.md) the `dev` environment, and
+the proxy offers the pack of the release the lobby runs. No flag is needed.
+To offer one particular pack there instead, for example in a test, stop the
+local installation cleanly and restart it with the same data directory and
+an explicit offer.
 
 ```sh
 atoll up --data-dir "$DATA" --lobby-pack "$RELEASE"
@@ -24,11 +27,32 @@ published ZIP remains public.
 
 The override applies only to the trusted lobby group. It leaves the
 server's content cache, readiness, routing and ordinary seat deadline
-unchanged. A conflicting runtime release blocks entry. Required layers
+unchanged. While it is set, the lobby offers this pack even when it follows
+published content, and `atoll up` logs a warning at the start that packs of
+published content are not offered there. A server uses custom items, blocks
+and HUDs only for players who have the pack of the release it runs, so
+players of an overridden lobby see its fallbacks. Required layers
 must load before entry even for this presentation-only lobby. A declined
 offer disconnects that client. In Studio choose **Refresh applications**
 to see recent outcomes for this release. The in-memory observations reset
 on restart and only cover this proxy.
+
+## Declining during play
+
+A pack can also be offered to somebody who already plays, when the release
+that their server advertises changes. What happens on a decline, a failed
+download or a timeout depends on whether the pack is required.
+
+- **Optional:** the player stays on the server and keeps the pack they had.
+  The server shows its fallbacks for the new content.
+- **Required:** the player leaves the server and is moved to the waiting
+  room, where a message asks them to reconnect. Only if no waiting room can
+  take them are they disconnected.
+
+Before play, while somebody joins or changes servers, declining a required
+pack disconnects them. The packs of Kraken releases are required. A group
+that follows an environment never changes the release of a running server:
+the rollout moves players to new servers, and they get the offer there.
 
 ## Remote clients
 
@@ -43,10 +67,11 @@ rejects an explicit lobby selection.
 ## Managed content and standalone proxies
 
 The runtime advertises the exact Kraken release verified in its server
-cache. Before selecting a managed template with `content_release`, prepare
-that cache using the [server configuration](../../crates/atoll-server/README.md)
-and publish a Java pack under the same network and release. A proxy with
-delivery enabled requires a published stack for each such pin. Changing
+cache. The node [provisions](content-delivery.md) that cache for a managed
+instance. A group that follows an environment gets its Java pack built and
+published by the controller. For a template that pins `content_release` by
+hand, publish the pack first. The proxy refuses entry to a release with
+pack content but no published pack. Changing
 the environment head does not replace a running instance's pin. The managed
 server still rejects a separate template `pack` activation requirement.
 

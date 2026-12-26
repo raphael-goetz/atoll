@@ -71,7 +71,8 @@ pub trait SecondFactor: Send + Sync + 'static {
     fn verify(&self, account: AccountId, proof: Option<&str>) -> Result<(), ApiError>;
 }
 
-/// Control-process identity service. Clones share both storage and login quotas.
+/// Control-process identity service. Clones share storage,
+/// login quotas and the menu clicks in progress.
 #[derive(Clone)]
 pub struct Authenticator {
     store: Store,
@@ -80,6 +81,7 @@ pub struct Authenticator {
     second_factor: Option<Arc<dyn SecondFactor>>,
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
     local_node: Arc<OnceLock<credentials::LocalNode>>,
+    clicks: Arc<players::menus::Clicks>,
 }
 
 struct Source(String);
@@ -94,6 +96,7 @@ impl Authenticator {
             second_factor: None,
             external_verifier: None,
             local_node: Arc::default(),
+            clicks: Arc::default(),
         }
     }
 

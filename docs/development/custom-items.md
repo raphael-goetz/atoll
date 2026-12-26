@@ -17,6 +17,16 @@ get a fresh ID even when it uses a retired item's old key.
 A payload for `port:token` could look like this. Replace the illustrative digest
 with the BLAKE3 of the imported model.
 
+`model` is optional. Most custom items are a vanilla-looking item with their
+own name, lore and behavior: leave `model` out and the item renders as its
+base `material` on every client, with or without the resource pack. Such an
+item gets no item model selector, sends no `minecraft:item_model` component,
+adds no files to the pack and is shown even where the pack is not loaded. It
+keeps its permanent ID in `minecraft:custom_data`, its name, lore, components,
+permission and hooks. Its default use cooldown group is `atoll:item/<id>`, so
+it never shares a cooldown with the vanilla material. The Studio item editor
+says "uses the look of <material>" while no model is set.
+
 ```json
 {
   "material": "minecraft:paper",
@@ -50,8 +60,9 @@ Pointers relative to the payload. A frozen set prefixes them with
 `de_at` becomes `de-AT`. The registry selects an exact translation, then
 the language, then the packaged name and lore together. It resolves font IDs
 to pack resource keys and preserves client translation components.
-Custom font and equip sound references require registered `atoll.font` and
-`atoll.sound` families with the matching content payloads. Tags remain on
+Custom font and equip sound references require the built-in `atoll.font` and
+`atoll.sound` schemas. Install them with `register_huds()` and
+`register_sounds()`, or all at once with `register_builtins()`. Tags remain on
 the server. Omit `permission` for unrestricted interactions. Otherwise use a
 lowercase namespace and one or more dot-separated segments, up to 128 bytes.
 Wildcards and empty segments are invalid.

@@ -9,10 +9,12 @@ use atoll_content::{
 };
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
+    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         block::{
             block_break::BlockBreakEvent,
+            block_dispense::BlockDispenseEvent,
             block_piston::{BlockPistonExtendEvent, BlockPistonRetractEvent},
             note_play::NotePlayEvent,
         },
@@ -22,45 +24,40 @@ use pumpkin_core::{
     world::World,
 };
 use pumpkin_data::{
-    BlockDirection,
+    Block, BlockDirection, FacingExt,
+    block_properties::DispenserLikeProperties,
     data_component_impl::CustomDataImpl,
     item::Item,
     item_stack::ItemStack,
     sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
 };
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::{GameMode, math::position::BlockPos};
+use pumpkin_protocol::java::client::play::CBlockUpdate;
+use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 use rand::RngExt;
 
-use super::{BlockContent, BlockRuntime};
+use super::BlockRuntime;
 
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
+/// Buckets that place water. The sulfur cube bucket places no block.
+const WATER_BUCKETS: [u16; 7] = [
+    Item::WATER_BUCKET.id,
+    Item::AXOLOTL_BUCKET.id,
+    Item::COD_BUCKET.id,
+    Item::SALMON_BUCKET.id,
+    Item::TROPICAL_FISH_BUCKET.id,
+    Item::PUFFERFISH_BUCKET.id,
+    Item::TADPOLE_BUCKET.id,
+];
 
 /// Read Atoll's identity fields from a stack. Grants nothing by itself.
-pub(super) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
+pub(crate) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
     let data = &stack.get_data_component::<CustomDataImpl>()?.data;
     Some(ItemIdentity {
         id: data.get_string(ID)?.parse().ok()?,
         schema_version: u32::try_from(data.get_int(SCHEMA)?).ok()?,
     })
-}
-
-/// Build the engine stack for a release item. The identity component is
-/// complete. The remaining component patch belongs to the item runtime.
-pub(super) fn stack(content: &BlockContent, item: ContentId, count: u8) -> Option<ItemStack> {
-    let built = content.items.stack(item, count, &content.locale).ok()?;
-    let base = Item::from_registry_key(built.material.as_str())?;
-    let mut stack = ItemStack::new(count, base);
-    let mut data = NbtCompound::new();
-    data.put_string(ID, built.custom_data.id.to_string());
-    data.put_int(
-        SCHEMA,
-        i32::try_from(built.custom_data.schema_version).ok()?,
-    );
-    stack.set_data_component(CustomDataImpl::new(data));
-    Some(stack)
 }
 
 pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
@@ -74,6 +71,11 @@ pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
     );
     manager.register_blocking::<BlockBreakEvent, _>(handler.clone(), EventPriority::Highest, None);
     manager.register_blocking::<NotePlayEvent, _>(handler.clone(), EventPriority::Highest, None);
+    manager.register_blocking::<BlockDispenseEvent, _>(
+        handler.clone(),
+        EventPriority::Highest,
+        None,
+    );
     manager.register_blocking::<BlockPistonExtendEvent, _>(
         handler.clone(),
         EventPriority::Highest,
@@ -107,6 +109,18 @@ fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
     position.to_centered_f64()
 }
 
+/// Take back what the acting client predicted. Nobody else saw it.
+pub(crate) fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return;
+    };
+    for position in positions {
+        let state = world.get_block_state_id(&position).as_u16();
+        client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
+    }
+    crate::items::show_held(player, hand);
+}
+
 impl Hooks {
     fn play(&self, world: &Arc<World>, position: &BlockPos, sound: Option<ContentId>) {
         if let Some(key) = sound.and_then(|id| self.0.registry().sound(id)) {
@@ -120,22 +134,15 @@ impl Hooks {
         }
     }
 
-    fn resync(world: &Arc<World>, positions: &[BlockPos]) {
-        let changes: Vec<_> = positions
-            .iter()
-            .map(|p| (*p, world.get_block_state_id(p)))
-            .collect();
-        world.queue_block_updates(&changes);
-        world.flush_block_updates();
-    }
-
+    #[expect(clippy::too_many_arguments)]
     fn place(
         &self,
         player: &Arc<Player>,
         world: &Arc<World>,
         clicked: BlockPos,
         face: BlockDirection,
-        hand: pumpkin_util::Hand,
+        hand: Hand,
+        held: &ItemStack,
         block: &RegisteredBlock,
     ) {
         let replaceable = |pos: &BlockPos| world.get_block_state(pos).replaceable();
@@ -144,10 +151,16 @@ impl Hooks {
         } else {
             clicked.offset(face.to_offset())
         };
+        // A placement is a use of the item and obeys the same policy.
+        let items = &self.0.items;
+        let Some(accepted) = items.placing(&self.0.fallback, player, hand, held) else {
+            resync(player, world, [clicked, target], hand);
+            return;
+        };
         let expected = world.get_block_state_id(&target);
         // Like vanilla placement, non-operators cannot build near spawn.
         if world.is_in_spawn_protection(player, &target) {
-            Self::resync(world, &[clicked, target]);
+            resync(player, world, [clicked, target], hand);
             return;
         }
         let blocked = !replaceable(&target)
@@ -168,7 +181,7 @@ impl Hooks {
                 .write(world, target, Some(logical), expected)
                 .is_err()
         {
-            Self::resync(world, &[clicked, target]);
+            resync(player, world, [clicked, target], hand);
             return;
         }
         let inventory = player.inventory();
@@ -176,6 +189,7 @@ impl Hooks {
         held.decrement_unless_creative(player.gamemode.load(), 1);
         inventory.set_stack_in_hand(hand, held);
         self.play(world, &target, block.block.sounds.place);
+        items.placed(player, accepted);
     }
 
     fn drops(
@@ -211,7 +225,7 @@ impl Hooks {
                 let Ok(count) = u8::try_from(count) else {
                     break;
                 };
-                if let Some(stack) = stack(&self.0.content, drop.item, count) {
+                if let Some(stack) = self.0.stack(drop.item, count) {
                     world.drop_stack(position, stack);
                 }
             }
@@ -255,18 +269,25 @@ impl Hooks {
             return;
         }
         let held = player.inventory().get_stack_in_hand(event.hand);
+        // The engine also names the block in view for a use without a target.
+        // The item policy has already accepted that use as a whole, and a
+        // click on the block itself arrived in a packet of its own.
+        if self.0.items.is_untargeted_use(&player) {
+            let sneaking = player.get_entity().is_sneaking();
+            if let Some(target) = emptied_into(&world, held.item, clicked, face, sneaking)
+                && self.0.stored(&target).is_some()
+            {
+                event.cancelled = true;
+                resync(&player, &world, [clicked, target], event.hand);
+            }
+            return;
+        }
         if let Some(identity) = identity(&held)
             && let Some(block) = self.0.registry().placed_by(identity.id)
-            && self
-                .0
-                .content
-                .items
-                .get(identity.id)
-                .is_some_and(|item| item.schema_version == identity.schema_version)
         {
             event.cancelled = true;
             let block = block.clone();
-            self.place(&player, &world, clicked, face, event.hand, &block);
+            self.place(&player, &world, clicked, face, event.hand, &held, &block);
             return;
         }
         if self.0.stored(&clicked).is_none()
@@ -280,6 +301,34 @@ impl Hooks {
             self.play(&world, &clicked, block.block.sounds.interact);
         }
     }
+}
+
+/// The cell that a full bucket puts its content in: the clicked one if it can
+/// take it, otherwise the one in front. The engine empties the bucket even if
+/// the write guard refuses the cell, so a use that aims at an owned cell must
+/// stop before. The player may reach such a cell by looking over a slab or
+/// past a tripwire at the block behind it.
+fn emptied_into(
+    world: &World,
+    bucket: &Item,
+    clicked: BlockPos,
+    face: BlockDirection,
+    sneaking: bool,
+) -> Option<BlockPos> {
+    let (block, state) = world.get_block_and_state(&clicked);
+    let fills_clicked = match bucket.id {
+        id if id == Item::LAVA_BUCKET.id => false,
+        id if id == Item::POWDER_SNOW_BUCKET.id => state.replaceable(),
+        id if WATER_BUCKETS.contains(&id) => {
+            !sneaking && block.is_waterloggable() && !state.is_waterlogged()
+        }
+        _ => return None,
+    };
+    Some(if fills_clicked {
+        clicked
+    } else {
+        clicked.offset(face.to_offset())
+    })
 }
 
 fn occupied(world: &Arc<World>, target: &BlockPos) -> bool {
@@ -331,6 +380,53 @@ impl EventRwHandler<NotePlayEvent> for Hooks {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.0.stored(&event.block_pos).is_some() {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+impl Hooks {
+    /// Whether a dispenser would lose the content of a full bucket to the
+    /// owned cell in front of it. The engine ignores that the write guard
+    /// refuses the liquid. The event names no world, so the dispenser is
+    /// looked up in the one with custom blocks.
+    fn spills(&self, dispenser: &BlockPos, item: &str) -> bool {
+        let Some(bucket) = Item::from_registry_key(item) else {
+            return false;
+        };
+        let water = WATER_BUCKETS.contains(&bucket.id);
+        if !water && bucket.id != Item::LAVA_BUCKET.id {
+            return false;
+        }
+        let Some(world) = self.0.world.upgrade() else {
+            return false;
+        };
+        let (block, state) = world.get_block_and_state(dispenser);
+        if block.id != Block::DISPENSER.id {
+            return false;
+        }
+        let facing = DispenserLikeProperties::from_state_id(state.id).facing;
+        let target = dispenser.offset(facing.to_block_direction().to_offset());
+        if self.0.stored(&target).is_none() {
+            return false;
+        }
+        // Into any other carrier the engine pours nothing and drops the bucket.
+        let (block, state) = world.get_block_and_state(&target);
+        state.replaceable()
+            || !state.is_solid()
+            || (water && block.is_waterloggable() && !state.is_waterlogged())
+    }
+}
+
+impl EventRwHandler<BlockDispenseEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockDispenseEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.spills(&event.block_pos, &event.item_name) {
                 event.cancelled = true;
             }
         })

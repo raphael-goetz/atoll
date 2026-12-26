@@ -103,6 +103,22 @@ pub struct JobOwner {
     pub generation: Option<String>,
     /// Opaque version of the enforcing project policy.
     pub policy_revision: String,
+    /// The work belongs to the staff account and goes on when the session that
+    /// started it has ended. Its account and grants still have to be live.
+    /// Set from [JobOperation::OUTLIVES_SESSION], never for a token.
+    #[serde(default)]
+    pub outlives_session: bool,
+}
+
+impl JobOwner {
+    /// Is this the exact identity that started the work?
+    pub fn matches(&self, principal: &Principal) -> bool {
+        *self
+            == Self {
+                outlives_session: self.outlives_session,
+                ..Self::from(principal)
+            }
+    }
 }
 
 impl From<&Principal> for JobOwner {
@@ -114,6 +130,7 @@ impl From<&Principal> for JobOwner {
             credential: p.credential(),
             generation: p.generation(),
             policy_revision: p.policy_revision(),
+            outlives_session: false,
         }
     }
 }
@@ -139,9 +156,18 @@ impl Record {
             && p.allows(&self.capability)
     }
 
+    /// Store the record. Clients hear only of a change they can see: a job
+    /// that waits is claimed again and again without one.
     fn save(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
         self.job.updated_at = Timestamp::now();
+        let seen = |job: &Job| (job.state, job.progress, job.cancellation_after_commit);
+        let told = tx
+            .get(JOBS, &self.job.job_id)?
+            .is_some_and(|row| seen(&row.value.job) == seen(&self.job));
         tx.put(JOBS, &self.job.job_id, self, None)?;
+        if told {
+            return Ok(());
+        }
         tx.append(
             JobEvent::TOPIC,
             JobEvent {
@@ -258,6 +284,35 @@ pub(crate) fn running(tx: &impl ReadTransaction, name: &str) -> Result<bool, Api
         }
     }
     Ok(false)
+}
+
+/// Unfinished jobs of one operation that a subject started.
+pub(crate) fn unfinished(
+    tx: &impl ReadTransaction,
+    subject: &str,
+    name: &str,
+    now: Timestamp,
+) -> Result<usize, ApiError> {
+    let mut count = 0;
+    for slot in queue(tx)? {
+        if slot.subject == subject && slot.expires_at > now {
+            let job = tx.get(JOBS, &slot.id)?.ok_or_else(internal)?.value.job;
+            count += usize::from(job.operation == name);
+        }
+    }
+    Ok(count)
+}
+
+/// State of a job and, once it failed, the code of its diagnostic. For domain
+/// views with their own access check. `None` once the record was pruned.
+pub(crate) fn outcome(
+    tx: &impl ReadTransaction,
+    id: JobId,
+) -> Result<Option<(State, Option<ErrorCode>)>, ApiError> {
+    Ok(tx.get(JOBS, &id)?.map(|row| {
+        let job = row.value.job;
+        (job.state, job.diagnostic.map(|error| error.code))
+    }))
 }
 
 fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
@@ -500,7 +555,13 @@ impl Mutation for Cancel {
         ctx.principal.authorize(Get::CAPABILITY, Some(tx))?;
         ctx.principal.authorize(&record.capability, Some(tx))?;
         match record.job.state {
-            State::Running | State::Queued => record.finish(tx, State::Cancelled)?,
+            State::Running | State::Queued => {
+                if let Some(staged) = tx.get(STAGING, &input.job_id)? {
+                    let checkpoint = &staged.value.checkpoint;
+                    crate::games::cancelled(ctx, &record.job.operation, checkpoint);
+                }
+                record.finish(tx, State::Cancelled)?;
+            }
             State::Committed if !record.job.cancellation_after_commit => {
                 record.job.cancellation_after_commit = true;
                 record.save(tx)?;

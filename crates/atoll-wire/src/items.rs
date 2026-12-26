@@ -46,6 +46,13 @@ pub enum ItemPacket {
         /// New contents, `None` when emptied.
         stack: Option<SlotStack>,
     },
+    /// One slot of the player inventory was set, whatever window is open.
+    Inventory {
+        /// Inventory index: hotbar 0 to 8, storage from 9, off hand 40.
+        slot: i32,
+        /// New contents, `None` when emptied.
+        stack: Option<SlotStack>,
+    },
     /// The whole window was replaced.
     Content {
         /// Container window ID.
@@ -114,8 +121,8 @@ fn stack(input: &mut &[u8]) -> Result<Option<SlotStack>, WireError> {
     Ok(describe(&decoded))
 }
 
-/// Decode a play packet (ID and payload) if it is a slot, window or cooldown
-/// update. Other packets return `None`.
+/// Decode a play packet (ID and payload) if it is a slot, inventory, window or
+/// cooldown update. Other packets return `None`.
 pub fn decode(packet: &[u8]) -> Result<Option<ItemPacket>, WireError> {
     let mut body = packet;
     let id = read_varint(&mut body)?;
@@ -126,6 +133,11 @@ pub fn decode(packet: &[u8]) -> Result<Option<ItemPacket>, WireError> {
         ItemPacket::Slot {
             window,
             slot,
+            stack: stack(&mut body)?,
+        }
+    } else if id == clientbound::play::SET_PLAYER_INVENTORY.0 {
+        ItemPacket::Inventory {
+            slot: read_varint(&mut body)?,
             stack: stack(&mut body)?,
         }
     } else if id == clientbound::play::CONTAINER_SET_CONTENT.0 {
@@ -344,7 +356,10 @@ pub fn creative_stack(
 mod tests {
     use pumpkin_data::{data_component_impl::CustomDataImpl, item::Item};
     use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_protocol::{ClientPacket, java::client::play::CSetContainerSlot};
+    use pumpkin_protocol::{
+        ClientPacket,
+        java::client::play::{CSetContainerSlot, CSetPlayerInventory},
+    };
 
     use super::*;
 
@@ -377,6 +392,17 @@ mod tests {
             decoded
                 .component("minecraft:custom_data")
                 .is_some_and(|data| data.contains("atoll:id"))
+        );
+        let mut bytes = Vec::new();
+        CSetPlayerInventory::new(40.into(), &wire)
+            .write_packet(&CURRENT_MC_VERSION, &mut bytes)
+            .map_err(WireError::codec)?;
+        assert_eq!(
+            decode(&bytes)?,
+            Some(ItemPacket::Inventory {
+                slot: 40,
+                stack: describe(&stack),
+            })
         );
         assert!(select_hotbar(9).is_err());
         assert!(use_item(0, 1, 0.0, 0.0)?.len() > 10);

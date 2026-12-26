@@ -23,8 +23,9 @@ pub struct RegisteredItem {
     pub schema_version: u32,
     /// Authored definition, including all translations and server-side tags.
     pub item: Item,
-    /// Retained, target-specific item definition selector.
-    pub item_model: Key,
+    /// Retained, target-specific item definition selector. Absent for an
+    /// item without a model, which uses the look of its base material.
+    pub item_model: Option<Key>,
     /// Component patch with an explicit effective stack limit.
     pub patch: ItemComponents,
 }
@@ -77,10 +78,11 @@ pub struct ItemRun {
 /// Localized presentation and the source and client model references.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ItemPreview {
-    /// Frozen Java or Blockbench asset.
-    pub model: AssetRef,
-    /// Allocated item definition selector.
-    pub item_model: Key,
+    /// Frozen Java or Blockbench asset, absent for an item that uses the
+    /// look of its base material.
+    pub model: Option<AssetRef>,
+    /// Allocated item definition selector, absent without a model.
+    pub item_model: Option<Key>,
     /// Rendered name.
     pub display_name: ItemText,
     /// Rendered lore in display order.
@@ -99,8 +101,10 @@ pub struct ItemStack {
     /// Number of identical items in this stack.
     #[schemars(range(min = 1, max = 99))]
     pub count: u8,
-    /// Value of `minecraft:item_model`.
-    pub item_model: Key,
+    /// Value of `minecraft:item_model`. Absent for an item without a
+    /// custom model, which then renders as its base material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_model: Option<Key>,
     /// All overrides other than identity, model, name and lore.
     pub patch: ItemComponents,
     /// Localized, styled `minecraft:custom_name`.
@@ -206,13 +210,16 @@ impl ItemRegistry {
                     registry.sounds.insert(entry.id, entry.key.clone());
                 }
                 Definition::Item(item) => {
-                    let item_model = selectors.get(&entry.id).ok_or_else(|| {
-                        Diagnostic::error(
-                            DiagnosticCode::CarrierConflict,
-                            format!("/entries/{index}/id"),
-                            "Missing item model allocation",
-                        )
-                    })?;
+                    let item_model = match &item.model {
+                        Some(_) => Some(selectors.get(&entry.id).cloned().ok_or_else(|| {
+                            Diagnostic::error(
+                                DiagnosticCode::CarrierConflict,
+                                format!("/entries/{index}/id"),
+                                "Missing item model allocation",
+                            )
+                        })?),
+                        None => None,
+                    };
                     let base = material(&item.material).ok_or_else(|| {
                         Diagnostic::error(
                             DiagnosticCode::UnsupportedCombination,
@@ -238,7 +245,7 @@ impl ItemRegistry {
                             key: entry.key.clone(),
                             schema_version: entry.schema_version,
                             item: item.clone(),
-                            item_model: item_model.clone(),
+                            item_model,
                             patch,
                         },
                     );
@@ -382,7 +389,8 @@ impl ItemRegistry {
         let Some(item) = self.get(stack.custom_data.id) else {
             return ItemView::Hidden;
         };
-        if models_usable {
+        // An item without a model needs nothing from the pack.
+        if models_usable || item.item_model.is_none() {
             ItemView::Packed(stack)
         } else if let Some(fallback) = &item.item.fallback {
             ItemView::Vanilla(fallback, stack.count)

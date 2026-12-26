@@ -50,6 +50,8 @@ pub struct Compiler {
     definitions: HashMap<String, HashMap<u32, Arc<Definition>>>,
     required: BTreeMap<ContentId, String>,
     packs: BTreeMap<Uuid, String>,
+    any_build: bool,
+    external_packs: bool,
     pub(crate) gameplay_schemas: BTreeMap<String, crate::Schema>,
 }
 
@@ -75,8 +77,19 @@ impl Compiler {
             definitions: HashMap::new(),
             required: BTreeMap::new(),
             packs: BTreeMap::new(),
+            any_build: false,
+            external_packs: false,
             gameplay_schemas: BTreeMap::new(),
         }
+    }
+
+    /// Accept releases of every target, compiler and capability profile. Only
+    /// for a consumer that reads authored definitions and no build output,
+    /// such as a proxy. Its view of the content does not depend on the build.
+    #[must_use]
+    pub fn any_build(mut self) -> Self {
+        self.any_build = true;
+        self
     }
 
     /// Decode this version into a typed immutable runtime value.
@@ -168,6 +181,27 @@ impl Compiler {
         Ok(())
     }
 
+    /// Accept visual definitions without a required pack. For a consumer
+    /// whose sessions get their packs from another party, which also checks
+    /// their application: a game server behind the proxy reads items, blocks,
+    /// fonts and HUDs but never offers a pack itself.
+    pub fn external_packs(&mut self) {
+        self.external_packs = true;
+    }
+
+    /// Schema families this consumer can compile. Derive its grant from
+    /// these, so that the grant never permits what the consumer rejects.
+    pub fn schemas(&self) -> impl Iterator<Item = &str> {
+        self.definitions.keys().map(String::as_str)
+    }
+
+    /// Whether this consumer accepts the complete projection, without
+    /// staging it. The host that hands out a projection asks this first.
+    pub fn check(&self, snapshot: &Snapshot, capabilities: &BTreeSet<String>) -> Result<()> {
+        self.prepare(snapshot, capabilities, HashMap::new(), None)
+            .map(drop)
+    }
+
     fn compile(
         &self,
         row: &ContentRevision,
@@ -231,9 +265,10 @@ impl Compiler {
         previous: Option<&View>,
     ) -> Result<Prepared> {
         let profile = &snapshot.compatibility;
-        if profile.target != self.target
-            || profile.compiler != self.compiler
-            || !profile.required_capabilities.is_subset(capabilities)
+        if !self.any_build
+            && (profile.target != self.target
+                || profile.compiler != self.compiler
+                || !profile.required_capabilities.is_subset(capabilities))
         {
             return Err(invalid(
                 "incompatible runtime target, compiler or capability",
@@ -257,7 +292,8 @@ impl Compiler {
             // dependencies whose selected revision changed independently.
             crate::builtin::validation::check_graph(&snapshot.entries, |row| {
                 if let Some(schema) = self.gameplay_schemas.get(&row.schema)
-                    && row.schema_version == schema.version
+                    // Every earlier version of these families has the same fields.
+                    && row.schema_version <= schema.version
                     && schema.validate(row.id, &row.payload)? != row.dependencies
                 {
                     return Err(field_error(
@@ -287,12 +323,17 @@ impl Compiler {
                     .to_string()
                     .parse::<BlobId>()
                     .map_err(|_| field_error(id, "/pack", "invalid game pack digest"))?;
-                if !self
+                let required = self
                     .packs
                     .values()
                     .filter_map(|name| snapshot.artifacts.get(name))
-                    .any(|digest| *digest == expected)
-                {
+                    .any(|digest| *digest == expected);
+                let external = self.external_packs
+                    && snapshot
+                        .artifacts
+                        .values()
+                        .any(|digest| *digest == expected);
+                if !required && !external {
                     return Err(field_error(
                         id,
                         "/pack",
@@ -307,7 +348,7 @@ impl Compiler {
                 .as_ref()
                 .is_some_and(|e| e.definition.boundary == Boundary::PackReady)
         });
-        if has_visuals && self.packs.is_empty() {
+        if has_visuals && self.packs.is_empty() && !self.external_packs {
             return Err(invalid("declare the required packs for visual content"));
         }
         let mut packs = BTreeMap::new();
@@ -335,7 +376,11 @@ impl Compiler {
             required,
             asset_gate,
             reached: Gates::default(),
-            capabilities: profile.required_capabilities.clone(),
+            capabilities: if self.any_build {
+                BTreeSet::new()
+            } else {
+                profile.required_capabilities.clone()
+            },
             before,
             after: Arc::new(Assets {
                 cursor: snapshot.cursor,
@@ -609,6 +654,13 @@ impl View {
         self.entry(id)?.value.downcast_ref()
     }
 
+    /// Every effective definition of one compiled type, in unspecified order.
+    pub fn iter<T: Send + Sync + 'static>(&self) -> impl Iterator<Item = (ContentId, &T)> {
+        self.slots
+            .iter()
+            .filter_map(|(id, slot)| Some((*id, slot.at(self.reached)?.value.downcast_ref::<T>()?)))
+    }
+
     /// Effective revision of a single definition, including partial activation.
     pub fn revision(&self, id: ContentId) -> Option<RevisionRef> {
         Some(self.entry(id)?.revision)
@@ -618,6 +670,12 @@ impl View {
     /// or map tied to a particular definition use [Self::artifact_for].
     pub fn artifact(&self, name: &str) -> Option<&[u8]> {
         self.assets.as_ref()?.artifact(name)
+    }
+
+    /// Release of the effective artifact bundle. After an offline restore
+    /// this is the release of every definition in the view.
+    pub fn release(&self) -> Option<ReleaseId> {
+        self.assets.as_ref()?.release
     }
 
     /// Exact release of this dependent set, even during partial activation.
@@ -822,6 +880,36 @@ mod tests {
     #[derive(Deserialize)]
     struct Payload {
         number: u64,
+    }
+
+    #[test]
+    fn a_server_view_keeps_visuals_that_the_proxy_delivers() -> Result<()> {
+        let caps = BTreeSet::new();
+        let id = ContentId::generate();
+        let rows = [row(id, "model", 1, None)];
+        let mut compiler = Compiler::default();
+        compiler.register::<Value>("model", 1, Boundary::PackReady)?;
+        let snapshot = |rows: &[ContentRevision]| Snapshot {
+            cursor: Cursor {
+                generation: 1,
+                projection: BlobId::digest(b"server"),
+                digest: BlobId::digest(&[]),
+            },
+            release: Some(ReleaseId::generate()),
+            published_at: Timestamp::now(),
+            compatibility: Compatibility::default(),
+            entries: rows.iter().map(|r| (r.id, r.clone())).collect(),
+            artifacts: BTreeMap::new(),
+        };
+        let prepare = |c: &Compiler| c.prepare(&snapshot(&rows), &caps, HashMap::new(), None);
+        assert!(prepare(&compiler).is_err());
+        compiler.external_packs();
+        let mut runtime = Runtime::default();
+        runtime.restore(prepare(&compiler)?)?;
+        let view = runtime.view().unwrap();
+        assert!(view.get::<Value>(id).is_some());
+        assert!(view.offer(SESSION).is_none());
+        Ok(())
     }
 
     fn compiler() -> Result<Compiler> {

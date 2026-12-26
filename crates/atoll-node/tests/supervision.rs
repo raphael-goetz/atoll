@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ use atoll_control::{HealthSample, Instance, Phase};
 use atoll_node::{Agent, Error};
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{ErrorCode, NetworkId, OperationId, Scope, Timestamp};
+use atoll_world::MapId;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -120,6 +121,45 @@ fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
 }
 
+/// Repeat the launch of a running lobby with a map ID, which only arenas get
+/// from the controller. The fixture server compares its environment with the
+/// record before it registers.
+async fn launch_with_a_map(running: &Path) -> Result {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("1");
+    fs::create_dir(&dir)?;
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
+    assert!(launch["template"].is_string() && launch.get("map").is_none());
+    launch["map"] = json!(MapId::generate());
+    launch["port"] = json!(port);
+    fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
+    let mut config: toml::Table = toml::from_str(&fs::read_to_string(running.join("atoll.toml"))?)?;
+    config["server"]["port"] = i64::from(port).into();
+    fs::write(dir.join("atoll.toml"), toml::to_string(&config)?)?;
+    let attempt = dir.clone();
+    let monitor = tokio::task::spawn_blocking(move || atoll_node::supervise(&attempt));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        if let Ok(state) = status(&dir)
+            && (state["ready"] == true || state["exit"].is_string())
+        {
+            break state;
+        }
+        if Instant::now() > deadline {
+            return Err("launch with a map never became ready".into());
+        }
+        sleep(Duration::from_millis(35)).await;
+    };
+    assert_eq!(state["ready"], true, "{state}");
+    fs::File::create_new(dir.join("stop"))?;
+    monitor.await??;
+    assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    Ok(())
+}
+
 async fn acceptance() -> Result {
     let store_dir = tempfile::tempdir()?;
     let store = Store::open(store_dir.path())?;
@@ -131,6 +171,12 @@ async fn acceptance() -> Result {
     let origin = format!("http://{}", listener.local_addr()?);
     let downloads = Arc::new(AtomicUsize::new(0));
     let count = downloads.clone();
+    // The first transfer meets a short control failure.
+    let fail = Arc::new(AtomicBool::new(true));
+    let hold = Arc::new(Hold::default());
+    let held = hold.clone();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let asked = requests.clone();
     let router = Api::new(atoll_auth::registry()?, store.clone())
         .with_origin(origin.clone())
         .with_limits(Limits {
@@ -140,9 +186,22 @@ async fn acceptance() -> Result {
         .router()
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let count = count.clone();
+                let (count, fail, held) = (count.clone(), fail.clone(), held.clone());
+                let asked = asked.clone();
                 async move {
                     let artifact = request.uri().path() == "/v1/operations/node.artifact";
+                    if artifact {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if artifact && fail.swap(false, Ordering::Relaxed) {
+                        return axum::response::IntoResponse::into_response(
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        );
+                    }
+                    while artifact && held.active.load(Ordering::Relaxed) {
+                        held.waiting.store(true, Ordering::Relaxed);
+                        sleep(Duration::from_millis(50)).await;
+                    }
                     let response = next.run(request).await;
                     if artifact && response.status().is_success() {
                         count.fetch_add(1, Ordering::Relaxed);
@@ -309,6 +368,19 @@ async fn acceptance() -> Result {
     fs::remove_file(unreachable.join("defer-bind"))?;
     let ready = host.until(&mut agent, both_ready).await?;
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    // Two replicas need the runtime and the configuration. They share one
+    // download of each, although the first attempt failed and was repeated.
+    assert_eq!(requests.load(Ordering::Relaxed), 3);
+    // The failed transfer was repeated without giving up a lifetime.
+    for instance in &ready {
+        assert_eq!(instance.assignment.generation, 1);
+        assert!(
+            instance
+                .transitions
+                .iter()
+                .all(|t| t.phase != Phase::Failed)
+        );
+    }
     let a = &ready[0];
     let b = &ready[1];
     let dir = host.dir(a);
@@ -322,6 +394,7 @@ async fn acceptance() -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
+    launch_with_a_map(&dir).await?;
     let foreign = json!({"network_id":network, "node_id":node["id"], "instance_id":a.assignment.id,
         "generation":a.assignment.generation, "digest":BlobId::digest(b"unassigned")});
     assert!(
@@ -464,6 +537,7 @@ async fn acceptance() -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    slow_transfer(&host, &store, &mut agent, &hold, (network, &reference)).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
@@ -577,6 +651,91 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
             && t.reason == atoll_node::MONITOR_LOST
     }));
     assert!(atoll_node::orphans(&host.root)?.is_empty());
+    Ok(())
+}
+
+/// Keep artifact responses back while active.
+#[derive(Default)]
+struct Hold {
+    active: AtomicBool,
+    waiting: AtomicBool,
+}
+
+// A download that outlasts the runtime lease must not cost the running
+// server its heartbeats, and completes afterwards.
+async fn slow_transfer(
+    running: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    hold: &Hold,
+    (network, node): (NetworkId, &Value),
+) -> Result {
+    let owner = &running.owner;
+    let template = change(
+        owner,
+        "template.create",
+        json!({"network_id":network,"name":"slow"}),
+    )
+    .await?;
+    let runtime = store
+        .blobs()
+        .put_reader(fs::File::open(env::current_exe()?)?)?;
+    // Another configuration, which the node does not have yet.
+    let configuration = store
+        .blobs()
+        .put(b"[server]\n[server.workers]\ncompute = 8\n")?;
+    change(owner, "template.publish", json!({
+        "network_id":network, "template_id":template["id"],
+        "manifest":{"runtime_digest":runtime, "configuration":configuration, "protocol":779,
+            "distro":"lobby","capacity":{"players":10},
+            "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
+    })).await?;
+    hold.active.store(true, Ordering::Relaxed);
+    let group = change(
+        owner,
+        "group.create",
+        json!({
+            "network_id":network,"name":"slow","environment":"dev","kind":"lobby",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await?;
+    let host = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: running.root.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !hold.waiting.load(Ordering::Relaxed) {
+        if Instant::now() > deadline {
+            return Err("transfer not started".into());
+        }
+        agent.tick().await?;
+        sleep(Duration::from_millis(50)).await;
+    }
+    let held = Instant::now();
+    while held.elapsed() < atoll_control::RUNTIME_LEASE + Duration::from_secs(1) {
+        agent.tick().await?;
+        let samples = owner
+            .read::<Vec<HealthSample>>("node.health", node)
+            .await?
+            .output;
+        let last = samples.last().ok_or("health not found")?;
+        let age = Timestamp::now().duration_since(last.at).unwrap_or_default();
+        assert!(age < Duration::from_secs(15), "heartbeat is {age:?} old");
+        assert!(last.heartbeat.instances.iter().any(|i| i.ready && i.live));
+        assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
+        sleep(Duration::from_millis(500)).await;
+    }
+    hold.active.store(false, Ordering::Relaxed);
+    let ready = host
+        .until(agent, |items| items[0].phase == Phase::Ready)
+        .await?;
+    assert_eq!(ready[0].assignment.generation, 1);
+    host.scale(0).await?;
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
     Ok(())
 }
 

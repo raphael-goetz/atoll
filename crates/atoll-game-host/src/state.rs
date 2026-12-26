@@ -16,9 +16,10 @@ use wasmtime_wasi::{
 };
 
 use crate::{
-    Budget, Capability, Effect, KitSlot, Loadout, Placement, Refusal, RoundOutcome, RoundResult,
+    Budget, Capability, Effect, KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement,
+    Refusal, RoundOutcome, RoundResult,
     bindings::atoll::game::{
-        blocks, host, kits, messages, results, scores, stats, teleport, timers,
+        blocks, figures, host, kits, messages, positions, results, scores, stats, teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
     },
 };
@@ -86,6 +87,8 @@ pub(crate) struct MatchData {
     pub(crate) round_stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
     /// Result committed for the current round.
     pub(crate) result: Option<RoundResult>,
+    /// Last known positions by handle, set by the engine adapter each tick.
+    pub(crate) positions: BTreeMap<u32, [f64; 3]>,
 }
 
 impl MatchData {
@@ -333,6 +336,27 @@ impl blocks::Host for MatchState {
     }
 }
 
+impl MatchState {
+    fn figure(&mut self, entry: String, shown: bool) -> Result<(), HostError> {
+        self.call(Some(Capability::Figures))?;
+        let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        if !(1..=64).contains(&entry.len()) || !entry.bytes().all(id) {
+            return Err(HostError::InvalidArgument);
+        }
+        self.effect(Effect::Figure { entry, shown })
+    }
+}
+
+impl figures::Host for MatchState {
+    fn show(&mut self, entry: String) -> Result<(), HostError> {
+        self.figure(entry, true)
+    }
+
+    fn remove(&mut self, entry: String) -> Result<(), HostError> {
+        self.figure(entry, false)
+    }
+}
+
 impl timers::Host for MatchState {
     fn schedule(&mut self, ticks: u32, tag: u32) -> Result<u32, HostError> {
         self.call(Some(Capability::Timers))?;
@@ -416,6 +440,11 @@ impl kits::Host for MatchState {
         if checked.windows(2).any(|pair| pair[0].slot == pair[1].slot) {
             return Err(HostError::InvalidArgument);
         }
+        self.effect(Effect::Equip {
+            player,
+            kit: kit.clone(),
+            slots: checked.clone(),
+        })?;
         self.data.loadouts.insert(
             player,
             Loadout {
@@ -434,6 +463,18 @@ impl stats::Host for MatchState {
         Self::name(&stat, 32)?;
         let key = (player, stat);
         if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
+            return Err(HostError::LimitExceeded);
+        }
+        let changed = self.data.round_stats.get(&player);
+        if !changed.is_some_and(|stats| stats.contains_key(&key.1))
+            && self
+                .data
+                .round_stats
+                .values()
+                .map(BTreeMap::len)
+                .sum::<usize>()
+                >= MAX_ROUND_STATS
+        {
             return Err(HostError::LimitExceeded);
         }
         let total = self.data.stats.entry(key.clone()).or_insert(0);
@@ -465,6 +506,9 @@ impl results::Host for MatchState {
         if result.placements.len() > self.data.roster.len() {
             return Err(HostError::InvalidArgument);
         }
+        if result.placements.len() > MAX_PLACEMENTS {
+            return Err(HostError::LimitExceeded);
+        }
         let mut placements = Vec::with_capacity(result.placements.len());
         for placement in result.placements {
             let player = self.member(placement.player)?;
@@ -484,5 +528,88 @@ impl results::Host for MatchState {
             summary,
         });
         Ok(())
+    }
+}
+
+impl positions::Host for MatchState {
+    fn position(&mut self, player: u32) -> Result<Vec3, HostError> {
+        self.call(Some(Capability::Positions))?;
+        self.member(player)?;
+        let [x, y, z] = self
+            .data
+            .positions
+            .get(&player)
+            .copied()
+            .ok_or(HostError::InvalidHandle)?;
+        Ok(Vec3 { x, y, z })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A match in a running round with `players` handles counted from one.
+    fn state(players: u32) -> MatchState {
+        let budget = Budget {
+            calls_per_callback: u32::MAX,
+            ..Budget::default()
+        };
+        let granted = [Capability::Stats, Capability::Results].into();
+        let mut state = MatchState::new(budget, granted, 1, &Arc::default());
+        for handle in 1..=players {
+            state.data.roster.insert(
+                handle,
+                Member {
+                    uuid: Uuid::from_u128(handle.into()),
+                    name: format!("P{handle}"),
+                },
+            );
+        }
+        state.data.round_active = true;
+        state
+    }
+
+    #[test]
+    fn a_round_refuses_more_statistics_than_one_record_may_hold() {
+        let mut state = state(3);
+        let per_player = MAX_ROUND_STATS / 2;
+        for index in 0..MAX_ROUND_STATS {
+            let player = if index < per_player { 1 } else { 2 };
+            let added = stats::Host::add_stat(&mut state, player, format!("s{index}"), 1);
+            assert!(added.is_ok(), "statistic {index}");
+        }
+        for player in [1, 3] {
+            let refused = stats::Host::add_stat(&mut state, player, "extra".into(), 1);
+            assert!(matches!(refused, Err(HostError::LimitExceeded)));
+        }
+        // A statistic the round already holds still counts, and the refused
+        // one left no trace.
+        let again = stats::Host::add_stat(&mut state, 1, "s0".into(), 1);
+        assert!(matches!(again, Ok(2)));
+        let held: usize = state.data.round_stats.values().map(BTreeMap::len).sum();
+        assert_eq!(held, MAX_ROUND_STATS);
+        assert_eq!(state.data.stats.len(), MAX_ROUND_STATS);
+    }
+
+    #[test]
+    fn a_result_refuses_more_places_than_one_record_may_hold() {
+        let result = |places: usize| results::RoundResult {
+            winner: None,
+            placements: (1..)
+                .take(places)
+                .map(|player| results::Placement {
+                    player,
+                    rank: 1,
+                    score: 0,
+                })
+                .collect(),
+            summary: String::new(),
+        };
+        let mut state = state(257);
+        let refused = results::Host::commit(&mut state, result(MAX_PLACEMENTS + 1));
+        assert!(matches!(refused, Err(HostError::LimitExceeded)));
+        assert!(state.data.result.is_none());
+        assert!(results::Host::commit(&mut state, result(MAX_PLACEMENTS)).is_ok());
     }
 }

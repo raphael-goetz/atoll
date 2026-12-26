@@ -16,17 +16,17 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-control` | lib | Control plane: nodes, groups, templates, instances, desired state, scheduling, autoscaling, deployments | GPL | no | no |
 | `atoll-node` | lib | Node agent: supervises server processes, ports, resource budgets, logs, health, drain | GPL | no | no |
 | `atoll-wire` | lib | Version-pinned Java protocol facade on Pumpkin's protocol crate, shared by proxy, limbo and test bots | GPL | yes | no |
-| `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies | GPL | via `atoll-wire` | no |
+| `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies, server list from the followed content release | GPL | via `atoll-wire` | no |
 | `atoll-routing` | lib | Routing rules, registry snapshots, seat reservations, admission, queues, party-aware matchmaking | GPL | no | no |
 | `atoll-social` | lib | Friends, parties, blocks, presence, cross-server invites | GPL | no | no |
 | `atoll-pumpkin` | lib | The only adapter to Pumpkin internals: host lifecycle, events, world, entity, item and pack operations | GPL | yes | no |
 | `atoll-content` | lib | Content definitions (items, blocks, furniture, mobs, sounds, fonts and HUD, menus, scenes), stable logical IDs, validation, carrier allocation | GPL | no | yes |
-| `atoll-model` | lib | Blockbench `.bbmodel` import, model IR, animation sampler, baking; shared by server and Studio | GPL | no | yes |
+| `atoll-model` | lib | Blockbench `.bbmodel` and Java model JSON import, model IR, animation sampler, baking; shared by server and Studio | GPL | no | yes |
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |
 | `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata | GPL | no | no |
-| `atoll-build` | lib | Creative project sessions, builder permissions, physics profiles and saved checkpoints | GPL | via `atoll-pumpkin` | no |
+| `atoll-build` | lib | Creative project sessions, bulk edits with undo, builder commands and permissions, physics profiles and saved checkpoints. `atoll up` hosts them | GPL | via `atoll-pumpkin` | no |
 | `atoll-mapgen` | lib | Block-model meshing with resource-pack textures, hires and lowres LOD tiles, thumbnails | GPL | no | no |
 | `atoll-mapview` | lib | 3D map renderer for Studio (wgpu on WebGPU with WebGL2 fallback) | GPL | no | yes |
 | `atoll-moderation` | lib | Cases, sanctions, appeals, reports, chat filtering and evidence, live support conversations, privacy export and erasure registry | GPL | no | no |
@@ -46,6 +46,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 
 - `vendor/pumpkin` is a squashed git subtree of upstream Pumpkin at a pinned revision. It is excluded from the workspace; crates use it through path dependencies. Only `atoll-wire` and `atoll-pumpkin` may depend on Pumpkin crates directly (plus the Pumpkin plugin SDK crates, which are permissive). Every change inside `vendor/pumpkin` is one concern per commit and is logged in `vendor/PATCHES.md`.
 - Everything is Rust. The only non-Rust files allowed are Markdown, TOML/JSON/YAML config, CSS generated from design tokens, WIT interface files, and static assets.
+- The game WIT contract lives in `crates/atoll-game-sdk/wit`; the host generates its bindings from the same files. Example and reference games live in `crates/atoll-game-sdk/examples` and build only against the SDK.
 - `packaging/` holds release configuration and assets only: systemd units, sysusers and environment templates, container build files (Dockerfiles, compose), archive documentation and license texts. No scripts; install steps are documented in `docs/guide/installation.md`, and archives are built by `cargo xtask dist`. `run:` steps inside `.github/workflows` YAML are the only shell allowed.
 - Domain crates are transport-agnostic: they expose Rust APIs; `atoll-ops` registers operations; `atoll-api`, `atoll-mcp` and the CLI only translate.
 - The default deployment needs no external database, broker, container runtime or paid service.

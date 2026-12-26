@@ -9,6 +9,7 @@ use std::{
 };
 
 use pumpkin_config::chunk::ChunkConfig;
+use pumpkin_util::world_seed::Seed;
 use pumpkin_world::{
     chunk::io::converter::{convert_world, force_upgrade_world, requires_conversion},
     level::{MissingChunkPolicy as LevelPolicy, StoragePolicy},
@@ -20,7 +21,10 @@ use tempfile::TempDir;
 use crate::{
     EngineError,
     checkpoint::{Draft, Writer, copy_tree, digest, digest_unless},
-    instance, setup_error,
+    instance,
+    lighting::{Coverage, validate_snapshot},
+    lobby::platform,
+    setup_error,
 };
 
 /// Persistence of one world's changes.
@@ -215,12 +219,15 @@ impl StorageConfig {
         Ok(())
     }
 
-    /// No writer, scratch copy, instance lock file or generated metadata. Region
-    /// fallback uses a private, absent upper path. It must never mask base files.
+    /// A map is served in place, without a writer, scratch copy, instance lock
+    /// file or generated metadata. Region fallback uses a private, absent upper
+    /// path. It must never mask base files. A world without any chunk is
+    /// replaced by a temporary one with a platform under the spawn.
     pub(crate) fn open_static(
         &self,
         instance_root: &Path,
         spawn: [i32; 3],
+        seed: Seed,
     ) -> Result<Storage, EngineError> {
         self.validate()?;
         let root = resolve(instance_root)?.join(".atoll-static");
@@ -230,7 +237,8 @@ impl StorageConfig {
             ));
         }
         validate_tree(&instance_root.join("data"), false)?;
-        let base = self.source.as_ref().map(fs::canonicalize).transpose()?;
+        let mut base = self.source.as_ref().map(fs::canonicalize).transpose()?;
+        let mut mapless = base.is_none();
         #[cfg(unix)]
         let lock = base
             .as_deref()
@@ -244,12 +252,36 @@ impl StorageConfig {
                 ));
             }
             check_format(source)?;
-            let present = crate::lighting::validate_snapshot(source, spawn)?;
-            if !present && self.missing_chunks == MissingChunkPolicy::Reject {
+            let coverage = validate_snapshot(source, spawn)?;
+            if coverage != Coverage::Spawn && self.missing_chunks == MissingChunkPolicy::Reject {
                 return Err(EngineError::InvalidConfig(
                     "lobby spawn chunk is missing from the snapshot",
                 ));
             }
+            mapless = coverage == Coverage::Empty;
+        }
+        let mut scratch = None;
+        if mapless {
+            let parent = resolve(instance_root)?;
+            let data = resolve(&instance_root.join("data"))?;
+            if base
+                .as_ref()
+                .is_some_and(|base| parent.starts_with(base) || overlaps(&data, base))
+            {
+                return Err(EngineError::InvalidConfig(
+                    "world source and writable paths must be disjoint",
+                ));
+            }
+            fs::create_dir_all(&parent)?;
+            let world = tempfile::Builder::new()
+                .prefix(".atoll-platform-")
+                .tempdir_in(parent)?;
+            if let Some(source) = &base {
+                copy_tree(source, world.path(), true)?;
+            }
+            platform::publish(world.path(), seed, spawn)?;
+            base = Some(world.path().to_owned());
+            scratch = Some(world);
         }
         Ok(Storage {
             root,
@@ -258,7 +290,7 @@ impl StorageConfig {
             _instance: None,
             #[cfg(unix)]
             _source: lock,
-            scratch: None,
+            scratch,
         })
     }
 
@@ -509,6 +541,35 @@ mod tests {
     use crate::{WorldKind, world};
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_platform_is_never_written_into_the_source() -> Result {
+        let temp = tempfile::tempdir()?;
+        let instance = temp.path().join("server");
+        for (source, root) in [
+            (temp.path().join("same"), temp.path().join("same")),
+            (
+                temp.path().join("outer"),
+                temp.path().join("outer/a/server"),
+            ),
+            (instance.join("data/world"), instance),
+        ] {
+            world::prepare(&source, &Default::default(), WorldKind::Void)?;
+            let original = digest(&source)?;
+            let options = StorageConfig {
+                mode: StorageMode::ReadOnly,
+                source: Some(source.clone()),
+                missing_chunks: MissingChunkPolicy::Empty,
+                ..Default::default()
+            };
+            assert!(matches!(
+                options.open_static(&root, [0, 64, 0], Seed(7)),
+                Err(EngineError::InvalidConfig(reason)) if reason.contains("disjoint")
+            ));
+            assert_eq!(digest(&source)?, original);
+        }
+        Ok(())
+    }
 
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     fn config(data_dir: PathBuf, storage: StorageConfig) -> EngineConfig {

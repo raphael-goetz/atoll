@@ -27,6 +27,8 @@ pub(super) fn project_rows(mut rows: Value, fields: &[&str]) -> Result<Value, Ap
 
 pub(super) fn builtins() -> Vec<Source> {
     vec![
+        // Winners are matched by name, so erase results before the profile.
+        super::results::source(),
         Source {
             name: "players",
             tables: players::PLAYER_TABLES,
@@ -140,7 +142,8 @@ pub(super) fn builtins() -> Vec<Source> {
         super::integrations::annotations(),
         super::cases::source(),
         super::appeals::source(),
-        super::integrations::discord(),
+        super::support::source(),
+        super::chat::source(),
         Source {
             name: "social",
             tables: atoll_social::privacy::TABLES,
@@ -207,6 +210,7 @@ pub(super) fn builtins() -> Vec<Source> {
             },
         },
         files::source(),
+        super::edits::source(),
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,

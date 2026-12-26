@@ -7,12 +7,19 @@
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
+//! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
 //!
 //! Instance records stay: after a restore the node finds monitors whose
 //! processes no longer exist and releases those generations through its
-//! normal lost-monitor path, so the controller starts replacements.
+//! normal lost-monitor path, so control learns that they ended.
+//!
+//! The node keeps running during a backup, and its files are read after the
+//! store snapshot. They can therefore describe assignments that the snapshot
+//! does not know. Restore leaves out `node/<environment>/cursor.json`, the
+//! newest assignments the node had seen, and puts the file `restored` there.
+//! It tells the node to match its instance records with the store once.
 //!
 //! A persistent world is a directory with `.atoll/CURRENT`. Its generation
 //! counter, its manifest and the one checkpoint the manifest names are kept;
@@ -57,11 +64,12 @@ fn skipped_name(name: &str) -> bool {
 }
 
 fn skipped_path(relative: &str) -> bool {
-    matches!(relative, "atoll.redb" | "blobs/private-exports") || node_dir(relative, "cache")
+    matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
+        || node_dir(relative, "cache")
 }
 
 /// `node/<name>` or `node/<environment>/<name>`.
-fn node_dir(relative: &str, name: &str) -> bool {
+pub(super) fn node_dir(relative: &str, name: &str) -> bool {
     let parts: Vec<&str> = relative.split('/').collect();
     matches!(parts.as_slice(), ["node", last] if *last == name)
         || matches!(parts.as_slice(), ["node", _, last] if *last == name)

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use atoll_model::rig::{InterpolationWindow, ItemDisplay};
+use atoll_model::rig::{InterpolationWindow, ItemDisplay, Volume};
 use bytes::Bytes;
 use pumpkin_data::{
     data_component::DataComponent,
@@ -12,15 +12,15 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
-    tracked_data::{TrackedData, item_display as field},
+    tracked_data::{TrackedData, interaction, item_display as field},
 };
 use pumpkin_protocol::{
     ClientPacket, VarInt,
     codec::item_stack_seralizer::ItemStackSerializer,
     java::{
         client::play::{
-            CBundleDelimiter, CRemoveEntities, CSetEntityMetadata, CSpawnEntity, Metadata,
-            MetadataSerializer,
+            CBundleDelimiter, CEntityPositionSync, CRemoveEntities, CSetEntityMetadata,
+            CSpawnEntity, Metadata, MetadataSerializer,
         },
         packet_encoder::serialize_packet,
     },
@@ -31,14 +31,23 @@ use uuid::Uuid;
 /// The client rejects larger bundles.
 pub(crate) const MAX_BUNDLE: usize = 4096;
 
-fn encode(packet: &impl ClientPacket) -> Option<Bytes> {
+pub(crate) fn encode(packet: &impl ClientPacket) -> Option<Bytes> {
     serialize_packet(packet, &CURRENT_MC_VERSION).ok()
 }
 
-struct Entries(Vec<u8>);
+/// Metadata of one entity in the client's format.
+pub(crate) struct Entries(Vec<u8>);
 
 impl Entries {
-    fn put(&mut self, tracked: TrackedData, value: impl MetadataSerializer) -> Option<()> {
+    pub(crate) fn new() -> Self {
+        Self(Vec::with_capacity(64))
+    }
+
+    pub(crate) fn put(
+        &mut self,
+        tracked: TrackedData,
+        value: impl MetadataSerializer,
+    ) -> Option<()> {
         Metadata::new(tracked, value)
             .write(&mut self.0, &CURRENT_MC_VERSION)
             .ok()
@@ -64,7 +73,7 @@ impl Entries {
         self.put(field::DATA_RIGHT_ROTATION_ID, t.right_rotation)
     }
 
-    fn finish(mut self, entity: i32) -> Option<Bytes> {
+    pub(crate) fn finish(mut self, entity: i32) -> Option<Bytes> {
         self.0.push(0xff);
         encode(&CSetEntityMetadata::new(
             VarInt(entity),
@@ -125,6 +134,65 @@ pub(crate) fn update(
     entries.finish(entity)
 }
 
+/// The new anchor of a display that travels with its actor. The client covers
+/// the way in the same number of ticks as the transform, so both arrive
+/// together.
+pub(crate) fn travel(
+    entity: i32,
+    display: &ItemDisplay,
+    window: InterpolationWindow,
+) -> Option<[Bytes; 2]> {
+    let mut entries = Entries(Vec::with_capacity(8));
+    entries.put(
+        field::DATA_POS_ROT_INTERPOLATION_DURATION_ID,
+        VarInt(i32::from(window.duration)),
+    )?;
+    Some([entries.finish(entity)?, position(entity, display.anchor)?])
+}
+
+fn position(entity: i32, [x, y, z]: [f64; 3]) -> Option<Bytes> {
+    encode(&CEntityPositionSync::new(
+        VarInt(entity),
+        Vector3::new(x, y, z),
+        Vector3::new(0., 0., 0.),
+        0.,
+        0.,
+        0.,
+        false,
+    ))
+}
+
+/// Spawn and size of one clickable box.
+pub(crate) fn interaction(entity: i32, uuid: Uuid, volume: &Volume) -> Option<[Bytes; 2]> {
+    let [x, y, z] = volume.position;
+    let spawn = encode(&CSpawnEntity::new(
+        VarInt(entity),
+        uuid,
+        VarInt(i32::from(EntityType::INTERACTION.id)),
+        Vector3::new(x, y, z),
+        0.,
+        0.,
+        0.,
+        VarInt(0),
+        Vector3::new(0., 0., 0.),
+    ))?;
+    Some([spawn, interaction_size(entity, volume)?])
+}
+
+/// Size of a clickable box. The client answers a click with an arm swing.
+pub(crate) fn interaction_size(entity: i32, volume: &Volume) -> Option<Bytes> {
+    let mut entries = Entries(Vec::with_capacity(16));
+    entries.put(interaction::DATA_WIDTH_ID, volume.width)?;
+    entries.put(interaction::DATA_HEIGHT_ID, volume.height)?;
+    entries.put(interaction::DATA_RESPONSE_ID, true)?;
+    entries.finish(entity)
+}
+
+/// New absolute position of a clickable box.
+pub(crate) fn interaction_move(entity: i32, volume: &Volume) -> Option<Bytes> {
+    position(entity, volume.position)
+}
+
 /// Release several entity IDs of one viewer at once.
 pub(crate) fn remove(entities: &[i32]) -> Option<Bytes> {
     let ids: Vec<VarInt> = entities.iter().copied().map(VarInt).collect();
@@ -159,6 +227,38 @@ mod tests {
             },
             options: DisplayOptions::default(),
         }
+    }
+
+    #[test]
+    fn interactions_round_trip_through_the_client_decoder() {
+        let volume = Volume {
+            position: [1., 2., 3.],
+            width: 1.5,
+            height: 2.,
+        };
+        let [spawned, sized] = interaction(9, Uuid::from_u128(1), &volume).unwrap();
+        assert_eq!(
+            decode_play(&spawned).unwrap(),
+            PlayPacket::InteractionSpawned {
+                entity_id: 9,
+                position: [1., 2., 3.],
+            }
+        );
+        assert_eq!(
+            decode_play(&sized).unwrap(),
+            PlayPacket::InteractionData {
+                entity_id: 9,
+                width: 1.5,
+                height: 2.,
+            }
+        );
+        assert_eq!(
+            decode_play(&interaction_move(9, &volume).unwrap()).unwrap(),
+            PlayPacket::EntityPosition {
+                entity_id: 9,
+                position: [1., 2., 3.],
+            }
+        );
     }
 
     #[test]

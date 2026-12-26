@@ -279,7 +279,7 @@ impl Command for Review {
     ) -> Result<ReleasePlan<Candidate>, ApiError> {
         let p = &ctx.principal;
         if p.kind() != PrincipalKind::Staff {
-            return Err(ApiError::new(ErrorCode::Forbidden, "Staff review required"));
+            return Err(ApiError::new(ErrorCode::Forbidden, "Staff review required").with_guidance("Only a staff session can record a map review. Ask a staff member with the review capability."));
         }
         maps(ctx)?
             .review(tx, &p.scope, &p.id, input.key, input.decision)
@@ -477,10 +477,14 @@ impl Mutation for Template {
             boundary(ctx)?,
             Timestamp::now(),
         )?;
-        let preview = Preview {
+        let mut preview = Preview {
             impact: decision.impact.clone(),
             observed: decision.observed.clone(),
         };
+        if input.component() {
+            let consent = crate::control::component_consent(ctx);
+            preview.impact.approvals.extend(consent);
+        }
         if let Ok(staging) = ctx.service::<TemplateDecision>() {
             staging.0.set(decision).map_err(|_| {
                 ApiError::new(ErrorCode::Internal, "Repeated map template decision")
@@ -492,9 +496,12 @@ impl Mutation for Template {
     fn apply(
         &self,
         ctx: &Context,
-        _: Self::Input,
+        input: Self::Input,
         tx: &mut WriteTx,
     ) -> Result<MapTemplate, ApiError> {
+        if input.component() {
+            crate::support::person_applies(ctx)?;
+        }
         ctx.service::<TemplateDecision>()?
             .0
             .get()

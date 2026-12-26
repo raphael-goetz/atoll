@@ -34,6 +34,7 @@
 //! | [`objectives`] | scores, targets, rankings with ties, draws | `scores` |
 //! | [`cooldowns`] | per-player cooldowns, pausable countdowns | none |
 //! | [`progress`] | statistics and the durable round result | `stats`, `results` |
+//! | [`zones`] | box regions and who stands in them | `positions` |
 //!
 //! Timers are host timers ([`Ctx::after`]), delivered to [`Game::timer`] in
 //! due-tick and insertion order. Progress is never written by the guest: the
@@ -53,6 +54,7 @@ pub mod objectives;
 pub mod progress;
 mod rng;
 pub mod teams;
+pub mod zones;
 
 /// Generated bindings of the `game` world. Prefer the re-exports at the crate root.
 #[allow(missing_docs, unreachable_pub, clippy::all)]
@@ -71,7 +73,7 @@ pub use bindings::atoll::game::types::{
     BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RoundOutcome, Setting, Signal,
     TimerFired, Vec3,
 };
-pub use bindings::atoll::game::{blocks, host, messages, scores, teleport, timers};
+pub use bindings::atoll::game::{blocks, figures, host, messages, scores, teleport, timers};
 /// The raw callback interface. Implement [`Game`] instead unless you need it.
 pub use bindings::exports::atoll::game::callbacks::Guest as RawGame;
 pub use game::{Ctx, Game};

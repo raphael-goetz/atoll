@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
-    BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry, ItemComponents,
-    ItemFallback, ItemRegistry, Key, SCHEMA_VERSION,
+    AssetHash, BlockRegistry, ContentId, ContentSet, Definition, Furniture, GlyphAdvances,
+    HudRegistry, ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION,
+    Severity, SoundArea, SoundError, SoundRegistry,
 };
-use atoll_model::RuntimeRig;
+use atoll_model::{AnimationClip, RigNode, RuntimeDisplay, RuntimeRig};
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -156,6 +157,34 @@ pub struct CompiledPack {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// What a server needs of an animated model besides its baked graph, so that
+/// it never has to read the Blockbench file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RigMotion {
+    /// Bone UUID by authored name. A name that several bones share is absent.
+    pub bones: BTreeMap<String, String>,
+    /// Clips in authored order.
+    pub clips: Vec<AnimationClip>,
+}
+
+/// One animated model of a release, ready for a server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReleaseRig {
+    /// Baked display graph with the selectors of the pack.
+    pub graph: RuntimeRig,
+    /// Named bones and clips.
+    pub motion: RigMotion,
+}
+
+/// The mobs of a release with everything they refer to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReleaseMobs {
+    /// Rigs by permanent ID, including those that no mob uses.
+    pub rigs: BTreeMap<ContentId, ReleaseRig>,
+    /// Mobs by permanent ID with their keys.
+    pub mobs: BTreeMap<ContentId, (Key, Mob)>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Registry {
     content: ContentSet,
@@ -163,7 +192,14 @@ struct Registry {
     allocations: Allocations,
     item_patches: BTreeMap<ContentId, ItemComponents>,
     rigs: BTreeMap<ContentId, RuntimeRig>,
+    // Absent in registries without rigs and in those of earlier compilers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    motions: BTreeMap<ContentId, RigMotion>,
     glyph_advances: GlyphAdvances,
+    // Measured lengths by recording. Omitted without sounds, which keeps the
+    // registry of every other release byte for byte.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recordings: BTreeMap<AssetHash, Recording>,
     shader_profiles: BTreeMap<String, ShaderProfile>,
     compiler_version: String,
     compiler_revision: u32,
@@ -256,8 +292,9 @@ pub(super) fn package(
     mut renderer: Renderer<'_>,
     options: &CompileOptions<'_>,
     selected: &[&OptionalLayer],
-    warnings: Vec<Diagnostic>,
+    mut warnings: Vec<Diagnostic>,
 ) -> Result<CompiledPack, Diagnostic> {
+    warnings.extend(unplaced(&renderer)?);
     HudRegistry::compile(
         renderer.content,
         &renderer.plan.allocations.glyphs,
@@ -317,7 +354,9 @@ pub(super) fn package(
         allocations,
         item_patches,
         rigs: renderer.rigs,
+        motions: renderer.motions,
         glyph_advances: renderer.glyph_advances,
+        recordings: renderer.recordings,
         shader_profiles,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
         compiler_revision: COMPILER_REVISION,
@@ -356,6 +395,40 @@ pub(super) fn package(
         manifest,
         warnings,
     })
+}
+
+// The client fades only mono recordings with distance. A stereo one plays at
+// full volume everywhere in the radius, which is rarely what a point means.
+fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let sounds =
+        SoundRegistry::compile(renderer.content, &renderer.recordings).map_err(|error| {
+            let code = match error {
+                SoundError::Crowded { .. } | SoundError::Chunks { .. } => {
+                    DiagnosticCode::LimitExceeded
+                }
+                _ => DiagnosticCode::InvalidAsset,
+            };
+            Diagnostic::error(code, "/entries", error.to_string())
+        })?;
+    let entries = renderer.content.entries.iter().enumerate();
+    Ok(entries
+        .filter_map(|(index, entry)| {
+            let Definition::SoundEmitter(emitter) = &entry.definition else {
+                return None;
+            };
+            let sound = sounds.sound(emitter.sound)?;
+            let point = matches!(emitter.area, SoundArea::Point { .. });
+            (point && sound.stereo).then(|| Diagnostic {
+                severity: Severity::Warning,
+                code: DiagnosticCode::UnsupportedFeature,
+                path: format!("/entries/{index}/definition/data/sound"),
+                message: format!(
+                    "{} is a stereo recording. The client does not fade it with distance",
+                    sound.key
+                ),
+            })
+        })
+        .collect())
 }
 
 fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
@@ -526,7 +599,10 @@ impl PackManifest {
             return Err(integrity("/registry/item_patches"));
         }
         for entry in items.iter() {
-            let path = file(entry.item_model.as_str(), "items", ".json");
+            let Some(item_model) = &entry.item_model else {
+                continue;
+            };
+            let path = file(item_model.as_str(), "items", ".json");
             if !self.files.contains_key(&path) {
                 return Err(integrity(&format!("/allocations/item_models/{}", entry.id)));
             }
@@ -563,6 +639,58 @@ pub fn release_registries(
     Ok((data.target, items, blocks))
 }
 
+/// A kind of furniture and the displays that show it.
+#[derive(Clone, Debug)]
+pub struct FurnitureModel {
+    /// Boxes, seats, rotation rule and the item that places it.
+    pub shape: Furniture,
+    /// Displays above the piece's origin.
+    pub rig: RuntimeRig,
+    /// Whether this is a Java model. Its one display is in the middle of the
+    /// model, half a block above the origin, and not at its floor.
+    pub java: bool,
+}
+
+/// Load the furniture from a release's private registry artifact whose digest
+/// the caller already verified, such as a Kraken view artifact. A kind whose
+/// model the pack does not have is left out.
+pub fn release_furniture(
+    registry: &[u8],
+) -> Result<BTreeMap<ContentId, FurnitureModel>, Diagnostic> {
+    let mut data: Registry =
+        serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let mut kinds = BTreeMap::new();
+    for entry in data.content.entries {
+        let Definition::Furniture(shape) = entry.definition else {
+            continue;
+        };
+        let (rig, java) = if let Some(rig) = data.rigs.remove(&entry.id) {
+            (rig, false)
+        } else if let Some(item_model) = data.allocations.item_models.remove(&entry.id) {
+            let node = RigNode {
+                id: "model".into(),
+                parent: None,
+                pivot: [0., 8., 0.],
+                rotation: [0.; 3],
+                display: Some(RuntimeDisplay {
+                    item_model,
+                    scale: 1.,
+                    compensation: 1.,
+                }),
+            };
+            (RuntimeRig { nodes: vec![node] }, true)
+        } else {
+            continue;
+        };
+        kinds.insert(entry.id, FurnitureModel { shape, rig, java });
+    }
+    Ok(kinds)
+}
+
 /// Load the measured fonts and HUD definitions from a release's private
 /// registry artifact whose digest the caller already verified, such as a
 /// Kraken view artifact. Checks the target and recompiles the same
@@ -579,6 +707,85 @@ pub fn release_hud_registry(registry: &[u8]) -> Result<HudRegistry, Diagnostic> 
         &data.glyph_advances,
     )
     .map_err(|_| integrity("/registry/glyph_advances"))
+}
+
+/// Load the rigs and mobs from a release's private registry artifact whose
+/// digest the caller already verified. Checks the target and that every mob's
+/// rig, bones and clips are present.
+pub fn release_mobs(registry: &[u8]) -> Result<ReleaseMobs, Diagnostic> {
+    let mut data: Registry =
+        serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let mut release = ReleaseMobs::default();
+    for entry in data.content.entries {
+        if data.content.retired.contains(&entry.id) {
+            continue;
+        }
+        match entry.definition {
+            Definition::Rig(_) => {
+                let graph = data
+                    .rigs
+                    .remove(&entry.id)
+                    .ok_or_else(|| integrity("/registry/rigs"))?;
+                // A registry of an earlier compiler has none. That only
+                // matters to a mob that names a bone or a clip.
+                let motion = data.motions.remove(&entry.id).unwrap_or_default();
+                release.rigs.insert(entry.id, ReleaseRig { graph, motion });
+            }
+            Definition::Mob(mob) => {
+                release.mobs.insert(entry.id, (entry.key, mob));
+            }
+            _ => {}
+        }
+    }
+    let complete = release.mobs.values().all(|(_, mob)| {
+        release.rigs.get(&mob.model).is_some_and(|rig| {
+            let bones = mob
+                .hitboxes
+                .iter()
+                .filter_map(|hitbox| hitbox.bone.as_ref());
+            let clip = |name: &str| rig.motion.clips.iter().any(|clip| clip.name == name);
+            bones
+                .into_iter()
+                .all(|name| rig.motion.bones.contains_key(name))
+                && mob.animations.named().all(|(_, name)| clip(name))
+        })
+    });
+    if !complete {
+        return Err(integrity("/registry/motions"));
+    }
+    Ok(release)
+}
+
+/// Load the sounds and emitters from a release's private registry artifact
+/// whose digest the caller already verified, such as a Kraken view artifact.
+/// Checks the target and uses the lengths measured when the pack was built.
+///
+/// `None` means that the pack was built before lengths were measured. Such a
+/// release has no placed sounds, so nothing it promises is missing.
+pub fn release_sound_registry(registry: &[u8]) -> Result<Option<SoundRegistry>, Diagnostic> {
+    let data: Registry = serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let placed = data
+        .content
+        .entries
+        .iter()
+        .any(|entry| matches!(entry.definition, Definition::SoundEmitter(_)));
+    match SoundRegistry::compile(&data.content, &data.recordings) {
+        Ok(sounds) => Ok(Some(sounds)),
+        Err(SoundError::Recording) if data.recordings.is_empty() && !placed => Ok(None),
+        Err(error) => Err(Diagnostic::error(
+            DiagnosticCode::Integrity,
+            "/registry/recordings",
+            error.to_string(),
+        )),
+    }
 }
 
 fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {

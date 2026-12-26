@@ -155,6 +155,8 @@ Only `POST /v1/operations/auth.login` accepts an anonymous management invocation
 Plan with the handle, password and optional second factor in `input`, then
 apply with the identical input and the returned plan ID. For native callers
 without Origin, the applied result contains a one-time session secret.
+`atoll auth login` does this for the command line, `atoll auth status` shows
+the active host and account, and `atoll auth logout` ends the session.
 Read credential inputs from a protected pipe or file, and keep the result
 out of logs, shell history and shared output. In a browser, the configured
 Origin must match. The server removes the session secret from JSON and sets
@@ -164,7 +166,8 @@ Applying `auth.logout` revokes the session and expires the browser cookie.
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use
-`Cache-Control: no-store`. See [staff authentication](../../crates/atoll-auth/README.md)
+`Cache-Control: no-store`. A session that has ended, or whose account was
+disabled, answers 401, with or without a proof. Sign in again. See [staff authentication](../../crates/atoll-auth/README.md)
 and [request policy](../../crates/atoll-api/src/access.rs).
 
 ## Discover and invoke
@@ -194,7 +197,12 @@ returns the same receipt. Changed input conflicts. Credentials are issued
 once and cannot be recovered by retry. For protected changes, show the
 entire plan to a staff reviewer before sending its exact digest in
 `X-Atoll-Confirm-Plan`. The authenticated staff session supplies the
-reviewer's identity. API and agent credentials cannot approve a plan.
+reviewer's identity. An apply without this header answers 403 `Staff approval
+required` and names the next step for the credential in `details.guidance`.
+`plan.list` returns the newest 100 plans a staff member may confirm in `plans`,
+with `more` set if older ones wait too. `approval` is `stale` for a plan whose
+confirmation is no longer valid; it needs a new one. `plan.get` for a plan
+of another reachable scope names the scope to select. API and agent credentials cannot approve a plan.
 For delegated proposals, use a separate staff session to review and confirm
 the original digest. See [MCP profiles and plan review](../architecture/ai.md).
 
@@ -238,7 +246,7 @@ contains `release` (a typed release ID) and optional `target` (defaults to
 | --- | --- | --- |
 | `pack.publish` | `content.publish` | Plan and apply a selection. The reviewed ZIPs become public together. Manifest and registry bytes remain private. |
 | `pack.list` | `content.read` | Pass `{}` for published packs grouped by release and target in this scope. |
-| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and fresh per-push UUIDs. |
+| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and push UUIDs, which stay the same for the same layer. |
 
 Java clients fetch `GET /packs/{digest}.zip` without credentials. A digest
 is 64 lowercase hexadecimal digits. Only published ZIPs resolve. Responses
@@ -277,10 +285,29 @@ proof and the trusted `Origin`, like every other browser mutation.
 | `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |
 | `upload.finish` | per kind | Returns the same receipt as the route. |
 | `upload.abort`, `upload.get` | per kind | Drop an unused upload; read progress and expiry. |
-| `asset.register` | `content.write` | `upload`, namespaced `path` (for example `mynetwork:models/lantern.bbmodel`), `used_as` (`item_texture`, `block_texture`, `texture`, `font` with `grid`, `sound`, `model`, `blockbench`), optional `replace`. Validates with the asset pipeline and the model importer and returns path, hash, metadata and findings. Textures embedded in a Blockbench project become assets of their own under `textures/<model>/` and are returned in `textures`. A taken path is a `conflict` with `details.path` unless `replace` is set. A rejected file stores nothing. |
+| `asset.register` | `content.write` | `upload`, namespaced `path` (for example `mynetwork:models/lantern.bbmodel`), `used_as` (`item_texture`, `block_texture`, `texture`, `font` with `grid`, `sound`, `model`, `blockbench`, `schematic`), optional `replace`. Validates with the asset pipeline and the model importer and returns path, hash, metadata and findings. Textures embedded in a Blockbench project become assets of their own under `textures/<model>/` and are returned in `textures`. A taken path is a `conflict` with `details.path` unless `replace` is set. A rejected file stores nothing. |
 | `asset.list` | `content.read` | Optional `query` (path substring), `kind`, `limit`. Returns rows, total, bytes used and the quota. |
 | `asset.get` | `content.read` | `path` or `hash`. Returns the asset and up to 20 published entries that reference its hash. |
 | `GET /v1/assets/{hash}` | `content.read` | The bytes of a library asset of the caller's scope, with `nosniff`, a sandbox CSP and private immutable caching. |
+
+### Build projects
+
+These need the scope of a network and a host that runs build worlds, which is
+`atoll up`. Without one they answer `unavailable`. An edit belongs to the
+account that made it: nobody else can follow, cancel or undo it. The syntax of
+patterns and masks is in the [builder's guide](../guide/building.md).
+
+| Operation | Grant | Notes |
+| --- | --- | --- |
+| `build.edit` | `maps.write`, and `content.read` for a `schematic` | `map`, `branch`, `edit` and an optional `seed`. `edit.action` is `fill`, `outline`, `hollow`, `clear`, `copy` or `schematic`. A fill with a `mask` replaces. The plan returns area, volume, changes, displays, chunks and what is left out. Apply returns a `run`. A world that changed since the plan is a `conflict`. |
+| `build.undo`, `build.redo` | `maps.write` | `map`, `branch` and the `number` from the history. Apply returns a `run`. |
+| `build.cancel` | `maps.write` | Stops a `run`. What it wrote is taken back. |
+| `build.run` | `maps.read` | `waiting`, `running` with progress, `done` with number, changes and places left alone, `cancelled` or `failed`. Kept for ten minutes. |
+| `build.history` | `maps.read` | The caller's own edits, oldest first. Opens no world. |
+| `build.edits` | `maps.audit` | The bulk edits of every builder, with author, area, counts and whether a revision holds them. Like `build.history`, it leaves out what was lost with a world that was never saved. |
+| `build.abandon` | `maps.write` | Gives up a session whose last save failed. The branch continues from its last revision, and the plan names the folder that keeps the files, or says that they are gone after a restore. Needs a confirmation with `ops.production`. |
+| `build.export` | `maps.write`, `content.write` | Saves an `area` as a schematic at the library path `asset`. `origin` is the block that a paste puts at its target. |
+| `build.link` | `maps.write` | A code that links the caller's character. The account can then move the character, and the character acts for the account: whoever plays it builds with its rights. Needs the caller's own signed-in session. |
 
 Default limits: 32 MiB per asset, 1 GiB per world ZIP, 512 MiB of assets
 and 2 GiB of pending worlds per scope, two uploads at once per session, 32

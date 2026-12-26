@@ -22,7 +22,8 @@ pub enum Action {
         /// Permanent menu identity.
         menu: ContentId,
     },
-    /// Invoke an explicitly approved operation with exactly its declared inputs.
+    /// Invoke an explicitly approved operation with exactly its declared
+    /// inputs. The approval holds for every player who can open the menu.
     RunOperation {
         /// Exact registry name.
         operation: String,
@@ -37,17 +38,21 @@ pub enum Action {
         /// Name in the game's event list.
         event: String,
     },
-    /// Equip a versioned kit.
+    /// Equip a versioned kit. Its waiting time ends with the server process
+    /// and does not follow a player to another server.
     GiveKit {
         /// Permanent kit identity.
         kit: ContentId,
     },
-    /// Request a predefined reward.
+    /// Request a predefined reward. Refused until Atoll stores a grant per
+    /// player that can be written only once.
     GiveReward {
         /// Permanent reward identity.
         reward: ContentId,
     },
-    /// Ask the router to admit the viewer to a logical destination.
+    /// Ask the router to admit the viewer to a logical destination. Works with
+    /// `atoll up`. Building, development and queued groups and groups of
+    /// another environment are refused.
     Transfer {
         /// Network settings defining the route.
         network: ContentId,
@@ -57,7 +62,7 @@ pub enum Action {
 }
 
 /// Parameter domains for operations exposed to authored interactions.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Parameter {
     /// A JSON boolean.
@@ -138,18 +143,26 @@ struct Operation {
 pub struct ActionCatalog {
     destinations: BTreeMap<DestinationKind, Policy>,
     operations: BTreeMap<String, Operation>,
+    /// Capability to name an operation without a registration here. Naming
+    /// one grants nothing: the control plane runs only operations that its
+    /// own approval list holds at the moment of the click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unlisted: Option<String>,
 }
 
+/// The kinds a server dispatches need only the editing capability, which the
+/// built-in developer and admin roles hold. Rewards need a capability that no
+/// built-in role grants, so a fresh installation refuses them at authoring.
 impl Default for ActionCatalog {
     fn default() -> Self {
         use DestinationKind::*;
         Self {
             destinations: [
-                (OpenMenu, "menus.open"),
-                (EmitEvent, "games.emit"),
-                (GiveKit, "kits.give"),
+                (OpenMenu, "cms.write"),
+                (EmitEvent, "cms.write"),
+                (GiveKit, "cms.write"),
                 (GiveReward, "rewards.give"),
-                (Transfer, "routes.transfer"),
+                (Transfer, "cms.write"),
             ]
             .map(|(kind, permission)| {
                 (
@@ -162,6 +175,7 @@ impl Default for ActionCatalog {
             })
             .into(),
             operations: BTreeMap::new(),
+            unlisted: Some("cms.write".into()),
         }
     }
 }
@@ -263,6 +277,7 @@ impl ActionCatalog {
 
     /// Expose a trusted operation with its exact capability and an explicit
     /// bounded subset of the input contract approved for player interactions.
+    /// From the first registration on, only registered operations can be named.
     pub fn register_operation(
         &mut self,
         operation: &str,
@@ -289,6 +304,7 @@ impl ActionCatalog {
                 "declare at most 16 named, bounded parameters",
             ));
         }
+        self.unlisted = None;
         self.operations.insert(
             operation.into(),
             Operation {
@@ -305,7 +321,7 @@ impl ActionCatalog {
         self.check(action, "", allows).map(|_| ())
     }
 
-    pub(super) fn check(
+    pub(in crate::builtin) fn check(
         &self,
         action: &Action,
         path: &str,
@@ -330,6 +346,13 @@ impl ActionCatalog {
                 operation,
                 parameters,
             } => {
+                if let Some(permission) = &self.unlisted
+                    && dotted(operation)
+                {
+                    require(permission, allows, &format!("{path}/operation"))?;
+                    check_literals(parameters, &format!("{path}/parameters"))?;
+                    return Ok(None);
+                }
                 let rule = self
                     .operations
                     .get(operation)
@@ -380,6 +403,36 @@ fn require(permission: &str, allows: &dyn Fn(&str) -> bool, path: &str) -> Resul
     Ok(())
 }
 
+/// The bounds every parameter domain shares, for an operation whose domains
+/// only the control plane knows.
+fn check_literals(values: &Values, path: &str) -> Result<(), Problem> {
+    if values.len() > 16 {
+        return Err(Problem::new(path, "limit the operation to 16 parameters"));
+    }
+    for (key, value) in values {
+        if !name(key) || matches!(value, Value::Text(text) if !name(text)) {
+            return Err(Problem::new(
+                format!("{path}/{}", escape(key)),
+                "use a short name with a number, a boolean or a literal identifier",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Check a click's literal values against the domains an operator approved:
+/// every parameter is present, in its domain, and no other one is.
+pub fn check_parameters(
+    parameters: &BTreeMap<String, Parameter>,
+    values: &Values,
+) -> Result<(), Problem> {
+    Operation {
+        permission: String::new(),
+        parameters: parameters.clone(),
+    }
+    .check(values, "/parameters")
+}
+
 impl Operation {
     fn check(&self, values: &Values, path: &str) -> Result<(), Problem> {
         if self.parameters.len() > 16 {
@@ -409,7 +462,11 @@ impl Operation {
 }
 
 impl Action {
-    pub(super) fn check_resolved(&self, targets: &Targets, path: &str) -> Result<(), Problem> {
+    pub(in crate::builtin) fn check_resolved(
+        &self,
+        targets: &Targets,
+        path: &str,
+    ) -> Result<(), Problem> {
         match self {
             Self::Transfer { network, route }
                 if !targets

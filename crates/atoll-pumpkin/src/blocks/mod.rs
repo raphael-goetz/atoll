@@ -13,10 +13,12 @@
 mod events;
 mod store;
 mod view;
+#[cfg(test)]
+mod writes;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
 };
@@ -28,10 +30,15 @@ use atoll_content::{
 };
 use atoll_types::ReleaseId;
 use pumpkin_core::world::{BlockFlags, BlockWriteGuard, World};
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockStateId, item_stack::ItemStack};
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{EngineError, RunningEngine};
+pub(crate) use events::{identity, resync};
+
+use crate::{
+    EngineError, RunningEngine,
+    items::{Installed, ItemRuntime},
+};
 
 /// Java resource location and complete state selector of a family-local slot,
 /// as produced by the pack compiler's carrier catalog.
@@ -94,6 +101,11 @@ struct Planned {
 
 pub(crate) struct BlockRuntime {
     content: BlockContent,
+    /// Use policy and events of the items that place blocks.
+    items: Arc<ItemRuntime>,
+    /// The items that this release's blocks place or drop, while the engine has
+    /// no item registry.
+    fallback: Arc<Installed>,
     world: Weak<World>,
     min_y: i32,
     to_engine: BTreeMap<CarrierState, BlockStateId>,
@@ -102,7 +114,7 @@ pub(crate) struct BlockRuntime {
     path: PathBuf,
 }
 
-fn resolve_state(name: &str, selector: &str) -> Option<BlockStateId> {
+pub(crate) fn resolve_state(name: &str, selector: &str) -> Option<BlockStateId> {
     let block = Block::from_name(name)?;
     let properties = selector
         .split(',')
@@ -125,7 +137,28 @@ fn split(position: &BlockPos) -> Option<((i32, i32), LocalBlockPos)> {
 }
 
 impl BlockRuntime {
-    fn new(content: BlockContent, world: &Arc<World>, path: PathBuf) -> Result<Self, EngineError> {
+    fn new(
+        content: BlockContent,
+        items: Arc<ItemRuntime>,
+        world: &Arc<World>,
+        path: PathBuf,
+    ) -> Result<Self, EngineError> {
+        // Blocks must not depend on items that they neither place nor drop.
+        let used: BTreeSet<ContentId> = content
+            .registry
+            .iter()
+            .flat_map(|block| {
+                let drops = block.block.drops.iter().map(|drop| drop.item);
+                block.block.item.into_iter().chain(drops)
+            })
+            .collect();
+        let fallback = Installed::prepare_only(
+            content.release,
+            Arc::clone(&content.items),
+            &content.locale,
+            |item| used.contains(&item),
+        )
+        .map_err(|error| EngineError::Setup(Box::new(error)))?;
         let mut to_engine = BTreeMap::new();
         let mut from_engine = HashMap::new();
         let mut map = |state: CarrierState| -> Result<BlockStateId, EngineError> {
@@ -163,12 +196,22 @@ impl BlockRuntime {
             from_engine,
             chunks: Mutex::new(store::load(&path)?),
             content,
+            items,
+            fallback: Arc::new(fallback),
             path,
         })
     }
 
     fn registry(&self) -> &BlockRegistry {
         &self.content.registry
+    }
+
+    /// The complete stack of a release item, as the item policy expects it.
+    fn stack(&self, item: ContentId, count: u8) -> Option<ItemStack> {
+        self.items
+            .current()
+            .and_then(|active| active.stack(item, count).ok())
+            .or_else(|| self.fallback.stack(item, count).ok())
     }
 
     fn chunks(&self) -> std::sync::MutexGuard<'_, HashMap<(i32, i32), BlockChunk>> {
@@ -188,7 +231,7 @@ impl BlockRuntime {
         resolve_state(name, selector)
     }
 
-    fn stored(&self, position: &BlockPos) -> Option<StoredBlock> {
+    pub(crate) fn stored(&self, position: &BlockPos) -> Option<StoredBlock> {
         let (chunk, local) = split(position)?;
         self.chunks().get(&chunk)?.get(local).cloned()
     }
@@ -202,7 +245,7 @@ impl BlockRuntime {
 
     /// Validate an edit against the current revision, then perform the
     /// physical write. The guard commits the sidecar under the chunk lock.
-    fn write(
+    pub(crate) fn write(
         &self,
         world: &Arc<World>,
         position: BlockPos,
@@ -303,6 +346,11 @@ impl BlockWriteGuard for BlockRuntime {
 pub(crate) struct Slot(std::sync::OnceLock<Arc<BlockRuntime>>);
 
 impl Slot {
+    /// The installed runtime, if the world has custom blocks.
+    pub(crate) fn runtime(&self) -> Option<Arc<BlockRuntime>> {
+        self.0.get().cloned()
+    }
+
     /// Persist the sidecar before the world is published. No-op without blocks.
     pub(crate) fn save(&self) -> Result<(), EngineError> {
         self.0.get().map_or(Ok(()), |runtime| runtime.save())
@@ -333,16 +381,18 @@ impl RunningEngine {
             .ok_or(EngineError::InvalidConfig("engine stopped"))?
             .root
             .clone();
-        let runtime = Arc::new(BlockRuntime::new(content, world, root.join(SIDECAR))?);
+        let runtime = Arc::new(BlockRuntime::new(
+            content,
+            Arc::clone(&self.items),
+            world,
+            root.join(SIDECAR),
+        )?);
         if self.blocks.0.set(Arc::clone(&runtime)).is_err() {
             return Err(EngineError::InvalidConfig(
                 "custom blocks already installed",
             ));
         }
-        world
-            .block_guard
-            .set(runtime.clone())
-            .map_err(|_| EngineError::InvalidConfig("block guard already installed"))?;
+        self.guard_blocks(world);
         events::register(&self.server, &runtime);
         view::register(&self.server, &runtime);
         Ok(())
@@ -407,7 +457,8 @@ impl RunningEngine {
             .get(block)
             .and_then(|b| b.block.item)
             .ok_or(EngineError::InvalidConfig("block has no item"))?;
-        let stack = events::stack(&runtime.content, item, count)
+        let stack = runtime
+            .stack(item, count)
             .ok_or(EngineError::InvalidConfig("item cannot be stacked"))?;
         let player = self
             .server

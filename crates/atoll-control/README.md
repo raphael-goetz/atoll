@@ -385,7 +385,7 @@ policy, required capabilities and artifacts. The initial profiles are proxy,
 limbo, lobby, game (also minigame), arena, build, survival and dev. The default
 world policy is `read_only`. Build and survival require `writable`. Game and
 arena also support `copy_on_write`. A `content_release` names an immutable
-Kraken release in this network with a matching distro or the default target.
+content release in this network with a matching distro or the default target.
 Explicit `game`, `pack` and `map` digests must match any corresponding named
 release outputs. The published `capacity` defines the limits for `players`,
 `matches`, `exclusive_rounds` and named `custom` counters. Both group and runtime

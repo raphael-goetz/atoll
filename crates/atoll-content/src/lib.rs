@@ -16,15 +16,20 @@
 //! [HudRegistry] joins published bitmap metrics and signed spaces with
 //! localized layer definitions. [HudRegistry::preview] produces the Java
 //! component and the same drawing instructions on native and WASM targets.
+//!
+//! [SoundRegistry] indexes the placed sounds of a release by chunk, and
+//! [SoundDirector] decides per viewer and tick which of them start and stop.
 
 mod actors;
 mod blocks;
 mod carrier;
+mod furniture;
 mod hud;
 mod identity;
 mod items;
 mod media;
 pub mod rich_text;
+mod sounds;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,12 +38,14 @@ pub use actors::*;
 pub use atoll_types::ContentId;
 pub use blocks::*;
 pub use carrier::*;
+pub use furniture::*;
 pub use hud::*;
 pub use identity::*;
 pub use items::*;
 pub use media::*;
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
+pub use sounds::*;
 pub use validation::{
     Dependencies, DependencyGraph, Diagnostic, DiagnosticCode, Reference, Severity,
 };
@@ -191,5 +198,16 @@ macro_rules! definitions {
 }
 
 definitions!(
-    Item, Block, Furniture, Rig, Mob, Npc, Sound, Font, Hud, Menu, Scene
+    Item,
+    Block,
+    Furniture,
+    Rig,
+    Mob,
+    Npc,
+    Sound,
+    Font,
+    Hud,
+    Menu,
+    Scene,
+    SoundEmitter
 );

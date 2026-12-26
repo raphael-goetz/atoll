@@ -1,0 +1,471 @@
+//! The form of a template. It edits the JSON of `game.scaffold` in place: a
+//! field holds the text a person typed until the input is built.
+
+use atoll_types::ApiError;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Number {
+    name: String,
+    group: String,
+    label: String,
+    min: i64,
+    max: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Template {
+    pub(super) template: String,
+    pub(super) title: String,
+    pub(super) summary: String,
+    numbers: Vec<Number>,
+    values: Value,
+}
+
+/// A value to repair, by its path in the input or in an entry.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Problem {
+    pub(super) path: String,
+    pub(super) message: String,
+    #[serde(default)]
+    pub(super) entry: Option<String>,
+}
+
+/// The problems of a refused plan.
+pub(super) fn problems(error: &ApiError) -> Vec<Problem> {
+    serde_json::from_value(error.details["problems"].clone()).unwrap_or_default()
+}
+
+/// The message for a field. A problem of a whole marker or kit belongs to
+/// each of its fields.
+pub(super) fn error_at(problems: &[Problem], path: &str) -> Option<String> {
+    problems
+        .iter()
+        .find(|problem| covers(&problem.path, path))
+        .map(|problem| problem.message.clone())
+}
+
+fn covers(problem: &str, field: &str) -> bool {
+    field
+        .strip_prefix(problem)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Control ID of a field.
+pub(super) fn control(path: &str) -> String {
+    format!("game{}", path.replace('/', "-"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Kind {
+    Number,
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Field {
+    pub(super) path: String,
+    pub(super) label: String,
+    pub(super) kind: Kind,
+    pub(super) value: String,
+    pub(super) hint: Option<String>,
+}
+
+pub(super) struct Section {
+    pub(super) title: String,
+    pub(super) fields: Vec<Field>,
+    /// A list that can grow: `kit-<team>` or `checkpoints`.
+    pub(super) list: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Form {
+    pub(super) template: String,
+    pub(super) key: String,
+    pub(super) name: String,
+    seed: u64,
+    values: Value,
+}
+
+fn title(name: &str) -> String {
+    let name = name.replace('_', " ");
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+impl Form {
+    pub(super) fn new(template: Option<&Template>) -> Self {
+        Self {
+            template: template.map(|t| t.template.clone()).unwrap_or_default(),
+            key: String::new(),
+            name: template.map(|t| t.title.clone()).unwrap_or_default(),
+            seed: 1,
+            values: template.map(|t| t.values.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn saved(template: &str, key: &str, name: &str, seed: u64, values: Value) -> Self {
+        Self {
+            template: template.into(),
+            key: key.into(),
+            name: name.into(),
+            seed,
+            values,
+        }
+    }
+
+    /// Choose another template and keep the key.
+    pub(super) fn switch(&mut self, next: Self) {
+        let key = std::mem::take(&mut self.key);
+        *self = Self { key, ..next };
+    }
+
+    fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
+        let kind = if path.ends_with("/item") {
+            Kind::Text
+        } else {
+            Kind::Number
+        };
+        let value = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path));
+        let value = match value {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(value) => value.to_string(),
+        };
+        Field {
+            path,
+            label,
+            kind,
+            value,
+            hint,
+        }
+    }
+
+    pub(super) fn sections(&self, template: Option<&Template>) -> Vec<Section> {
+        let plain = |title: &str, fields: Vec<Field>| Section {
+            title: title.into(),
+            fields,
+            list: None,
+        };
+        let names = |part: &str| -> Vec<String> {
+            self.values[part]
+                .as_object()
+                .map(|map| map.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let mut sections = Vec::new();
+        let mut seats: Vec<Field> = names("teams")
+            .into_iter()
+            .map(|team| {
+                self.field(
+                    format!("/values/teams/{team}"),
+                    format!("Seats of {team}"),
+                    None,
+                )
+            })
+            .collect();
+        if !self.values["players"].is_null() {
+            seats.push(self.field("/values/players".into(), "Most players".into(), None));
+        }
+        sections.push(plain("Teams", seats));
+        for (group, title) in [
+            ("phase", "Phases, in ticks (20 are one second)"),
+            ("objective", "Objective"),
+        ] {
+            let fields = template
+                .into_iter()
+                .flat_map(|t| &t.numbers)
+                .filter(|number| number.group == group)
+                .map(|n| {
+                    self.field(
+                        format!("/values/numbers/{}", n.name),
+                        n.label.clone(),
+                        Some(format!("{} to {}", n.min, n.max)),
+                    )
+                })
+                .collect();
+            sections.push(plain(title, fields));
+        }
+        for team in names("kits") {
+            let count = self.values["kits"][&team].as_array().map_or(0, Vec::len);
+            let fields = (0..count)
+                .flat_map(|index| {
+                    ["item", "quantity", "slot"].map(|part| {
+                        self.field(
+                            format!("/values/kits/{team}/{index}/{part}"),
+                            format!("{} {}", title(part), index + 1),
+                            None,
+                        )
+                    })
+                })
+                .collect();
+            sections.push(Section {
+                title: format!("Kit of {team}"),
+                fields,
+                list: Some(format!("kit-{team}")),
+            });
+        }
+        let rewards = names("rewards")
+            .into_iter()
+            .map(|name| {
+                self.field(
+                    format!("/values/rewards/{name}"),
+                    format!("Tokens for a {name}"),
+                    None,
+                )
+            })
+            .collect();
+        sections.push(plain("Rewards", rewards));
+        let markers = names("markers")
+            .into_iter()
+            .flat_map(|name| {
+                let marker = &self.values["markers"][&name];
+                let parts: &[&str] = if marker["kind"] == "zone" {
+                    &["min", "max"]
+                } else {
+                    &["at"]
+                };
+                parts
+                    .iter()
+                    .flat_map(|part| {
+                        [0, 1, 2].map(|axis| {
+                            let end = if *part == "at" { "" } else { part };
+                            self.field(
+                                format!("/values/markers/{name}/{part}/{axis}"),
+                                format!("{} {end} {}", title(&name), ["X", "Y", "Z"][axis])
+                                    .replace("  ", " "),
+                                None,
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        sections.push(Section {
+            title: "Map markers".into(),
+            fields: markers,
+            list: self.values["markers"]
+                .get("finish")
+                .map(|_| "checkpoints".into()),
+        });
+        sections.retain(|section| !section.fields.is_empty() || section.list.is_some());
+        sections
+    }
+
+    pub(super) fn set(&mut self, path: &str, text: String) {
+        if let Some(value) = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer_mut(path))
+        {
+            *value = Value::String(text);
+        }
+    }
+
+    fn checkpoints(&self) -> usize {
+        (1..)
+            .take_while(|n| !self.values["markers"][format!("checkpoint_{n}")].is_null())
+            .count()
+    }
+
+    /// Add a stack to a kit, or a checkpoint that a person then moves.
+    pub(super) fn add(&mut self, list: &str) {
+        if let Some(team) = list.strip_prefix("kit-") {
+            if let Some(kit) = self.values["kits"][team].as_array_mut() {
+                let slot = kit.len();
+                kit.push(json!({"item": "minecraft:bread", "quantity": 1, "slot": slot}));
+            }
+        } else {
+            let next = self.checkpoints() + 1;
+            let finish = self.values["markers"]["finish"].clone();
+            self.values["markers"][format!("checkpoint_{next}")] = finish;
+        }
+    }
+
+    pub(super) fn remove(&mut self, list: &str) {
+        if let Some(team) = list.strip_prefix("kit-") {
+            if let Some(kit) = self.values["kits"][team].as_array_mut() {
+                kit.pop();
+            }
+        } else {
+            // A course without any would get the template's own back.
+            let last = self.checkpoints();
+            if last > 1
+                && let Some(markers) = self.values["markers"].as_object_mut()
+            {
+                markers.remove(&format!("checkpoint_{last}"));
+            }
+        }
+    }
+
+    /// The control to focus for a problem: its field, or the first one below.
+    pub(super) fn target(&self, path: &str) -> String {
+        let mut found = path.to_owned();
+        if let Some(mut value) = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path))
+        {
+            loop {
+                let next = match value {
+                    Value::Object(map) => map
+                        .iter()
+                        .find(|(name, _)| *name != "kind")
+                        .map(|(name, value)| (name.clone(), value)),
+                    Value::Array(rows) => rows.first().map(|value| ("0".into(), value)),
+                    _ => None,
+                };
+                let Some((name, below)) = next else { break };
+                found = format!("{found}/{name}");
+                value = below;
+            }
+        }
+        control(&found)
+    }
+
+    /// Build the input. Text that is no number is a problem of its field.
+    pub(super) fn input(&self) -> Result<Value, Vec<Problem>> {
+        let mut values = self.values.clone();
+        let mut problems = Vec::new();
+        parse(&mut values, "/values", &mut problems);
+        if problems.is_empty() {
+            Ok(json!({
+                "template": self.template,
+                "key": self.key.trim(),
+                "name": self.name.trim(),
+                "seed": self.seed,
+                "values": values,
+            }))
+        } else {
+            Err(problems)
+        }
+    }
+}
+
+/// Buttons of a list, by the name of what they change.
+pub(super) fn list_label(list: &str, add: bool) -> String {
+    match (list.strip_prefix("kit-"), add) {
+        (Some(team), true) => format!("Add an item to the kit of {team}"),
+        (Some(team), false) => format!("Remove the last item of the kit of {team}"),
+        (None, true) => "Add a checkpoint".into(),
+        (None, false) => "Remove the last checkpoint".into(),
+    }
+}
+
+fn parse(value: &mut Value, path: &str, problems: &mut Vec<Problem>) {
+    match value {
+        Value::Object(map) => {
+            for (name, value) in map {
+                parse(value, &format!("{path}/{name}"), problems);
+            }
+        }
+        Value::Array(rows) => {
+            for (index, value) in rows.iter_mut().enumerate() {
+                parse(value, &format!("{path}/{index}"), problems);
+            }
+        }
+        Value::String(text) if !path.ends_with("/item") && !path.ends_with("/kind") => {
+            let text = text.trim();
+            let number = text.parse::<i64>().map(|n| json!(n)).ok().or_else(|| {
+                let number = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+                Some(json!(number))
+            });
+            match number {
+                Some(number) => *value = number,
+                None => problems.push(Problem {
+                    path: path.into(),
+                    message: "Enter a number".into(),
+                    entry: None,
+                }),
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> Form {
+        Form::saved(
+            "capture",
+            "hill",
+            "Hill",
+            1,
+            json!({
+                "players": null,
+                "teams": {"red": 4},
+                "numbers": {"target": 3},
+                "kits": {"red": [{"item": "minecraft:bread", "quantity": 1, "slot": 0}]},
+                "rewards": {"win": 10},
+                "markers": {
+                    "red": {"kind": "point", "at": [0.5, 64.0, 0.5]},
+                    "hill": {"kind": "zone", "min": [1, 64, 1], "max": [3, 70, 3]},
+                },
+            }),
+        )
+    }
+
+    #[test]
+    fn typed_text_becomes_the_value_of_its_field() {
+        let mut form = form();
+        form.set("/values/markers/red/at/0", "2.5".into());
+        form.set("/values/numbers/target", " 5 ".into());
+        form.set("/values/kits/red/0/item", "minecraft:stone".into());
+        let input = form.input().unwrap();
+        assert_eq!(
+            input["values"]["markers"]["red"]["at"],
+            json!([2.5, 64.0, 0.5])
+        );
+        assert_eq!(input["values"]["numbers"]["target"], 5);
+        assert_eq!(input["values"]["kits"]["red"][0]["item"], "minecraft:stone");
+    }
+
+    #[test]
+    fn a_problem_marks_its_field_and_leads_to_it() {
+        let mut form = form();
+        form.set("/values/teams/red", "many".into());
+        let found = form.input().unwrap_err();
+        assert_eq!(found[0].path, "/values/teams/red");
+        assert!(error_at(&found, "/values/teams/red").is_some());
+        assert_eq!(form.target("/values/teams/red"), "game-values-teams-red");
+
+        // The host names a whole marker. Its first field takes the focus.
+        let marker = [Problem {
+            path: "/values/markers/hill".into(),
+            message: "too small".into(),
+            entry: None,
+        }];
+        assert!(error_at(&marker, "/values/markers/hill/min/0").is_some());
+        assert!(error_at(&marker, "/values/markers/hill2/min/0").is_none());
+        let target = form.target(&marker[0].path);
+        assert!(
+            form.sections(None)
+                .iter()
+                .flat_map(|section| &section.fields)
+                .any(|field| control(&field.path) == target),
+            "{target}"
+        );
+    }
+
+    #[test]
+    fn lists_grow_and_shrink() {
+        let mut form = form();
+        form.add("kit-red");
+        assert_eq!(form.values["kits"]["red"][1]["slot"], 1);
+        form.remove("kit-red");
+        form.values["markers"]["finish"] =
+            json!({"kind": "zone", "min": [9, 64, 0], "max": [10, 70, 2]});
+        form.add("checkpoints");
+        form.add("checkpoints");
+        assert_eq!(form.checkpoints(), 2);
+        form.remove("checkpoints");
+        form.remove("checkpoints");
+        assert_eq!(form.checkpoints(), 1);
+    }
+}

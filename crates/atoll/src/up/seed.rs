@@ -12,17 +12,21 @@ use atoll_auth::Authenticator;
 use atoll_control::{
     Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
     GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
-    RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
+    RegisterNode, ResourceProfile, Resources, Revision, SetContentPolicy, SetNodePorts, Template,
+    WorldPolicy,
 };
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
-use atoll_store::{Storage, Store};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, TokenId};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-const ENVIRONMENT: &str = "dev";
+pub(super) const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
+/// Lobbies that `atoll up` has set to follow published content once. From
+/// then on the policy belongs to the operator, also when they clear it.
+const FOLLOWED: Table<GroupId, ()> = Table::new("up.followed_lobbies", 1);
 const BUDGET: Resources = Resources {
     cpu_millis: 2_500,
     memory_mib: 2_304,
@@ -209,6 +213,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         distro: LOBBY.into(),
         content_release: None,
         game: None,
+        game_manifest: None,
         pack: None,
         map: None,
         world: WorldPolicy::ReadOnly,
@@ -282,7 +287,9 @@ pub(super) async fn provision(
     let network_id = network.id;
     // The owner holds moderation.staff, so it moderates and manages the staff
     // directory in every network without an entry. Further staff get their
-    // limits through moderation.staff.set; nothing is written here.
+    // limits through moderation.staff.set; nothing is written here. Never
+    // replace a reviewed staff directory or enable address-wide actions by
+    // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;
@@ -311,6 +318,59 @@ pub(super) async fn provision(
             .map_or(replicas, |m| m.replicas),
         capacity: group.capacity.players,
     })
+}
+
+/// Add a port range to the local node. The first start reserves two free
+/// ports, one lobby and its replacement during a rollout. They stay, because
+/// a running lobby keeps its port. Repeating the same range changes nothing.
+pub(super) async fn add_ports(
+    registry: &Registry,
+    auth: &Authenticator,
+    seed: &Seed,
+    range: PortRange,
+) -> Result<(), ApiError> {
+    let setup = auth.context(Principal::new(
+        "local-setup",
+        ["network.read", "network.write"],
+    ));
+    let scope = json!({"network_id": seed.network_id});
+    let nodes: Vec<Node> = read(registry, &setup, "node.list", scope).await?;
+    let node = nodes
+        .into_iter()
+        .find(|n| n.id == seed.node_id)
+        .ok_or_else(conflicting_installation)?;
+    let ports = widen(&node.ports, range);
+    if ports == node.ports {
+        return Ok(());
+    }
+    apply::<Node>(
+        registry,
+        &setup,
+        "node.ports.set",
+        SetNodePorts {
+            network_id: seed.network_id,
+            node_id: seed.node_id,
+            ports,
+        },
+    )
+    .await
+    .map(drop)
+}
+
+// Ranges may not overlap, so those that touch the new one merge into it.
+fn widen(ports: &[PortRange], mut range: PortRange) -> Vec<PortRange> {
+    let mut kept = Vec::with_capacity(ports.len() + 1);
+    for &old in ports {
+        if old.first <= range.last && range.first <= old.last {
+            range.first = range.first.min(old.first);
+            range.last = range.last.max(old.last);
+        } else {
+            kept.push(old);
+        }
+    }
+    kept.push(range);
+    kept.sort_by_key(|r| r.first);
+    kept
 }
 
 async fn local_node(
@@ -407,7 +467,7 @@ async fn lobby(
         .await?;
     }
     let groups: Vec<Group> = read(registry, setup, "group.list", scope).await?;
-    match groups.into_iter().find(|g| g.name == LOBBY) {
+    let group = match groups.into_iter().find(|g| g.name == LOBBY) {
         Some(g)
             if g.kind == GroupKind::Lobby
                 && g.environment == ENVIRONMENT
@@ -415,10 +475,13 @@ async fn lobby(
         {
             // The local agent has not started yet. After downtime its last
             // heartbeat can be stale. Supervision reconciles after reconnect.
-            Ok(g)
+            g
         }
-        Some(_) => Err(conflicting_installation()),
+        Some(_) => return Err(conflicting_installation()),
         None => {
+            // The bundled lobby follows the default Kraken environment, so a
+            // published release reaches it without any further step. One
+            // change does both, so an interrupted start leaves neither.
             apply(
                 registry,
                 setup,
@@ -433,17 +496,73 @@ async fn lobby(
                     policy: Some(Policy::Fixed { replicas: 1 }),
                     placement: None,
                     capacity: None,
+                    follow: Some(ENVIRONMENT.into()),
                 },
             )
-            .await
+            .await?
         }
+    };
+    let pinned = template
+        .revisions
+        .get(&group.revision)
+        .is_some_and(|manifest| manifest.content_release.is_some());
+    follow_once(registry, setup, store, network_id, group, pinned).await
+}
+
+// A lobby from before content policies existed starts to follow like a new
+// one. A release that an operator pinned by hand stays.
+async fn follow_once(
+    registry: &Registry,
+    setup: &Context,
+    store: &Store,
+    network_id: NetworkId,
+    mut group: Group,
+    pinned: bool,
+) -> Result<Group, ApiError> {
+    let id = group.id;
+    if store.read(|tx| tx.get(FOLLOWED, &id))?.is_some() {
+        return Ok(group);
     }
+    if group.content.is_none() && !pinned {
+        let policy = SetContentPolicy {
+            network_id,
+            group_id: id,
+            follow: Some(ENVIRONMENT.into()),
+            accept_replacement: false,
+        };
+        match apply(registry, setup, "group.content.set", policy).await {
+            Ok(updated) => group = updated,
+            // Such as a lobby with writable worlds. It runs as before.
+            Err(error) if error.code == ErrorCode::InvalidInput => {
+                tracing::warn!(%error, "the lobby does not follow published content");
+                return Ok(group);
+            }
+            Err(error) => return Err(error),
+        }
+        tracing::info!("the lobby now follows content published to dev");
+    }
+    store.write(|tx| {
+        tx.put(FOLLOWED, &id, &(), None)?;
+        Ok(())
+    })?;
+    Ok(group)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use atoll_control::{Instance, Phase, ScaleGroup};
+
+    #[test]
+    fn an_added_port_range_keeps_the_reserved_ports() {
+        let range = |first, last| PortRange { first, last };
+        let old = [range(50_000, 50_000), range(50_010, 50_010)];
+        let added = widen(&old, range(25_600, 25_631));
+        assert_eq!(added, [range(25_600, 25_631), old[0], old[1]]);
+        assert_eq!(widen(&added, range(25_600, 25_631)), added);
+        let merged = widen(&added, range(50_005, 50_020));
+        assert_eq!(merged, [added[0], old[0], range(50_005, 50_020)]);
+    }
 
     #[tokio::test]
     async fn existing_lobby_waits_for_current_inventory_before_retry() -> anyhow::Result<()> {
@@ -547,6 +666,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lobby_from_an_earlier_version_starts_to_follow_once() -> anyhow::Result<()> {
+        const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let registry = atoll_auth::registry()?;
+        let auth = Authenticator::new(store.clone());
+        let first = provision(data.path(), &store, &auth, &registry).await?;
+        let setup = auth.context(Principal::new(
+            "local-setup",
+            ["network.read", "network.write", "network.scale"],
+        ));
+        let read_group = async |id: GroupId| {
+            let input = json!({"network_id": first.network_id, "group_id": id});
+            read::<Group>(&registry, &setup, "group.get", input).await
+        };
+        let template = read_group(first.group_id).await?.template_id;
+        let other: Group = apply(
+            &registry,
+            &setup,
+            "group.create",
+            CreateGroup {
+                network_id: first.network_id,
+                name: "second".into(),
+                environment: ENVIRONMENT.into(),
+                kind: GroupKind::Lobby,
+                template_id: template,
+                revision: 1,
+                policy: Some(Policy::Fixed { replicas: 0 }),
+                placement: None,
+                capacity: None,
+                follow: None,
+            },
+        )
+        .await?;
+        // Stored state as an earlier version left it, with or without a pin.
+        let downgrade = |pin: Option<atoll_types::ReleaseId>| {
+            store.write(|tx| {
+                let mut state = tx.get(DESIRED, &first.network_id)?.unwrap().value;
+                state["groups"][first.group_id.to_string()]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("content");
+                state["templates"][template.to_string()]["revisions"]["1"]["content_release"] =
+                    json!(pin);
+                tx.put(DESIRED, &first.network_id, &state, None)?;
+                tx.delete(FOLLOWED, &first.group_id, None)?;
+                Ok(())
+            })
+        };
+        downgrade(None)?;
+        assert!(read_group(first.group_id).await?.content.is_none());
+        provision(data.path(), &store, &auth, &registry).await?;
+        let lobby = read_group(first.group_id).await?;
+        assert_eq!(
+            lobby.content.map(|c| c.follow).as_deref(),
+            Some(ENVIRONMENT)
+        );
+        assert!(read_group(other.id).await?.content.is_none());
+        // Only once: the operator's decision holds from then on.
+        let clear = SetContentPolicy {
+            network_id: first.network_id,
+            group_id: first.group_id,
+            follow: None,
+            accept_replacement: false,
+        };
+        apply::<Group>(&registry, &setup, "group.content.set", clear).await?;
+        provision(data.path(), &store, &auth, &registry).await?;
+        assert!(read_group(first.group_id).await?.content.is_none());
+        // A release pinned by hand was a decision as well.
+        downgrade(Some(atoll_types::ReleaseId::generate()))?;
+        provision(data.path(), &store, &auth, &registry).await?;
+        assert!(read_group(first.group_id).await?.content.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn repeated_setup_keeps_the_node_pins_and_operator_policy() -> anyhow::Result<()> {
         let data = tempfile::tempdir()?;
         let store = Store::open(data.path())?;
@@ -560,6 +755,27 @@ mod tests {
             read(&registry, &first.context, "instance.list", scope.clone()).await?;
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].phase, Phase::Assigned);
+        // The first lobby follows from the start. A restart must not turn
+        // this on again after an operator cleared it.
+        let group = json!({"network_id":first.network_id,"group_id":first.group_id});
+        let lobby: Group = read(&registry, &first.context, "group.get", group.clone()).await?;
+        assert_eq!(
+            lobby.content.map(|c| c.follow).as_deref(),
+            Some(ENVIRONMENT)
+        );
+        let setup = auth.context(Principal::new("local-setup", ["network.write"]));
+        apply::<Group>(
+            &registry,
+            &setup,
+            "group.content.set",
+            SetContentPolicy {
+                network_id: first.network_id,
+                group_id: first.group_id,
+                follow: None,
+                accept_replacement: false,
+            },
+        )
+        .await?;
         apply::<Group>(
             &registry,
             &first.context,
@@ -578,6 +794,8 @@ mod tests {
         assert_eq!(next.network_id, first.network_id);
         assert_eq!(next.node_id, first.node_id);
         assert_eq!(next.group_id, first.group_id);
+        let lobby: Group = read(&registry, &next.context, "group.get", group).await?;
+        assert!(lobby.content.is_none());
         assert!(next.forwarding == first.forwarding && next.node_token == first.node_token);
         let templates: Vec<Template> =
             read(&registry, &next.context, "template.list", scope).await?;

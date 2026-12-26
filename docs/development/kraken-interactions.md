@@ -1,9 +1,11 @@
-# Kraken menus and NPCs
+# Kraken menus, NPCs and holograms
 
 The [interaction types](../../crates/atoll-kraken/src/builtin/interactions/mod.rs)
-describe inventory pages, skins and conversations. Both version 1 schemas use
-the [Kraken draft, review and release flow](kraken-operations.md). Rendering,
-player admission and spawning belong to the host. Replace the sample IDs
+describe inventory pages, NPCs with skins and conversations, and floating text.
+All schemas use the
+[Kraken draft, review and release flow](kraken-operations.md). How a server
+shows them is described under
+[NPCs, holograms and dialogues](../architecture/hud-menu-runtime.md#npcs-holograms-and-dialogues). Replace the sample IDs
 and asset hash with real entries and a verified skin in the same network.
 
 ## Menu
@@ -59,6 +61,11 @@ grid. Omit an icon's action for decoration. An optional `background` has a
 `font` content ID and a `glyph` name that must select a bitmap in that
 exact font revision. Page navigation is local to the inventory.
 
+Optional `opened_by` lists up to 16 distinct [custom items](custom-items.md)
+by content ID, for example `"opened_by": ["cnt_01J00000000000000000000001"]`.
+A player who uses one of them opens the menu. The item's own `permission` node
+decides who may use it.
+
 ## NPC
 
 Save this guide under `hub:guide` with schema `atoll.npc`. The first reply
@@ -72,6 +79,13 @@ opens the menu above. The second continues the conversation.
     "path": "hub:skins/guide.png",
     "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
+  "placements": [
+    {
+      "place": {"kind": "map", "map": "duel"},
+      "position": [8.5, 64, 12.5],
+      "yaw": 180
+    }
+  ],
   "dialogue": [
     {
       "id": "welcome",
@@ -101,15 +115,83 @@ opens the menu above. The second continues the conversation.
 }
 ```
 
-A skin uses the [asset reference format](../../crates/atoll-content/src/identity.rs)
-and a namespaced PNG path of at most 256 bytes. The asset pipeline verifies the
-image bytes. Optional `on_click` binds a direct interaction. Dialogue starts
-at the first node. Each of the 1–64 nodes has a unique ID and up to eight
+The optional `skin` uses the [asset reference format](../../crates/atoll-content/src/identity.rs)
+and a namespaced PNG path of at most 256 bytes. The image must be 64 by 64
+pixels. It travels in the release's resource pack, and nothing is fetched from
+an account service. `slim` selects slim arms. Without a skin, and for a player
+without the pack, the client shows a default player look.
+
+Optional `on_click` binds a direct interaction and takes the place of the
+dialogue. Dialogue starts at the first node. Each of the 1–64 nodes has a unique ID and up to eight
 replies. Each reply either visits a child by ID or ends with one action.
 A leaf ends the conversation. The validator rejects cycles, shared children,
-missing links and orphan nodes.
+missing links and orphan nodes. A placed NPC may have at most 16 nodes from the
+opening to an end.
 
-Both schemas reuse [viewer bindings, required locales and packaged fallback
+`placements` lists up to 16 spots. `place` names a permanent map, a match map
+or a server template, as for a [sound emitter](sounds.md). `position`
+holds world coordinates in blocks, and `yaw` the facing in degrees: 0 south, 90
+west, 180 north, -90 east. `world` names another dimension than the server's
+default one. `view_range` limits how far players see the NPC, from 4 to 128
+blocks, 48 by default. An NPC without a placement is not shown.
+
+Skins from the pack, `placements` and `view_range` need version 3 of the schema.
+
+## Hologram
+
+Save this sign under `hub:welcome` with schema `atoll.hologram`. It shows two
+lines in the viewer's language and opens the menu on a click.
+
+```json
+{
+  "locales": {"network_default": "en", "required": ["en", "de"]},
+  "lines": [
+    {
+      "translations": {"en": "<color:gold>Welcome, <player></color>", "de": "<color:gold>Willkommen, <player></color>"},
+      "packaged": "<color:gold>Welcome, <player></color>"
+    },
+    {
+      "translations": {"en": "Click to play", "de": "Klicke zum Spielen"},
+      "packaged": "Click to play"
+    }
+  ],
+  "line_width": 200,
+  "view_range": 32,
+  "on_click": {"kind": "open_menu", "menu": "cnt_01J00000000000000000000010"},
+  "placements": [
+    {
+      "place": {"kind": "map", "map": "duel"},
+      "position": [8.5, 66, 8.5]
+    }
+  ]
+}
+```
+
+A hologram has 1–16 lines of at most 256 UTF-16 units each. The client wraps
+a line after `line_width` pixels, from 16 to 1024 and 200 by default. The text
+turns to each viewer unless `follow_viewer` is false. Then it keeps the `yaw`
+of its place. The position is the middle of the lowest line. Placements and
+`view_range` work as for an NPC.
+
+## Shown by a game
+
+An NPC or hologram with `"hidden": true` stays away until the game of a match
+shows it: `ctx.show_figure("cnt_…")` in the [game SDK](kraken-games.md), with
+the capability `figures` in the game's manifest. `ctx.remove_figure` takes it
+away again. Both reach only the game's own match and only entries of the same
+release that have a place on its map.
+
+## Limits per place
+
+One map or server template holds at most 128 NPCs and holograms, counted over
+all entries of a release. All places of a release together hold at most 1024.
+Validation refuses a release with more.
+
+The whole text of a hologram, and the name of an NPC, take at most 4 KiB as
+the client gets them. For a hologram each line counts in its longest language.
+Formatting counts as well: a gradient takes about 28 bytes for each letter.
+
+All schemas reuse [viewer bindings, required locales and packaged fallback
 text](kraken-presentations.md). Titles, names and labels fit one line of
 64 UTF-16 units and 270 estimated pixels. Dialogue uses the message budget.
 Use a typed action for each click. Inline click tags are rejected in every
@@ -125,23 +207,31 @@ authored payload cannot supply a capability or register an operation.
 
 | Action kind | Destination fields | Default required capability |
 | --- | --- | --- |
-| `open_menu` | `menu` content ID | `menus.open` |
-| `emit_event` | `game` content ID and declared `event` | `games.emit` |
-| `give_kit` | `kit` content ID | `kits.give` |
+| `open_menu` | `menu` content ID | `cms.write` |
+| `emit_event` | `game` content ID and declared `event` | `cms.write` |
+| `give_kit` | `kit` content ID | `cms.write` |
 | `give_reward` | `reward` content ID | `rewards.give` |
-| `transfer` | `network` settings content ID and logical `route` | `routes.transfer` |
-| `run_operation` | `operation` registry name and `parameters` object | Individually registered, none by default |
+| `transfer` | `network` settings content ID and logical `route` | `cms.write` |
+| `run_operation` | `operation` registry name and `parameters` object | `cms.write` until the first registration, then individually registered |
+
+The built-in developer and admin roles hold `cms.write`. No built-in role holds
+`rewards.give`, because no server carries out that action yet. A fresh
+installation refuses it when a menu is saved.
+
+By default a menu may name every operation. That grants nothing: the control
+plane runs only [operations an operator approved](../architecture/hud-menu-runtime.md#operations),
+and checks the parameters against that approval at the click.
 
 For each destination kind, the capability applies to all correctly typed
 destinations in the pinned graph until the first explicit registration for
-that kind. Use `set_permission(DestinationKind::OpenMenu, "cms.write")` to
+that kind. Use `set_permission(DestinationKind::OpenMenu, "menus.open")` to
 change the menu authoring capability. With `register_menu`, `register_event`,
 `register_kit`, `register_reward` or `register_route`, only listed destinations
 of that kind are allowed, each with its own capability. Register up to 256
 distinct targets per kind. Game events and routes must also exist in the
 selected game and network settings revisions.
 
-Only expose approved [registered operations](../adr/0005-operation-registry.md)
+To limit authors further, register the operations they may name. Only expose approved [registered operations](../adr/0005-operation-registry.md)
 with their actual capabilities and compatible parameter domains. For example,
 `register_operation("system.info", "system.read", Default::default())`
 permits `{"kind":"run_operation","operation":"system.info","parameters":{}}`.

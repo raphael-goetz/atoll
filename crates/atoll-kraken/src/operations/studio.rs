@@ -48,6 +48,9 @@ pub struct Delivery {
     downloaded: Option<u64>,
     staged: Option<u64>,
     active: Option<u64>,
+    /// Release of the active generation, absent before the first activation
+    /// and after retention removed it.
+    active_release: Option<ReleaseId>,
     rejected: Option<u64>,
     reason: Option<String>,
 }
@@ -82,12 +85,23 @@ impl Query for ListConsumers {
                 Phase::Rejected(e) => Some(e.message.clone()),
                 _ => None,
             });
+            let active = state.active.map(|ack| ack.generation);
+            let active_release = match active {
+                Some(generation) => tx
+                    .get(
+                        release::GENERATIONS,
+                        &(cms.network, scope.1.clone(), generation),
+                    )?
+                    .map(|row| row.value),
+                None => None,
+            };
             items.push(Delivery {
                 consumer,
                 desired: state.desired,
                 downloaded: state.downloaded.map(|ack| ack.generation),
                 staged: state.staged.map(|ack| ack.generation),
-                active: state.active.map(|ack| ack.generation),
+                active,
+                active_release,
                 rejected: state.rejected.map(|ack| ack.generation),
                 reason,
             });
@@ -308,7 +322,7 @@ impl Change for RegisterSchema {
         }
         // These types have their own validators, renderer bindings or
         // compiler contracts. A custom document cannot install one of them.
-        if builtin::validation::supported(&schema.id)
+        if builtin::validation::supported(&schema.id, schema.version)
             || matches!(
                 schema.id.as_str(),
                 builtin::MESSAGE
@@ -316,11 +330,15 @@ impl Change for RegisterSchema {
                     | builtin::TAB_LIST
                     | builtin::MOTD
                     | builtin::SERVER_LIST
+                    | builtin::FURNITURE
                     | builtin::ITEM
                     | builtin::BLOCK
                     | builtin::FONT
                     | builtin::HUD
                     | builtin::MOB
+                    | builtin::RIG
+                    | builtin::SOUND
+                    | builtin::SOUND_EMITTER
             )
         {
             let mut error = invalid("choose a custom schema ID outside the built-in families");
@@ -393,7 +411,9 @@ mod tests {
             let output = cms.store.write(|tx| Ok((prepared.apply)(tx))).unwrap()?;
             Ok(serde_json::to_value(output).unwrap())
         }
-        use super::super::search::{InstallInteractionSchemas, InstallPackSchemas};
+        use super::super::search::{
+            InstallGameplaySchemas, InstallInteractionSchemas, InstallPackSchemas,
+        };
         let staff = Actor {
             account: AccountId::generate(),
             agent: None,
@@ -407,10 +427,25 @@ mod tests {
         assert_eq!(install(delegated).unwrap_err().code, ErrorCode::Forbidden);
         assert_eq!(
             install(staff).unwrap()["added"],
-            json!([builtin::MENU, builtin::NPC])
+            json!([builtin::MENU, builtin::NPC, builtin::HOLOGRAM])
         );
         // A repeat installs nothing new and succeeds.
         assert_eq!(install(staff).unwrap()["added"], json!([]));
+        for added in [
+            json!([
+                builtin::GAME,
+                builtin::MAP,
+                builtin::KIT,
+                builtin::REWARD,
+                builtin::NETWORK_SETTINGS
+            ]),
+            json!([]),
+        ] {
+            assert_eq!(
+                run(&cms, InstallGameplaySchemas {}, staff).unwrap()["added"],
+                added
+            );
+        }
         run(&cms, InstallPackSchemas {}, staff).unwrap();
         let icon = cms
             .create(
@@ -426,7 +461,7 @@ mod tests {
         cms.create(
             "hub:shop".parse().unwrap(),
             builtin::MENU,
-            1,
+            builtin::INTERACTION_VERSION,
             json!({
                 "locales": {"network_default": "en", "required": []},
                 "pages": [{

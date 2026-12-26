@@ -15,6 +15,7 @@ mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod content;
 mod equipment;
+mod furniture;
 mod game;
 #[cfg(not(target_arch = "wasm32"))]
 mod hud;
@@ -22,8 +23,12 @@ mod interactions;
 #[cfg(not(target_arch = "wasm32"))]
 mod item;
 mod locale;
+#[cfg(not(target_arch = "wasm32"))]
+mod mob;
 mod network;
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound;
 mod status;
 pub mod validation;
 
@@ -31,7 +36,7 @@ use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Diagnostic, valid_placeholder};
 #[cfg(not(target_arch = "wasm32"))]
-use atoll_store::Storage;
+use atoll_store::{ReadTransaction, Storage};
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_types::{ApiError, ContentId, ErrorCode};
 use schemars::schema_for;
@@ -46,6 +51,7 @@ pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use content::check_key;
 pub use equipment::*;
+pub use furniture::*;
 pub use game::*;
 pub use interactions::*;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
@@ -55,6 +61,12 @@ pub use status::*;
 
 /// First version of the built-in schemas.
 pub const VERSION: u32 = 1;
+/// Version of the menu and NPC schemas. Version 1 could not name an operation
+/// and needed grants that no built-in role holds. Its entries stay valid.
+pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the NPC schema. Version 3 adds places, a view range and slim
+/// arms, and makes the skin optional. Entries of the first two stay valid.
+pub const NPC_VERSION: u32 = 3;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -63,8 +75,26 @@ pub const BLOCK: &str = "atoll.block";
 pub const FONT: &str = "atoll.font";
 /// HUD referencing fonts by permanent ID and glyphs by name.
 pub const HUD: &str = "atoll.hud";
+/// Sound event with weighted recordings.
+pub const SOUND: &str = "atoll.sound";
+/// Placed sound with an area and a schedule.
+pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
+/// Animated Blockbench model that mobs refer to by permanent ID.
+pub const RIG: &str = "atoll.rig";
+/// Schemas whose definitions become part of a Java pack. See [in_pack] for
+/// NPCs and furniture, which only join it since [NPC_VERSION] and
+/// [FURNITURE_VERSION].
+pub const PACK_SCHEMAS: [&str; 8] = [FONT, HUD, BLOCK, ITEM, RIG, MOB, SOUND, SOUND_EMITTER];
+/// Whether an entry of this schema and version becomes part of a Java pack.
+/// A release without any of them needs no pack.
+pub fn in_pack(schema: &str, version: u32) -> bool {
+    PACK_SCHEMAS.contains(&schema)
+        || schema == NPC && version >= NPC_VERSION
+        || schema == FURNITURE && version >= FURNITURE_VERSION
+}
+
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -140,7 +170,8 @@ pub enum Scope {
 pub struct BindingCatalog {
     viewer: Types,
     public: Types,
-    groups: std::collections::BTreeSet<atoll_types::GroupId>,
+    // None accepts every group ID. The router refuses one that is unknown.
+    groups: Option<std::collections::BTreeSet<atoll_types::GroupId>>,
     actions: ActionCatalog,
 }
 
@@ -166,7 +197,7 @@ impl Default for BindingCatalog {
         Self {
             viewer,
             public,
-            groups: Default::default(),
+            groups: None,
             actions: ActionCatalog::default(),
         }
     }
@@ -215,7 +246,11 @@ impl BindingCatalog {
             block_schema(),
             font_schema(),
             hud_schema(),
+            rig_schema(),
             mob_schema(),
+            sound_schema(),
+            sound_emitter_schema(),
+            furniture_schema(&self.actions),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -224,10 +259,25 @@ impl BindingCatalog {
         let mut network = definition::<NetworkSettings>(NETWORK_SETTINGS, "Network settings");
         network.json_schema[GROUPS] = json!(self.groups);
         schemas.push(network);
-        for mut schema in [
-            definition::<Menu>(MENU, "Menu"),
-            definition::<Npc>(NPC, "NPC"),
+        for (mut schema, version) in [
+            (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
+            (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
+            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
         ] {
+            schema.version = version;
+            schema.migrations = (VERSION..version)
+                .map(|older| (older, "unchanged".into()))
+                .collect();
+            // The action type is shared, and its text belongs to the installed
+            // menu schema, which must not change.
+            let clickers = match schema.id.as_str() {
+                NPC => Some("click the NPC or choose the reply in its dialogue"),
+                HOLOGRAM => Some("click the hologram"),
+                _ => None,
+            };
+            if let Some(clickers) = clickers {
+                describe_approval(&mut schema.json_schema, clickers);
+            }
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);
@@ -259,20 +309,99 @@ impl BindingCatalog {
     }
 }
 
+/// Say in the field text of `run_operation` who an approval covers.
+fn describe_approval(schema: &mut Json, clickers: &str) {
+    let variants = schema.pointer_mut("/$defs/Action/oneOf");
+    for variant in variants.and_then(Json::as_array_mut).into_iter().flatten() {
+        if variant["properties"]["kind"]["const"] == "run_operation" {
+            variant["description"] = json!(format!(
+                "Invoke an explicitly approved operation with exactly its declared inputs. The approval holds for every player who can {clickers}."
+            ));
+        }
+    }
+}
+
 fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     let mut schema = Schema::new(id, VERSION, schema_for!(T).into());
     schema.editor.label = label.into();
     schema
 }
 
-pub(crate) fn pack_schemas() -> [Schema; 5] {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pack_schemas() -> [Schema; 9] {
     [
         item_schema(),
         block_schema(),
         font_schema(),
         hud_schema(),
+        rig_schema(),
         mob_schema(),
+        sound_schema(),
+        sound_emitter_schema(),
+        furniture_schema(&ActionCatalog::default()),
     ]
+}
+
+fn furniture_schema(actions: &ActionCatalog) -> Schema {
+    let mut schema = definition::<Furniture>(FURNITURE, "Furniture");
+    schema.version = FURNITURE_VERSION;
+    schema.json_schema[ACTIONS] = json!(actions);
+    schema
+}
+
+fn sound_schema() -> Schema {
+    definition::<atoll_content::Sound>(SOUND, "Sound")
+}
+
+fn sound_emitter_schema() -> Schema {
+    definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
+}
+
+/// Does a stored built-in schema have the fields this build installs? A
+/// network may still hold an earlier definition under the same version. The
+/// bindings, actions and groups are left out, as a network may customise
+/// them, and so are descriptions, which change no field. Any other schema
+/// family counts as current.
+pub fn is_current(stored: &Schema) -> bool {
+    let mut installed = BindingCatalog::default().schemas();
+    let Some(installed) = installed.iter_mut().find(|s| s.id == stored.id) else {
+        return true;
+    };
+    let mut stored = stored.clone();
+    for schema in [&mut *installed, &mut stored] {
+        if let Some(body) = schema.json_schema.as_object_mut() {
+            for key in [BINDINGS, ACTIONS, GROUPS] {
+                body.remove(key);
+            }
+        }
+        strip_descriptions(&mut schema.json_schema);
+    }
+    *installed == stored
+}
+
+/// Remove the `description` annotation of a schema and everything below it.
+/// A field that is called `description` stays, and so does literal data.
+fn strip_descriptions(schema: &mut Json) {
+    match schema {
+        Json::Array(schemas) => schemas.iter_mut().for_each(strip_descriptions),
+        Json::Object(keywords) => {
+            keywords.remove("description");
+            for (keyword, value) in keywords {
+                match (keyword.as_str(), value) {
+                    ("properties" | "patternProperties" | "$defs", Json::Object(named)) => {
+                        named.values_mut().for_each(strip_descriptions);
+                    }
+                    ("default" | "const" | "enum" | "examples", _) => {}
+                    (_, value) => strip_descriptions(value),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rig_schema() -> Schema {
+    definition::<atoll_content::Rig>(RIG, "Animated model")
 }
 
 fn mob_schema() -> Schema {
@@ -298,9 +427,61 @@ fn hud_schema() -> Schema {
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
     /// Install the complete set atomically. Safe to repeat on startup with
-    /// identical schemas. A conflicting schema or binding catalog is an error.
+    /// identical schemas. A saved version may differ in editor metadata only.
+    /// Any other difference is a conflict that names the schema.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
+    }
+
+    /// Install the families of this catalog that the network does not have.
+    /// Installed versions are immutable, so the ones that differ from this
+    /// build stay in place and are only named.
+    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<BuiltinSync> {
+        let sync = self
+            .store
+            .read(|tx| BuiltinSync::compare(tx, self.network, catalog.schemas()))?;
+        if !sync.missing.is_empty() {
+            self.install_schemas(&sync.missing, true)?;
+        }
+        Ok(sync)
+    }
+}
+
+/// Difference between the built-in types of this build and a network.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub struct BuiltinSync {
+    pub(crate) missing: Vec<Schema>,
+    /// IDs of types that the network has in this version with another
+    /// definition, usually from an earlier build. Editor metadata alone does
+    /// not count.
+    pub differing: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BuiltinSync {
+    /// IDs of the types that the network did not have.
+    pub fn added(&self) -> Vec<String> {
+        self.missing.iter().map(|def| def.id.clone()).collect()
+    }
+
+    pub(crate) fn compare(
+        tx: &impl ReadTransaction,
+        network: atoll_types::NetworkId,
+        schemas: Vec<Schema>,
+    ) -> atoll_store::Result<Self> {
+        let mut sync = Self::default();
+        for schema in schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            match tx.get(crate::storage::SCHEMAS, &key)? {
+                None => sync.missing.push(schema),
+                Some(saved) if !schema.matches_saved(&saved.value) => {
+                    sync.differing.push(schema.id);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(sync)
     }
 }
 
@@ -413,7 +594,7 @@ pub(crate) fn validate(
     payload: &Json,
     allows: &dyn Fn(&str) -> bool,
 ) -> crate::Result<Vec<crate::Dependency>> {
-    if validation::supported(&schema.id) {
+    if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
     if schema.version == atoll_content::SCHEMA_VERSION {
@@ -422,6 +603,10 @@ pub(crate) fn validate(
             BLOCK => return block::dependencies(id, payload),
             FONT => return hud::font_dependencies(id, payload),
             HUD => return hud::hud_dependencies(id, payload),
+            RIG => return mob::rig_dependencies(id, payload),
+            MOB => return mob::mob_dependencies(id, payload),
+            SOUND => return sound::dependencies(id, payload),
+            SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
             _ => {}
         }
     }

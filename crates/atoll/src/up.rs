@@ -2,6 +2,7 @@
 //! Node and game lifetimes are independent of the public listener.
 
 mod agent;
+mod build;
 mod packs;
 mod seed;
 mod status;
@@ -16,13 +17,13 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::Authenticator;
 use atoll_control::{
-    Assignment, Group, GroupRef, Instance, Intent, Phase, RoutingPublication, Shutdown,
+    Assignment, Group, GroupRef, Instance, Intent, Phase, PortRange, RoutingPublication, Shutdown,
 };
 use atoll_node::Orphan;
 use atoll_ops::{Applied, Registry};
 use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
-    sanctions::{EdgeConfig, local_authority},
+    sanctions::{EdgeConfig, local_authority_with},
 };
 use atoll_store::{EventStream, ReadTransaction, Storage, Subscription};
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, Timestamp};
@@ -50,8 +51,12 @@ pub(super) fn command() -> Command {
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
-            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
+            arg!(--"lobby-pack" <RELEASE> "Offer this published Java pack on the bundled lobby instead of the pack of its content")
                 .value_parser(value_parser!(atoll_types::ReleaseId)),
+        )
+        .arg(
+            arg!(--"game-ports" <RANGE> "Add loopback ports for more game servers on the local node, such as 25600-25631")
+                .value_parser(port_range),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
         .arg(
@@ -74,6 +79,20 @@ fn socket(value: &str) -> Result<SocketAddr, &'static str> {
             .into());
     }
     value.parse().map_err(|_| invalid)
+}
+
+fn port_range(value: &str) -> Result<PortRange, &'static str> {
+    let invalid = "Use the first and last port, such as 25600-25631";
+    let (first, last) = value.split_once('-').ok_or(invalid)?;
+    let port = |text: &str| text.parse::<u16>().map_err(|_| invalid);
+    let range = PortRange {
+        first: port(first)?,
+        last: port(last)?,
+    };
+    if range.first == 0 || range.last < range.first {
+        return Err(invalid);
+    }
+    Ok(range)
 }
 
 pub(super) fn status_command() -> Command {
@@ -145,16 +164,36 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    // A new network can hold every kind of content at once. Later runs add the
+    // types that this build brings and leave installed ones alone.
+    atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
+    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
+    // The proxy runs the same content environment as the bundled lobby.
+    let (consumer, content) = atoll_proxy::content::follow(atoll_proxy::content::FollowConfig {
+        store: store.clone(),
+        network: seed.network_id,
+        environment: seed::ENVIRONMENT.into(),
+        consumer: format!("proxy.{proxy_id}"),
+        cache: seed.proxy_dir.join("content"),
+    });
     let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    if let Some(&range) = args.get_one::<PortRange>("game-ports") {
+        seed::add_ports(&registry, &auth, &seed, range).await?;
+    }
     // The listener checks the committed head over HTTP before accepting Java.
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
+    let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
+    let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
+    let games = crate::games::lab(&store)?;
     let router = service
+        .with_builds(atoll_ops::build::Builds(builds.clone()))
+        .with_games(games.clone())
         .with_chat_history(chat.history())
         .router()
         .merge(studio);
-    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
-    let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
+    let (authority, token) =
+        local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
     let router = router
         .merge(authority)
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -191,7 +230,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     )
     .await
     .map_err(proxy_error)?
-    .with_authority(seats);
+    .with_authority(seats)
+    .with_content(content)
+    .with_local_commands(Arc::new(build::Commands(builds.clone())));
+    players.attach(proxy.switches());
     let proxy = match packs {
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
@@ -225,10 +267,16 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
+        () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
-        result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
+        () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
+        result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,
+        result = builds.clone().serve() => result.map_err(|error| {
+            tracing::error!(%error, "the build worlds stopped");
+            unavailable("Build worlds stopped")
+        }),
     };
 
     // Dropping the proxy closes admissions and existing Java connections.
@@ -237,6 +285,14 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let drained = timeout(Duration::from_secs(30), drain(&registry, &seed, &mut node))
         .await
         .unwrap_or_else(|_| Err(unavailable("Timed out waiting for instance exit reports")));
+    let saved = builds
+        .close()
+        .await
+        .map_err(|projects| build::unsaved(&projects));
+    if let Err(error) = &saved {
+        // Another failure may win below, and this one must not get lost.
+        tracing::error!("{}", error.message);
+    }
     let stopped = node.stop().await;
     if stopped.is_err() {
         // Nothing here can stop a server that outlived its monitor.
@@ -260,7 +316,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
             .map_err(|_| unavailable("Cannot confirm local monitor exits"))?;
     }
     server.abort();
-    outcome.and(drained).and(stopped)
+    outcome.and(drained).and(saved).and(stopped)
 }
 
 /// Server processes that outlived their monitors. The node holds back each
@@ -284,6 +340,30 @@ async fn reconcile(registry: &Registry, seed: &Seed) -> Result<(), ApiError> {
     )
     .await
     .map(drop)
+}
+
+/// Start the lobby again after a restart. A rollout that the previous
+/// shutdown interrupted owns the group's capacity, so its controller restores
+/// the lobby instead. Returns whether this call did it.
+async fn reconcile_startup(
+    registry: &Registry,
+    seed: &Seed,
+    startup: Instant,
+) -> Result<bool, ApiError> {
+    let Err(error) = reconcile(registry, seed).await else {
+        return Ok(true);
+    };
+    let target = json!({"network_id": seed.network_id, "group_id": seed.group_id});
+    let group: Group = seed::read(registry, &seed.context, "group.get", target).await?;
+    // Between the two calls the controller may also have finished it.
+    if error.code == ErrorCode::Conflict
+        && startup.elapsed() <= Duration::from_secs(90)
+        && group.rollout.is_some()
+    {
+        tracing::info!("Waiting for the interrupted rollout to restore the lobby");
+        return Ok(false);
+    }
+    Err(error)
 }
 
 async fn instances(
@@ -368,6 +448,7 @@ async fn local_inventory(
     }))
 }
 
+#[expect(clippy::too_many_arguments, reason = "the one loop that joins them")]
 async fn supervise(
     registry: &Registry,
     seed: &Seed,
@@ -375,6 +456,8 @@ async fn supervise(
     status: &mut Status,
     mut publisher: DirectoryPublisher,
     mut changes: Subscription,
+    guests: &build::Guests,
+    mut worlds: tokio::sync::watch::Receiver<Vec<atoll_build::HostedServer>>,
 ) -> Result<(), ApiError> {
     let started = Timestamp::now();
     let mut launched = Instant::now();
@@ -411,9 +494,11 @@ async fn supervise(
             startup = Instant::now();
         }
         let now = Timestamp::now();
-        let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
+        let mut backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
         // Startup and local status still describe the provisioned lobby only.
         let ready = backends.iter().any(|b| lobby_ready(seed.group_id, b));
+        guests.lobbies(&backends);
+        backends.extend(worlds.borrow_and_update().iter().map(build::backend));
         list.retain(|i| i.assignment.group_id == seed.group_id);
         revision += 1;
         publisher
@@ -452,8 +537,7 @@ async fn supervise(
                     ));
                 }
                 if local_inventory(registry, seed, started).await? {
-                    reconcile(registry, seed).await?;
-                    reconciled = true;
+                    reconciled = reconcile_startup(registry, seed, startup).await?;
                 } else if startup.elapsed() > Duration::from_secs(90) {
                     return Err(unavailable("No local node heartbeat after restart"));
                 }
@@ -469,8 +553,7 @@ async fn supervise(
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.
-                reconcile(registry, seed).await?;
-                reconciled = true;
+                reconciled = reconcile_startup(registry, seed, startup).await?;
             }
         }
         // A quiet network still needs to expire stale leases. Otherwise wait
@@ -487,6 +570,9 @@ async fn supervise(
                         policy = Arc::new(active.compile()?);
                     }
                 }
+            }
+            changed = worlds.changed() => {
+                changed.map_err(|_| unavailable("Build worlds stopped"))?;
             }
             () = sleep(Duration::from_secs(10)) => {}
         }
@@ -563,6 +649,7 @@ mod tests {
             canary: false,
             retiring: false,
             spectator_limit: None,
+            content_release: None,
             phase,
             live_at: None,
             runtime: None,

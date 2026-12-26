@@ -71,6 +71,30 @@ impl Schema {
         }
     }
 
+    /// Whether a saved version may stand in for this built-in one. Editor
+    /// metadata never decides which payloads are valid, so it may differ.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn matches_saved(&self, saved: &Self) -> bool {
+        self.id == saved.id
+            && self.version == saved.version
+            && self.json_schema == saved.json_schema
+            && self.migrations == saved.migrations
+            && self.references == saved.references
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn conflict(&self) -> ApiError {
+        let mut error = ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "The saved schema {} version {} differs from the built-in one",
+                self.id, self.version
+            ),
+        );
+        error.details = json!({"schema": self.id, "version": self.version});
+        error
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn check(&self) -> Result<()> {
         self.checked_validator().map(drop)

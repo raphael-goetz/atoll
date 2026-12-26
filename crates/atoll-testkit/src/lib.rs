@@ -32,12 +32,14 @@
 //! # }
 //! ```
 
+mod interactions;
 mod items;
 mod session;
 mod terrain;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -51,38 +53,92 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub use atoll_wire::PROTOCOL_VERSION;
+pub use atoll_wire::{PROTOCOL_VERSION, serverbound::ChatMode};
+pub use interactions::InteractionChange;
+
+/// Packs a player has on disk. A Minecraft client keeps a server's pack under
+/// its ID and hash, so the same file under a new ID is downloaded again.
+#[derive(Clone, Debug, Default)]
+pub struct PackStore(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(Uuid, String)>>>);
+
+impl PackStore {
+    /// Whether this pack was missing. It is present afterwards.
+    fn fetch(&self, uuid: Uuid, hash: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((uuid, hash.to_owned()))
+    }
+}
 
 /// Player identity and connection settings.
 #[derive(Clone, Debug)]
 pub struct BotOptions {
     /// Player name sent at login.
     pub name: String,
+    /// Language of the client, such as `de_de`.
+    pub locale: String,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
+    /// Emit [`BotEvent::Effect`] for damage, equipment, entity state and sounds.
+    /// Off for load tests, where crowds produce many of them.
+    pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Report every sound packet as [`BotEvent::Heard`]. Off by default
+    /// because worlds with mobs send many.
+    pub observe_sounds: bool,
     /// One sequence of replies per resource pack push, in wire order across
     /// all phases and switches. Empty or exhausted scripts leave pushes
     /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
     pub pack_responses: Vec<Vec<packs::Status>>,
+    /// Time between the first reply to a pack and the rest, which a Minecraft
+    /// client spends on download and reload. Zero sends all replies at once.
+    /// Keep [`BotOptions::connect_timeout`] above it: a move to a server with
+    /// a required pack ends only after the last reply.
+    pub pack_delay: Duration,
+    /// Time between the first position in a world and the report that the
+    /// world is loaded, which a Minecraft client spends on its loading screen.
+    pub load_delay: Duration,
+    /// Remember accepted packs as a Minecraft client does on disk and report
+    /// each new one as [`BotEvent::PackDownload`]. Share one store between
+    /// connections to see what a player who comes back downloads again.
+    pub pack_store: Option<PackStore>,
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
+    /// Respawn as soon as the bot dies. Without it a dead bot stays on the
+    /// death screen until [`Bot::respawn`].
+    pub auto_respawn: bool,
+    /// Ask servers for filtered text, as a client does whose Microsoft account
+    /// has the profanity filter on. Off by default.
+    pub text_filtering: bool,
+    /// Chat visibility the client reports. The bot still prints what a server
+    /// sends in spite of it.
+    pub chat_mode: ChatMode,
 }
 
 impl Default for BotOptions {
     fn default() -> Self {
         Self {
             name: "AtollBot".into(),
+            locale: "en_us".into(),
             protocol: PROTOCOL_VERSION,
+            observe_effects: false,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Vec::new(),
+            pack_delay: Duration::ZERO,
+            load_delay: Duration::ZERO,
+            pack_store: None,
             lenient: false,
+            auto_respawn: true,
+            text_filtering: false,
+            chat_mode: ChatMode::Enabled,
         }
     }
 }
@@ -155,6 +211,14 @@ pub enum BotEvent {
         /// Absent when the server withdraws the whole stack.
         uuid: Option<Uuid>,
     },
+    /// An accepted pack was not in the bot's [`PackStore`]. A Minecraft client
+    /// downloads it at this point; the bot only remembers it.
+    PackDownload {
+        /// ID of the offer.
+        uuid: Uuid,
+        /// SHA-1 of the archive as sent by the server.
+        hash: String,
+    },
     /// A new play login and first position were confirmed on this connection.
     Reconfigured {
         /// World-local ID assigned by the destination.
@@ -169,6 +233,8 @@ pub enum BotEvent {
         /// The message as plain text.
         text: String,
     },
+    /// An NPC, a text display or a dialog screen.
+    Figure(atoll_wire::figures::FigurePacket),
     /// A system message or overlay.
     SystemMessage(String),
     /// A boss bar appeared with this identifier.
@@ -229,6 +295,8 @@ pub enum BotEvent {
     },
     /// An inventory slot, window or item cooldown update.
     Item(atoll_wire::items::ItemPacket),
+    /// Something this client sees or hears, when effect observation is enabled.
+    Effect(atoll_wire::effects::Effect),
     /// An item display entered view, such as one bone of a rigged actor.
     DisplaySpawned {
         /// Entity ID within this world.
@@ -238,6 +306,14 @@ pub enum BotEvent {
         /// Anchor coordinates.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view, such as
+    /// a mob, a dropped item or a projectile.
+    OtherSpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields changed.
     DisplayData {
         /// Entity ID within this world.
@@ -245,10 +321,31 @@ pub enum BotEvent {
         /// Fields present in the update.
         data: atoll_wire::DisplayData,
     },
+    /// A clickable box of an actor entered view, changed its size or moved.
+    Interaction(InteractionChange),
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// The server changed this client's game mode (0 survival, 1 creative,
+    /// 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// The server attached the camera to this entity ID. The bot's own ID
+    /// means its own view.
+    Camera(i32),
+    /// Who rides an entity from now on, by entity ID.
+    Passengers {
+        /// What they ride or sit on.
+        vehicle: i32,
+        /// Everybody on it. Empty once the last one has left.
+        riders: Vec<i32>,
+    },
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
+    /// A sound started or stopped, with [`BotOptions::observe_sounds`].
+    Heard(atoll_wire::sounds::SoundPacket),
+    /// The bot entered a world, its health changed, or the server opened the
+    /// death screen or showed text above its hotbar. That text follows as a
+    /// system message too. Health of zero or less means the bot died.
+    Player(atoll_wire::player::PlayerPacket),
     /// An inventory window opened, changed or closed.
     Window(atoll_wire::menus::WindowPacket),
     /// The server disconnected the bot or the transport failed.
@@ -266,6 +363,8 @@ pub struct Bot {
     entity_id: watch::Receiver<i32>,
     position: watch::Receiver<[f64; 3]>,
     first_batch: watch::Receiver<Option<std::time::Instant>>,
+    /// The sneak key of the last [`Bot::input`].
+    sneaking: AtomicBool,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
     task: JoinHandle<Result<(), BotError>>,
@@ -427,6 +526,13 @@ impl Bot {
         self.send(serverbound::command(text)?, Change::None).await
     }
 
+    /// Change the chat visibility, as in the client's options screen. The
+    /// text filtering setting stays as it is.
+    pub async fn set_chat_mode(&self, mode: ChatMode) -> Result<(), BotError> {
+        // The socket task knows the other settings and builds the packet.
+        self.send(Vec::new(), Change::ChatMode(mode)).await
+    }
+
     /// Send a play-phase resource pack response. The UUID can be stale or
     /// unknown to test correlation, or from an earlier configuration offer.
     pub async fn respond_pack(&self, uuid: Uuid, status: packs::Status) -> Result<(), BotError> {
@@ -465,9 +571,18 @@ impl Bot {
         .await
     }
 
-    /// Report held movement keys, see [`atoll_wire::serverbound::input`].
+    /// Report held movement keys, see [`atoll_wire::serverbound::input`]. Later
+    /// uses of entities carry the sneak key.
     pub async fn input(&self, flags: i8) -> Result<(), BotError> {
-        self.send(serverbound::input(flags)?, Change::None).await
+        self.send(serverbound::input(flags)?, Change::None).await?;
+        self.sneaking
+            .store(flags & serverbound::SNEAK != 0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether the bot holds the sneak key.
+    pub fn sneaking(&self) -> bool {
+        self.sneaking.load(Ordering::Relaxed)
     }
 
     /// Start or stop sprinting.
@@ -480,6 +595,23 @@ impl Bot {
     pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
         self.send(serverbound::swing()?, Change::None).await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
+            .await
+    }
+
+    /// Leave the death screen, see [`BotOptions::auto_respawn`].
+    pub async fn respawn(&self) -> Result<(), BotError> {
+        self.send(serverbound::respawn()?, Change::Respawn).await
+    }
+
+    /// Press a button of a dialog screen, by its custom click ID.
+    pub async fn answer_dialog(&self, id: &str) -> Result<(), BotError> {
+        self.send(atoll_wire::figures::answer(id)?, Change::None)
+            .await
+    }
+
+    /// Close an open window, as the client does on Escape.
+    pub async fn close_window(&self, window: i32) -> Result<(), BotError> {
+        self.send(atoll_wire::menus::close(window)?, Change::None)
             .await
     }
 

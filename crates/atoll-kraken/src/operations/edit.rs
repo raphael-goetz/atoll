@@ -5,6 +5,25 @@ use crate::{
     schema::{field_error, valid_pointer},
 };
 
+impl Kraken {
+    /// Check a payload with the rules [AddEntry] applies, without a draft and
+    /// without saving anything. `def` is the definition this network stores.
+    ///
+    /// Returns the references. The caller checks that each names an entry of
+    /// its schema. Rules that need the content of a target are not checked
+    /// here. A review request finds a menu background that names no bitmap
+    /// glyph of its font. Only a pack build finds a bone or clip that the
+    /// model of a mob lacks, or drops above the stack limit for items with
+    /// small stacks: review and publication do not look for them.
+    pub fn check_entry(&self, def: &Schema, payload: &Value) -> Result<Vec<crate::Dependency>> {
+        let bytes = canonical_json(payload).map_err(atoll_store::Error::from)?;
+        let payload = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
+        def.validate_as(ContentId::generate(), &payload, &|permission| {
+            self.editor_allows(permission)
+        })
+    }
+}
+
 type Proposed = BTreeMap<ContentId, RevisionMetadata>;
 pub(crate) const PROPOSALS: Table<(NetworkId, DraftId), Proposed> =
     Table::new("kraken.proposals", 1);
@@ -142,7 +161,7 @@ fn field_summary(value: Option<&Value>) -> Result<Value> {
 
 enum Edit<'a> {
     Add(&'a AddEntry),
-    Patch(&'a [FieldEdit]),
+    Patch(&'a [FieldEdit], Option<u32>),
     Rename(&'a ContentKey),
     Tombstone,
     Restore(u64),
@@ -172,8 +191,11 @@ changes! {
     /// Propose a new typed entry. Its permanent ID is returned on apply.
     AddEntry { key: ContentKey, schema: String, version: u32, payload: Value }
         |i| ContentId::generate(), Edit::Add(i);
-    /// Assign or remove payload fields and validate the resulting document.
-    PatchDraft { id: ContentId, edits: Vec<FieldEdit> } |i| i.id, Edit::Patch(&i.edits);
+    /// Assign or remove payload fields and validate the resulting document. A
+    /// `version` moves the entry to a later version of its schema, with no
+    /// further edit if the fields stay the same.
+    PatchDraft { id: ContentId, edits: Vec<FieldEdit>, version: Option<u32> }
+        |i| i.id, Edit::Patch(&i.edits, i.version);
     /// Propose a different namespaced key for the same permanent identity.
     RenameEntry { id: ContentId, key: ContentKey } |i| i.id, Edit::Rename(&i.key);
     /// Propose retirement. Only a confirmed publication retires the identity.
@@ -240,8 +262,18 @@ fn stage(
     let source = head.as_ref().map(EntrySummary::from);
     let detail = match edit {
         Edit::Add(_) => json!({"create": row.key, "schema":row.schema}),
-        Edit::Patch(edits) => {
-            if !(1..=64).contains(&edits.len()) {
+        Edit::Patch(edits, version) => {
+            if let Some(version) = version.filter(|version| *version != row.schema_version) {
+                let next = schema(tx, n, &row.schema, version)?;
+                if version < row.schema_version {
+                    return Err(invalid("choose a later schema version"));
+                }
+                next.check_migration(id, row.schema_version)?;
+                row.schema_version = version;
+            } else if edits.is_empty() {
+                return Err(invalid("provide between 1 and 64 field edits"));
+            }
+            if edits.len() > 64 {
                 return Err(invalid("provide between 1 and 64 field edits"));
             }
             let mut fields = Vec::new();
@@ -255,7 +287,7 @@ fn stage(
                 };
                 fields.push(json!({"path":path,"before":prior,"after":next}));
             }
-            json!({"id":id, "fields":fields})
+            json!({"id":id, "fields":fields, "schema_version":row.schema_version})
         }
         Edit::Rename(key) => {
             if *key == row.key {
@@ -327,6 +359,11 @@ fn stage(
         json!({"change":detail,"edit_version":after.edit_version,"source":source,
         "revision":row.revision,"payload_digest":row.digest}),
     );
+    let routes = if row.tombstone {
+        BTreeMap::new()
+    } else {
+        routes_of(&row.key, &row.schema, &normalized)
+    };
     after
         .changes
         .insert(id, (!row.tombstone).then_some(row.reference()));
@@ -344,5 +381,6 @@ fn stage(
             ..DraftSummary::from(&after)
         })
     })
+    .leading_to(routes)
     .tracking(history::Resource::Draft(draft_id)))
 }

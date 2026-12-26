@@ -127,7 +127,7 @@ impl Query for PlanRetention {
         grant: Option<&Grant>,
     ) -> Result<RetentionPlan> {
         read::authoring(grant)?;
-        retention::plan(tx, cms.network, &self.policy)
+        retention::plan(tx, cms.network, &self.policy, &cms.in_use)
     }
 }
 
@@ -164,7 +164,8 @@ impl Change for ApplyRetention {
         actor.require_staff()?;
         let n = cms.network;
         let policy = self.policy.clone();
-        let plan = retention::plan(tx, n, &policy)?;
+        let in_use = cms.in_use.clone();
+        let plan = retention::plan(tx, n, &policy, &in_use)?;
         if plan.digest != self.digest {
             return Err(release::conflict("retention changed, inspect the new plan"));
         }
@@ -183,7 +184,7 @@ impl Change for ApplyRetention {
             .warnings
             .push("The listed manifests and revisions will no longer be readable.".into());
         Ok(Prepared::new(json!(plan.digest), impact, move |tx| {
-            retention::apply(tx, n, &policy, receipt.digest)?;
+            retention::apply(tx, n, &policy, &in_use, receipt.digest)?;
             Ok(receipt.clone())
         }))
     }
@@ -197,6 +198,7 @@ pub(super) enum Resource {
     Environment(String),
     Catalog,
     Rollout(String),
+    Settings(String),
 }
 
 impl Resource {
@@ -215,6 +217,7 @@ impl Resource {
                         .transpose()?
                 )
             }
+            Self::Settings(name) => json!(release::environment(tx, n, name)?),
             Self::Catalog => json!(tx.get(CATALOG, &n)?.map(|r| r.value)),
             Self::Rollout(name) => json!(crate::distribution::rollout::Policy::load(
                 tx,
@@ -226,7 +229,7 @@ impl Resource {
     fn target(&self, n: NetworkId) -> String {
         match self {
             Self::Draft(id) => id.to_string(),
-            Self::Environment(name) | Self::Rollout(name) => name.clone(),
+            Self::Environment(name) | Self::Rollout(name) | Self::Settings(name) => name.clone(),
             Self::Catalog => n.to_string(),
         }
     }

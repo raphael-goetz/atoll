@@ -1,0 +1,274 @@
+//! What a game server knows about the network around it, and the menu clicks
+//! it cannot carry out itself.
+//!
+//! A server has no connection of its own to the control plane. It writes one
+//! file per click into its `clicks` directory. The owning node hands them over
+//! with `node.live` and writes the answer, which also carries the current
+//! network values, to [`LIVE_FILE`]. Both are bound to one process generation.
+
+use std::collections::BTreeMap;
+
+use atoll_store::ReadTransaction;
+use atoll_types::{
+    ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
+    Timestamp,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Boundary, GroupKind, Intent, repository::Snapshot};
+
+/// Directory below a server's data directory with one file per click.
+pub const CLICKS_DIR: &str = "clicks";
+/// File in a server's data directory with the latest [`LiveFile`].
+pub const LIVE_FILE: &str = "live.json";
+/// Clicks accepted in one exchange.
+pub const CLICKS_PER_EXCHANGE: usize = 64;
+/// A click older than this many milliseconds is no longer carried out.
+pub const CLICK_LIFETIME_MS: u64 = 10_000;
+
+/// [`MenuClick::slot`] of a click on an NPC, a hologram or a placed piece of
+/// furniture itself.
+pub const DIRECT_CLICK: u8 = u8::MAX;
+
+/// One click on a menu slot, an NPC, a hologram or a piece of furniture whose
+/// action needs the control plane. It names the place only: the control plane
+/// reads the action from the release.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MenuClick {
+    /// Server the player clicked on.
+    pub instance_id: InstanceId,
+    /// Its process lifetime.
+    pub generation: u64,
+    /// Position among the clicks of this lifetime. A repeated number is the
+    /// same click and never runs twice.
+    pub sequence: u64,
+    /// Player who clicked.
+    pub player: PlayerId,
+    /// Menu, NPC, hologram or furniture in the server's release.
+    pub menu: ContentId,
+    /// Zero-based page of a menu, or node of an NPC's dialogue.
+    pub page: u8,
+    /// Slot on that page, zero-based reply of that node, or 255 for the NPC,
+    /// the hologram or the piece of furniture itself.
+    pub slot: u8,
+    /// When the player clicked, by the clock of the server's host.
+    pub at: Timestamp,
+}
+
+/// How a click ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickOutcome {
+    /// The player was moved, or the operation was applied.
+    Done,
+    /// The player already is in the destination group.
+    AlreadyThere,
+    /// No free place at the destination.
+    Full,
+    /// The destination does not exist, does not run or refuses the player.
+    Unavailable,
+    /// The destination has a queue, which a click does not bypass.
+    Queued,
+    /// No operator approved this operation with these parameters.
+    NotApproved,
+    /// The same player ran this operation a moment ago.
+    TooSoon,
+    /// The players of the network ran this operation too often.
+    Busy,
+    /// The operation was refused or failed. The audit log has the reason.
+    Failed,
+    /// Too old, or the player or the release was gone. Nothing happened.
+    Expired,
+}
+
+/// The end of one click.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClickAnswer {
+    /// The click's sequence.
+    pub sequence: u64,
+    /// How it ended.
+    pub outcome: ClickOutcome,
+}
+
+/// Hand over clicks and read the current values of the node's servers.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveExchange {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Must match the caller's registered identity.
+    pub node_id: NodeId,
+    /// Time of this request by the node's clock, which also dated the clicks.
+    pub sent_at: Timestamp,
+    /// New clicks, at most [`CLICKS_PER_EXCHANGE`].
+    #[serde(default)]
+    pub clicks: Vec<MenuClick>,
+}
+
+/// What one server may show and which clicks ended.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveValues {
+    /// Server.
+    pub instance_id: InstanceId,
+    /// Process lifetime the values are for.
+    pub generation: u64,
+    /// Name of the server: its group and its number in the group.
+    pub server: String,
+    /// Name of its group.
+    pub group: String,
+    /// Players on the network.
+    pub online: u32,
+    /// Players on all servers of the group.
+    pub group_online: u32,
+    /// Places of this server's players who wait in a queue.
+    pub queue: BTreeMap<PlayerId, u32>,
+    /// Clicks that ended within the last minute.
+    pub answers: Vec<ClickAnswer>,
+}
+
+/// The file a node writes for one server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveFile {
+    /// When the node received the values, by its own clock.
+    pub at: Timestamp,
+    /// The values.
+    pub values: LiveValues,
+}
+
+/// One running server of a node.
+#[derive(Clone, Debug)]
+pub struct LiveInstance {
+    /// Server.
+    pub id: InstanceId,
+    /// Current process lifetime.
+    pub generation: u64,
+    /// Its group.
+    pub group_id: GroupId,
+    /// Name of the group.
+    pub group: String,
+    /// Group and number in the group.
+    pub server: String,
+    /// Content release it runs.
+    pub release: Option<ReleaseId>,
+}
+
+/// The node's running servers, and the group of every server of the network.
+/// Only the node's own credential may ask.
+pub fn live_instances(
+    tx: &impl ReadTransaction,
+    scope: Boundary,
+    network: NetworkId,
+    node: NodeId,
+) -> Result<(Vec<LiveInstance>, BTreeMap<InstanceId, GroupId>), ApiError> {
+    let state = Snapshot::for_node(tx, scope, network, node)?;
+    let all = &state.desired.assignments;
+    let groups = all.iter().map(|(id, a)| (*id, a.group_id)).collect();
+    let mut running = Vec::new();
+    for (id, a) in all {
+        if a.node_id != node || a.intent != Intent::Run {
+            continue;
+        }
+        let Some(group) = state.desired.groups.get(&a.group_id) else {
+            continue;
+        };
+        // Replica IDs are kept across restarts, so the number is as well.
+        let number = all
+            .iter()
+            .filter(|(other, b)| b.group_id == a.group_id && *other <= id)
+            .count();
+        running.push(LiveInstance {
+            id: *id,
+            generation: a.generation,
+            group_id: a.group_id,
+            group: group.name.clone(),
+            server: format!("{}-{number}", group.name),
+            release: state
+                .desired
+                .manifest(a.template_id, a.revision)?
+                .content_release,
+        });
+    }
+    Ok((running, groups))
+}
+
+/// What an author has to know about the group behind a route.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RouteTarget {
+    /// Name of the group.
+    pub name: String,
+    /// Its role.
+    pub kind: GroupKind,
+    /// Its environment. A menu moves players within one environment only.
+    pub environment: String,
+}
+
+/// Every group of the network. Empty for a network without deployments.
+pub fn route_targets(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<GroupId, RouteTarget>, ApiError> {
+    let state = match Snapshot::load(tx, network) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let groups = state.desired.groups.iter();
+    Ok(groups
+        .map(|(id, group)| {
+            let target = RouteTarget {
+                name: group.name.clone(),
+                kind: group.kind,
+                environment: group.environment.clone(),
+            };
+            (*id, target)
+        })
+        .collect())
+}
+
+/// Whether a menu may send players to a group of this kind. Building and
+/// development servers are for staff, and nobody plays on a proxy or in limbo.
+pub fn takes_menu_transfers(kind: GroupKind) -> bool {
+    match kind {
+        GroupKind::Lobby | GroupKind::Game | GroupKind::Arena | GroupKind::Survival => true,
+        GroupKind::Proxy | GroupKind::Limbo | GroupKind::Build | GroupKind::Dev => false,
+    }
+}
+
+/// Why a click on a server of `from` moves nobody to `to`, whatever the
+/// routing policy says. The routing rules are checked after this.
+pub fn refused_transfer(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    from: GroupId,
+    to: GroupId,
+) -> Result<Option<ClickOutcome>, ApiError> {
+    let groups = route_targets(tx, network)?;
+    let allowed = match (groups.get(&from), groups.get(&to)) {
+        (Some(from), Some(to)) => {
+            takes_menu_transfers(to.kind) && from.environment == to.environment
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Ok(Some(ClickOutcome::Unavailable));
+    }
+    let rooms = crate::queues::settings(tx, network)?.policy.rooms;
+    Ok(rooms
+        .iter()
+        .any(|room| room.group == to)
+        .then_some(ClickOutcome::Queued))
+}
+
+/// The place of every waiting player in the network's queues.
+pub fn queue_ranks(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    now: Timestamp,
+) -> Result<BTreeMap<PlayerId, u32>, ApiError> {
+    Ok(crate::queues::load(tx, network)?.ranks(now))
+}
