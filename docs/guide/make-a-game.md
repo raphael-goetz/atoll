@@ -135,11 +135,138 @@ atoll game push . --key hill --scope '{"network":"<id>"}'
   development build of the game `hill`, which has to exist already. A component
   has at most 8 MiB. Test it again before you publish.
 
-The suite is data: steps for the bots (`walk`, `hear`, `wait`), the expected
-winner, and the steps of the failure path. With `push`, your suite replaces the
-template's. The plan shows both, and the report says `"suite": "author"`: it
-proves only what you chose to ask. The settings on your network come
-from the game's entries, not from `game.json`.
+With `push`, your suite replaces the template's. The plan shows both, and the
+report marks yours with `"suite": "author"`. It proves only what you chose to
+ask. On the network the settings come from the game's entries. Use settings in
+`game.json` for local tests.
+
+## Give players something to do
+
+The [chase example](../../crates/atoll-game-sdk/examples/play.rs) uses all
+eleven groups below. The runner gets a stick and a private starting signal.
+Using the stick gives the runner a burst of speed and lets the pursuer see
+their outline. The pursuer wins by hitting the runner before time runs out.
+Late arrivals watch.
+
+Add the groups you use to `capabilities` in `game.json`. Keep the older grants
+you still need, such as `positions` for `ctx.position` and `kits` for `ctx.equip`.
+Use the player handles from this match. A handle expires when its player
+leaves. For a cue, `Some(player)` means one viewer and `None` means everyone
+in the match. There are 20 ticks in a second.
+
+| Grant | Calls on `ctx` |
+| --- | --- |
+| `sounds` | `sound` plays a vanilla event or a sound of the release. `Sound::new(name)` follows the listener. Add `.at(point)` for a fixed origin. Set `channel`, `volume` (0–4) and `pitch` (0.5–2). `stop_sound` filters by name and channel. Use `None` for either open filter. |
+| `screen` | `title` takes a `TitleCard` with text, subtitle and fade-in, stay and fade-out times. `action_bar` writes above the hotbar. `boss_bar` takes a slot from 0 to 3 and a `Bar` with text, colour and progress from 0 to 1. Pass `None` to remove a title or bar. |
+| `particles` | `particles` shows `Dust::point(at, 12, 0x00ffff)`. Set `spread` from 0 to 8. Add `.line_to(end)` to distribute the 1–32 particles over a line up to 128 blocks long. |
+| `condition` | `effect` sets a status such as `Status::Darkness`, `Blindness`, `Slowness`, `Speed`, `Invisibility` or `Strength`. Use level 1–10 and up to 72,000 ticks, or zero ticks to remove it. `health` and `set_health` use `Vitality { current, maximum }` in half hearts. `heal` stops at the maximum. `push` sets velocity in blocks per tick. `hold(player, true)` stops movement and `false` releases it. |
+| `visibility` | `hide(player, Some(viewer), true)` hides a player from one other player. Use `None` to hide from everyone. `glow(player, viewer, true)` shows an outline to one other player. Pass `false` to undo either change. |
+| `combat` | `side` sets a side from 0 to 15. Everyone starts on side 0. `allow_damage(1, 2, false)` stops side 1 hurting side 2. Set the reverse direction separately. |
+| `events` | Implement `Game::input` for `InputEvent::ItemUsed` (player, item and slot), `BlockUsed` (player and block position), `Hit` (victim, optional attacker and damage) and `Down` (victim and optional attacker). |
+| `watching` | `watch(player, true)` makes someone an unseen spectator who cannot interact or score. Pass `false` to return to play. `revive(player, at)` returns a player at full health at a point you choose. |
+| `world-view` | `block` reads a loaded block at a `BlockPos`. `block_state("minecraft:candle[candles=3,lit=true]")` resolves a state ID. `look` gives a player's direction. `free_way` finds a clear destination up to 32 blocks away. |
+| `items` | `lock_slot(player, 0, true)` prevents moving or dropping the first hotbar slot. Use `false` to unlock. `item_cooldown(player, "minecraft:stick", 120)` shows a six-second cooldown. Zero ticks clears it. |
+| `rules` | `restrict` sets all five switches together in `Restrictions` with `no_hunger`, `no_healing` (natural healing), `no_drops`, `no_breaking` and `no_placing`. The arena already stops the clock and weather cycle. `sky(18000, Weather::Thunder)` sets a storm at midnight. `lightning(at)` shows a flash without damage or fire. |
+
+Set damage rules before combat. The engine applies them immediately and
+reports what happened on a later callback. To handle a lethal hit without a
+death screen, grant `combat`, `events` and `watching`, then call
+`ctx.intercept(true)` when the round starts. On `Down`, choose `watch` or
+`revive`. Until then the downed player cannot act. A block click while
+holding an item can report both `BlockUsed` and `ItemUsed`.
+
+For example, to let the holder of a stick step forward, grant `positions`,
+`world-view`, `teleport`, `items`, `sounds` and `events`. Call this helper
+from `Game::input` on `ItemUsed` and handle its error. The path check tests
+room for the player's body, treats unloaded terrain as blocked and stops even
+at partial blocks with collision. Check the floor separately if a fall matters.
+
+```rust
+use atoll_game_sdk::{Ctx, HostError, ItemUse, Sound};
+
+fn step(ctx: &Ctx, used: ItemUse) -> Result<(), HostError> {
+    if used.slot == 0 && used.item == "minecraft:stick" {
+        let player = used.player;
+        let from = ctx.position(player)?;
+        let to = ctx.free_way(from, ctx.look(player)?, 4.0)?;
+        ctx.teleport(player, to)?;
+        ctx.item_cooldown(player, &used.item, 120)?;
+        ctx.sound(Some(player), Sound::new("minecraft:block.note_block.pling"))?;
+    }
+    Ok(())
+}
+```
+
+The host can refuse a call with `Denied`, `InvalidHandle`, `InvalidArgument`
+or `LimitExceeded`. Earlier accepted calls still count. A successful call
+queues a change. A scene has priority over the game's title while it owns
+the screen. A title skipped then is never replayed. The host clears the
+game's player controls and displays on departure, round or match end, a
+build swap or a trap. See the [game host](../architecture/game-host.md)
+for budgets.
+
+Existing components run unchanged. The extra event export is optional.
+To use it in an older project, create a fresh project alongside yours with
+`atoll game new`, review any local edits and update the whole `sdk/` directory
+including `sdk/wit/game.wit`. The SDK's `export_game!` supplies the export.
+
+## Test interactions
+
+To try the chase locally, start a project with `atoll game new chase --template
+parkour`. Replace `src/lib.rs` with the chase example above, put the following
+in `game.json`, then run `atoll game build .` and `atoll game check .` in the
+project.
+
+```json
+{
+  "template": "parkour",
+  "capabilities": [
+    "messages", "positions", "kits", "results", "sounds", "screen", "particles",
+    "condition", "visibility", "combat", "events", "watching", "world-view",
+    "items", "rules"
+  ],
+  "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5"},
+  "scenario": {
+    "players": 2,
+    "steps": [
+      {"act": {"do": "walk", "to": {"setting": "spawn"}}},
+      {"told": "Run!", "act": {"do": "use_item", "slot": 0}},
+      {"told": "Run!", "act": {"do": "hear", "text": "item used"}},
+      {"told": "Run!", "act": {"do": "use_block", "at": {"setting": "spawn", "offset": [1, -1, 0]}}},
+      {"told": "Run!", "act": {"do": "hear", "text": "block used"}},
+      {"act": {"do": "hit", "target": 1}},
+      {"told": "Run!", "act": {"do": "hear", "text": "hit"}}
+    ],
+    "expect": {"end": "winner", "name": "pursuer"},
+    "failure": []
+  }
+}
+```
+
+Use 1–8 bots and up to 256 steps per path. By default all bots act.
+`told` selects bots that have already received matching text. `hear`
+waits for a match after the last one heard. Both check messages, screen
+text and sound names. Use `{"act":{"do":"wait","ticks":20}}` for a pause.
+`use_item` selects hotbar slot 0–8 or uses the off hand (40). `use_block`
+uses the main hand on the block containing a point, after adding the
+optional offset. `hit` numbers bots from 1 in join order and excludes
+the target from the attackers.
+
+The suite replays both paths with virtual ticks. The failure path must end
+without a winner. Virtual bots walk through empty space. Block queries see
+air and up to 65,536 blocks written by the game. A push moves the bot once
+and each permitted hit deals one point. The objective also runs with real
+bots on the map, where reach, weapons, terrain and physics matter. Check
+the timeline for the recipients of messages, sounds and screen text.
+
+For a fast Rust unit test on your machine, use
+`atoll_game_sdk::play::MockGame::<MyGame>::create(info)` with a `MatchInfo`.
+Call `player_joined` and `round_started`, set query answers such as
+`game.mock().positions` and deliver an event with `game.on_input(event)`.
+Assert the ordered `play::Action` values from `game.mock().take()`. Set
+`game.mock().refuse_next.set(Some(HostError::Denied))` to test a refusal.
+The [mock](../../crates/atoll-game-sdk/src/play.rs) records requests.
+Run the suite to check grants, budgets and server behaviour.
 
 ## Try a build without restarting the server
 
