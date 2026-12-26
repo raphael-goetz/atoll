@@ -396,6 +396,30 @@ fn legacy_scene_particle_counts_only_clamp_at_load() -> Result {
     Ok(())
 }
 
+#[test]
+fn scene_event_backpressure_expires_and_closed_channels_fail_immediately() -> Result {
+    let (send, receive) = mpsc::channel(1);
+    let signal = || SceneEvent {
+        player: PlayerId(Uuid::nil()),
+        slot: MatchId(1),
+        name: "arrival".into(),
+    };
+    let mut wait = None;
+    assert!(enqueue_event(&send, signal(), &mut wait, 0)?);
+    assert!(!enqueue_event(&send, signal(), &mut wait, 1)?);
+    assert!(!enqueue_event(&send, signal(), &mut wait, 100)?);
+    assert!(matches!(
+        enqueue_event(&send, signal(), &mut wait, 101),
+        Err(SceneError::EventQueue)
+    ));
+    drop(receive);
+    assert!(matches!(
+        enqueue_event(&send, signal(), &mut None, 1),
+        Err(SceneError::EventQueue)
+    ));
+    Ok(())
+}
+
 async fn next_hud(peer: &mut DuplexStream) -> Result<(atoll_wire::hud::HudPacket, Vec<u8>)> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {

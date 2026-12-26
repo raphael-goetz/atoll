@@ -112,6 +112,9 @@ pub enum SceneError {
     /// A destination failed to load.
     #[error("The camera destination did not load in time.")]
     Timeout,
+    /// A game event could not be queued within the wait limit.
+    #[error("The scene event queue stayed full or closed.")]
+    EventQueue,
     /// A client packet could not be queued.
     #[error("The viewer could not receive the scene.")]
     Delivery,
@@ -248,6 +251,7 @@ struct Playback {
     title: presentation::Title,
     actors: BTreeMap<usize, ActorId>,
     sounds: Vec<PlaybackId>,
+    event_wait: Option<u64>,
 }
 
 impl RunningEngine {
@@ -356,6 +360,7 @@ impl State {
                 title: presentation::Title::default(),
                 actors: BTreeMap::new(),
                 sounds: Vec::new(),
+                event_wait: None,
             },
         );
         Ok(())
@@ -416,6 +421,7 @@ impl Runtime {
             };
             match p.apply(self, server, now, cue) {
                 Ok(true) => {
+                    p.event_wait = None;
                     p.timeline.commit();
                     return true;
                 }
@@ -438,6 +444,26 @@ pub(crate) fn connected(player: &Player) -> bool {
     player.client.java().is_some_and(|java| {
         !java.is_closed() && java.connection_state.load() == ConnectionState::Play
     })
+}
+
+// Wait at most five seconds at 20 TPS. Never block the engine tick on a guest.
+fn enqueue_event(
+    events: &mpsc::Sender<SceneEvent>,
+    event: SceneEvent,
+    waiting: &mut Option<u64>,
+    now: u64,
+) -> Result<bool, SceneError> {
+    if waiting.is_some_and(|start| now.saturating_sub(start) >= 100) {
+        return Err(SceneError::EventQueue);
+    }
+    match events.try_send(event) {
+        Ok(()) => Ok(true),
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            waiting.get_or_insert(now);
+            Ok(false)
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(SceneError::EventQueue),
+    }
 }
 
 impl Playback {
@@ -464,8 +490,8 @@ impl Playback {
         (!self.catalog.ready(server, PlayerId(viewer))).then_some(SceneEnd::Reload)
     }
 
-    // False means no cue committed. The same camera request will be polled
-    // again without a second spawn or a second track advancing past it.
+    // A delayed camera or full event queue retries just this cue. Earlier
+    // commits stay committed, including cues from this same tick.
     fn apply(
         &mut self,
         runtime: &Runtime,
@@ -535,13 +561,16 @@ impl Playback {
                     && let Some(arena) = runtime.arena.as_ref().and_then(Weak::upgrade)
                     && let Some(slot) = arena.match_of(self.world)
                 {
-                    events
-                        .try_send(SceneEvent {
+                    return enqueue_event(
+                        events,
+                        SceneEvent {
                             player: viewer,
                             slot,
                             name,
-                        })
-                        .map_err(|_| SceneError::Delivery)?;
+                        },
+                        &mut self.event_wait,
+                        now,
+                    );
                 }
             }
         }

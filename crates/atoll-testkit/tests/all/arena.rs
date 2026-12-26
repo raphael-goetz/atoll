@@ -504,7 +504,7 @@ async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -
         .id;
     server.start_match(slot)?;
     let (_menus, _menu_events) = server.install_menus();
-    let (events, mut signals) = tokio::sync::mpsc::channel(8);
+    let (events, mut signals) = tokio::sync::mpsc::channel(1);
     let id = ContentId::generate();
     let scene = serde_json::from_value(json!({
         "duration_ticks": 1200, "cancellation": "runtime_only",
@@ -552,10 +552,23 @@ async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -
     };
     play(&mut outside, true).await?;
     assert!(signals.is_empty());
-    play(&mut member, true).await?;
-    for name in ["entered", "ready"] {
+    // Keep the first cue in the one-entry channel until the tick ends.
+    // The title after the second cue must still arrive, without a duplicate.
+    let drain = async {
+        timeout(WAIT, async {
+            while signals.is_empty() {
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+            Result::Ok(signals.try_recv()?)
+        })
+        .await?
+    };
+    let (played, first) = tokio::join!(play(&mut member, true), drain);
+    played?;
+    for (signal, name) in [(first?, "entered"), (signals.try_recv()?, "ready")] {
         assert_eq!(
-            signals.try_recv()?,
+            signal,
             SceneEvent {
                 player: PlayerId(member.uuid()),
                 slot,
@@ -565,6 +578,17 @@ async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -
     }
     play(&mut member, false).await?;
     assert!(signals.is_empty());
+    drop(signals);
+    server.set_player_permission(member.uuid(), EMIT_PERMISSION, true);
+    server.play_scene(member.uuid(), id)?;
+    timeout(WAIT, async {
+        while server.active_scenes() != 0 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    assert!(!server.stop_scene(member.uuid()));
     member.disconnect().await?;
     outside.disconnect().await?;
     server.shutdown().await?;
