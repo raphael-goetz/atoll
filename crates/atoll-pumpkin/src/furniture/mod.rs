@@ -11,7 +11,7 @@
 //! can still come back.
 //! The saved player carries the ID of the last change it paid for. A start
 //! after a stop at any of these steps therefore knows which side was reached,
-//! and [`FurnitureRuntime::recover`] completes the change or takes it back.
+//! and `FurnitureRuntime::recover` completes the change or takes it back.
 //! Between a piece and its item in the player's own inventory, nothing is lost
 //! and nothing appears twice. An item that came out of a chest or off the
 //! ground, or went there, is saved with the terrain, on that schedule.
