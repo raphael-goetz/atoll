@@ -525,7 +525,10 @@ impl world_view::Host for MatchState {
             .play
             .view
             .as_ref()
-            .and_then(|view| view.state(&name))
+            .map_or_else(
+                || self.block_states.and_then(|resolve| resolve(&name)),
+                |view| view.state(&name),
+            )
             .map(u32::from)
             .ok_or(HostError::InvalidArgument)
     }
@@ -756,6 +759,24 @@ mod tests {
         assert_eq!(g.data.effects.last(), Some(&Effect::Clear(None)));
         assert_eq!(g.data.effects.len(), 2);
         assert!(scores::Host::set_score(&mut g, "wins".into(), 1, 1).is_ok());
+    }
+
+    #[test]
+    fn state_names_can_be_resolved_before_the_first_world_sample() {
+        let mut game = interactive();
+        game.block_states = Some(|name| (name == "minecraft:air").then_some(0));
+        assert!(matches!(
+            world_view::Host::state(&mut game, "minecraft:air".into()),
+            Ok(0)
+        ));
+        assert!(matches!(
+            world_view::Host::state(&mut game, "minecraft:unknown".into()),
+            Err(InvalidArgument)
+        ));
+        assert!(matches!(
+            world_view::Host::block(&mut game, BlockPos { x: 0, y: 1, z: 0 }),
+            Err(InvalidArgument)
+        ));
     }
 
     struct Hall;

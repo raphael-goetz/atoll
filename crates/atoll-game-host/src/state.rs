@@ -114,6 +114,7 @@ impl MatchData {
 
 /// Data of one store: one instance of one build serving one match.
 pub(crate) struct MatchState {
+    pub(crate) block_states: Option<fn(&str) -> Option<u16>>,
     pub(crate) input: Option<wasmtime::component::TypedFunc<(types::InputEvent,), ()>>,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -147,6 +148,7 @@ impl MatchState {
             .monotonic_clock(MatchClock(Arc::clone(clock)))
             .build();
         Self {
+            block_states: None,
             input: None,
             wasi,
             table: ResourceTable::new(),

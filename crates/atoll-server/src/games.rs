@@ -277,6 +277,7 @@ impl MatchGames {
         let results = Arc::new(ResultFiles::default());
         let secrets = Arc::new(ServerSecrets(secrets));
         let host = GameHost::new(policy)?
+            .with_block_states(atoll_pumpkin::game_block_state)
             .with_progress(results.clone())
             .with_secrets(secrets.clone());
         let games = Arc::new(Self {

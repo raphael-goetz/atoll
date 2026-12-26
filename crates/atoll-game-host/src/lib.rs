@@ -263,6 +263,7 @@ pub enum MatchError {
 
 /// A validated and compiled game build.
 pub struct GameBuild {
+    block_states: Option<fn(&str) -> Option<u16>>,
     manifest: GameManifest,
     digest: blake3::Hash,
     pre: bindings::GamePre<MatchState>,
@@ -317,6 +318,7 @@ pub trait SecretSource: Send + Sync {
 
 /// One per server process: the Wasmtime engine, linker, policy and active builds.
 pub struct GameHost {
+    block_states: Option<fn(&str) -> Option<u16>>,
     engine: Engine,
     linker: Linker<MatchState>,
     policy: HostPolicy,
@@ -390,6 +392,7 @@ impl GameHost {
             .and_then(|()| refuse_waiting(&mut linker))
             .map_err(|error| component_error(&error))?;
         Ok(Self {
+            block_states: None,
             engine,
             linker,
             policy,
@@ -398,6 +401,13 @@ impl GameHost {
             progress: None,
             secrets: None,
         })
+    }
+
+    /// Resolve vanilla state names even during the activation probe, before
+    /// the first sample of a real or simulated world is available.
+    pub fn with_block_states(mut self, resolve: fn(&str) -> Option<u16>) -> Self {
+        self.block_states = Some(resolve);
+        self
     }
 
     /// Make the template's credentials available to games that request them.
@@ -441,6 +451,7 @@ impl GameHost {
             .and_then(bindings::GamePre::new)
             .map_err(|error| component_error(&error))?;
         Ok(Arc::new(GameBuild {
+            block_states: self.block_states,
             manifest,
             digest: blake3::hash(bytes),
             pre,

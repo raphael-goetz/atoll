@@ -83,7 +83,8 @@ fn new_store(
     clock: &Arc<AtomicU64>,
     secrets: Option<Arc<dyn SecretSource>>,
 ) -> Store<MatchState> {
-    let state = MatchState::new(budget, &build.manifest, seed, clock, secrets);
+    let mut state = MatchState::new(budget, &build.manifest, seed, clock, secrets);
+    state.block_states = build.block_states;
     let mut store = Store::new(build.pre.engine(), state);
     store.limiter(|state| state);
     store

@@ -131,7 +131,9 @@ fn refused(error: &BuildError) -> Box<Finding> {
 /// every call of a guest it must not run on an async thread: what a guest
 /// prints, for example the message of a panic, goes through a blocking call.
 fn activate(manifest: &GuestManifest, component: &[u8]) -> Result<GameHost, Box<Finding>> {
-    let host = GameHost::new(HostPolicy::default()).map_err(|error| refused(&error))?;
+    let host = GameHost::new(HostPolicy::default())
+        .map_err(|error| refused(&error))?
+        .with_block_states(atoll_pumpkin::game_block_state);
     host.activate(guest(manifest)?, component)
         .map_err(|error| refused(&error))?;
     Ok(host)
