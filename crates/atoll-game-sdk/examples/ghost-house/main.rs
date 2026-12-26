@@ -163,6 +163,7 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
 
 impl Game for House {
     fn new(ctx: &Ctx) -> Result<Self, String> {
+        combat::check_scoreboard(ctx)?;
         Ok(Self {
             settings: Settings::read(ctx),
             manor: Manor::read(ctx)?,

@@ -435,10 +435,7 @@ pub(super) fn settings(
         settings.insert(group.into(), points.join(";"));
     }
     settings.insert("origin".into(), "0 0 0".into());
-    settings.insert(
-        "scoreboard".into(),
-        "keys locks escapes kills deaths".into(),
-    );
+    settings.insert("scoreboard".into(), assets::SCOREBOARD.join(" "));
     if settings.len() > 64 || settings.values().any(|v| v.len() > 1024) {
         return Err(Issue::new(
             "/settings",

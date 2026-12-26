@@ -3,6 +3,7 @@
 
 use super::{
     Life, Manor, Phase, Round, Seat, Settings, abilities, assets, check, combat,
+    combat::Score,
     gear::{Gear, KEY_SLOT},
     manor::distance2,
     rules::COLOURS,
@@ -20,7 +21,7 @@ pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
     }
     s.picked_at = Some(ctx.tick());
     combat::stat(ctx, s.id, "keys", 1);
-    combat::score(ctx, s.id, "keys", 1);
+    combat::score(ctx, s.id, Score::Keys, 1);
     check(
         ctx,
         ctx.send(
@@ -100,13 +101,13 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
     {
         match round.phase {
             Phase::Hunt if s.opening.is_some() && s.work_lock(ctx.tick(), ctx.look(s.id).ok()) => {
-                combat::score(ctx, s.id, "locks", 1);
+                combat::score(ctx, s.id, Score::Locks, 1);
                 changed |= 1 << i;
             }
             Phase::Escape if manor.at_exit(s.pos) => {
                 s.life = Life::Escaped;
                 combat::stat(ctx, s.id, "escapes", 1);
-                combat::score(ctx, s.id, "escapes", 1);
+                combat::score(ctx, s.id, Score::Escapes, 1);
                 combat::watch(ctx, s.id);
                 changed |= 1 << i;
             }

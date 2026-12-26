@@ -1,6 +1,8 @@
 //! Replace the vanilla props and noises here when the house gets a pack.
 //! The item order follows the colour, weapon and ability choices in the game.
 
+pub(super) const SCOREBOARD: [&str; 5] = ["keys", "locks", "escapes", "kills", "deaths"];
+
 pub(super) const KEY: [&str; 4] = [
     "minecraft:red_dye",
     "minecraft:blue_dye",

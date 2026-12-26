@@ -672,6 +672,15 @@ fn weighted_draw_remembers_who_waited_between_rounds() {
 }
 
 #[test]
+fn scoreboard_names_must_fit_the_host_and_keep_the_five_counts_separate() {
+    let create = |names| Game::create(info(&[("scoreboard", names)]));
+    assert!(create("found opened out caught fell").is_ok());
+    assert!(create("found opened out caught caught").is_err());
+    assert!(create("found opened out caught").is_err());
+    assert!(create("found opened out caught Fell").is_err());
+}
+
+#[test]
 fn an_invalid_map_is_rejected_before_play() {
     let mut bad = info(&[]);
     bad.settings.retain(|s| s.key != "lock");

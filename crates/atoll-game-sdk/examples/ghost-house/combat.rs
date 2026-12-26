@@ -1,7 +1,7 @@
 //! The engine decides ordinary hits. Lethal hits become Down notifications.
 //! The guest records one death and puts the victim into spectator mode.
 
-use super::{Life, Phase, Round, Seat, check, gear::Gear};
+use super::{Life, Phase, Round, Seat, assets, check, gear::Gear};
 use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Restrictions, Status, Weather, progress::Outcome};
 
 const GHOST: u8 = 1;
@@ -100,14 +100,14 @@ pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) ->
         let killer = &mut round.seats[attacker];
         if killer.ghost != ghost && killer.life != Life::Left {
             killer.kills += 1;
-            score(ctx, killer.id, "kills", killer.kills as i32);
+            score(ctx, killer.id, Score::Kills, killer.kills as i32);
             stat(ctx, killer.id, "kills", 1);
         }
     }
     let s = &mut round.seats[i];
     s.life = Life::Dead;
     s.opening = None;
-    score(ctx, s.id, "deaths", 1);
+    score(ctx, s.id, Score::Deaths, 1);
     stat(ctx, s.id, "deaths", 1);
     gear.equip(ctx, s, round.phase);
     watch(ctx, s.id);
@@ -121,14 +121,45 @@ pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) ->
     !ghost
 }
 
+pub(super) enum Score {
+    Keys,
+    Locks,
+    Escapes,
+    Kills,
+    Deaths,
+}
+
+pub(super) fn check_scoreboard(ctx: &Ctx) -> Result<(), String> {
+    if let Some(setting) = ctx.setting("scoreboard") {
+        let names: Vec<_> = setting.split_whitespace().collect();
+        if names.len() != assets::SCOREBOARD.len()
+            || names.iter().enumerate().any(|(i, name)| {
+                name.len() > 16
+                    || names[..i].contains(name)
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+        {
+            return Err("Choose five different scoreboard names of 1 to 16 lowercase letters, digits or underscores.".into());
+        }
+    }
+    Ok(())
+}
+
 // Stats and scores are raw imported WIT functions. The SDK's native player
 // mock records equipment and results, but has no durable progress store.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn score(ctx: &Ctx, id: PlayerId, name: &str, value: i32) {
+pub(super) fn score(ctx: &Ctx, id: PlayerId, objective: Score, value: i32) {
+    let i = objective as usize;
+    let name = ctx
+        .setting("scoreboard")
+        .and_then(|s| s.split_whitespace().nth(i))
+        .unwrap_or(assets::SCOREBOARD[i]);
+    #[cfg(target_arch = "wasm32")]
     check(ctx, atoll_game_sdk::scores::set_score(name, id, value));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (name, id, value);
 }
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn score(_: &Ctx, _: PlayerId, _: &str, _: i32) {}
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn stat(ctx: &Ctx, id: PlayerId, name: &str, value: i64) {
