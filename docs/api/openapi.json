@@ -38006,6 +38006,10 @@
                 ],
                 "description": "Assigned release, updated with the heartbeat that acknowledges a live\nactivation. A server reports the release it verified as `runtime.release`."
               },
+              "exclusive": {
+                "description": "The process hosts one round at a time. A login without a named target never enters it.",
+                "type": "boolean"
+              },
               "generation": {
                 "description": "One-based process lifetime.",
                 "format": "uint64",
