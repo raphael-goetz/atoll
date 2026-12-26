@@ -196,6 +196,9 @@ pub struct Agent {
     recovering: HashSet<InstanceId>,
     /// Downloads of lifetimes that have not started yet.
     transfers: HashMap<(InstanceId, u64), transfer::Running>,
+    /// The store must record restoration before a backup can capture a
+    /// checkpoint from a writer accepting new player changes.
+    restores: HashMap<(InstanceId, u64), File>,
     /// One transfer at a time fills the artifact cache.
     filling: Arc<tokio::sync::Mutex<()>>,
     /// Answers to relayed reads, sent with the next exchange.
@@ -283,6 +286,7 @@ impl Agent {
             local_forwarding,
             recovering: HashSet::new(),
             transfers: HashMap::new(),
+            restores: HashMap::new(),
             filling: Arc::default(),
             responses: Vec::new(),
             client: base.clone().bearer(identity),
@@ -390,6 +394,15 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
+        // A lost Ready response is settled by the next authenticated poll.
+        // Control removes the restore instruction in that same transaction.
+        self.restores.retain(|&(id, generation), _| {
+            snapshot.assignments.iter().any(|w| {
+                w.assignment.id == id
+                    && w.assignment.generation == generation
+                    && w.world_change.is_some()
+            })
+        });
         // A blocking filesystem call can outlive cancellation. Withhold
         // both exit acknowledgement and reuse for just this instance.
         let mut fenced = HashSet::new();
@@ -782,6 +795,28 @@ impl Agent {
                 .await;
         }
         if let Some(status) = self.processes.status(work)? {
+            // A monitor can outlive the agent. On adoption, fence Ready
+            // behind any backup which began during the interruption.
+            if status.exit.is_none()
+                && matches!(
+                    work.world_change,
+                    Some(
+                        atoll_control::WorldChange::Restore(_)
+                            | atoll_control::WorldChange::RestoreLatest
+                    )
+                )
+                && let Some(local) = self.local_forwarding.as_deref().and_then(Path::parent)
+                && let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.restores.entry((a.id, a.generation))
+            {
+                match transfer::world_lease(local) {
+                    Ok(lease) => {
+                        slot.insert(lease);
+                    }
+                    Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                    Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+                }
+            }
             self.orphaned(work, status.orphan);
             if let Some(reason) = status.exit {
                 // Parent EOF can stop a bundled server before control records
@@ -905,8 +940,8 @@ impl Agent {
             return Ok(false);
         };
         self.transfers.remove(&key);
-        let executable = match result {
-            Ok(path) => path,
+        let transfer::Prepared { executable, lease } = match result {
+            Ok(prepared) => prepared,
             Err(transfer::Failure::Agent(error)) => return Err(error),
             Err(transfer::Failure::Report { reason, retry }) => {
                 let retry = retry && a.restarts < policy.restart_limit;
@@ -929,6 +964,9 @@ impl Agent {
         self.validate(&current)?;
         if current.generation >= self.processes.last_cursor() && current.assignments.contains(work)
         {
+            if let Some(lease) = lease {
+                self.restores.insert(key, lease);
+            }
             self.processes.start(work, executable, &self.config)?;
         }
         Ok(false)

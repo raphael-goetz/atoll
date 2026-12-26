@@ -85,24 +85,34 @@ pub(super) fn save() -> io::Result<RuntimeOutcome> {
     Ok(RuntimeOutcome::Saved { generation, digest })
 }
 
-async fn provision(previous: &Host, store: &Store, network: NetworkId) -> Result<Host> {
+async fn provision(
+    previous: &Host,
+    store: &Store,
+    network: NetworkId,
+    local: bool,
+) -> Result<Host> {
+    let name = if local { "bundled-world" } else { "persistent" };
     let owner = &previous.owner;
     let template = change(
         owner,
         "template.create",
         json!({
-            "network_id":network, "name":"persistent"
+            "network_id":network, "name":name
         }),
     )
     .await?;
-    let runtime = store
-        .blobs()
-        .put_reader(fs::File::open(env::current_exe()?)?)?;
+    let runtime = if local {
+        store.blobs().put(atoll_node::LOCAL_RUNTIME)?
+    } else {
+        store
+            .blobs()
+            .put_reader(fs::File::open(env::current_exe()?)?)?
+    };
     let budget = json!({"cpu_millis":500,"memory_mib":512});
     for version in [1, 2] {
         let configuration = store
             .blobs()
-            .put(format!("[server]\nfixture_schema = {version}\n").as_bytes())?;
+            .put(format!("[server]\nfixture_schema = {version}\n[server.forwarding]\ntrusted_proxies = ['localhost']\n").as_bytes())?;
         change(
             owner,
             "template.publish",
@@ -119,7 +129,7 @@ async fn provision(previous: &Host, store: &Store, network: NetworkId) -> Result
         owner,
         "group.create",
         json!({
-            "network_id":network,"name":"persistent","environment":"dev","kind":"survival",
+            "network_id":network,"name":name,"environment":"dev","kind":"survival",
             "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -151,13 +161,62 @@ async fn halted(host: &Host) -> Result {
     Ok(())
 }
 
+fn upgrade(host: &Host) -> Value {
+    let mut begin = host.group.clone();
+    begin["expected_revision"] = json!(1);
+    begin["revision"] = json!(2);
+    begin["settings"] = json!({
+        "canary":1, "batch":1, "migration":"restore_required",
+        "limits":{"max_startup_seconds":120, "max_tick_ns":50_000_000,
+                  "max_rss_bytes":536_870_912, "min_tps_milli":18_000}
+    });
+    begin
+}
+
+pub(crate) async fn local_restore(
+    previous: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    network: NetworkId,
+) -> Result {
+    let host = provision(previous, store, network, true).await?;
+    let owner = &host.owner;
+    let ready =
+        |items: &[atoll_control::Instance]| items[0].routing_replica(Timestamp::now()).ready;
+    host.until(agent, ready).await?;
+    change(owner, "group.rollout.begin", upgrade(&host)).await?;
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    change(owner, ROLLBACK, host.group.clone()).await?;
+    change(owner, ROLLBACK, host.group.clone()).await?;
+    host.until(agent, |items| items[0].phase == Phase::Starting)
+        .await?;
+    // The copy has been installed and a monitor started, but control has
+    // not yet accepted Ready. A backup must still wait for that receipt.
+    let backup = fs::File::open(&host.root)?;
+    assert!(matches!(
+        backup.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    host.until(agent, ready).await?;
+    agent.tick().await?;
+    backup.try_lock()?;
+    let state = owner.read::<Value>("group.get", &host.group).await?.output;
+    assert_eq!(state["rollout"]["status"], "rolled_back");
+    drop(backup);
+    host.scale(0).await?;
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn irreversible(
     previous: &Host,
     store: &Store,
     agent: &mut Agent,
     network: NetworkId,
 ) -> Result {
-    let host = provision(previous, store, network).await?;
+    let host = provision(previous, store, network, false).await?;
     let owner = &host.owner;
     let ready =
         |items: &[atoll_control::Instance]| items[0].routing_replica(Timestamp::now()).ready;
@@ -171,14 +230,7 @@ pub(crate) async fn irreversible(
     let world = data.join("world");
     let before = read_v1(&world)?;
     let old_writer = generation(&world)?;
-    let mut begin = host.group.clone();
-    begin["expected_revision"] = json!(1);
-    begin["revision"] = json!(2);
-    begin["settings"] = json!({
-        "canary":1, "batch":1, "migration":"restore_required",
-        "limits":{"max_startup_seconds":120, "max_tick_ns":50_000_000,
-                  "max_rss_bytes":536_870_912, "min_tps_milli":18_000}
-    });
+    let begin = upgrade(&host);
     change(owner, "group.rollout.begin", begin.clone()).await?;
     host.until(agent, |items| items[0].phase == Phase::Stopped)
         .await?;

@@ -976,6 +976,7 @@ async fn local_recovery(
             })
             .await?;
     }
+    fixture::world::local_restore(&host, store, &mut agent, network).await?;
     agent.shutdown().await?;
     Ok(())
 }

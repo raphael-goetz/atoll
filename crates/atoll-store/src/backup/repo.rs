@@ -1379,7 +1379,8 @@ impl Store {
         };
         // A local rollout must not install a different world schema between
         // the assignment snapshot and the checkpoint read. The node holds a
-        // shared lease on this directory only during world preparation.
+        // shared lease during world preparation and, for restores, until
+        // control has recorded the outcome of the restored writer.
         // Wait before pinning blobs or opening any store transaction.
         #[cfg(unix)]
         let _node = match File::open(self.data_dir().join("node")) {

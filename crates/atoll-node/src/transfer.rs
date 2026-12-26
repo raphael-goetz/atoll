@@ -151,11 +151,16 @@ impl Failure {
     }
 }
 
+pub(super) struct Prepared {
+    pub executable: PathBuf,
+    pub lease: Option<fs::File>,
+}
+
 /// Fetch first, then prepare the world on a blocking worker. Keep the actual
 /// task's handle in both phases: cancelling a wrapper future would leave the
 /// blocking copy running after the node had acknowledged the withdrawal.
 pub(crate) struct Running {
-    task: JoinHandle<Result<PathBuf, Failure>>,
+    task: JoinHandle<Result<Prepared, Failure>>,
     cancel: Arc<AtomicBool>,
     world: Option<(PathBuf, WorldChange)>,
     local_node: Option<PathBuf>,
@@ -171,7 +176,7 @@ impl Drop for Running {
 impl Running {
     /// The result if it arrives within this time. A finished transfer must
     /// not be asked again.
-    pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<PathBuf, Failure>> {
+    pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<Prepared, Failure>> {
         // The all-in-one host backs up assignments before reading the worlds.
         // Defer this change while it holds the node directory exclusively.
         // Never block supervision or delay a withdrawal behind a large backup.
@@ -193,11 +198,10 @@ impl Running {
         };
         match tokio::time::timeout(wait, &mut self.task).await {
             Err(_) => None,
-            Ok(Ok(Ok(executable))) if self.world.is_some() => {
+            Ok(Ok(Ok(mut prepared))) if self.world.is_some() => {
                 let (data, change) = self.world.take()?;
                 let cancel = self.cancel.clone();
                 self.task = tokio::task::spawn_blocking(move || {
-                    let _lease = lease;
                     crate::world::prepare_unless(&data, &change, &|| {
                         cancel.load(Ordering::Acquire)
                     })
@@ -208,7 +212,12 @@ impl Running {
                         );
                         Failure::fixed(error.reason())
                     })?;
-                    Ok(executable)
+                    // Hand the lease to the agent without a gap between the
+                    // directory exchange and the acknowledged Ready report.
+                    let hold =
+                        matches!(change, WorldChange::Restore(_) | WorldChange::RestoreLatest);
+                    prepared.lease = lease.filter(|_| hold);
+                    Ok(prepared)
                 });
                 None
             }
@@ -233,7 +242,7 @@ impl Running {
     }
 }
 
-fn world_lease(local: &std::path::Path) -> Result<fs::File, fs::TryLockError> {
+pub(super) fn world_lease(local: &std::path::Path) -> Result<fs::File, fs::TryLockError> {
     let node = fs::File::open(local).map_err(fs::TryLockError::Error)?;
     node.try_lock_shared()?;
     Ok(node)
@@ -252,7 +261,12 @@ impl Transfer {
                 .as_ref()
                 .and_then(|path| path.parent())
                 .map(PathBuf::from),
-            task: tokio::spawn(async move { self.run(&work).await }),
+            task: tokio::spawn(async move {
+                self.run(&work).await.map(|executable| Prepared {
+                    executable,
+                    lease: None,
+                })
+            }),
             world,
         }
     }
