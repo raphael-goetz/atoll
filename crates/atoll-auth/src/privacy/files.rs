@@ -1,5 +1,5 @@
-//! Private content-addressed staging. Root changes and collection share the
-//! store writer lock. No ordinary artifact path can serve an export digest.
+//! Private content-addressed staging. Publication pins bytes before taking the
+//! store writer. Collection uses its own barrier and a read snapshot.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -137,8 +137,8 @@ pub(super) fn stage(
         .map_err(|_| unavailable())?;
     let owner = &ctx.principal;
     let binding = binding(who.reference, who.account)?;
-    store
-        .write(|tx| {
+    let commit = |hash| {
+        store.write(|tx| {
             let current = target(tx, ctx, input, false)?;
             if current.reference != who.reference
                 || current.account != who.account
@@ -178,9 +178,6 @@ pub(super) fn stage(
             // A crash between staging and the fenced cursor update can replay
             // this call. Never replace a section that already committed.
             if !files.sections.contains_key(name) {
-                let hash = bytes
-                    .map(|data| Ok::<_, atoll_store::Error>(blobs(store)?.put(&data)?))
-                    .transpose()?;
                 if installation.is_some() {
                     files.installation = installation;
                 }
@@ -189,7 +186,14 @@ pub(super) fn stage(
             }
             Ok(())
         })
-        .map_err(Into::into)
+    };
+    match bytes {
+        Some(data) => blobs(store)?
+            .put_and_pin(&data, |id| commit(Some(id)))
+            .map_err(|_| unavailable())?,
+        None => commit(None),
+    }
+    .map_err(Into::into)
 }
 
 fn archive(files: &Files, blobs: BlobStore, locale: Locale) -> Result<Vec<u8>, ApiError> {
@@ -245,13 +249,16 @@ pub(super) fn assemble(
         return Ok(Step::Ready(json!(id)));
     }
     let bytes = archive(&row.value, blobs(store)?, locale)?;
-    let hash = store.write(|tx| {
-        let mut files = row.value;
-        let hash = blobs(store)?.put(&bytes)?;
-        files.archive = Some(hash);
-        tx.put(FILES, &job, &files, Some(row.version))?;
-        Ok(hash)
-    })?;
+    let hash = blobs(store)?
+        .put_and_pin(&bytes, |hash| {
+            store.write(|tx| {
+                let mut files = row.value;
+                files.archive = Some(hash);
+                tx.put(FILES, &job, &files, Some(row.version))?;
+                Ok(hash)
+            })
+        })
+        .map_err(|_| unavailable())??;
     Ok(Step::Ready(json!(hash)))
 }
 
@@ -277,7 +284,11 @@ pub(super) fn publish(
     if ready != json!(id) || row.value.published.is_some() {
         return Err(unavailable());
     }
-    blobs(store)?.verify(id).map_err(|_| unavailable())?;
+    // FILES already roots this archive. Never reacquire a publication pin
+    // while holding the writer that another pinned publisher may need.
+    blobs(store)?
+        .verify_referenced(id)
+        .map_err(|_| unavailable())?;
     row.value.sections.clear();
     row.value.published = Some(limits.now);
     let lifetime = Duration::from_secs(u64::from(limits.policy.export_hours) * 3600);
@@ -349,18 +360,18 @@ pub(super) fn download(
 }
 
 pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
-    store
-        .write(|tx| {
+    blobs(store)?.collect_snapshot(|| {
+        store.read(|tx| {
             let mut live = HashSet::new();
             tx.visit(FILES, |_, row| {
                 live.extend(row.value.archive);
                 live.extend(row.value.sections.into_values().flatten());
                 Ok(())
             })?;
-            blobs(store)?.gc(&live, Duration::ZERO)?;
-            Ok(())
+            Ok(live)
         })
-        .map_err(Into::into)
+    })?;
+    Ok(())
 }
 
 // Persist reductions as upper bounds. Raising the policy later must never
