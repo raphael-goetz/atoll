@@ -105,7 +105,7 @@ impl Settings {
         let hide = ticks("hide_seconds", 45, 20, 120);
         Self {
             hide,
-            hunt: ticks("hunt_minutes", 10, 3, 20) * 60,
+            hunt: ticks("hunt_minutes", 6, 3, 20) * 60,
             escape: ticks("escape_seconds", 120, 60, 300),
             end: ticks("end_seconds", 10, 4, 30),
             choice: ticks("choice_seconds", 15, 1, 20).min(hide),

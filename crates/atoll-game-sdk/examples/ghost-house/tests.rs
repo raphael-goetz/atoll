@@ -256,10 +256,29 @@ fn killing_every_haunted_player_wins_for_the_ghost() {
 }
 
 #[test]
-fn hunt_time_runs_out() {
-    let mut g = hunt(2);
-    g.tick(12900);
-    won(&mut g, Verdict::HuntOver, "ghost");
+fn hunt_time_runs_out_with_carried_keys_at_each_table_size() {
+    for (count, ghosts, plates, target) in
+        [(2, 1, 1, 1), (4, 1, 3, 3), (8, 1, 4, 6), (16, 2, 4, 12)]
+    {
+        let mut g = with_options(count, &[]);
+        begin_hunt(&mut g);
+        let r = state(&g);
+        assert_eq!(r.seats.iter().filter(|s| s.ghost).count(), ghosts);
+        let mut locks = Vec::new();
+        for seat in r.seats.iter().filter(|s| !s.ghost) {
+            assert!(seat.has_key());
+            if !locks.contains(&seat.lock_at) {
+                locks.push(seat.lock_at);
+            }
+        }
+        assert_eq!(locks.len(), plates);
+        assert_eq!(r.locks(), (0, target));
+        assert_eq!(r.deadline, 900 + 6 * 60 * 20);
+        g.tick(8099);
+        assert_eq!(state(&g).phase, Phase::Hunt);
+        g.tick(8100);
+        won(&mut g, Verdict::HuntOver, "ghost");
+    }
 }
 
 #[test]

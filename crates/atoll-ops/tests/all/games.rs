@@ -467,7 +467,7 @@ async fn every_template_makes_a_definition_without_problems() {
     assert!(house.dynamic_light);
     assert!(trials[..3].iter().all(|trial| !trial.dynamic_light));
     let settings = &house.manifest.settings;
-    assert_eq!(settings["timing"], "45 10 120 10 15 3 30 20");
+    assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20");
     assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
     assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
     assert_eq!(settings["keys"], "carried");

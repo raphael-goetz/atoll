@@ -22,7 +22,7 @@ pub(super) fn numbers() -> Vec<Number> {
 
     vec![
         number("hide_seconds", Duration, "Hiding (seconds)", (20, 120, 45)),
-        number("hunt_minutes", Duration, "Hunt (minutes)", (3, 20, 10)),
+        number("hunt_minutes", Duration, "Hunt (minutes)", (3, 20, 6)),
         number(
             "escape_seconds",
             Duration,
