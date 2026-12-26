@@ -51,7 +51,9 @@ pub(super) fn project(
 ) -> Result<()> {
     let second = at.into_jiff().as_second();
     let midnight = second.div_euclid(DAY) * DAY;
-    let mut population = tx.get(LIVE, &scope)?.map(|r| r.value).unwrap_or_default();
+    let previous = tx.get(LIVE, &scope)?.map(|r| r.value);
+    let expired_at = previous.as_ref().filter(|v| v.online == 0).map(|p| p.last);
+    let mut population = previous.unwrap_or_default();
     let delta = match fact {
         Fact::Enter { player, .. } => {
             day.unique.add(tx, scope, midnight, player)?;
@@ -72,6 +74,12 @@ pub(super) fn project(
     };
     population.online += delta;
     population.last = population.last.max(second);
+    schedule(
+        tx,
+        Entry::Population(scope),
+        expired_at,
+        (population.online == 0).then_some(population.last),
+    )?;
     tx.put(LIVE, &scope, &population, None)?;
     if delta == 0 {
         return Ok(());
@@ -80,10 +88,12 @@ pub(super) fn project(
     // Keep only a second of fine-grained transitions per row. Combining the
     // remaining summaries touches at most 60 seconds, 60 minutes and 24 hours.
     let slice = (scope, second);
-    let mut changes = tx
-        .get(CHANGES, &slice)?
-        .map(|r| r.value)
-        .unwrap_or_default();
+    let mut changes = if let Some(row) = tx.get(CHANGES, &slice)? {
+        row.value
+    } else {
+        schedule(tx, Entry::Changes(slice), None, Some(second))?;
+        BTreeMap::new()
+    };
     let offset = at.into_jiff().subsec_nanosecond() as u32;
     let change = changes.entry(offset).or_default();
     *change += delta;
@@ -98,10 +108,12 @@ pub(super) fn project(
             .map(|(&at, &delta)| (at, Flow { delta, peak: delta })),
     );
     let minute = (scope, second.div_euclid(60) * 60);
-    let mut seconds = tx
-        .get(MINUTES, &minute)?
-        .map(|r| r.value)
-        .unwrap_or_default();
+    let mut seconds = if let Some(row) = tx.get(MINUTES, &minute)? {
+        row.value
+    } else {
+        schedule(tx, Entry::Minutes(minute), None, Some(second))?;
+        BTreeMap::new()
+    };
     seconds.insert(second.rem_euclid(60) as u8, flow);
     tx.put(MINUTES, &minute, &seconds, None)?;
     hour.parts.insert(
@@ -143,7 +155,12 @@ impl Distinct {
             .leading_zeros() as u8
             + 1;
         let page = (scope, day, slot / 32);
-        let mut registers = tx.get(SKETCH, &page)?.map(|r| r.value).unwrap_or_default();
+        let mut registers = if let Some(row) = tx.get(SKETCH, &page)? {
+            row.value
+        } else {
+            schedule(tx, Entry::Sketch(page), None, Some(day))?;
+            [0; 32]
+        };
         let old = &mut registers[usize::from(slot % 32)];
         if rank > *old {
             if *old == 0 {

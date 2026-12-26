@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction};
 use players::{Flow, Population};
+use retention::{Entry, schedule};
 
-pub use retention::{TABLES, expired, restrict_history, retain};
+pub use retention::{TABLES, cleanup_batch, cleanup_pending, expired, restrict_history, retain};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -76,6 +77,7 @@ pub fn case(
     if prior.as_ref().is_some_and(|p| p.revision >= revision) {
         return Ok(());
     }
+    let previously_closed = prior.as_ref().and_then(|state| state.closed);
     let was_open = prior.is_some_and(|p| p.closed.is_none());
     let expired = at.into_jiff().as_second() < retention::floor(tx)?;
     if expired && (unresolved || !was_open) {
@@ -101,15 +103,9 @@ pub fn case(
         tx.delete(CASES, &identity, None)?;
         return Ok(());
     }
-    tx.put(
-        CASES,
-        &identity,
-        &CaseState {
-            revision,
-            closed: (!unresolved).then_some(at.into_jiff().as_second()),
-        },
-        None,
-    )?;
+    let closed = (!unresolved).then_some(at.into_jiff().as_second());
+    schedule(tx, Entry::Case(identity), previously_closed, closed)?;
+    tx.put(CASES, &identity, &CaseState { revision, closed }, None)?;
     Ok(())
 }
 
@@ -117,7 +113,10 @@ pub fn case(
 /// An appeal can later open a new timeline under the same case ID.
 pub fn forget_case(tx: &mut impl WriteTransaction, network: NetworkId, id: CaseId) -> Result<()> {
     let identity = BlobId::digest(&serde_json::to_vec(&(network, id))?);
-    tx.delete(CASES, &identity, None)?;
+    if let Some(state) = tx.get(CASES, &identity)? {
+        schedule(tx, Entry::Case(identity), state.value.closed, None)?;
+        tx.delete(CASES, &identity, None)?;
+    }
     Ok(())
 }
 
@@ -326,7 +325,14 @@ pub fn record(
                         .ok_or(Error::Corrupt("missing population"))?
                         .value;
                     live.online -= 1;
-                    tx.put(LIVE, &scope, &live, None)?;
+                    if live.online == 0 && live.last < retention::floor(tx)? {
+                        tx.delete(LIVE, &scope, None)?;
+                    } else {
+                        if live.online == 0 {
+                            schedule(tx, Entry::Population(scope), None, Some(live.last))?;
+                        }
+                        tx.put(LIVE, &scope, &live, None)?;
+                    }
                 }
                 tx.delete(SEEN, &enter, None)?;
             }
@@ -353,18 +359,22 @@ pub fn record(
             let enter = receipt("enter")?;
             if let Some(arrival) = tx.get(SEEN, &enter)? {
                 stamp.group = arrival.value.group;
+                schedule(tx, Entry::Receipt(enter), None, Some(second))?;
                 tx.put(SEEN, &enter, &stamp, None)?;
             }
         }
         _ => {}
     };
+    if stamp.until != i64::MAX {
+        schedule(tx, Entry::Receipt(key), None, Some(stamp.until))?;
+    }
     tx.put(SEEN, &key, &stamp, Some(0))?;
     for group in std::iter::once(None).chain(stamp.group.map(Some)) {
         let scope = (network, group);
         let hour = (scope, HOUR, second.div_euclid(HOUR) * HOUR);
         let day = (scope, DAY, second.div_euclid(DAY) * DAY);
-        let mut hourly = bucket(tx, hour)?;
-        let mut daily = bucket(tx, day)?;
+        let mut hourly = writable_bucket(tx, hour)?;
+        let mut daily = writable_bucket(tx, day)?;
         hourly.add(fact);
         daily.add(fact);
         if matches!(
@@ -377,6 +387,14 @@ pub fn record(
         tx.put(BUCKETS, &day, &daily, None)?;
     }
     Ok(())
+}
+
+fn writable_bucket(tx: &mut impl WriteTransaction, key: Period) -> Result<Bucket> {
+    if let Some(row) = tx.get(BUCKETS, &key)? {
+        return Ok(row.value);
+    }
+    schedule(tx, Entry::Bucket(key), None, Some(key.2))?;
+    Ok(Bucket::default())
 }
 
 fn bucket(tx: &impl ReadTransaction, key: Period) -> Result<Bucket> {

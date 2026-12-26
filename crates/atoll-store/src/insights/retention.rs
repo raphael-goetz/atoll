@@ -1,17 +1,26 @@
 use super::*;
 use players::{CHANGES, MINUTES, SKETCH};
 
-// A shorter policy takes effect immediately. Only the scheduled, audited
-// privacy sweep physically deletes rows and advances the second watermark.
-#[derive(Serialize, Deserialize)]
-struct Window {
-    visible: i64,
-    swept: i64,
+const FLOOR: Table<(), i64> = Table::new("insights.floor", 1);
+
+// The oldest day and its remaining entries form a durable work queue.
+// Removing a data row and its index entry always commits together.
+const DAYS: Table<((), String), (i64, usize)> = Table::new("insights.days", 1);
+const DUE: Table<(i64, Entry), ()> = Table::new("insights.expiry", 1);
+pub(super) const BATCH: usize = 1024;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Entry {
+    Bucket(Period),
+    Receipt(BlobId),
+    Population(Scope),
+    Changes((Scope, i64)),
+    Minutes((Scope, i64)),
+    Sketch((Scope, i64, u16)),
+    Case(BlobId),
 }
 
-const FLOOR: Table<(), Window> = Table::new("insights.floor", 1);
-
-/// All projection tables, including the open-case secondary index.
+/// All projection tables, including the open-case and expiry indexes.
 pub const TABLES: &[&str] = &[
     BUCKETS.name,
     SEEN.name,
@@ -24,10 +33,12 @@ pub const TABLES: &[&str] = &[
     MINUTES.name,
     SKETCH.name,
     FLOOR.name,
+    DAYS.name,
+    DUE.name,
 ];
 
 pub(super) fn floor(tx: &impl ReadTransaction) -> Result<i64> {
-    Ok(tx.get(FLOOR, &())?.map_or(i64::MIN, |r| r.value.visible))
+    Ok(tx.get(FLOOR, &())?.map_or(i64::MIN, |r| r.value))
 }
 
 fn boundary(now: Timestamp, days: u32) -> i64 {
@@ -39,142 +50,124 @@ fn boundary(now: Timestamp, days: u32) -> i64 {
 /// A longer policy cannot restore history that was previously excluded.
 pub fn restrict_history(tx: &mut impl WriteTransaction, now: Timestamp, days: u32) -> Result<()> {
     let visible = boundary(now, days);
-    let current = tx.get(FLOOR, &())?.map(|r| r.value);
-    if current
-        .as_ref()
-        .is_none_or(|window| visible > window.visible)
-    {
-        let swept = current.map_or(i64::MIN, |window| window.swept);
-        tx.put(FLOOR, &(), &Window { visible, swept }, None)?;
+    if visible > floor(tx)? {
+        tx.put(FLOOR, &(), &visible, None)?;
     }
     Ok(())
 }
 
-fn pending(tx: &impl ReadTransaction, now: Timestamp, days: u32) -> Result<Option<i64>> {
-    let cutoff = boundary(now, days);
-    let Some(row) = tx.get(FLOOR, &())? else {
-        return Ok(Some(cutoff));
-    };
-    let target = cutoff.max(row.value.visible);
-    Ok((target > row.value.swept).then_some(target))
+fn day_key(day: i64) -> ((), String) {
+    // Pair keys are ordered by their JSON bytes.
+    ((), format!("{:016x}", (day ^ i64::MIN) as u64))
 }
 
-// Sweep only on a new UTC date or when the policy gets shorter. Advancing
-// the floor in the deletion transaction fences retries of expired facts.
-#[derive(Default)]
-struct Expired {
-    buckets: Vec<Period>,
-    receipts: Vec<BlobId>,
-    populations: Vec<Scope>,
-    changes: Vec<(Scope, i64)>,
-    minutes: Vec<(Scope, i64)>,
-    pages: Vec<(Scope, i64, u16)>,
-    cases: Vec<BlobId>,
+fn day(at: i64) -> i64 {
+    at.div_euclid(DAY) * DAY
 }
 
-impl Expired {
-    fn collect(tx: &impl ReadTransaction, cutoff: i64) -> Result<Self> {
-        let mut due = Self::default();
-        tx.visit(BUCKETS, |k, _| {
-            if k.2 < cutoff {
-                due.buckets.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(SEEN, |k, r| {
-            if r.value.until < cutoff {
-                due.receipts.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(LIVE, |k, r| {
-            if r.value.online == 0 && r.value.last < cutoff {
-                due.populations.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(CHANGES, |k, _| {
-            if k.1 < cutoff {
-                due.changes.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(MINUTES, |k, _| {
-            if k.1 < cutoff {
-                due.minutes.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(SKETCH, |k, _| {
-            if k.1 < cutoff {
-                due.pages.push(k);
-            }
-            Ok(())
-        })?;
-        tx.visit(CASES, |k, r| {
-            if r.value.closed.is_some_and(|at| at < cutoff) {
-                due.cases.push(k);
-            }
-            Ok(())
-        })?;
-        Ok(due)
+fn subtract(tx: &mut impl WriteTransaction, day: i64, n: usize) -> Result<()> {
+    let key = day_key(day);
+    let remaining = tx
+        .get(DAYS, &key)?
+        .and_then(|row| row.value.1.checked_sub(n))
+        .ok_or(Error::Corrupt("invalid Insights expiry count"))?;
+    if remaining == 0 {
+        tx.delete(DAYS, &key, None)?;
+    } else {
+        tx.put(DAYS, &key, &(day, remaining), None)?;
     }
-
-    fn len(&self) -> usize {
-        self.buckets.len()
-            + self.receipts.len()
-            + self.populations.len()
-            + self.changes.len()
-            + self.minutes.len()
-            + self.pages.len()
-            + self.cases.len()
-    }
+    Ok(())
 }
 
-/// Count expired projection rows under the network history policy.
+// The caller knows whether this is a new row and when the previous row
+// expired. Repeated changes within the same day require no index writes.
+pub(super) fn schedule(
+    tx: &mut impl WriteTransaction,
+    entry: Entry,
+    previous: Option<i64>,
+    next: Option<i64>,
+) -> Result<()> {
+    let (previous, next) = (previous.map(day), next.map(day));
+    if previous == next {
+        return Ok(());
+    }
+    if let Some(old) = previous {
+        tx.delete(DUE, &(old, entry), None)?;
+        subtract(tx, old, 1)?;
+    }
+    if let Some(new) = next {
+        let key = day_key(new);
+        let count = tx.get(DAYS, &key)?.map_or(0, |row| row.value.1);
+        tx.put(DUE, &(new, entry), &(), Some(0))?;
+        tx.put(
+            DAYS,
+            &key,
+            &(new, count.checked_add(1).ok_or(Error::Exhausted)?),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+/// Count expiring data rows from one small counter per UTC day.
 pub fn expired(tx: &impl ReadTransaction, now: Timestamp, days: u32) -> Result<usize> {
-    let Some(cutoff) = pending(tx, now, days)? else {
-        return Ok(0);
-    };
-    Ok(Expired::collect(tx, cutoff)?.len())
+    let cutoff = floor(tx)?.max(boundary(now, days));
+    let mut total = 0usize;
+    tx.visit(DAYS, |_, row| {
+        if row.value.0 < cutoff {
+            total = total.checked_add(row.value.1).ok_or(Error::Exhausted)?;
+        }
+        Ok(())
+    })?;
+    Ok(total)
 }
 
-/// Prune history, retaining live population and unresolved cases.
-pub fn retain(tx: &mut impl WriteTransaction, now: Timestamp, days: u32) -> Result<usize> {
-    let Some(cutoff) = pending(tx, now, days)? else {
-        return Ok(0);
-    };
-    let due = Expired::collect(tx, cutoff)?;
-    let count = due.len();
-    for key in due.buckets {
-        tx.delete(BUCKETS, &key, None)?;
+fn oldest(tx: &impl ReadTransaction) -> Result<Option<i64>> {
+    let cutoff = floor(tx)?;
+    let mut first = None;
+    tx.visit_group_prefix(DAYS, &(), 1, |_, row| {
+        first = (row.value.0 < cutoff).then_some(row.value.0);
+        Ok(())
+    })?;
+    Ok(first)
+}
+
+/// Whether a previous sweep still has physical cleanup to do.
+pub fn cleanup_pending(tx: &impl ReadTransaction) -> Result<bool> {
+    Ok(oldest(tx)?.is_some())
+}
+
+/// Delete at most 1,024 data rows and their corresponding index entries.
+/// Commit and release the writer before asking for the next part.
+pub fn cleanup_batch(tx: &mut impl WriteTransaction) -> Result<usize> {
+    let Some(day) = oldest(tx)? else { return Ok(0) };
+    let mut work = Vec::with_capacity(BATCH);
+    tx.visit_group_prefix(DUE, &day, BATCH, |entry, _| {
+        work.push(entry);
+        Ok(())
+    })?;
+    let count = work.len();
+    if count == 0 {
+        return Err(Error::Corrupt("missing Insights expiry entries"));
     }
-    for key in due.receipts {
-        tx.delete(SEEN, &key, None)?;
+    for entry in work {
+        match entry {
+            Entry::Bucket(key) => tx.delete(BUCKETS, &key, None)?,
+            Entry::Receipt(key) => tx.delete(SEEN, &key, None)?,
+            Entry::Population(key) => tx.delete(LIVE, &key, None)?,
+            Entry::Changes(key) => tx.delete(CHANGES, &key, None)?,
+            Entry::Minutes(key) => tx.delete(MINUTES, &key, None)?,
+            Entry::Sketch(key) => tx.delete(SKETCH, &key, None)?,
+            Entry::Case(key) => tx.delete(CASES, &key, None)?,
+        };
+        tx.delete(DUE, &(day, entry), None)?;
     }
-    for key in due.populations {
-        tx.delete(LIVE, &key, None)?;
-    }
-    for key in due.changes {
-        tx.delete(CHANGES, &key, None)?;
-    }
-    for key in due.minutes {
-        tx.delete(MINUTES, &key, None)?;
-    }
-    for key in due.pages {
-        tx.delete(SKETCH, &key, None)?;
-    }
-    for key in due.cases {
-        tx.delete(CASES, &key, None)?;
-    }
-    tx.put(
-        FLOOR,
-        &(),
-        &Window {
-            visible: cutoff,
-            swept: cutoff,
-        },
-        None,
-    )?;
+    subtract(tx, day, count)?;
     Ok(count)
+}
+
+/// Advance visibility and perform the first bounded part of the sweep.
+pub fn retain(tx: &mut impl WriteTransaction, now: Timestamp, days: u32) -> Result<usize> {
+    restrict_history(tx, now, days)?;
+    cleanup_batch(tx)
 }

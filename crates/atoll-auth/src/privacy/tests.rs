@@ -330,3 +330,31 @@ async fn insights_history_is_hidden_on_configuration_and_pruned_on_the_next_swee
     replay();
     assert_eq!(count(), 1);
 }
+
+#[test]
+fn insights_scheduler_resumes_an_interrupted_cleanup_before_the_next_deadline() {
+    use atoll_store::insights::{self, Fact};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::default();
+    let now = Timestamp::now();
+    let old = now.checked_sub(retention::days(10)).unwrap();
+    let network = atoll_types::NetworkId::generate();
+    registry.maintain(&store, now).unwrap();
+    store
+        .write(|tx| {
+            for id in 0..2100 {
+                insights::record(tx, network, id, old, Fact::Reversal)?;
+            }
+            let removed = insights::retain(tx, now, 1)?;
+            assert!(removed > 0 && removed < 2100);
+            assert!(insights::cleanup_pending(tx)?);
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    registry.maintain(&store, now).unwrap();
+    assert!(!store.read(insights::cleanup_pending).unwrap());
+    assert_eq!(store.read(|tx| insights::expired(tx, now, 1)).unwrap(), 0);
+}

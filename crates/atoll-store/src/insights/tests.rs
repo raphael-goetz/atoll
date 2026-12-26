@@ -445,3 +445,49 @@ fn insights_start_is_stable_and_ignores_preexisting_sessions() {
         })
         .unwrap();
 }
+
+#[test]
+fn insights_cleanup_commits_one_bounded_part_and_resumes_after_restart() {
+    let (dir, store, network, now) = fixture();
+    let old = before(now, 10 * 86_400);
+    let count = 2 * retention::BATCH + 17;
+    store
+        .write(|tx| {
+            for id in 0..count {
+                record(tx, network, id, old, Fact::Reversal)?;
+            }
+            assert_eq!(expired(tx, now, 7)?, count + 2);
+            Ok(())
+        })
+        .unwrap();
+    let first = store.write(|tx| retain(tx, now, 7)).unwrap();
+    assert_eq!(first, retention::BATCH);
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert!(store.read(cleanup_pending).unwrap());
+    // Another writer can commit in the middle. Retries of expired events
+    // must not repopulate the buckets that have just been removed.
+    store
+        .write(|tx| {
+            record(tx, network, 0, old, Fact::Reversal)?;
+            record(tx, network, count, now, Fact::Reversal)?;
+            assert_eq!(oversight(tx, network, Range::Days90, now)?.reversals, 1);
+            Ok(())
+        })
+        .unwrap();
+    let mut remaining = count + 2 - first;
+    while store.read(cleanup_pending).unwrap() {
+        let removed = store.write(cleanup_batch).unwrap();
+        assert!((1..=retention::BATCH).contains(&removed));
+        remaining -= removed;
+    }
+    assert_eq!(remaining, 0);
+    store
+        .read(|tx| {
+            assert_eq!(expired(tx, now, 7)?, 0);
+            assert_eq!(tx.scan(SEEN)?.len(), 1);
+            assert_eq!(tx.scan(BUCKETS)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+}
