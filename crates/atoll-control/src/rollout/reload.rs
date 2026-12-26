@@ -14,6 +14,8 @@ use atoll_types::ReleaseId;
 
 use crate::{Desired, RELOAD_CAPABILITY};
 
+mod presentations;
+
 /// Decide once, against both complete, retained inputs. Unknown schema
 /// changes are deliberately conservative. A failed read is an error, never
 /// permission to retire a working server.
@@ -137,6 +139,7 @@ fn incompatible(
                 "A sound key changed. Block effects need the new name at startup."
             }
             MENU | MESSAGE | FONT | HUD | SOUND | SOUND_EMITTER => continue,
+            _ if presentations::live(&row.schema, row.schema_version) => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
                     && payload(a)?["material"] != payload(b)?["material"]
@@ -509,7 +512,7 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_store::{BlobId, Storage};
+    use atoll_store::BlobId;
     use atoll_types::ContentId;
 
     #[test]
