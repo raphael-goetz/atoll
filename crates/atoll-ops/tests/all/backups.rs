@@ -398,11 +398,16 @@ async fn erasure_deadlines_hold_while_backups_fail_or_are_disabled() {
         };
         assert!(!expired(&host.store));
         assert!(atoll_ops::backups::tick(&host.store, start + 200 + 9 * day).unwrap());
-        // A failing backup may still replace the last generation, so that one
-        // waits until shortly before the deadline.
-        assert_eq!(repo.generations().unwrap().len(), usize::from(enabled));
+        // A deadline cannot authorize losing the only recovery point.
+        assert_eq!(repo.generations().unwrap().len(), 1);
         assert!(atoll_ops::backups::tick(&host.store, start + 10 * day - 3600).unwrap());
-        assert!(repo.generations().unwrap().is_empty(), "enabled: {enabled}");
+        assert_eq!(repo.generations().unwrap().len(), 1);
+        assert!(!expired(&host.store));
+        host.change(&owner, "backup.configure", config(true, None))
+            .await
+            .unwrap();
+        assert!(atoll_ops::backups::tick(&host.store, start + 11 * day).unwrap());
+        assert_eq!(repo.generations().unwrap().len(), 1);
         assert!(expired(&host.store));
     }
 }
@@ -448,20 +453,32 @@ async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
         .await
         .unwrap();
     let start = unix_now() / 3600 * 3600 - 3 * 3600;
-    for (hour, letter) in ["a", "b", "c"].into_iter().enumerate() {
+    for (hour, letter) in ["a", "b"].into_iter().enumerate() {
         fill(&host.store, letter);
         assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
     }
     let repo = Repository::open(&path).unwrap();
-    let before = repo.generations().unwrap();
-    assert_eq!(before.len(), 3);
+
     // The scheduler has applied the policy, so nothing is left to do.
-    assert!(!atoll_ops::backups::tick(&host.store, start + 2 * 3600 + 60).unwrap());
+    assert!(!atoll_ops::backups::tick(&host.store, start + 3600 + 60).unwrap());
     let plan = planned(&host, &owner, "backup.prune", json!({})).await;
     assert_eq!(plan.impact.changes["removed"], json!([]));
     assert_eq!(plan.impact.recovery, ["Nothing is deleted"]);
     // An erasure whose deadline is near covers the first two.
     erased(&host.store, start + 3600 + 10, unix_now() + 3600);
+    fill(&host.store, "c");
+    host.store
+        .backup(
+            &repo,
+            &atoll_store::backup::BackupOptions {
+                dedup_key: [7; 32].into(),
+                max_bytes: None,
+                created_at: Some(start + 2 * 3600),
+            },
+        )
+        .unwrap();
+    let before = repo.generations().unwrap();
+    assert_eq!(before.len(), 3);
     let plan = planned(&host, &owner, "backup.prune", json!({})).await;
     let changes = &plan.impact.changes;
     for (listed, generation) in [
@@ -675,7 +692,9 @@ async fn an_unreadable_generation_does_not_stop_an_erasure_deadline() {
             .is_file()
     };
     assert!(!manifests(&before[0].id));
-    assert!(manifests(&before[1].id) && manifests(&before[2].id));
+    assert!(manifests(&before[1].id));
+    // All three were published before the erasure was recorded.
+    assert!(!manifests(&before[2].id));
     // The deadline stays on the books and the operator is told.
     assert!(!covered(&host.store));
     let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
@@ -776,7 +795,7 @@ async fn a_clock_that_was_ahead_stops_neither_backups_nor_erasures() {
     let future = repo.latest().unwrap().id;
     // The clock is right again.
     assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
-    assert_eq!(repo.generations().unwrap()[0].created_at, start);
+    assert_eq!(repo.latest().unwrap().created_at, start);
     assert!(!atoll_ops::backups::tick(&host.store, start + 60).unwrap());
     erased(&host.store, start + 100, start + 5 * 3600);
     assert!(atoll_ops::backups::tick(&host.store, start + 3600).unwrap());
@@ -859,13 +878,13 @@ async fn an_unreadable_generation_does_not_expose_the_last_readable_one() {
     // Within the day before the deadline, but the last readable one waits.
     assert!(atoll_ops::backups::tick(&host.store, start + 4 * day + 3600).unwrap());
     assert!(manifest(&before[1].id).is_file());
-    // Shortly before the deadline it goes, and the status says what is left.
+    // Even at the deadline a damaged generation cannot serve as a replacement.
     assert!(atoll_ops::backups::tick(&host.store, start + 5 * day - 3600).unwrap());
-    assert!(!manifest(&before[1].id).is_file());
+    assert!(manifest(&before[1].id).is_file());
     assert!(manifest(&before[0].id).is_file());
     let text = status().await;
     assert!(text.contains(&before[0].id), "{text}");
-    assert!(text.contains("nothing can be restored"), "{text}");
+    assert!(text.contains("verified replacement"), "{text}");
 }
 
 // Fails without the fix: the plan said "Nothing is deleted", asked for no

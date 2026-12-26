@@ -12,7 +12,7 @@ const BINDING: Table<(), Binding> = Table::new("backup.binding", 1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Target {
-    revision: u64,
+    pub(super) revision: u64,
     pub(super) id: String,
     recipient: String,
 }
@@ -64,6 +64,16 @@ pub(super) fn checked(tx: &impl ReadTransaction) -> Result<(BackupConfig, Target
 }
 
 impl Target {
+    // An operator may have copied a repository to a different directory.
+    // Cleaning that copy cannot settle an obligation at the old location.
+    pub(super) fn location(&self, config: &BackupConfig) -> String {
+        let path: PathBuf = Path::new(&config.repository).components().collect();
+        let mut hash = blake3::Hasher::new();
+        hash.update(self.id.as_bytes());
+        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.finalize().to_hex().to_string()
+    }
+
     fn matches(&self, config: &Record<BackupConfig>) -> Result<(), ApiError> {
         if self.revision != config.version || self.recipient != config.value.recipient {
             return Err(changed());
@@ -167,14 +177,16 @@ pub(super) fn activate(store: &Store) -> Result<(), ApiError> {
         .map_err(|e| backup_error(&e))?;
     let path = Path::new(&config.value.repository);
     let id = &binding.target.id;
-    match setup {
-        Setup::Create => Repository::create(path, &recipient, id).map(drop),
+    let active = match setup {
+        Setup::Create => Repository::create(path, &recipient, id),
         Setup::Upgrade => Repository::open(path).and_then(|repo| {
             repo.check(&recipient, repo.id())?;
-            repo.identify(id)
+            repo.identify(id)?;
+            Ok(repo)
         }),
     }
     .map_err(|e| backup_error(&e))?;
+    let _lease = active.read_lock().map_err(|e| backup_error(&e))?;
     store.write(|tx| {
         binding.target.check_result(tx)?;
         tx.put(
@@ -189,4 +201,59 @@ pub(super) fn activate(store: &Store) -> Result<(), ApiError> {
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_store::backup::RecoveryKey;
+
+    #[test]
+    fn only_the_current_worker_can_acknowledge_an_erasure() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path().join("data")).unwrap();
+        let key = RecoveryKey::generate().unwrap();
+        let install = |name| {
+            let path = root.path().join(name);
+            let repo = Repository::init(&path, &key.recipient()).unwrap();
+            let config = BackupConfig {
+                repository: path.to_str().unwrap().into(),
+                recipient: key.recipient().to_string(),
+                interval_minutes: 15,
+                retention: Retention::default(),
+                enabled: true,
+            };
+            store
+                .write(|tx| {
+                    let revision = tx.put(CONFIG, &(), &config, None)?;
+                    Ok(bind(tx, &config, revision, repo.id(), false)?)
+                })
+                .unwrap()
+        };
+        let first = install("first");
+        let worker = guard(&store).unwrap();
+        assert!(tick(&store, 100).is_err());
+        assert!(guard(&store).is_err());
+        drop(worker);
+
+        let second = install("second");
+        let acknowledge = |target| {
+            update(&store, target, |state| {
+                state.expired_revision = 7;
+                Some(json!({"action": "prune"}))
+            })
+        };
+        assert!(acknowledge(&first).is_err());
+        assert!(store.read(|tx| tx.get(STATUS, &())).unwrap().is_none());
+        acknowledge(&second).unwrap();
+        assert_eq!(
+            store
+                .read(|tx| tx.get(STATUS, &()))
+                .unwrap()
+                .unwrap()
+                .value
+                .expired_revision,
+            7
+        );
+    }
 }

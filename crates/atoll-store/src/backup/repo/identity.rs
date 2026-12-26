@@ -250,3 +250,29 @@ impl Repository {
         Ok(folder)
     }
 }
+
+impl Repository {
+    // The writer holds the repository lease through sizing and publication.
+    // Gaps after an interrupted publication are harmless. Never reuse a
+    // reserved number after expiry, even if its manifest has since gone.
+    pub(super) fn next_sequence(&self) -> Result<u64, BackupError> {
+        let marker = config(&self.folder)?;
+        self.check(&marker.recipient.parse()?, marker.id.as_deref())?;
+        let last = if marker.sequence == 0 {
+            self.readable()?.0.last().map_or(0, |m| m.sequence)
+        } else {
+            marker.sequence
+        };
+        last.checked_add(1).ok_or(BackupError::RepositoryMismatch)
+    }
+
+    pub(super) fn reserve(&self, sequence: u64) -> Result<(), BackupError> {
+        let mut marker = config(&self.folder)?;
+        self.check(&marker.recipient.parse()?, marker.id.as_deref())?;
+        if marker.sequence >= sequence {
+            return Err(BackupError::RepositoryMismatch);
+        }
+        marker.sequence = sequence;
+        save(&self.folder, &marker)
+    }
+}

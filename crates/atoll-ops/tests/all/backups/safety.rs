@@ -101,6 +101,38 @@ async fn changing_configuration_invalidates_plans_and_pending_work() {
 }
 
 #[tokio::test]
+async fn expiry_within_one_minute_and_approved_pruning_keep_a_replacement() {
+    for approved in [false, true] {
+        let host = Host::new();
+        let owner = host.client(OWNER);
+        let key = RecoveryKey::generate().unwrap();
+        let path = host._dir.path().join("repo");
+        host.change(&owner, "backup.configure", settings(&path, &key, 1))
+            .await
+            .unwrap();
+        let now = unix_now();
+        atoll_ops::backups::tick(&host.store, now - 3600).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let first = repo.latest().unwrap();
+        erased(&host.store, now - 10, now + 86400 - 10);
+        if approved {
+            host.change(&owner, "backup.prune", json!({}))
+                .await
+                .unwrap();
+        }
+        atoll_ops::backups::tick(&host.store, now).unwrap();
+        let replacement = repo.latest().unwrap();
+        assert_ne!(replacement.id, first.id);
+        assert!(
+            repo.verify(&replacement.id, Some(&key))
+                .unwrap()
+                .problems
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn moving_resets_attempts_but_an_alias_keeps_the_same_history() {
     let host = Host::new();
     let owner = host.client(OWNER);
@@ -137,6 +169,55 @@ async fn moving_resets_attempts_but_an_alias_keeps_the_same_history() {
 }
 
 #[tokio::test]
+async fn a_recent_clock_error_cannot_hide_a_pre_erasure_snapshot() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    let input = settings(&path, &key, 24);
+    host.change(&owner, "backup.configure", input)
+        .await
+        .unwrap();
+    let now = unix_now() / 3600 * 3600;
+    atoll_ops::backups::tick(&host.store, now + 7200).unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let first = repo.latest().unwrap();
+    erased(&host.store, now, now + 30 * 86400);
+    atoll_ops::backups::tick(&host.store, now + 30 * 86400).unwrap();
+    assert!(repo.generations().unwrap().iter().all(|g| g.id != first.id));
+}
+
+#[tokio::test]
+async fn expiry_at_another_repository_cannot_settle_an_old_obligation() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    host.change(&owner, "backup.configure", settings(&path, &key, 1))
+        .await
+        .unwrap();
+    let now = unix_now();
+    atoll_ops::backups::tick(&host.store, now - 3600).unwrap();
+    erased(&host.store, now, now + 86400);
+    let other = host._dir.path().join("other");
+    host.change(&owner, "backup.configure", settings(&other, &key, 1))
+        .await
+        .unwrap();
+    atoll_ops::backups::tick(&host.store, now + 3600).unwrap();
+    let settled = || {
+        host.store
+            .read(|tx| Ok(atoll_ops::backups::erasure_expired(tx, instant(now))?))
+            .unwrap()
+    };
+    assert!(!settled());
+    host.change(&owner, "backup.configure", settings(&path, &key, 1))
+        .await
+        .unwrap();
+    atoll_ops::backups::tick(&host.store, now + 7200).unwrap();
+    assert!(settled());
+}
+
+#[tokio::test]
 async fn disabled_creation_cannot_be_queued_for_later() {
     let host = Host::new();
     let owner = host.client(OWNER);
@@ -169,6 +250,39 @@ async fn an_unavailable_repository_is_visible_before_the_next_tick() {
     fs::rename(&path, path.with_file_name("away")).unwrap();
     let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
     assert!(status["unsatisfied"].to_string().contains("repository"));
+}
+
+#[tokio::test]
+async fn each_abandoned_repository_must_settle_its_own_erasure() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let switch = async |name: &str| {
+        let path = host._dir.path().join(name);
+        host.change(&owner, "backup.configure", settings(&path, &key, 1))
+            .await
+            .unwrap();
+    };
+    let now = unix_now();
+    switch("second").await;
+    atoll_ops::backups::tick(&host.store, now - 7200).unwrap();
+    switch("first").await;
+    atoll_ops::backups::tick(&host.store, now - 3600).unwrap();
+    erased(&host.store, now, now + 86400);
+    switch("second").await;
+    switch("third").await;
+    atoll_ops::backups::tick(&host.store, now + 3600).unwrap();
+    let settled = || {
+        host.store
+            .read(|tx| Ok(atoll_ops::backups::erasure_expired(tx, instant(now))?))
+            .unwrap()
+    };
+    switch("first").await;
+    atoll_ops::backups::tick(&host.store, now + 7200).unwrap();
+    assert!(!settled());
+    switch("second").await;
+    atoll_ops::backups::tick(&host.store, now + 10800).unwrap();
+    assert!(settled());
 }
 
 #[tokio::test]
@@ -236,4 +350,96 @@ async fn upgrading_legacy_settings_discards_unbound_prune_requests() {
     let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
     assert_eq!(status["pending"], false);
     assert_eq!(status["unsatisfied"], json!([]));
+}
+
+#[tokio::test]
+async fn the_worker_records_which_request_produced_a_generation() {
+    use atoll_store::EventStream;
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    host.change(&owner, "backup.configure", settings(&path, &key, 1))
+        .await
+        .unwrap();
+    host.change(&owner, "backup.create", json!({}))
+        .await
+        .unwrap();
+    atoll_ops::backups::tick(&host.store, unix_now()).unwrap();
+    let end = host.store.write(|tx| tx.append("test.end", ())).unwrap();
+    let id = Repository::open(&path).unwrap().latest().unwrap().id;
+    let mut stream = host.store.subscribe_from(0);
+    let mut request = None;
+    let mut completed = false;
+    while let Some(event) = stream.recv().await.unwrap() {
+        if event.seq == end {
+            break;
+        }
+        if event.payload["operation"] == "backup.create" {
+            request = event.payload.get("request_id").cloned();
+        }
+        if event.topic == "backup.outcome" && event.payload["generation"] == id {
+            assert_eq!(
+                event.payload["requests"],
+                json!([request.as_ref().unwrap()])
+            );
+            assert!(event.payload["revision"].as_u64().unwrap() > 0);
+            completed = true;
+        }
+    }
+    assert!(completed, "no correlated worker result");
+}
+
+#[tokio::test]
+async fn setup_recovers_only_the_marker_committed_for_this_location() {
+    const CONFIG: Table<(), Value> = Table::new("backup.config", 1);
+    const BINDING: Table<(), Value> = Table::new("backup.binding", 1);
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    let id = "13".repeat(16);
+    let marker = |id: &str| {
+        serde_json::to_vec(&json!({
+            "format":1, "id":id, "recipient":key.recipient().to_string()
+        }))
+        .unwrap()
+    };
+    let config = settings(&path, &key, 1);
+    host.store
+        .write(|tx| {
+            let version = tx.put(CONFIG, &(), &config, Some(0))?;
+            tx.put(
+                BINDING,
+                &(),
+                &json!({
+                    "target":{"revision":version, "id":id, "recipient":config["recipient"]},
+                    "pending":"Create"
+                }),
+                Some(0),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    fs::create_dir(&path).unwrap();
+    let file = path.join("atoll-backup.json");
+    // A replacement appeared after the settings commit.
+    fs::write(&file, marker(&"14".repeat(16))).unwrap();
+    let now = unix_now();
+    assert!(atoll_ops::backups::tick(&host.store, now).is_err());
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    // A retry after our own marker was published may finish the layout.
+    fs::write(&file, marker(&id)).unwrap();
+    assert!(atoll_ops::backups::tick(&host.store, now).unwrap());
+    assert_eq!(
+        Repository::open(&path)
+            .unwrap()
+            .generations()
+            .unwrap()
+            .len(),
+        1
+    );
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert_eq!(status["repository_id"], id);
+    assert_eq!(status["settings_revision"], 1);
 }

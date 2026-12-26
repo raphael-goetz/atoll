@@ -15,6 +15,10 @@ use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, Store, embedded, migrations::PROGRESS, outbox};
+#[derive(Default)]
+pub(crate) struct Required {
+    pub(crate) erasure_revision: u64,
+}
 
 const KIND: &str = "atoll.store.dump";
 
@@ -75,7 +79,23 @@ fn write_line(out: &mut impl Write, line: &Line) -> Result<()> {
 
 impl Store {
     /// Write a consistent logical snapshot without blocking writers.
-    pub fn export_snapshot(&self, mut out: impl Write) -> Result<DumpSummary> {
+    pub fn export_snapshot(&self, out: impl Write) -> Result<DumpSummary> {
+        self.dump(out, None)
+    }
+
+    /// Gather file references and erasure progress in the exact transaction
+    /// that writes the backup. A second read could see different pins.
+    pub(crate) fn backup_snapshot(&self, out: impl Write) -> Result<(DumpSummary, Required)> {
+        let mut required = Required::default();
+        let summary = self.dump(out, Some(&mut required))?;
+        Ok((summary, required))
+    }
+
+    fn dump(
+        &self,
+        mut out: impl Write,
+        mut required: Option<&mut Required>,
+    ) -> Result<DumpSummary> {
         let tx = self.db.begin_read()?;
         let mut summary = DumpSummary::default();
         write_line(
@@ -90,6 +110,11 @@ impl Store {
             let (name, value) = entry?;
             let name = name.value().to_owned();
             let (schema, revision) = value.value();
+            if name == "privacy.backup_expiry"
+                && let Some(required) = required.as_deref_mut()
+            {
+                required.erasure_revision = revision;
+            }
             write_line(
                 &mut out,
                 &Line::Table {
@@ -109,6 +134,7 @@ impl Store {
             for row in rows.iter()? {
                 let (key, row) = row?;
                 let (version, bytes) = row.value();
+
                 write_line(
                     &mut out,
                     &Line::Row {

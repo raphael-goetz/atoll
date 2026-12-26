@@ -3,6 +3,7 @@
 pub(in crate::backup) mod directory;
 mod identity;
 mod objects;
+mod order;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,6 +42,8 @@ struct Config {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
     upgrading_shards: bool,
     #[serde(flatten)]
     extensions: BTreeMap<String, serde_json::Value>,
@@ -57,21 +60,65 @@ struct Manifest {
     format: u32,
     id: String,
     created_at: u64,
+    #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
+    erasure_revision: u64,
     objects: Vec<ObjectRef>,
     /// Worlds whose files were matched to the checkpoint their manifest names
     /// before this generation was written. Absent in older generations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worlds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oldest_checkpoint: Option<u64>,
     key: WrappedKey,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checksum: Option<String>,
 }
 
 impl Manifest {
+    // A public checksum detects accidental damage to the wrapped key and
+    // encrypted file list during keyless inventory. Only keyed verification
+    // can authenticate that list and check the contents it describes.
+    fn encoded(&mut self) -> Result<Vec<u8>, BackupError> {
+        self.checksum = None;
+        self.checksum = Some(
+            blake3::hash(&serde_json::to_vec(self)?)
+                .to_hex()
+                .to_string(),
+        );
+        Ok(serde_json::to_vec(self)?)
+    }
+
+    fn intact(&mut self) -> Result<bool, BackupError> {
+        let Some(expected) = self.checksum.take() else {
+            return Ok(self.sequence == 0
+                && self.erasure_revision == 0
+                && self
+                    .id
+                    .split_once('-')
+                    .is_some_and(|(_, suffix)| suffix.len() == 8));
+        };
+        let valid = blake3::hash(&serde_json::to_vec(self)?).to_hex().as_str() == expected;
+        self.checksum = Some(expected);
+        Ok(valid)
+    }
+
     fn aad(&self) -> Vec<u8> {
         let mut aad = format!(
             "atoll.backup.body.v1\0{}\0{}\0{}",
             self.id, self.created_at, self.format
         );
+        if self.sequence != 0 {
+            aad.push_str(&format!(
+                "\0sequence:{}\0erasures:{}",
+                self.sequence, self.erasure_revision
+            ));
+        }
+        if let Some(at) = self.oldest_checkpoint {
+            aad.push_str(&format!("\0oldest:{at}"));
+        }
         for object in &self.objects {
             aad.push_str(&format!("\0{}:{}", object.id, object.size));
         }
@@ -82,6 +129,8 @@ impl Manifest {
         GenerationSummary {
             id: self.id.clone(),
             created_at: self.created_at,
+            sequence: self.sequence,
+            oldest_checkpoint: self.oldest_checkpoint,
             objects: self.objects.len(),
             stored_bytes: self.objects.iter().map(|o| o.size).sum(),
         }
@@ -121,10 +170,16 @@ struct Body {
 /// One generation as listed without the recovery key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GenerationSummary {
-    /// Sortable generation identifier.
+    /// Generation identifier.
     pub id: String,
     /// Creation time in Unix seconds.
     pub created_at: u64,
+    /// Publication order. Legacy generations have sequence zero.
+    #[serde(default)]
+    pub sequence: u64,
+    /// Oldest captured world checkpoint publication in Unix seconds, if known.
+    #[serde(default)]
+    pub oldest_checkpoint: Option<u64>,
     /// Distinct objects the generation references.
     pub objects: usize,
     /// Bytes of those objects, shared ones included.
@@ -165,26 +220,22 @@ pub struct VerifyReport {
     pub unreadable: Vec<String>,
 }
 
-/// Generations to delete whatever the policy says, in Unix seconds.
+/// High water mark of the erasures due for expiry. A generation whose
+/// transaction preceded any of these decisions may still hold erased data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expiry {
-    /// Everything created before this goes.
-    pub before: u64,
-    /// The current time. A generation from after it was written while the
-    /// clock was wrong. Its real age is unknown, so it goes as well.
-    pub now: u64,
+    /// Revision of the newest decision due, independent of wall time.
+    pub revision: u64,
 }
 
 impl Expiry {
-    /// Clocks of one host differ by less between two runs.
-    const DRIFT: u64 = 60;
-
-    fn covers(self, created_at: u64) -> bool {
-        created_at < self.before || created_at > self.now + Self::DRIFT
+    fn covers(self, erasure_revision: u64) -> bool {
+        erasure_revision < self.revision
     }
 }
 
 struct Listed {
+    erasure_revision: u64,
     summary: GenerationSummary,
     objects: Vec<ObjectRef>,
     /// Size of the manifest itself.
@@ -207,7 +258,7 @@ impl Inventory {
             && self
                 .generations
                 .iter()
-                .all(|g| expiry.covers(g.summary.created_at))
+                .all(|g| expiry.covers(g.erasure_revision))
     }
 
     /// Whether there is no generation that can be restored. There may still be
@@ -242,10 +293,13 @@ impl Inventory {
         expiry: Option<Expiry>,
         incoming: Option<u64>,
     ) -> PrunePlan {
-        let pairs = self
-            .generations
-            .iter()
-            .map(|g| (g.summary.id.as_str(), g.summary.created_at));
+        let pairs = self.generations.iter().map(|g| {
+            (
+                g.summary.id.as_str(),
+                g.summary.created_at,
+                g.erasure_revision,
+            )
+        });
         let keep = kept(pairs, policy, expiry, incoming);
         let (kept, removed): (Vec<_>, Vec<_>) = self
             .generations
@@ -440,11 +494,15 @@ fn check_world(entries: &[Entry], world: &str, manifest: &str) -> Result<(), Str
 
 impl Repository {
     fn valid_id(id: &str) -> bool {
-        !id.is_empty()
-            && id.len() <= 64
-            && id
+        let Some((time, suffix)) = id.split_once('-') else {
+            return false;
+        };
+        (11..=20).contains(&time.len())
+            && time.bytes().all(|b| b.is_ascii_digit())
+            && matches!(suffix.len(), 8 | 32)
+            && suffix
                 .bytes()
-                .all(|b| (b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) || b == b'-')
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
 
     fn read_manifest(&self, id: &str) -> Result<Manifest, BackupError> {
@@ -458,11 +516,14 @@ impl Repository {
             }
             Err(error) => return Err(error.into()),
         };
-        let manifest: Manifest = serde_json::from_slice(&bytes)?;
+        let mut manifest: Manifest = serde_json::from_slice(&bytes)?;
         if manifest.format > FORMAT {
             return Err(BackupError::NewerFormat(manifest.format));
         }
-        if manifest.id != id || manifest.objects.iter().any(|o| !object_id(&o.id)) {
+        if manifest.id != id
+            || !manifest.intact()?
+            || manifest.objects.iter().any(|o| !object_id(&o.id))
+        {
             return Err(BackupError::Damaged(vec![format!(
                 "manifest of generation {id} is inconsistent"
             )]));
@@ -476,7 +537,7 @@ impl Repository {
             BackupError::UnknownGeneration(_) => error,
             _ => BackupError::Unreadable {
                 manifest: format!("{id}.json"),
-                reason: error.to_string(),
+                reason: "invalid or unavailable manifest".into(),
             },
         })
     }
@@ -506,7 +567,12 @@ impl Repository {
                 Err(_) => unreadable.push("unrecognized manifest".into()),
             }
         }
-        manifests.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        manifests.sort_by(|a, b| {
+            a.sequence
+                .cmp(&b.sequence)
+                .then(a.created_at.cmp(&b.created_at))
+                .then(a.id.cmp(&b.id))
+        });
         unreadable.sort_unstable();
         Ok((manifests, unreadable))
     }
@@ -514,6 +580,7 @@ impl Repository {
     /// Every generation that can be read, oldest first.
     /// [`Inventory::unreadable`] names the others.
     pub fn generations(&self) -> Result<Vec<GenerationSummary>, BackupError> {
+        let _lease = self.read_lock()?;
         let (manifests, _) = self.readable()?;
         Ok(manifests.iter().map(Manifest::summary).collect())
     }
@@ -652,30 +719,41 @@ impl Repository {
 
     /// The newest generation that can be read.
     pub fn latest(&self) -> Result<GenerationSummary, BackupError> {
-        let (manifests, unreadable) = self.readable()?;
-        match manifests.last() {
-            Some(manifest) => Ok(manifest.summary()),
-            None if unreadable.is_empty() => Err(BackupError::Empty),
-            None => Err(BackupError::Damaged(
-                unreadable
-                    .iter()
-                    .map(|name| format!("manifest {name} cannot be read"))
-                    .collect(),
-            )),
-        }
+        let _lease = self.read_lock()?;
+        self.latest_locked().map(|(manifest, _)| manifest.summary())
     }
 
-    /// Apply a retention policy: remove generations it does not keep, then
-    /// objects no surviving generation references. Generations created
-    /// before an `expiry` are removed even if the policy would keep them;
-    /// privacy erasure uses this to expire older copies.
+    fn latest_locked(&self) -> Result<(Manifest, Vec<String>), BackupError> {
+        let (manifests, mut unreadable) = self.complete()?;
+        for manifest in manifests.into_iter().rev() {
+            if self.verified_survivor(&manifest) {
+                return Ok((manifest, unreadable));
+            }
+            unreadable.push(format!("{}.json", manifest.id));
+        }
+        if unreadable.is_empty() {
+            return Err(BackupError::Empty);
+        }
+        Err(BackupError::Damaged(
+            unreadable
+                .iter()
+                .map(|name| format!("generation {name} is damaged or incomplete"))
+                .collect(),
+        ))
+    }
+
+    /// Remove generations outside retention and collect unreferenced objects.
+    /// Expiry excludes snapshots taken before the erasure decision from all
+    /// retention slots. Deletion waits for a verified replacement.
     pub fn prune(
         &self,
         policy: &Retention,
         expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
         self.delete(policy, |manifests| {
-            let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
+            let pairs = manifests
+                .iter()
+                .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
             kept(pairs, policy, expiry, None)
         })
     }
@@ -701,7 +779,8 @@ impl Repository {
 
     /// Read what is in the repository once, to plan retention from it.
     pub fn inventory(&self) -> Result<Inventory, BackupError> {
-        let (manifests, unreadable) = self.readable()?;
+        let _lease = self.read_lock()?;
+        let (manifests, unreadable) = self.complete()?;
         let dir = self.manifests()?;
         let generations = manifests
             .into_iter()
@@ -710,6 +789,7 @@ impl Repository {
                     .and_then(|file| file.metadata())
                     .map_or(0, |m| m.len()),
                 summary: manifest.summary(),
+                erasure_revision: manifest.erasure_revision,
                 objects: manifest.objects,
             })
             .collect();
@@ -742,8 +822,16 @@ impl Repository {
         select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
     ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
-        let (manifests, unreadable) = self.readable()?;
+        let (manifests, unreadable) = self.complete()?;
         let keep = select(&manifests);
+        if keep.len() < manifests.len()
+            && !manifests
+                .iter()
+                .rev()
+                .any(|m| keep.contains(m.id.as_str()) && self.verified_survivor(m))
+        {
+            return Err(BackupError::NoReplacement);
+        }
         let mut report = PruneReport {
             unreadable,
             ..PruneReport::default()
@@ -960,22 +1048,22 @@ impl Repository {
 /// The generations a policy keeps, given one more created at `incoming`.
 /// `generations` are sorted, oldest first.
 fn kept<'a>(
-    generations: impl Iterator<Item = (&'a str, u64)>,
+    generations: impl Iterator<Item = (&'a str, u64, u64)>,
     policy: &Retention,
     expiry: Option<Expiry>,
     incoming: Option<u64>,
 ) -> BTreeSet<&'a str> {
     // Generation IDs are never empty.
     const INCOMING: &str = "";
-    let mut pairs: Vec<(&str, u64)> = generations.collect();
+    let mut pairs: Vec<(&str, u64)> = generations
+        .filter(|(_, _, revision)| !expiry.is_some_and(|e| e.covers(*revision)))
+        .map(|(id, at, _)| (id, at))
+        .collect();
     let newest = pairs.last().map(|(id, _)| *id);
     pairs.extend(incoming.map(|at| (INCOMING, at)));
     let mut keep = policy.keep(&pairs);
     keep.remove(INCOMING);
     keep.extend(newest);
-    if let Some(expiry) = expiry {
-        keep.retain(|id| pairs.iter().any(|(g, at)| g == id && !expiry.covers(*at)));
-    }
     keep
 }
 
@@ -1231,7 +1319,7 @@ impl Store {
         let _lock = repo.lock()?;
         let recipient = repo.recipient()?;
         let created_at = options.created_at.unwrap_or_else(now);
-        let mut suffix = [0u8; 4];
+        let mut suffix = [0u8; 16];
         getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
         let mut writer = Writer {
@@ -1275,7 +1363,7 @@ impl Store {
             .tempfile_in(data)
             // About the data directory, not about space in the repository.
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
-        let store = self.export_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
+        let (store, required) = self.backup_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
         let mut entries = vec![writer.entry(
             STORE_ENTRY.into(),
             Kind::Store,
@@ -1313,6 +1401,8 @@ impl Store {
             format: FORMAT,
             id: id.into(),
             created_at,
+            sequence: writer.repo.next_sequence()?,
+            erasure_revision: required.erasure_revision,
             objects: writer
                 .referenced
                 .iter()
@@ -1322,13 +1412,16 @@ impl Store {
                 })
                 .collect(),
             worlds: Some(worlds),
+            oldest_checkpoint: None,
+            checksum: None,
             key: recipient.wrap(&data_key)?,
             body: String::new(),
         };
         let plain = Zeroizing::new(serde_json::to_vec(&body)?);
         manifest.body = encode_hex(&keys::seal(&data_key, NONCE, &manifest.aad(), &plain)?);
-        let bytes = serde_json::to_vec(&manifest)?;
+        let bytes = manifest.encoded()?;
         writer.check_limit(bytes.len() as u64)?;
+        writer.repo.reserve(manifest.sequence)?;
         directory::publish_new(&writer.repo.manifests()?, &format!("{id}.json"), &bytes)?;
         Ok(manifest.summary())
     }
@@ -1339,6 +1432,55 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_legacy_manifest_still_opens_after_the_first_numbered_write() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("control"))?;
+        let key = RecoveryKey::generate()?;
+        let path = dir.path().join("repo");
+        let repo = Repository::init(&path, &key.recipient())?;
+        let options = BackupOptions {
+            dedup_key: Zeroizing::new([7; KEY_LEN]),
+            max_bytes: None,
+            created_at: Some(1_000),
+        };
+        let first = store.backup(&repo, &options)?;
+        let manifest = repo.read_manifest(&first.id)?;
+        let plain = serde_json::to_vec(&repo.open_body(&manifest, &key)?)?;
+        // Encode the previous format independently of the current writer.
+        let id = "00000001000-00112233";
+        let mut aad = format!("atoll.backup.body.v1\0{id}\0{}\0{}", 1000, FORMAT);
+        for object in &manifest.objects {
+            aad.push_str(&format!("\0{}:{}", object.id, object.size));
+        }
+        let data_key = keys::random_key()?;
+        let legacy = serde_json::json!({
+            "id": id, "format": FORMAT, "created_at": 1000, "objects": manifest.objects,
+            "key": key.recipient().wrap(&data_key)?,
+            "body": encode_hex(&keys::seal(&data_key, NONCE, aad.as_bytes(), &plain)?)
+        });
+        fs::remove_file(path.join("generations").join(format!("{}.json", first.id)))?;
+        fs::write(
+            path.join("generations").join(format!("{id}.json")),
+            serde_json::to_vec(&legacy)?,
+        )?;
+        fs::write(
+            path.join(CONFIG),
+            serde_json::to_vec(&serde_json::json!({
+                "format": FORMAT, "recipient": key.recipient().to_string()
+            }))?,
+        )?;
+        for shard in fs::read_dir(path.join("objects"))? {
+            fs::remove_file(shard?.path().join(".atoll-shard"))?;
+        }
+        let repo = Repository::open(&path)?;
+        assert_eq!(repo.latest()?.sequence, 0);
+        assert_eq!(store.backup(&repo, &options)?.sequence, 1);
+        assert!(repo.verify(id, Some(&key))?.problems.is_empty());
+        repo.restore(Some(id), &key, &dir.path().join("restored"))?;
+        Ok(())
+    }
 
     /// Rewrite a generation with one world file under another name, as an
     /// older version could have mixed two checkpoints. Every object, every
@@ -1359,7 +1501,7 @@ mod tests {
         directory::publish(
             &repo.manifests()?,
             &format!("{id}.json"),
-            &serde_json::to_vec(&manifest)?,
+            &manifest.encoded()?,
         )?;
         Ok(())
     }
