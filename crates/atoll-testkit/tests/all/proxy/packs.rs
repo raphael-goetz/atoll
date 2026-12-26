@@ -19,6 +19,8 @@ use atoll_wire::{
 
 use super::*;
 
+#[path = "pack_items.rs"]
+mod items;
 #[path = "pack_sounds.rs"]
 mod sounds;
 

@@ -523,7 +523,7 @@ type Slots = BTreeMap<usize, SlotStack>;
 /// Wait until the server-side inventory satisfies `done`. The server handles
 /// one connection's packets in order, so a visible later effect also proves
 /// that every earlier packet, including a refused one, has been handled.
-async fn settle(
+pub(super) async fn settle(
     engine: &RunningEngine,
     player: Uuid,
     mut done: impl FnMut(&Slots) -> bool,
