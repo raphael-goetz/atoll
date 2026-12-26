@@ -277,6 +277,21 @@ pub(crate) fn insert(tx: &mut WriteTx, role: &Role) -> Result<(), ApiError> {
     Ok(())
 }
 
+// The archive spans every network and the control database. Apply this
+// restriction both to the role being delegated and to the caller's grants.
+pub(crate) fn role_in_scope(
+    state: &impl ReadTransaction,
+    name: &str,
+    scope: Option<&Scope>,
+) -> Result<Role, ApiError> {
+    let mut role = role(state, name)?;
+    if scope.is_some() {
+        role.capabilities
+            .retain(|grant| !grant.starts_with("backups."));
+    }
+    Ok(role)
+}
+
 pub(crate) fn grants(
     state: &impl ReadTransaction,
     assignments: &[Assignment],
@@ -288,12 +303,8 @@ pub(crate) fn grants(
         if scoped && assignment.scope.as_ref() != scope {
             continue;
         }
-        let role = role(state, &assignment.role)?;
+        let role = role_in_scope(state, &assignment.role, scope)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
-            // The archive spans every network and the control database.
-            if scope.is_some() && grant.starts_with("backups.") {
-                return false;
-            }
             if private_target(grant) {
                 return !scoped && assignment.role == "owner";
             }
