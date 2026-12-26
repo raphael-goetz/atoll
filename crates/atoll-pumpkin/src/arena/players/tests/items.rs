@@ -75,6 +75,57 @@ async fn frames_cannot_take_a_locked_hand_or_be_emptied_in_a_protected_match() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arrows_cannot_break_paintings_or_stands_in_a_protected_match() -> Result {
+    use pumpkin_core::entity::{
+        Entity, EntityBase,
+        decoration::{armor_stand::ArmorStandEntity, painting::PaintingEntity},
+        projectile::arrow::ArrowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let rules = &f.game.presentation.get().ok_or("no presentation")?.rules;
+    let at = Vector3::new(6., 66., 4.);
+    let arrow = ArrowEntity::new(
+        Entity::new(f.world.clone(), at, &EntityType::ARROW),
+        Some(bot.player.get_entity()),
+    );
+    let decorations: [Arc<dyn EntityBase>; 2] = [
+        Arc::new(PaintingEntity::new(Entity::new(
+            f.world.clone(),
+            at,
+            &EntityType::PAINTING,
+        ))),
+        Arc::new(ArmorStandEntity::new(Entity::new(
+            f.world.clone(),
+            at,
+            &EntityType::ARMOR_STAND,
+        ))),
+    ];
+    for decoration in decorations {
+        f.world.spawn_entity_non_save(decoration.clone());
+        let hit = || {
+            decoration.damage_with_context(
+                decoration.as_ref(),
+                1.,
+                DamageType::ARROW,
+                None,
+                Some(&arrow),
+                Some(bot.player.as_ref()),
+            )
+        };
+        rules.breaking.store(false, Relaxed);
+        assert!(!hit());
+        assert!(!decoration.get_entity().is_removed());
+        rules.breaking.store(true, Relaxed);
+        assert!(hit());
+        assert!(decoration.get_entity().is_removed());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_placement_rule_covers_boats_and_decorations_but_allows_tools() -> Result {
     let f = Fixture::new().await?;
     let bot = f.bot(4.)?;
