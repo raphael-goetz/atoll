@@ -144,7 +144,7 @@ struct Record {
 }
 
 impl Record {
-    fn visible(&self, p: &Principal) -> bool {
+    fn owned_by(&self, p: &Principal) -> bool {
         self.owner.kind != PrincipalKind::Anonymous
             && self.owner.subject == p.id
             && self.owner.scope == p.scope
@@ -152,8 +152,10 @@ impl Record {
                 || (self.owner.kind == p.kind()
                     && self.owner.credential == p.credential()
                     && self.owner.generation == p.generation()))
-            && p.allows(Get::CAPABILITY)
-            && p.allows(&self.capability)
+    }
+
+    fn visible(&self, p: &Principal) -> bool {
+        self.owned_by(p) && p.allows(Get::CAPABILITY) && p.allows(&self.capability)
     }
 
     /// Store the record. Clients hear only of a change they can see: a job
@@ -537,6 +539,25 @@ struct Get;
 struct List;
 struct Cancel;
 
+// A job can be detached or pruned, or a role can lose just the original
+// operation grant, while the result is being prepared for delivery.
+fn check_jobs(ids: Vec<JobId>) -> crate::ReadCheck {
+    std::sync::Arc::new(move |ctx, tx| {
+        let mut grants = std::collections::BTreeSet::new();
+        for id in &ids {
+            let record = tx
+                .get(JOBS, id)?
+                .filter(|row| row.value.owned_by(&ctx.principal))
+                .ok_or_else(|| ApiError::new(ErrorCode::Forbidden, "Job access denied"))?;
+            grants.insert(record.value.capability);
+        }
+        for grant in grants {
+            ctx.principal.authorize(&grant, Some(tx))?;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListInput {}
@@ -554,6 +575,10 @@ impl Operation for Get {
 }
 
 impl ReadOperation for Get {
+    fn read_check(job: &Job) -> Option<crate::ReadCheck> {
+        Some(check_jobs(vec![job.job_id]))
+    }
+
     async fn execute(&self, ctx: &Context, input: JobRef) -> Result<Job, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let p = ctx.principal.clone();
@@ -577,6 +602,10 @@ impl Operation for List {
 }
 
 impl ReadOperation for List {
+    fn read_check(jobs: &Self::Output) -> Option<crate::ReadCheck> {
+        Some(check_jobs(jobs.iter().map(|job| job.job_id).collect()))
+    }
+
     async fn execute(&self, ctx: &Context, _: ListInput) -> Result<Vec<Job>, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let p = ctx.principal.clone();
@@ -686,6 +715,94 @@ mod tests {
     use crate::privacy::{ERASE_JOB, WORLD_ERASURES};
     use atoll_control::server_privacy::Erasure;
     use atoll_types::NetworkId;
+
+    #[tokio::test]
+    async fn job_reads_recheck_the_original_grant_before_releasing_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            AuditEvent, AuditSink, Authority, Call,
+            audit::{AuditRow, Outcome},
+        };
+
+        const READS: Table<OperationId, AuditRow> = Table::new("test.job.reads", 1);
+        struct Sink;
+        impl AuditSink for Sink {
+            fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+                unreachable!()
+            }
+
+            fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+                tx.put(READS, &row.request_id, &row, Some(0))?;
+                Ok(())
+            }
+        }
+
+        struct RoleChanged;
+        impl Authority for RoleChanged {
+            fn check(
+                &self,
+                _: &Principal,
+                grant: &str,
+                tx: Option<&WriteTx>,
+            ) -> Result<(), ApiError> {
+                if tx.is_some() && grant == ERASE_JOB {
+                    return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+                }
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let actor = Principal::new("operator", [Get::CAPABILITY, ERASE_JOB]).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            RoleChanged,
+        );
+        let id = JobId::generate();
+        let now = Timestamp::now();
+        let mut record = Record {
+            job: Job {
+                job_id: id,
+                operation: ERASE_JOB.into(),
+                state: State::Running,
+                progress: 99,
+                submitted_at: now,
+                updated_at: now,
+                cancellation_after_commit: false,
+                result_ref: None,
+                diagnostic: None,
+            },
+            owner: JobOwner::from(&actor),
+            capability: ERASE_JOB.into(),
+            request_id: OperationId::generate(),
+        };
+        let handoff = Erasure::new(
+            NetworkId::generate(),
+            "00000000-0000-0000-0000-000000000001".parse()?,
+        );
+        store.write(|tx| {
+            record.save(tx)?;
+            tx.put(WORLD_ERASURES, &id, &handoff, Some(0))?;
+            Ok(())
+        })?;
+        let ctx = Context::new(actor).with_service(WriteServices::new(store.clone(), Sink));
+        let mut registry = Registry::new();
+        register(&mut registry)?;
+        for (name, input) in [(Get::NAME, json!({"job_id":id})), (List::NAME, json!({}))] {
+            let ctx = ctx.fresh();
+            let call = Call {
+                input,
+                ..Call::default()
+            };
+            let err = registry.dispatch(&ctx, name, call).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::Forbidden);
+            let audit = store.read(|tx| tx.get(READS, &ctx.request_id))?.unwrap();
+            assert_eq!(audit.value.outcome, Outcome::Denied);
+            assert_eq!(audit.value.metadata.reason, Some(ErrorCode::Forbidden));
+        }
+        Ok(())
+    }
 
     #[test]
     fn published_erasure_cannot_be_cancelled_reclaimed_or_completed_until_the_last_save()

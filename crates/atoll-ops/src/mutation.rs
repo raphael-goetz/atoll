@@ -278,7 +278,7 @@ impl WriteServices {
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
-        read_grants: &'static [&'static str],
+        access: crate::ReadAccess,
     ) -> Result<(), ApiError> {
         let (plan_id, digest) = plan.unzip();
         let mut row = AuditRow {
@@ -308,7 +308,7 @@ impl WriteServices {
         };
         let store = self.store.clone();
         let audit = self.audit.clone();
-        let principal = ctx.principal.clone();
+        let ctx = ctx.clone();
         let capability = op.capability;
         tokio::task::spawn_blocking(move || {
             store.write(|tx| {
@@ -316,8 +316,12 @@ impl WriteServices {
                 // again in the audit transaction before releasing its result.
                 let decision = if reason.is_none() {
                     std::iter::once(capability)
-                        .chain(read_grants.iter().copied())
-                        .try_for_each(|grant| principal.authorize(grant, Some(tx)))
+                        .chain(access.grants.iter().copied())
+                        .try_for_each(|grant| ctx.principal.authorize(grant, Some(tx)))
+                        .and_then(|()| match &access.check {
+                            Some(check) => check(&ctx, tx),
+                            None => Ok(()),
+                        })
                 } else {
                     Ok(())
                 };

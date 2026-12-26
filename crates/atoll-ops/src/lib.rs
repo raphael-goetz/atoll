@@ -127,12 +127,22 @@ pub trait Operation: Send + Sync + 'static {
     const IDEMPOTENT: bool;
 }
 
+/// A final authorization check on the selected data in the audit transaction.
+/// Read from the supplied transaction so concurrent changes cannot slip in.
+pub type ReadCheck =
+    Arc<dyn Fn(&Context, &atoll_store::WriteTx) -> Result<(), ApiError> + Send + Sync>;
+
 /// An asynchronous query. Only operations with [Risk::Read] may register here.
 pub trait ReadOperation: Operation {
     /// Additional grants protecting the returned fields. The audit writer
     /// verifies these together with the primary grant before releasing data.
     fn read_grants(_: &Self::Output) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Recheck ownership, lifetime or other conditions that depend on the result.
+    fn read_check(_: &Self::Output) -> Option<ReadCheck> {
+        None
     }
 
     /// Execute a validated, authorized request without changing domain state.
@@ -183,8 +193,13 @@ pub enum RegistrationError {
 }
 
 type Response = Result<Value, ApiError>;
-const NO_READ_GRANTS: &[&str] = &[];
-type HandlerResult = Result<(Value, &'static [&'static str]), ApiError>;
+#[derive(Default)]
+struct ReadAccess {
+    grants: &'static [&'static str],
+    check: Option<ReadCheck>,
+}
+
+type HandlerResult = Result<(Value, ReadAccess), ApiError>;
 type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
@@ -192,8 +207,14 @@ type Handler =
 fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) -> HandlerFuture {
     Box::pin(async move {
         let output = op.execute(&ctx, input).await?;
-        let grants = O::read_grants(&output);
-        Ok((encode(output)?, grants))
+        let access = ReadAccess {
+            grants: O::read_grants(&output),
+            check: O::read_check(&output),
+        };
+        if access.check.is_some() {
+            ctx.service::<WriteServices>()?;
+        }
+        Ok((encode(output)?, access))
     })
 }
 
@@ -326,7 +347,7 @@ impl Registry {
                 })
                 .await
                 .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))??;
-                Ok((output, NO_READ_GRANTS))
+                Ok((output, ReadAccess::default()))
             })
         })?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
@@ -531,9 +552,9 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
-        let (result, grants) = match result {
-            Ok((output, grants)) => (Ok(output), grants),
-            Err(error) => (Err(error), NO_READ_GRANTS),
+        let (result, access) = match result {
+            Ok((output, access)) => (Ok(output), access),
+            Err(error) => (Err(error), ReadAccess::default()),
         };
         // KR-041 requires a write-free scan even for unsupported sources.
         // Keep access denials on the normal audit path.
@@ -580,7 +601,7 @@ impl Registry {
                     target.or_else(|| mutation::resolved_target(name, result.as_ref().ok()?)),
                     result.as_ref().err().map(|e| e.code),
                     plan,
-                    grants,
+                    access,
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;
