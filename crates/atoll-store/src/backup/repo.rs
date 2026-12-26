@@ -564,6 +564,21 @@ impl Repository {
         }
     }
 
+    // Recovery media can be mounted read-only. Exclude writers so the
+    // selected manifest and its decision list remain one consistent view.
+    fn recovery_lock(&self) -> Result<File, BackupError> {
+        let file = match File::open(self.root.join("lock")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return self.lock(),
+            Err(error) => return Err(error.into()),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => Err(BackupError::Busy),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     fn object_path(&self, id: &str) -> PathBuf {
         self.root.join("objects").join(&id[..2]).join(&id[2..])
     }
@@ -985,7 +1000,7 @@ impl Repository {
         target: &Path,
         allow_missing_erasures: bool,
     ) -> Result<RestoreReport, BackupError> {
-        let _lock = self.lock()?;
+        let _lock = self.recovery_lock()?;
         let started = Instant::now();
         let exists = match fs::read_dir(target) {
             Ok(mut entries) => {
@@ -1038,7 +1053,26 @@ impl Repository {
         }
         // A crash between writing the first file and staging the decisions
         // must never expose an unguarded database to a subsequent start.
-        write_atomic(target, INCOMPLETE, id.as_bytes())?;
+        // Two restores can target the same empty directory, even when
+        // their repositories are different. Only the marker's creator may
+        // write or clean up that target.
+        let mut marker = match File::create_new(target.join(INCOMPLETE)) {
+            Ok(marker) => marker,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                return Err(BackupError::TargetNotEmpty);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        marker.write_all(id.as_bytes())?;
+        marker.sync_all()?;
+        drop(marker);
+        sync_dir(target)?;
+        for entry in fs::read_dir(target)? {
+            if entry?.file_name() != INCOMPLETE {
+                fs::remove_file(target.join(INCOMPLETE))?;
+                return Err(BackupError::TargetNotEmpty);
+            }
+        }
         let result = self
             .restore_into(
                 &manifest,

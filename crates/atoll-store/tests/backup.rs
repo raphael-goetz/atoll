@@ -775,3 +775,30 @@ fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() 
     assert_eq!(repo.generations()?, [generation]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_can_read_a_locked_down_copy_and_excludes_an_erasure_writer() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let source = tempfile::tempdir()?;
+    let store = Store::open(source.path())?;
+    let root = tempfile::tempdir()?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
+    store.backup(&repo, &options(10))?;
+    let lock = root.path().join("lock");
+    let writer = fs::File::open(&lock)?;
+    writer.try_lock()?;
+    let target = tempfile::tempdir()?;
+    assert!(matches!(
+        repo.restore(None, &key, target.path()),
+        Err(BackupError::Busy)
+    ));
+    assert!(target.path().read_dir()?.next().is_none());
+    drop(writer);
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400))?;
+    repo.restore(None, &key, target.path())?;
+    assert!(Store::open(target.path())?.check_restore().is_ok());
+    Ok(())
+}
