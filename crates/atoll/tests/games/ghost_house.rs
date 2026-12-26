@@ -37,7 +37,6 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
     // from one tile. End selection and hiding on the same tick.
     for (name, value) in [
         ("ghosts", "3"),
-        ("keys", "carried"),
         ("quota", "100"),
         ("timing", "20 3 60 1 20 1 30 20"),
         ("lock", "0 65 1;0 65 2;-1 65 2;1 65 2"),
@@ -45,7 +44,10 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
     ] {
         guest.settings.insert(name.into(), value.into());
     }
-    let host = GameHost::new(HostPolicy::default()).unwrap();
+    let lamps = guest.settings["lamp"].split(';').count();
+    let host = GameHost::new(HostPolicy::default())
+        .unwrap()
+        .with_block_states(atoll_pumpkin::game_block_state);
     let name = guest.game.clone();
     host.activate(guest, &ghost_guest::bytes().unwrap())
         .unwrap();
@@ -94,11 +96,7 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
         assert_eq!(game.loadout(player).unwrap().kit, "escape");
         game.set_position(player, [0.5, 64.0, 6.5]);
     }
-    // Mass escape followed by exactly one second of results.
-    for _ in 0..=20 {
-        game.tick();
-        frame(&mut game);
-    }
+    check_exit_lights(&mut game, lamps);
     assert!(!game.round_active());
     assert_eq!(game.pending_timers(), 0);
     let records = game.take_unsettled();
@@ -118,4 +116,21 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
         }
         assert_eq!(stats["seconds_survived"], 21);
     }
+}
+
+// Even an immediate mass escape lets the lights reach the whole manor.
+fn check_exit_lights(game: &mut GameMatch, lamps: usize) {
+    let lit = atoll_pumpkin::game_block_state("minecraft:redstone_lamp[lit=true]").unwrap();
+    let mut switched = std::collections::BTreeSet::new();
+    for _ in 0..=20 {
+        game.tick();
+        for effect in frame(game) {
+            if let Effect::SetBlock { pos, state } = effect
+                && state == lit
+            {
+                assert!(switched.insert(pos));
+            }
+        }
+    }
+    assert_eq!(switched.len(), lamps);
 }
