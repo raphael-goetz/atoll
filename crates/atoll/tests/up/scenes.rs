@@ -130,14 +130,13 @@ impl Viewer {
         assert_eq!(self.camera, Some(self.bot.entity_id()), "own camera");
     }
 
-    // Wait for this player's own chat echo as a packet ordering barrier, even
-    // on the observer who should receive nothing from the sequence itself.
+    // The proxy can echo chat before backend packets arrive. A denied
+    // command round trip drains this client's actual server connection.
     async fn barrier(&mut self, text: &str) -> Result<()> {
-        self.bot.chat(text).await?;
+        let before = self.seen.len();
+        self.bot.command("scene stop").await?;
         self.read_until(text, |seen| {
-            matches!(seen.last(),
-                Some(BotEvent::Chat { text: line, .. }) if line.contains(text)
-            )
+            told(&seen[before..], "You cannot manage scenes.")
         })
         .await
     }
