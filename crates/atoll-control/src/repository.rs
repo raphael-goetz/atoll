@@ -191,6 +191,7 @@ impl<T: Clone> Prepared<T> {
                 .get(NETWORKS, &())?
                 .map(|row| row.value)
                 .unwrap_or_default();
+            atoll_store::insights::start(tx, network.id, Timestamp::now())?;
             index.insert(network.id, network.clone());
             tx.put(NETWORKS, &(), &index, Some(version))?;
         }

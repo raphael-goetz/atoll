@@ -64,7 +64,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Authenticator, audit, conflict, invalid};
 
-pub(crate) use insights::backfill;
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
 pub(super) fn register(

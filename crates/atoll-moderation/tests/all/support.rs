@@ -642,7 +642,7 @@ fn a_player_is_limited_and_sees_plain_states() {
 }
 
 #[test]
-fn insights_count_one_reply_and_one_ending_per_cycle_after_replay() {
+fn insights_count_one_reply_and_one_ending_per_cycle() {
     use atoll_store::insights::activity;
     use atoll_types::insights::Range;
 
@@ -675,10 +675,6 @@ fn insights_count_one_reply_and_one_ending_per_cycle_after_replay() {
         let wire = serde_json::to_string(&totals).unwrap();
         assert!(!wire.contains("private") && !wire.contains("pref_"));
     };
-    check();
-    net.store
-        .write(|tx| Ok(atoll_moderation::insights::backfill(tx, net.network, now)?))
-        .unwrap();
     check();
 }
 

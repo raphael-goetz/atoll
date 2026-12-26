@@ -202,7 +202,7 @@ fn code<T>(result: Result<T, ApiError>) -> Option<ErrorCode> {
 }
 
 #[test]
-fn insights_count_accepted_statements_and_decisions_once_across_replay() {
+fn insights_count_accepted_statements_and_decisions_once() {
     use atoll_store::insights::{activity, oversight};
     use atoll_types::insights::Range;
 
@@ -283,10 +283,6 @@ fn insights_count_accepted_statements_and_decisions_once_across_replay() {
             assert!(!wire.contains(secret));
         }
     };
-    check();
-    net.store
-        .write(|tx| Ok(atoll_moderation::insights::backfill(tx, net.network, end)?))
-        .unwrap();
     check();
     assert_eq!(activity().unresolved, 0);
 }

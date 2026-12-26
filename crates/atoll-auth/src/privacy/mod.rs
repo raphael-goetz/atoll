@@ -34,10 +34,6 @@ use crate::{Service, accounts, agent, audit, forbidden, global_staff, players, p
 pub(crate) use retention::audit_cutoff;
 pub use retention::{Disposition, Retention};
 
-pub(crate) fn history_days(tx: &impl ReadTransaction) -> Result<u32, ApiError> {
-    Ok(retention::policy(tx)?.1.history)
-}
-
 /// Verified identity. Only a confirmed installation link can supply an account.
 #[derive(Clone, Copy)]
 pub struct Target {

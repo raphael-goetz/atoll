@@ -64,28 +64,6 @@ pub fn register_with_privacy(
 // go through the registry to authorize, plan and audit management operations.
 struct Service(Authenticator);
 
-fn import_insights(
-    tx: &mut WriteTx,
-    network: atoll_types::NetworkId,
-    now: Timestamp,
-) -> Result<(), ApiError> {
-    use atoll_control::{Boundary, ListNetworks, Query};
-
-    // A caller can supply a syntactically valid but nonexistent scope.
-    // Never start an import or leave a permanent marker for such a scope.
-    if (ListNetworks {})
-        .query(tx, Boundary::Network(network))?
-        .is_empty()
-    {
-        return Err(ApiError::new(ErrorCode::NotFound, "Unknown network"));
-    }
-    let history = privacy::history_days(tx)?;
-    atoll_store::insights::restrict_history(tx, now, history)?;
-    players::backfill(tx, network, now)?;
-    atoll_moderation::insights::backfill(tx, network, now)?;
-    audit::backfill(tx, network, now)
-}
-
 /// Optional extra verification after a successful password check. An
 /// installation can require a second factor per account through this hook.
 pub trait SecondFactor: Send + Sync + 'static {
@@ -133,7 +111,6 @@ impl Authenticator {
     pub fn context(&self, principal: Principal) -> Context {
         Context::new(principal)
             .with_service(Service(self.clone()))
-            .with_service(atoll_ops::insights::Import(import_insights))
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::social::PlayerReferences>)
             .with_service(

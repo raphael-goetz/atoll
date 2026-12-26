@@ -16,7 +16,7 @@ pub const TABLES: &[&str] = &[
     BUCKETS.name,
     SEEN.name,
     LIVE.name,
-    INITIALIZED.name,
+    START.name,
     OPEN.name,
     COUNTS.name,
     CASES.name,
@@ -35,12 +35,7 @@ fn boundary(now: Timestamp, days: u32) -> i64 {
     (today + 1 - i64::from(days.clamp(1, 90))) * DAY
 }
 
-/// Earliest UTC bucket still available for an initial session import.
-pub fn retention_floor(tx: &impl ReadTransaction, now: Timestamp) -> Result<Timestamp> {
-    timestamp(now, floor(tx)?.max(boundary(now, 90)))
-}
-
-/// Fence imports, new writes and reads at the configured retention boundary.
+/// Fence new writes and reads at the configured retention boundary.
 /// A longer policy cannot restore history that was previously excluded.
 pub fn restrict_history(tx: &mut impl WriteTransaction, now: Timestamp, days: u32) -> Result<()> {
     let visible = boundary(now, days);

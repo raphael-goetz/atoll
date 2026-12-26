@@ -32,8 +32,7 @@ use crate::{
 
 pub mod privacy;
 
-pub(crate) const APPEALS: Table<(NetworkId, AppealId), Appeal> =
-    Table::new("moderation.appeals", 1);
+const APPEALS: Table<(NetworkId, AppealId), Appeal> = Table::new("moderation.appeals", 1);
 // Appeals per sanction in filing order.
 const BY_SANCTION: Table<(NetworkId, SanctionId), Vec<AppealId>> =
     Table::new("moderation.appeals.sanction", 1);
@@ -666,7 +665,11 @@ pub fn decide_by(
         network,
         appeal.id,
         now,
-        crate::insights::verdict(input.outcome),
+        match input.outcome {
+            Outcome::Uphold => atoll_store::insights::Fact::Upheld,
+            Outcome::Reduce { .. } => atoll_store::insights::Fact::Reduced,
+            Outcome::Lift => atoll_store::insights::Fact::Lifted,
+        },
     )?;
     crate::notify::appeal(
         tx,

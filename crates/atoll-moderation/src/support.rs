@@ -36,7 +36,7 @@ pub mod privacy;
 
 type Key = (NetworkId, TicketId);
 
-pub(crate) const TICKETS: Table<Key, Ticket> = Table::new("support.tickets", 1);
+const TICKETS: Table<Key, Ticket> = Table::new("support.tickets", 1);
 // The conversation a player's next message belongs to.
 const CURRENT: Table<(NetworkId, PlayerRef), TicketId> = Table::new("support.current", 1);
 const MESSAGES: Table<(Key, u64), Message> = Table::new("support.messages", 1);
@@ -606,7 +606,7 @@ pub fn text(value: &str, max: usize) -> Result<String, ApiError> {
     Ok(value.into())
 }
 
-pub(crate) fn seconds(from: Timestamp, to: Timestamp) -> u64 {
+fn seconds(from: Timestamp, to: Timestamp) -> u64 {
     to.duration_since(from).map_or(0, |age| age.as_secs())
 }
 

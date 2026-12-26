@@ -57,7 +57,6 @@ pub(super) fn project(
             day.unique.add(tx, scope, midnight, player)?;
             1
         }
-        Fact::Carry { .. } => 1,
         Fact::Leave {
             player, started_at, ..
         } => {
@@ -74,8 +73,7 @@ pub(super) fn project(
     population.online += delta;
     population.last = population.last.max(second);
     tx.put(LIVE, &scope, &population, None)?;
-    // An imported carry was already part of the opening population.
-    if delta == 0 || matches!(fact, Fact::Carry { .. }) {
+    if delta == 0 {
         return Ok(());
     }
 

@@ -1,5 +1,4 @@
-//! Transactional projections for network dashboards. Source writers and
-//! history import share this path, including the same event identities.
+//! Transactional projections from confirmed source writes.
 //! No dashboard query visits the event log or a player or ticket table.
 
 mod players;
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction};
 use players::{Flow, Population};
 
-pub use retention::{TABLES, expired, restrict_history, retain, retention_floor};
+pub use retention::{TABLES, expired, restrict_history, retain};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -25,7 +24,7 @@ type Period = (Scope, i64, i64);
 const BUCKETS: Table<Period, Bucket> = Table::new("insights.buckets", 1);
 const SEEN: Table<BlobId, Receipt> = Table::new("insights.receipts", 1);
 const LIVE: Table<Scope, Population> = Table::new("insights.live", 1);
-const INITIALIZED: Table<NetworkId, bool> = Table::new("insights.initialized", 1);
+const START: Table<NetworkId, Timestamp> = Table::new("insights.start", 1);
 
 // The open index is separate from all numeric buckets. It contains only
 // references to cases that still require a decision, ordered oldest first.
@@ -48,15 +47,17 @@ struct CaseState {
     closed: Option<i64>,
 }
 
-/// Has retained history already been merged with live events?
-pub fn initialized(tx: &impl ReadTransaction, network: NetworkId) -> Result<bool> {
-    Ok(tx.get(INITIALIZED, &network)?.is_some())
+/// Record the beginning of collection once, at network creation or startup.
+pub fn start(tx: &mut impl WriteTransaction, network: NetworkId, now: Timestamp) -> Result<()> {
+    if counted_since(tx, network)?.is_none() {
+        tx.put(START, &network, &now, Some(0))?;
+    }
+    Ok(())
 }
 
-/// Commit this marker in the same transaction as the first import.
-pub fn finish_import(tx: &mut impl WriteTransaction, network: NetworkId) -> Result<()> {
-    tx.put(INITIALIZED, &network, &true, Some(0))?;
-    Ok(())
+/// When this installation began collecting Insights for the network.
+pub fn counted_since(tx: &impl ReadTransaction, network: NetworkId) -> Result<Option<Timestamp>> {
+    Ok(tx.get(START, &network)?.map(|row| row.value))
 }
 
 /// Update the open count and drill-down index from an authoritative
@@ -125,11 +126,6 @@ pub fn open_cases(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<C
 /// A source transition. Player identity is consumed only by the day sketch.
 #[derive(Clone, Copy)]
 pub enum Fact {
-    /// An imported session was already active before the first retained day.
-    Carry {
-        /// Backend group, absent in limbo.
-        group: Option<GroupId>,
-    },
     /// A session generation started.
     Enter {
         /// Used in memory to update distinct counts.
@@ -182,7 +178,7 @@ impl Fact {
     // can produce both an outcome and a reversal.
     fn kind(self) -> &'static str {
         match self {
-            Self::Enter { .. } | Self::Carry { .. } => "enter",
+            Self::Enter { .. } => "enter",
             Self::Leave { .. } => "leave",
             Self::Queue { .. } => "queue",
             Self::FirstReply(_) => "reply",
@@ -198,10 +194,9 @@ impl Fact {
 
     fn group(self) -> Option<GroupId> {
         match self {
-            Self::Enter { group, .. }
-            | Self::Carry { group }
-            | Self::Leave { group, .. }
-            | Self::Queue { group, .. } => group,
+            Self::Enter { group, .. } | Self::Leave { group, .. } | Self::Queue { group, .. } => {
+                group
+            }
             _ => None,
         }
     }
@@ -269,7 +264,7 @@ struct Bucket {
 impl Bucket {
     fn add(&mut self, fact: Fact) {
         match fact {
-            Fact::Enter { .. } | Fact::Carry { .. } | Fact::Leave { .. } => {}
+            Fact::Enter { .. } | Fact::Leave { .. } => {}
             Fact::Queue {
                 abandoned: true, ..
             } => self.abandoned += 1,
@@ -298,6 +293,12 @@ pub fn record(
     at: Timestamp,
     fact: Fact,
 ) -> Result<()> {
+    // A disconnect from a previous version has no matching counted arrival.
+    if let Some(start) = counted_since(tx, network)?
+        && (at < start || matches!(fact, Fact::Leave { started_at, .. } if started_at < start))
+    {
+        return Ok(());
+    }
     let second = at.into_jiff().as_second();
     let receipt = |kind: &str| -> Result<_> {
         Ok(BlobId::digest(&serde_json::to_vec(&(network, kind, &id))?))
@@ -328,14 +329,13 @@ pub fn record(
     if tx.get(SEEN, &key)?.is_some() {
         return Ok(());
     }
-    // Keep an active epoch's receipt across retention. A later import may
-    // still see that epoch spanning the start of the retained window.
+    // The arrival receipt lives until the corresponding departure expires.
     let mut stamp = Receipt {
         until: second,
         group: fact.group(),
     };
     match fact {
-        Fact::Enter { .. } | Fact::Carry { .. } => {
+        Fact::Enter { .. } => {
             stamp.until = i64::MAX;
             if let Some(exit) = tx.get(SEEN, &receipt("leave")?)? {
                 stamp = exit.value;
@@ -361,7 +361,7 @@ pub fn record(
         daily.add(fact);
         if matches!(
             fact,
-            Fact::Enter { .. } | Fact::Carry { .. } | Fact::Leave { .. } | Fact::Queue { .. }
+            Fact::Enter { .. } | Fact::Leave { .. } | Fact::Queue { .. }
         ) {
             players::project(tx, scope, at, fact, &mut hourly, &mut daily)?;
         }

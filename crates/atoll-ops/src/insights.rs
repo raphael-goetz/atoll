@@ -2,7 +2,7 @@
 //! including the separate request for the cases behind the open count.
 
 use atoll_moderation::cases::{self, Status};
-use atoll_store::{Snapshot, Storage, WriteTx, insights};
+use atoll_store::{Snapshot, Storage, insights};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, NetworkId, Timestamp,
     insights::{Activity, CaseRow, Oversight, Range},
@@ -12,30 +12,20 @@ use serde::Deserialize;
 
 use crate::{Context, Operation, ReadOperation, RegistrationError, Registry, Risk, WriteServices};
 
-/// Host hook for the one-time import of retained source data.
-#[derive(Clone, Copy)]
-pub struct Import(pub fn(&mut WriteTx, NetworkId, Timestamp) -> Result<(), ApiError>);
-
 async fn read<T: Send + 'static>(
     ctx: &Context,
     query: impl FnOnce(&Snapshot, NetworkId, Timestamp) -> atoll_store::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {
     let (network, _) = crate::cases::staff(ctx)?;
     let store = ctx.service::<WriteServices>()?.store.clone();
-    let import = *ctx.service::<Import>()?;
     tokio::task::spawn_blocking(move || {
-        if !store.read(|tx| insights::initialized(tx, network))? {
-            store.write(|tx| {
-                // A concurrent first reader may already have completed it.
-                if !insights::initialized(tx, network)? {
-                    (import.0)(tx, network, Timestamp::now())?;
-                    insights::finish_import(tx, network)?;
-                }
-                Ok(())
-            })?;
-        }
         store
-            .read(|tx| query(tx, network, Timestamp::now()))
+            .read(|tx| {
+                if insights::counted_since(tx, network)?.is_none() {
+                    return Err(ApiError::new(ErrorCode::NotFound, "Unknown network").into());
+                }
+                query(tx, network, Timestamp::now())
+            })
             .map_err(ApiError::from)
     })
     .await

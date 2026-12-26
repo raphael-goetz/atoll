@@ -26,8 +26,7 @@ use crate::{feed, policy};
 pub mod privacy;
 
 const POLICY: Table<NetworkId, NetworkPolicy> = Table::new("moderation.policy", 1);
-pub(crate) const RECORDS: Table<(NetworkId, SanctionId), Sanction> =
-    Table::new("moderation.sanctions", 1);
+const RECORDS: Table<(NetworkId, SanctionId), Sanction> = Table::new("moderation.sanctions", 1);
 // One append-only issue index per network and per subject. Positions do not
 // shift under concurrent decisions. Reductions and reversals never re-index.
 type Index = (NetworkId, Option<PlayerRef>);

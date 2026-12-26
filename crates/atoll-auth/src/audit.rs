@@ -9,8 +9,7 @@ use atoll_store::{
     insights::{self, Fact},
 };
 use atoll_types::{
-    AccountId, ApiError, Cursor, ErrorCode, Mode, NetworkId, Page, Risk, Timestamp,
-    players::PlayerRef,
+    AccountId, ApiError, Cursor, ErrorCode, Mode, NetworkId, Page, Risk, players::PlayerRef,
 };
 
 const HEAD: Table<(), u64> = Table::new("auth.audit_head", 1);
@@ -91,31 +90,6 @@ fn projection(row: &AuditRow) -> Option<(NetworkId, [u8; 16], Fact)> {
         id.to_bytes(),
         fact,
     ))
-}
-
-pub(crate) fn backfill(
-    tx: &mut WriteTx,
-    network: NetworkId,
-    now: Timestamp,
-) -> Result<(), ApiError> {
-    let audit_cutoff = crate::privacy::audit_cutoff(tx)?;
-    let cutoff = insights::retention_floor(tx, now)?;
-    let mut facts = Vec::new();
-    tx.visit(ROWS, |_, entry| {
-        let row = entry.value;
-        if row.timestamp >= cutoff
-            && row.timestamp > audit_cutoff
-            && let Some((owner, id, fact)) = projection(&row)
-            && owner == network
-        {
-            facts.push((id, row.timestamp, fact));
-        }
-        Ok(())
-    })?;
-    for (id, at, fact) in facts {
-        insights::record(tx, network, id, at, fact)?;
-    }
-    Ok(())
 }
 
 fn floor(tx: &impl ReadTransaction) -> Result<u64, ApiError> {
@@ -221,7 +195,7 @@ mod tests {
 
     use atoll_ops::audit::AuditRequest;
     use atoll_store::{Storage, Store};
-    use atoll_types::{OperationId, PlanId, insights::Range};
+    use atoll_types::{OperationId, PlanId, Timestamp, insights::Range};
 
     use super::*;
 
@@ -278,18 +252,11 @@ mod tests {
         foreign.request_id = OperationId::generate();
         store
             .write(|tx| {
-                // This old delivery predates the projection.
-                tx.put(ROWS, &1, &failure, Some(0))?;
-                tx.put(HEAD, &(), &1, Some(0))?;
+                append(tx, failure.clone())?;
+                append(tx, failure)?;
                 for row in [foreign, preview, denied, change.clone(), change, filter] {
                     append(tx, row)?;
                 }
-                let summary = insights::oversight(tx, network, Range::Hours24, now)?;
-                assert_eq!(summary.delivery_failures, 0);
-                assert_eq!(summary.filter_overrides, 1);
-                assert_eq!(summary.economy_adjustments, 1);
-                backfill(tx, network, now)?;
-                backfill(tx, network, now)?;
                 let summary = insights::oversight(tx, network, Range::Hours24, now)?;
                 assert_eq!(summary.delivery_failures, 1);
                 assert_eq!(summary.filter_overrides, 1);

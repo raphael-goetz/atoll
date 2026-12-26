@@ -304,7 +304,10 @@ fn late_closures_end_live_state_without_restoring_expired_buckets() {
         .write(|tx| {
             case(tx, network, id, 1, old, true, old)?;
             for epoch in [1, 2] {
-                record(tx, network, epoch, old, Fact::Carry { group })?;
+                let player = format!("00000000-0000-4000-8000-00000000000{epoch}")
+                    .parse()
+                    .unwrap();
+                record(tx, network, epoch, old, Fact::Enter { player, group })?;
             }
             retain(tx, now, 2)?;
             for _ in 0..2 {
@@ -388,6 +391,56 @@ fn each_utc_day_counts_overnight_players_even_without_a_new_arrival() {
             let hours = activity(tx, network, None, Range::Hours24, now)?;
             assert_eq!(hours.unique[0].estimated, 1);
             assert_eq!((hours.online, hours.peak), (1, 1));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn insights_start_is_stable_and_ignores_preexisting_sessions() {
+    let (dir, store, network, now) = fixture();
+    let old = before(now, 60);
+    store
+        .write(|tx| {
+            start(tx, network, now)?;
+            record(tx, network, 1, old, Fact::Reversal)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    store
+        .write(|tx| {
+            let later = now.checked_add(Duration::from_secs(60)).unwrap();
+            start(tx, network, later)?;
+            assert_eq!(counted_since(tx, network)?, Some(now));
+            let player = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+            record(
+                tx,
+                network,
+                2,
+                later,
+                Fact::Leave {
+                    group: None,
+                    player,
+                    started_at: old,
+                },
+            )?;
+            record(
+                tx,
+                network,
+                3,
+                later,
+                Fact::Enter {
+                    group: None,
+                    player,
+                },
+            )?;
+            assert_eq!(
+                activity(tx, network, None, Range::Hours24, later)?.online,
+                1
+            );
+            assert_eq!(oversight(tx, network, Range::Days7, later)?.reversals, 0);
             Ok(())
         })
         .unwrap();

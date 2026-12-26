@@ -13,28 +13,11 @@ const ACTIVITY: &str = "insights.activity";
 const OVERSIGHT: &str = "insights.oversight";
 const CASES: &str = "insights.cases";
 
-async fn network(f: &Fixture) -> NetworkId {
-    let owner = f.staff(&f.owner, None);
-    let net = change(
-        &f.registry,
-        &owner,
-        "network.create",
-        json!({
-            "name":"harbor", "budget":{"cpu_millis":1000,"memory_mib":1024},
-        }),
-    )
-    .await;
-    let network = serde_json::from_value(net["id"].clone()).unwrap();
-    change(
-        &f.registry,
-        &owner,
-        "role.assign",
-        json!({
-            "account_id":f.helper.account_id, "scope":Scope::Network(network), "role":"supporter"
-        }),
-    )
-    .await;
-    network
+fn network(f: &Fixture) -> NetworkId {
+    f.store
+        .write(|tx| insights::start(tx, f.network, before(Timestamp::now(), 91 * 86_400)))
+        .unwrap();
+    f.network
 }
 
 fn before(now: Timestamp, seconds: u64) -> Timestamp {
@@ -44,7 +27,7 @@ fn before(now: Timestamp, seconds: u64) -> Timestamp {
 #[tokio::test]
 async fn activity_replays_transfers_and_ticket_transitions_while_drill_down_requires_case_access() {
     let f = Fixture::new().await;
-    let network = network(&f).await;
+    let network = network(&f);
     let global = f.staff(&f.owner, None);
     let owner = f.staff(&f.owner, Some(network));
     let helper = f.staff(&f.helper, Some(network));
@@ -126,8 +109,6 @@ async fn activity_replays_transfers_and_ticket_transitions_while_drill_down_requ
             Ok(case.case_id)
         })
         .unwrap();
-    // Two first readers race the initialization marker. Both must see the
-    // retained ticket exactly once, including events already projected live.
     let (a, b) = tokio::join!(
         f.query(&helper, ACTIVITY, json!({"range":"24h"})),
         f.query(&owner, ACTIVITY, json!({"range":"24h"})),
@@ -222,7 +203,7 @@ async fn activity_replays_transfers_and_ticket_transitions_while_drill_down_requ
 #[tokio::test]
 async fn oversight_reconciles_every_late_duplicate_and_excludes_private_data_and_ungranted_tools() {
     let f = Fixture::new().await;
-    let network = network(&f).await;
+    let network = network(&f);
     let helper = f.staff(&f.helper, Some(network));
     let owner = f.staff(&f.owner, Some(network));
     let global = f.staff(&f.owner, None);
