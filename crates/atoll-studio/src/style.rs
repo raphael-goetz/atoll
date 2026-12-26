@@ -24,6 +24,15 @@ pub(super) const STUDIO_CSS: &str = r#"
 }
 .studio-player-search > .ui-field { flex:1 1 18rem; max-inline-size:36rem }
 .studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }
+.studio-insights .insights-filters { align-items:end }
+.insights-filters .ui-segments { align-self:end }
+.insights-filters .ui-field { flex:1 1 14rem; max-inline-size:24rem }
+.insights-panels { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap:var(--ui-gap) }
+.insights-values { margin:0 }
+.insights-values > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--space-2);
+  padding-block:var(--space-2); border-block-end:var(--stroke-hairline) solid var(--border) }
+.insights-values dd { margin:0; margin-inline-start:auto; font:var(--type-subhead);
+  letter-spacing:var(--tracking-subhead); font-variant-numeric:tabular-nums }
 .studio-support-inbox { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr)); gap:var(--ui-gap); align-items:start }
 .studio-support-list { margin:0; padding:0; list-style:none }
 .studio-support-notes { padding:var(--space-4); border:var(--stroke-strong,2px) dashed var(--warning); background:var(--canvas-band,var(--surface)) }

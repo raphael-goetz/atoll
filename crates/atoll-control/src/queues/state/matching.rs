@@ -460,7 +460,11 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             .policy
             .rooms
             .iter()
-            .any(|r| r.matchmaking.is_some()))
+            .any(|r| r.matchmaking.is_some())
+            || queues::load(tx, network)?
+                .entries
+                .values()
+                .any(|t| t.expires <= now))
     })?;
     if !active {
         return Ok(());
@@ -476,6 +480,12 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             return Ok(());
         }
         let original = book.clone();
+        // The last detached ticket gets no further position pulse. Reap
+        // expired grace even when there are no matchmaking rooms or clients.
+        book.expire(now);
+        if !policy.rooms.iter().any(|r| r.matchmaking.is_some()) {
+            return book.commit(tx, network, &original, policy.lobby, now, None);
+        }
         let routes = GetRoutingPolicy {
             network_id: network,
         }
@@ -512,7 +522,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             round.tick(tx, &mut book, &mut ledger)?;
         }
         if original != book {
-            queues::save(tx, network, &book)?;
+            book.commit(tx, network, &original, policy.lobby, now, None)?;
             tx.put(admission::LEDGER, &network, &ledger, None)?;
         }
         Ok(())

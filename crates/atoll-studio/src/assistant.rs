@@ -11,6 +11,7 @@ use atoll_ui::{
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
+mod insights;
 pub(crate) mod settings;
 
 /// Follow a local `$ref` such as `#/$defs/Item` inside a schema document.
@@ -558,6 +559,7 @@ fn can_verify(catalog: &[atoll_types::OperationDescriptor]) -> bool {
 /// The Tern drawer opened from the header button.
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
+    let on_insights = matches!(use_route::<crate::Route>(), crate::Route::Insights { .. });
     let mut mode = use_signal(|| "draft".to_owned());
     let mut kind = use_signal(|| "item".to_owned());
     let mut environment = use_signal(|| "dev".to_owned());
@@ -830,6 +832,9 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         )
     };
     let choices = match selected().as_str() {
+        "ask" if on_insights && usage.is_some() && !pending() && !applying() => {
+            Some(rsx! { insights::Insert { prompt } })
+        }
         "draft" if kind() == "mob" => Some(rsx! { MobChoices { client, model, items } }),
         "verify" if usage.is_some() => Some(rsx! {
             VerifyChoices { client, environment, draft, busy: pending() || applying(), on_check: check }

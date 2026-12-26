@@ -272,6 +272,7 @@ pub fn erase(
         }
         if key.0 == who.network && case.subject == who.reference {
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
         } else {
             redact(&mut case, who, now)?;
             tx.put(CASES, &key, &case, Some(row.version))?;
@@ -377,6 +378,7 @@ pub fn retain(
         let row = tx.get(CASES, &key)?.ok_or_else(super::missing)?;
         if delete {
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
             swept.cases_deleted.push(key);
         } else {
             let mut case = row.value;

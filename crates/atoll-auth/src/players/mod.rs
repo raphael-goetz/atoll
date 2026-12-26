@@ -42,6 +42,7 @@
 pub mod console;
 pub mod discord;
 pub mod game;
+mod insights;
 mod links;
 pub mod menus;
 mod operations;

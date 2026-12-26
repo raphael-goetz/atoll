@@ -5,11 +5,38 @@ use atoll_routing::{
     matchmaking::Facts,
     seats::{Claim, Member, PartyRevision, SeatError},
 };
-use atoll_store::Storage;
-use atoll_types::Timestamp;
+use atoll_store::{Storage, WriteTx};
+use atoll_types::{NetworkId, PlayerId, Timestamp};
 
 use super::{Authority, Context, ResultSeat, Source};
 use crate::queues::{self, Attachment, Book, Position, QueuePolicy, QueuePulse, QueueView};
+
+// Keep the queue change staged until the seat writer accepts the transition.
+// Storage errors here must abort the queue, seat and insights writes together.
+pub(super) struct Pending {
+    policy: QueuePolicy,
+    original: Book,
+    book: Book,
+    admitted: Option<PlayerId>,
+}
+
+impl Pending {
+    pub(super) fn commit(
+        self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        now: Timestamp,
+    ) -> atoll_store::Result<()> {
+        self.book.commit(
+            tx,
+            network,
+            &self.original,
+            self.policy.lobby,
+            now,
+            self.admitted,
+        )
+    }
+}
 
 impl Context<'_> {
     pub(super) fn with_queues<T>(
@@ -18,24 +45,36 @@ impl Context<'_> {
     ) -> ResultSeat<T> {
         match self {
             Self::Standalone(inputs) => Ok(action(&inputs.queue_policy, &mut inputs.queue)),
-            Self::Managed(tx, network, _) => {
-                let settings =
-                    queues::settings(&**tx, *network).map_err(|_| SeatError::Unavailable)?;
-                let mut book = queues::load(&**tx, *network).map_err(|_| SeatError::Unavailable)?;
-                let original = book.clone();
-                let result = action(&settings.policy, &mut book);
-                if book != original {
-                    queues::save(tx, *network, &book).map_err(|_| SeatError::Unavailable)?;
-                }
-                Ok(result)
+            Self::Managed(tx, network, _, pending) => {
+                let change = match pending {
+                    Some(change) => change,
+                    None => {
+                        let policy = queues::settings(&**tx, *network)
+                            .map_err(|_| SeatError::Unavailable)?
+                            .policy;
+                        let book =
+                            queues::load(&**tx, *network).map_err(|_| SeatError::Unavailable)?;
+                        pending.insert(Pending {
+                            original: book.clone(),
+                            book,
+                            policy,
+                            admitted: None,
+                        })
+                    }
+                };
+                Ok(action(&change.policy, &mut change.book))
             }
         }
     }
 
     pub(super) fn queue_settled(&mut self, claim: &Claim, arrived: bool) -> ResultSeat<()> {
-        self.with_queues(|_, book| {
-            book.settled(claim, arrived);
-        })
+        if self.with_queues(|_, book| book.settled(claim, arrived))?
+            && arrived
+            && let Self::Managed(_, _, _, Some(change)) = self
+        {
+            change.admitted = Some(claim.member.player);
+        }
+        Ok(())
     }
 }
 
@@ -138,9 +177,7 @@ impl Authority {
                     {
                         book.bind(member.player, party, facts);
                     }
-                    if book != original {
-                        queues::save(tx, *network, &book)?;
-                    }
+                    book.commit(tx, *network, &original, settings.policy.lobby, now, None)?;
                     Ok(result)
                 })
                 .map_err(|e| self.unavailable(e))?,
@@ -238,5 +275,120 @@ impl Authority {
                 .read(|tx| Ok(queues::load(tx, *network)?.inspect((self.clock)())))
                 .map_err(|e| self.unavailable(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use atoll_routing::{
+        Target,
+        seats::{ReservationId, Role},
+    };
+    use atoll_store::{Store, insights::activity};
+    use atoll_types::{GroupId, insights::Range, players::SessionEpoch};
+
+    use super::*;
+    use crate::queues::RoomPolicy;
+
+    #[test]
+    fn terminal_tickets_count_once_across_retries_reattachments_and_idle_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let group = GroupId::generate();
+        let start = Timestamp::now();
+        let at = |seconds| start.checked_add(Duration::from_secs(seconds)).unwrap();
+        let authority = |seconds| {
+            let mut handle = Authority::managed(store.clone(), network);
+            let now = at(seconds);
+            handle.clock = Arc::new(move || now);
+            handle
+        };
+        let member = |id| Member {
+            player: PlayerId(uuid::Uuid::from_u128(id)),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        let policy = QueuePolicy {
+            rooms: vec![RoomPolicy {
+                matchmaking: None,
+                host: "arena.example".into(),
+                group,
+                minimum: 2,
+                shorten_at: 4,
+                capacity: 8,
+                countdown_seconds: 30,
+                short_seconds: 10,
+            }],
+            ..QueuePolicy::default()
+        };
+        let join = |seconds, player| {
+            authority(seconds)
+                .queue_change(None, |_, book, now| {
+                    book.join(&policy, now, player, "arena.example", &[])
+                })
+                .unwrap()
+        };
+        let entrant = member(1);
+        let stale = join(0, entrant);
+        authority(1).leave_queue(stale, true).unwrap();
+        join(2, entrant);
+        authority(3).leave_queue(stale, false).unwrap();
+        let claim = Claim {
+            placement: None,
+            reservation: ReservationId::generate(),
+            target: Target {
+                replica: "arena".into(),
+                generation: 1,
+            },
+            member: entrant,
+            role: Role::Participant,
+            expires_at: at(20),
+        };
+        let allocate = || {
+            authority(4)
+                .write(|_, mut ctx, _| ctx.with_queues(|_, book| assert!(book.allocated(&claim))))
+                .unwrap()
+        };
+        allocate();
+        authority(4)
+            .write(|_, mut ctx, _| ctx.queue_settled(&claim, false))
+            .unwrap();
+        allocate();
+        let rejected = authority(4).write(|_, mut ctx, _| {
+            ctx.queue_settled(&claim, true)?;
+            Err::<(), _>(SeatError::Conflict)
+        });
+        assert_eq!(rejected, Err(SeatError::Conflict));
+        assert_eq!(authority(4).inspect_queues().unwrap().connecting, 1);
+        for _ in 0..2 {
+            authority(5)
+                .write(|_, mut ctx, _| ctx.queue_settled(&claim, true))
+                .unwrap();
+        }
+        let cancelled = join(6, member(2));
+        authority(7).leave_queue(cancelled, false).unwrap();
+        authority(7).leave_queue(cancelled, false).unwrap();
+        let expired = join(8, member(3));
+        authority(9).leave_queue(expired, true).unwrap();
+        let report = |scope, seconds| {
+            store
+                .read(|tx| activity(tx, network, scope, Range::Hours24, at(seconds)))
+                .unwrap()
+        };
+        authority(38).refresh().unwrap();
+        assert_eq!(report(None, 38).abandoned, 1);
+        authority(39).refresh().unwrap();
+        authority(40).refresh().unwrap();
+        for scope in [None, Some(group)] {
+            let current = report(scope, 40);
+            assert_eq!(current.abandoned, 2);
+            assert_eq!(current.queue.samples, 1);
+            assert_eq!(current.queue.median_seconds, Some(5));
+            assert_eq!(current.queue.p90_seconds, Some(5));
+        }
+        assert_eq!(report(Some(GroupId::generate()), 40).abandoned, 0);
     }
 }
