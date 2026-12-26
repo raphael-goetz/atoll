@@ -32,7 +32,9 @@ fn region(nbt: &[u8]) -> Vec<u8> {
     region
 }
 
-fn import(store: &Store, maps: &MapStore) -> Result<Prepared> {
+/// An Anvil world with one chunk. Only a `void` one says that it has no
+/// landscape around it.
+fn import(store: &Store, maps: &MapStore, void: bool) -> Result<Prepared> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     // Use the same level metadata as a small generated map, with one
@@ -56,8 +58,16 @@ fn import(store: &Store, maps: &MapStore) -> Result<Prepared> {
         spawn: [2, 64, 2],
         metadata: metadata.clone(),
     })?;
-    let level = maps.manifest(platform.id())?.files["level.dat"];
-    fs::write(root.join("level.dat"), store.blobs().get(level)?)?;
+    let files = maps.manifest(platform.id())?.files;
+    fs::write(
+        root.join("level.dat"),
+        store.blobs().get(files["level.dat"])?,
+    )?;
+    if void {
+        let settings = "data/minecraft/world_gen_settings.dat";
+        fs::create_dir_all(root.join("data/minecraft"))?;
+        fs::write(root.join(settings), store.blobs().get(files[settings])?)?;
+    }
     let mut terrain = fixture::terrain(false);
     // A glowstone ceiling with baked light in the air section beneath it.
     let list = b"sections\x0a\0\0\0\x02";
@@ -147,12 +157,56 @@ fn preview(store: &Store, maps: &MapStore, map: MapId, before: BlobId, revision:
     Ok(())
 }
 
+/// Take a saved revision through its review and assign it to a match.
+fn publish(
+    store: &Store,
+    maps: &MapStore,
+    map: MapId,
+    revision: BlobId,
+    runtime_digest: BlobId,
+) -> Result<InstanceId> {
+    let instance = InstanceId::generate();
+    store.write(|tx| {
+        let key = maps
+            .submit(tx, "local", "builder", map, "main", revision)?
+            .commit(tx)?
+            .key();
+        let evidence = maps
+            .validate_candidate(tx, "local", "builder", key)?
+            .commit(tx)?;
+        maps.review(tx, "local", "reviewer", key, Decision::Approve)?
+            .commit(tx)?;
+        let release = maps
+            .publish(tx, "local", "publisher", key, evidence.digest)?
+            .commit(tx)?;
+        let source = MapSource {
+            map,
+            selector: MapSelector::Release(release.id),
+        };
+        let roster = Roster {
+            players: 2,
+            teams: Default::default(),
+            capabilities: Default::default(),
+        };
+        let runtime = ReleaseRuntime {
+            runtime_digest,
+            game: None,
+            pack: None,
+            registry: None,
+        };
+        let selection = maps.resolve_arena(tx, "local", &[source], &roster, runtime)?;
+        MapStore::pin_instance(tx, instance, 1, &selection)?;
+        Ok(())
+    })?;
+    Ok(instance)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> Result {
     let stage = Stage::new().await?;
     let store = stage.fixture.store.clone();
     let maps = MapStore::new(store.clone());
-    let base = import(&store, &maps)?;
+    let base = import(&store, &maps, false)?;
     let runtime_digest = store.blobs().put(b"arena runtime")?;
     let profile = ValidationProfile::vanilla(runtime_digest);
     maps.validate_release(base.id(), &profile)?;
@@ -184,39 +238,7 @@ async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> R
     let revision = maps.get("local", map)?.branches["main"];
     assert_ne!(revision, base.id());
     stage.say(builder, "leave", "Back to the lobby").await?;
-    let instance = InstanceId::generate();
-    store.write(|tx| {
-        let key = maps
-            .submit(tx, "local", "builder", map, "main", revision)?
-            .commit(tx)?
-            .key();
-        let evidence = maps
-            .validate_candidate(tx, "local", "builder", key)?
-            .commit(tx)?;
-        maps.review(tx, "local", "reviewer", key, Decision::Approve)?
-            .commit(tx)?;
-        let release = maps
-            .publish(tx, "local", "publisher", key, evidence.digest)?
-            .commit(tx)?;
-        let source = MapSource {
-            map,
-            selector: MapSelector::Release(release.id),
-        };
-        let roster = Roster {
-            players: 2,
-            teams: Default::default(),
-            capabilities: Default::default(),
-        };
-        let runtime = ReleaseRuntime {
-            runtime_digest,
-            game: None,
-            pack: None,
-            registry: None,
-        };
-        let selection = maps.resolve_map(tx, "local", &[source], &roster, runtime)?;
-        MapStore::pin_instance(tx, instance, 1, &selection)?;
-        Ok(())
-    })?;
+    let instance = publish(&store, &maps, map, revision, runtime_digest)?;
     preview(&store, &maps, map, base.id(), revision)?;
     let objects = maps.arena_objects(instance, 1, revision)?;
     let root = tempfile::tempdir()?;
@@ -518,6 +540,76 @@ async fn a_generated_map_keeps_its_void_and_light_and_shows_only_the_edit() -> R
         store.read(|tx| Ok(maps.resolve_arena(tx, "local", &[source], &roster, runtime)?))?;
     assert_eq!(selected.revision, revision);
     stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_imported_void_map_starts_after_a_long_flight_in_build() -> Result {
+    let stage = Stage::new().await?;
+    let store = stage.fixture.store.clone();
+    let maps = MapStore::new(store.clone());
+    let base = import(&store, &maps, true)?;
+    let runtime_digest = store.blobs().put(b"arena runtime")?;
+    let profile = ValidationProfile::vanilla(runtime_digest);
+    let map = store.write(|tx| {
+        let map = maps.create(tx, "local", "Island", None, &base)?.id;
+        maps.configure(tx, "local", "admin", map, None, &profile)?
+            .commit(tx)?;
+        Ok(map)
+    })?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Island", "You are in Island.")
+        .await?;
+    // The engine loads and keeps these places as if somebody had flown there.
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let places = [[400, 64, 0], [800, 64, 0], [800, 64, 800]];
+    for place in places {
+        let area = Selection::new(place, place);
+        let seen = edit.copy(area, Mask::Any, place, Arc::default()).await?;
+        assert_eq!(seen.get([0; 3]).map_or(0, |cell| cell.state), 0);
+    }
+    drop(edit);
+    stage
+        .fill(builder, Selection::new(FLOOR, FLOOR), "gold_block")
+        .await?;
+    stage.say(builder, "save", "Saved.").await?;
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    let revision = maps.get("local", map)?.branches["main"];
+    assert_ne!(revision, base.id());
+    for [x, _, z] in places {
+        assert!(matches!(
+            maps.chunk(revision, DIM, ChunkKind::Terrain, x / 16, z / 16)?,
+            atoll_world::chunk::Chunk::Absent
+        ));
+    }
+    let instance = publish(&store, &maps, map, revision, runtime_digest)?;
+    let objects = maps.arena_objects(instance, 1, revision)?;
+    let root = tempfile::tempdir()?;
+    let snapshot = root.path().join("snapshot");
+    let (spawns, _) = MapStore::restore_arena_metadata(revision, objects, &snapshot)?;
+    stage.close().await?;
+    let server = Engine::start(EngineConfig {
+        data_dir: root.path().join("arena"),
+        port: 0,
+        online_mode: false,
+        ..Distro::Arena.settings()
+    })
+    .await?;
+    let template = MatchTemplate {
+        map: "island".into(),
+        map_id: Some(map.to_string()),
+        revision: 1,
+        snapshot: Some(snapshot),
+    };
+    server.verify_match_template(&template, &spawns).await?;
+    let slot = server.create_match(template).await?.id;
+    server.start_match(slot)?;
+    assert_eq!(
+        Some(server.match_block(slot, FLOOR).await?),
+        state_from_name("minecraft:gold_block")
+    );
+    server.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
