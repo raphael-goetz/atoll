@@ -309,8 +309,24 @@ fn a_memory_bomb_hits_its_limit() -> Result {
 fn a_trap_ends_the_match_with_its_reason() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let host = host()?;
-    host.activate(manifest("trap", "1").with_setting("mode", "trap"), &bytes)?;
+    host.activate(
+        manifest("trap", "1")
+            .with_setting("mode", "trap")
+            .with_capability(Capability::Items),
+        &bytes,
+    )?;
     let mut game = host.create_match(1, 0, "trap")?;
+    let player = Uuid::from_u128(1);
+    game.player_joined(player, "Runner");
+    game.start_round();
+    assert!(
+        game.take_effects()
+            .contains(&Effect::Player(atoll_game_host::PlayerAction::Lock {
+                player,
+                slot: 0,
+                locked: true
+            }))
+    );
     game.tick();
     assert!(
         matches!(
@@ -323,6 +339,9 @@ fn a_trap_ends_the_match_with_its_reason() -> Result {
         "{:?}",
         game.status()
     );
+    game.close();
+    game.tick();
+    assert_eq!(game.take_effects(), [Effect::Clear(None)]);
     Ok(())
 }
 
@@ -538,7 +557,12 @@ fn invalid_builds_fail_before_play_and_keep_the_previous_build() -> Result {
     // A host that does not permit teleport rejects a component importing it,
     // and a manifest requesting it.
     let strict = GameHost::new(HostPolicy {
-        permitted: BTreeSet::from([Capability::Messages, Capability::Timers, Capability::Scores]),
+        permitted: BTreeSet::from([
+            Capability::Messages,
+            Capability::Timers,
+            Capability::Scores,
+            Capability::Items,
+        ]),
         ..HostPolicy::default()
     })?;
     let imported = strict.activate(manifest("fixture", "1"), &bytes);
