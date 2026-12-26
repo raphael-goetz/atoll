@@ -283,7 +283,9 @@ the run into the outbox. The host starts a run only from there, so no edit
 changes a block without a record. A checked edit that nobody starts is dropped
 after 60 seconds, and each caller has at most two. A third is refused. It never
 takes the place of an earlier one, whose record may exist already. A plan alone
-takes no place.
+takes no place. `build.cancel` signals the live run only after the cancellation
+and its audit record commit. A failed request leaves the run alone. Replaying a
+receipt does not signal the run again.
 
 A command in the game takes the same way without a stored plan. If the edit
 covers more than 32,768 blocks, the builder reads volume, changes, displays and
