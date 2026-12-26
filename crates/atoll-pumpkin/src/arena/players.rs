@@ -580,6 +580,11 @@ impl GamePlayers {
                     return false;
                 };
                 player.set_velocity(Vector3::new(x, y, z));
+                if y > 0.
+                    && let Some(client) = player.client.java()
+                {
+                    client.reset_flying_ticks();
+                }
             }
             PlayerAction::Hold { player, still } => {
                 let Some(player) = online(player) else {

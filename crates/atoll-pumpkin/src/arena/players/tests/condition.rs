@@ -114,6 +114,30 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upward_pushes_renew_flight_grace_only_for_the_pushed_player() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let client = bot.player.client.java().ok_or("Java")?;
+    let push = |y| {
+        f.apply(PlayerAction::Push {
+            player: bot.id(),
+            velocity: [0.2, y, 0.],
+        })
+    };
+    client.above_ground_tick_count.store(79, Relaxed);
+    push(0.);
+    assert_eq!(client.above_ground_tick_count.load(Relaxed), 79);
+    for _ in 0..100 {
+        client.client_is_floating.store(true, Relaxed);
+        push(0.1);
+        bot.player.tick(&f.server);
+        assert_eq!(client.above_ground_tick_count.load(Relaxed), 0);
+        assert!(!client.is_closed());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revival_mid_fall_clears_momentum_fire_and_frost_but_keeps_effects() -> Result {
     let f = Fixture::new().await?;
     let bot = f.bot(4.)?;
