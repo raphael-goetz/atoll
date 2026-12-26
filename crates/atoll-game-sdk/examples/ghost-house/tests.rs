@@ -1398,6 +1398,32 @@ fn three_touches_use_the_same_catch_without_a_killer() {
 }
 
 #[test]
+fn disabling_the_capture_scare_also_applies_to_the_house() {
+    let mut g = just_started(1, &[("face", "false"), ("touch_damage", "20")]);
+    g.tick(60);
+    let at = state(&g).seats[0].pos;
+    move_to(&mut g, 0, at);
+    g.tick(61);
+    g.tick(960);
+    g.tick(961);
+    let ghost = presence(&g).unwrap();
+    move_to(&mut g, 0, ghost);
+    g.mock().take();
+    for tick in 1160..1168 {
+        g.tick(tick);
+    }
+    let calls = g.mock().take();
+    assert_eq!(state(&g).verdict, Some(Verdict::HauntedDead));
+    assert!(calls.contains(&Action::Watch(1, true)));
+    assert!(!calls.iter().any(|a| matches!(a, Action::Picture(..))));
+    assert!(
+        !calls
+            .iter()
+            .any(|a| matches!(a, Action::Sound(_, clip) if clip.name == assets::SCREAM))
+    );
+}
+
+#[test]
 fn the_wall_knocks_privately_and_occludes_the_dust() {
     let mut g = house_hunt(Kind::Medium);
     let at = presence(&g).unwrap();

@@ -140,44 +140,42 @@ fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3, fa
             },
             face,
         );
-        if face {
-            return; // The face already carries the scream.
-        }
-    } else {
-        s.hp.current = health;
-        check(ctx, ctx.set_health(player, s.hp));
-        let ticks = tuning.touch_dark * SECOND as u32;
-        s.dark_until = ctx.tick() + u64::from(ticks);
-        check(ctx, ctx.effect(player, Status::Darkness, ticks, 1));
-        let (dx, dz) = (s.pos.x - from.x, s.pos.z - from.z);
-        let length = dx.hypot(dz);
-        let (x, z) = if length > 0.001 {
-            (dx / length, dz / length)
-        } else {
-            (0.0, 1.0)
-        };
-        check(
-            ctx,
-            ctx.push(
-                player,
-                Vec3 {
-                    x: 0.55 * x,
-                    y: 0.28,
-                    z: 0.55 * z,
-                },
-            ),
-        );
-        check(
-            ctx,
-            ctx.send(
-                player,
-                &format!(
-                    "It’s gone for {}s. Go for the lock or exit!",
-                    tuning.gone_seconds
-                ),
-            ),
-        );
+        // The shared capture path owns both the face and its scream.
+        return;
     }
+    s.hp.current = health;
+    check(ctx, ctx.set_health(player, s.hp));
+    let ticks = tuning.touch_dark * SECOND as u32;
+    s.dark_until = ctx.tick() + u64::from(ticks);
+    check(ctx, ctx.effect(player, Status::Darkness, ticks, 1));
+    let (dx, dz) = (s.pos.x - from.x, s.pos.z - from.z);
+    let length = dx.hypot(dz);
+    let (x, z) = if length > 0.001 {
+        (dx / length, dz / length)
+    } else {
+        (0.0, 1.0)
+    };
+    check(
+        ctx,
+        ctx.push(
+            player,
+            Vec3 {
+                x: 0.55 * x,
+                y: 0.28,
+                z: 0.55 * z,
+            },
+        ),
+    );
+    check(
+        ctx,
+        ctx.send(
+            player,
+            &format!(
+                "It’s gone for {}s. Go for the lock or exit!",
+                tuning.gone_seconds
+            ),
+        ),
+    );
     check(
         ctx,
         ctx.sound(
