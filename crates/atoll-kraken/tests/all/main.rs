@@ -21,6 +21,7 @@ mod restore;
 mod retention;
 mod reviews;
 mod rollout;
+mod scenes;
 mod sdk;
 mod semantic_diff;
 mod sounds;

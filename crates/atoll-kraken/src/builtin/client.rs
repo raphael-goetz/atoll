@@ -5,9 +5,9 @@ use super::{
     BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, FURNITURE, FURNITURE_VERSION,
     Furniture, GAME, Game, HOLOGRAM, HUD, Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU,
     MESSAGE, MOB, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION,
-    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND,
-    SOUND_EMITTER, ServerList, ShapeOnlyFurniture, Sidebar, SidebarPreview, TAB_LIST, TabList,
-    VERSION, Values,
+    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SCENE, SERVER_LIST, SIDEBAR,
+    SOUND, SOUND_EMITTER, ServerList, ShapeOnlyFurniture, Sidebar, SidebarPreview, TAB_LIST,
+    TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -86,6 +86,7 @@ impl Compiler {
         self.register::<atoll_content::Mob>(MOB, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Scene>(SCENE, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
             .filter(|schema| super::validation::supported(&schema.id, schema.version))
