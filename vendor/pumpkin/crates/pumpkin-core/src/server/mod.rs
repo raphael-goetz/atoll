@@ -1376,7 +1376,8 @@ impl Server {
             return Ok((respawn_world, Some(data)));
         };
         let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
+            // Text of the player's file stays out of the log.
+            warn!("A player's saved dimension does not exist here. They join in the first one");
             return Ok((respawn_world, Some(data)));
         };
         Ok((self.get_world_from_dimension(dimension), Some(data)))
