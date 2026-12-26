@@ -1143,6 +1143,8 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
             round: number,
             outcome: RoundEnd::Finished,
             winner: Some(winner.into()),
+            winner_player: None,
+            sealed_at: None,
             summary: format!("{winner} was fastest"),
             placements: (1..)
                 .zip(players)

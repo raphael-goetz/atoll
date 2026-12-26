@@ -29,7 +29,7 @@ use atoll_game_host::{
     RoundOutcome, RoundRecord,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, TickContext};
-use atoll_types::{InstanceId, PlayerId};
+use atoll_types::{InstanceId, PlayerId, Timestamp};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -93,6 +93,8 @@ impl ResultFiles {
                 RoundOutcome::Aborted => RoundEnd::Aborted,
             },
             winner: result.and_then(|r| r.winner.clone()),
+            winner_player: result.and_then(|r| r.winner_player).map(PlayerId),
+            sealed_at: Some(Timestamp::now()),
             summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
             placements: result
                 .map(|r| {
@@ -135,14 +137,15 @@ impl ProgressSink for ResultFiles {
             .ok_or("no results directory")?;
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
-            let record = Self::record(round, (instance, generation));
-            let bytes = serde_json::to_vec(&record)?;
+            let mut record = Self::record(round, (instance, generation));
             let name = blake3::hash(record.key.as_bytes()).to_hex();
             let target = dir.join(format!("{name}.json"));
             if target.is_file() {
                 // The same record again is stored already. Anything else would
                 // lose this round if it were answered with success.
-                return if fs::read(&target)? == bytes {
+                let previous: GameRecord = serde_json::from_slice(&fs::read(&target)?)?;
+                record.sealed_at = previous.sealed_at;
+                return if previous == record {
                     Ok(())
                 } else {
                     Err(Error::other(format!(
@@ -151,6 +154,7 @@ impl ProgressSink for ResultFiles {
                     )))
                 };
             }
+            let bytes = serde_json::to_vec(&record)?;
             let partial = dir.join(format!("{name}.partial"));
             let mut file = fs::File::create(&partial)?;
             file.write_all(&bytes)?;
@@ -569,6 +573,7 @@ mod tests {
             outcome: RoundOutcome::Finished,
             result: Some(atoll_game_host::RoundResult {
                 winner: Some(winner.into()),
+                winner_player: None,
                 placements: Vec::new(),
                 summary: String::new(),
             }),

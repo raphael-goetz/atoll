@@ -46,7 +46,7 @@ pub(super) fn source() -> Source {
                 ],
             )
         },
-        erase: |tx, who, _, _| {
+        erase: |tx, who, limits, _| {
             let names = players::known_names(tx, who.subject)?;
             rounds::erase(
                 tx,
@@ -55,6 +55,7 @@ pub(super) fn source() -> Source {
                     player: who.subject.player,
                     names: &names,
                 },
+                limits.now,
             )
         },
         preview: |tx, limits| rounds::expired(tx, limits.cutoff(limits.policy.game_results)?),

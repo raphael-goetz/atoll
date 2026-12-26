@@ -95,6 +95,12 @@ pub struct GameRecord {
     pub outcome: RoundEnd,
     /// Winning team or player label; none for a draw, no contest or abort.
     pub winner: Option<String>,
+    /// Host-verified roster identity for an individual winner, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner_player: Option<atoll_types::PlayerId>,
+    /// Time of sealing on the source server. Absent on legacy reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_at: Option<Timestamp>,
     /// Short summary from the game.
     pub summary: String,
     /// Places by player.
@@ -152,6 +158,7 @@ impl GameRecord {
             return Err("Report the key, game, version and digest the host sealed");
         }
         if self.summary.len() > 256
+            || self.winner_player.is_some() && self.winner.is_none()
             || self.winner.as_deref().is_some_and(|w| !text(w, 32))
             || self.placements.len() > RESULT_PLACEMENTS
             || self.stats.len() > RESULT_STATS
@@ -219,15 +226,18 @@ pub(crate) struct PendingResults {
 
 impl PendingResults {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        let erasures = privacy::Fences::load(tx, self.network)?;
         for row in &self.rows {
-            if retired(tx, self.network, &row.record.key)? {
+            if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
                 continue;
             }
+            let mut row = row.clone();
+            erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
             match tx.put(
                 RESULTS,
                 &(self.network, row.record.key.clone()),
-                row,
+                &row,
                 Some(0),
             ) {
                 Ok(_) | Err(atoll_store::Error::Conflict { .. }) => {}
@@ -310,6 +320,7 @@ impl Change for ReportResults {
         let mut keys = BTreeSet::new();
         let mut rows = Vec::new();
         let mut duplicates = 0;
+        let erasures = privacy::Fences::load(tx, self.network_id)?;
         for record in &self.records {
             record
                 .check()
@@ -341,7 +352,20 @@ impl Change for ReportResults {
             if !keys.insert(record.key.as_str()) {
                 return Err(invalid("records", "Report each key once"));
             }
+            if record.sealed_at.is_some_and(|at| at > now) {
+                return Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "The round is newer than the control clock. Check the server clock and retry",
+                ));
+            }
+            if erasures.requires_seal() && record.sealed_at.is_none() {
+                return Err(invalid(
+                    "records",
+                    "This network requires the time each game round was sealed",
+                ));
+            }
             if retired(tx, self.network_id, &record.key)?
+                || erasures.expired(record)
                 || tx
                     .get(RESULTS, &(self.network_id, record.key.clone()))?
                     .is_some()
@@ -518,14 +542,109 @@ impl Query for ListGameBests {
 
 /// Privacy callbacks of the result store. The host's registry installs them.
 pub mod privacy {
-    use atoll_store::{BlobId, ReadTransaction, WriteTransaction, WriteTx};
+    use std::collections::HashMap;
+
+    use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
     use atoll_types::{ApiError, NetworkId, PlayerId, Timestamp};
+    use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
 
     use super::{GameRecord, RESULTS, RETIRED};
 
     /// All tables that hold players of game rounds.
-    pub const TABLES: &[&str] = &[RESULTS.name, RETIRED.name];
+    pub const TABLES: &[&str] = &[RESULTS.name, RETIRED.name, ERASURES.name];
+
+    const ERASURES: Table<NetworkId, Fences> = Table::new("control.round_erasures", 1);
+
+    // A disconnected node may still have the original round. Keep only the
+    // network-scoped digests needed to clean that report. Once they expire,
+    // the network's monotonic floor rejects older, now expired, reports.
+    #[derive(Default, Serialize, Deserialize)]
+    pub(crate) struct Fences {
+        erased: HashMap<BlobId, Timestamp>,
+        floor: Option<Timestamp>,
+    }
+
+    fn identity(network: NetworkId, player: PlayerId) -> BlobId {
+        BlobId::digest(format!("round/player/{network}/{player}").as_bytes())
+    }
+
+    fn name(network: NetworkId, label: &str) -> BlobId {
+        BlobId::digest(format!("round/name/{network}/{}", label.to_ascii_lowercase()).as_bytes())
+    }
+
+    impl Fences {
+        pub(crate) fn load(
+            tx: &impl ReadTransaction,
+            network: NetworkId,
+        ) -> atoll_store::Result<Self> {
+            Ok(tx
+                .get(ERASURES, &network)?
+                .map(|r| r.value)
+                .unwrap_or_default())
+        }
+
+        pub(super) fn requires_seal(&self) -> bool {
+            self.floor.is_some()
+        }
+
+        pub(crate) fn expired(&self, record: &GameRecord) -> bool {
+            self.floor
+                .is_some_and(|floor| record.sealed_at.is_none_or(|at| at <= floor))
+        }
+
+        pub(crate) fn scrub(&self, network: NetworkId, record: &mut GameRecord) {
+            let sealed = record.sealed_at;
+            if !self
+                .erased
+                .values()
+                .any(|at| sealed.is_none_or(|end| end <= *at))
+            {
+                return;
+            }
+            let erased = |key| {
+                self.erased
+                    .get(&key)
+                    .is_some_and(|at| sealed.is_none_or(|end| end <= *at))
+            };
+            let remove = |id: &str| id.parse().is_ok_and(|id| erased(identity(network, id)));
+            record.placements.retain(|p| !remove(&p.player));
+            record.stats.retain(|s| !remove(&s.player));
+            let winner_erased = match record.winner_player {
+                Some(id) => erased(identity(network, id)),
+                None => record
+                    .winner
+                    .as_deref()
+                    .is_some_and(|label| erased(name(network, label))),
+            };
+            if winner_erased {
+                record.winner = None;
+                record.winner_player = None;
+            }
+            // A summary can name a non-participant in unstructured text. A
+            // delayed report predating an erasure cannot safely carry it.
+            record.summary.clear();
+        }
+
+        fn remember(&mut self, who: &Subject<'_>, at: Timestamp) {
+            let keys = std::iter::once(identity(who.network, who.player))
+                .chain(who.names.iter().map(|n| name(who.network, n)));
+            for key in keys {
+                let entry = self.erased.entry(key).or_insert(at);
+                *entry = (*entry).max(at);
+            }
+        }
+
+        fn prune(&mut self, cutoff: Timestamp) -> usize {
+            let before = self.erased.len();
+            self.erased.retain(|_, at| *at > cutoff);
+            let count = before - self.erased.len();
+            if count > 0 {
+                self.floor = Some(self.floor.map_or(cutoff, |prior| prior.max(cutoff)));
+            }
+            count
+        }
+    }
 
     /// A player as round results name them.
     pub struct Subject<'a> {
@@ -544,6 +663,9 @@ pub mod privacy {
         }
 
         fn won(&self, record: &GameRecord) -> bool {
+            if let Some(player) = record.winner_player {
+                return player == self.player;
+            }
             record.winner.as_deref().is_some_and(|winner| {
                 self.names
                     .iter()
@@ -601,6 +723,7 @@ pub mod privacy {
             record.placements.retain(|p| !self.is(&p.player));
             record.stats.retain(|s| !self.is(&s.player));
             record.winner = None;
+            record.winner_player = None;
             record.summary.clear();
             true
         }
@@ -627,7 +750,7 @@ pub mod privacy {
         tx.visit(RESULTS, |(network, _), row| {
             let row = row.value;
             if network == who.network
-                && row.recorded_at > cutoff
+                && row.record.sealed_at.unwrap_or(row.recorded_at) > cutoff
                 && let Some(mut item) = who.export(&row.record)
             {
                 item["recorded_at"] = json!(row.recorded_at);
@@ -642,7 +765,12 @@ pub mod privacy {
     pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
         let mut count = 0;
         tx.visit(RESULTS, |_, row| {
-            count += usize::from(row.value.recorded_at <= cutoff);
+            count +=
+                usize::from(row.value.record.sealed_at.unwrap_or(row.value.recorded_at) <= cutoff);
+            Ok(())
+        })?;
+        tx.visit(ERASURES, |_, mut row| {
+            count += row.value.prune(cutoff);
             Ok(())
         })?;
         Ok(count)
@@ -653,7 +781,7 @@ pub mod privacy {
     pub fn retain(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
         let mut expired = Vec::new();
         tx.visit(RESULTS, |key, row| {
-            if row.value.recorded_at <= cutoff {
+            if row.value.record.sealed_at.unwrap_or(row.value.recorded_at) <= cutoff {
                 expired.push((key, row.version));
             }
             Ok(())
@@ -667,14 +795,25 @@ pub mod privacy {
             )?;
             tx.delete(RESULTS, key, Some(*version))?;
         }
-        Ok(expired.len())
+        let mut count = expired.len();
+        for (network, mut row) in tx.scan(ERASURES)? {
+            let pruned = row.value.prune(cutoff);
+            if pruned > 0 {
+                tx.put(ERASURES, &network, &row.value, Some(row.version))?;
+                count += pruned;
+            }
+        }
+        Ok(count)
     }
 
     /// Remove the player from every round. The round stays with the other
     /// players' places and statistics. Winner and summary are texts of the
     /// game that can name the player, so they go too. The key stays, so a
     /// repeated report cannot bring the record back.
-    pub fn erase(tx: &mut WriteTx, who: &Subject<'_>) -> Result<(), ApiError> {
+    pub fn erase(tx: &mut WriteTx, who: &Subject<'_>, now: Timestamp) -> Result<(), ApiError> {
+        let mut fences = Fences::load(tx, who.network)?;
+        fences.remember(who, now);
+        tx.put(ERASURES, &who.network, &fences, None)?;
         let mut rows = Vec::new();
         tx.visit(RESULTS, |key, mut row| {
             if key.0 == who.network && who.erase(&mut row.value.record) {
@@ -710,6 +849,8 @@ mod tests {
                 round: 1,
                 outcome: RoundEnd::Finished,
                 winner: Some("subject".into()),
+                winner_player: None,
+                sealed_at: None,
                 summary: "subject won".into(),
                 placements: Vec::new(),
                 stats: vec![GameStat {
@@ -772,6 +913,106 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_report_forgets_an_erased_player_but_not_the_rest_of_the_roster()
+    -> atoll_store::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let network = NetworkId::generate();
+        let erased = Timestamp::now();
+        let after = erased
+            .checked_add(std::time::Duration::from_secs(1))
+            .unwrap();
+        let who = privacy::Subject {
+            network,
+            player: atoll_types::PlayerId(uuid::Uuid::from_u128(1)),
+            names: &["renamed".into()],
+        };
+        let report = |at| {
+            let mut row = example(after);
+            row.record.sealed_at = Some(at);
+            row.record.winner_player = Some(who.player);
+            row.record.placements.push(GamePlacement {
+                player: who.player.to_string(),
+                rank: 1,
+                score: 42,
+            });
+            row
+        };
+        let old = report(erased);
+        let new = report(after);
+        store.write(|tx| {
+            privacy::erase(tx, &who, erased)?;
+            PendingResults {
+                network,
+                rows: vec![old.clone(), new.clone()],
+            }
+            .commit(tx)?;
+            let scrubbed = tx
+                .get(RESULTS, &(network, old.record.key.clone()))?
+                .unwrap()
+                .value;
+            assert!(scrubbed.record.winner.is_none());
+            assert!(scrubbed.record.winner_player.is_none());
+            assert!(scrubbed.record.summary.is_empty());
+            assert!(scrubbed.record.placements.is_empty());
+            assert_eq!(scrubbed.record.stats, old.record.stats);
+            assert_eq!(
+                tx.get(RESULTS, &(network, new.record.key.clone()))?
+                    .unwrap()
+                    .value,
+                new
+            );
+
+            // Age out the digests. Even an unseen old key cannot reintroduce
+            // this player and an unrelated network has no such cutoff.
+            let due = privacy::expired(tx, erased)?;
+            assert_eq!(privacy::retain(tx, erased)?, due);
+            assert_eq!(privacy::expired(tx, erased)?, 0);
+            let late = report(erased);
+            let other = NetworkId::generate();
+            for scope in [network, other] {
+                PendingResults {
+                    network: scope,
+                    rows: vec![late.clone()],
+                }
+                .commit(tx)?;
+            }
+            assert!(
+                tx.get(RESULTS, &(network, late.record.key.clone()))?
+                    .is_none()
+            );
+            assert!(
+                tx.get(RESULTS, &(other, late.record.key.clone()))?
+                    .is_some()
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_verified_winner_is_independent_of_reused_names() {
+        let mut record = example(Timestamp::now()).record;
+        let original = atoll_types::PlayerId(uuid::Uuid::from_u128(1));
+        record.winner_player = Some(original);
+        let player = privacy::Subject {
+            network: NetworkId::generate(),
+            player: original,
+            names: &[],
+        };
+        assert_eq!(player.export(&record).unwrap()["named_winner"], true);
+        let other = privacy::Subject {
+            network: player.network,
+            player: atoll_types::PlayerId(uuid::Uuid::from_u128(3)),
+            names: &["subject".into()],
+        };
+        assert!(other.export(&record).is_none());
+        assert!(other.erase(&mut record));
+        assert_eq!(record.winner_player, Some(original));
+        assert!(player.erase(&mut record));
+        assert_eq!(record.winner_player, None);
+    }
+
+    #[test]
     fn the_largest_record_fits_into_one_report() {
         let player = || uuid::Uuid::max().to_string();
         // Every byte of these texts doubles in JSON.
@@ -793,6 +1034,8 @@ mod tests {
             round: u32::MAX,
             outcome: RoundEnd::Finished,
             winner: Some(text(32)),
+            winner_player: Some(atoll_types::PlayerId(uuid::Uuid::max())),
+            sealed_at: Some(Timestamp::now()),
             summary: text(256),
             placements: vec![
                 GamePlacement {

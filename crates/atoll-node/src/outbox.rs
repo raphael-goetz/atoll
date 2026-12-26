@@ -179,6 +179,8 @@ mod tests {
             round,
             outcome: RoundEnd::Finished,
             winner: None,
+            winner_player: None,
+            sealed_at: None,
             summary: String::new(),
             placements: Vec::new(),
             stats: vec![
