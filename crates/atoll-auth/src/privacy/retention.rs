@@ -12,7 +12,7 @@ use atoll_ops::{
 use atoll_store::{
     BlobId, ReadTransaction, Snapshot, Storage, Store, Table, WriteTransaction, WriteTx,
 };
-use atoll_types::{ApiError, OperationId, Timestamp};
+use atoll_types::{ApiError, NetworkId, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -29,6 +29,8 @@ const NEXT: Table<(), Timestamp> = Table::new("privacy.next_sweep", 1);
 struct Hold {
     exception: Exception,
     released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_network: Option<NetworkId>,
 }
 
 impl Hold {
@@ -151,24 +153,36 @@ impl Retention {
     pub(super) fn reconcile_world_holds(
         &self,
         tx: &mut WriteTx,
-        active: &HashMap<BlobId, Option<Timestamp>>,
+        active: &HashMap<BlobId, (NetworkId, Option<Timestamp>)>,
+        surveyed: &std::collections::HashSet<NetworkId>,
         complete: bool,
     ) -> Result<(), ApiError> {
         let mut current = std::collections::BTreeSet::new();
-        for (binding, &until) in active {
-            current.insert(key(binding)?.to_string());
-            if self.disposition(world::NAME, binding)? == Disposition::Protected {
-                continue;
+        for (binding, &(network, until)) in active {
+            let hash = key(binding)?.to_string();
+            let index = (world::NAME.to_owned(), hash.clone());
+            current.insert(hash);
+            if self.disposition(world::NAME, binding)? != Disposition::Protected {
+                self.complete(tx, world::NAME, binding)?;
+                let next = self.now.checked_add(days(30)).ok_or_else(unavailable)?;
+                let review = until.map_or(next, |end| end.min(next));
+                self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
             }
-            self.complete(tx, world::NAME, binding)?;
-            let next = self.now.checked_add(days(30)).ok_or_else(unavailable)?;
-            let review = until.map_or(next, |end| end.min(next));
-            self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
+            // Upgrade earlier holds when their restriction is next observed.
+            let mut item = tx.get(HOLDS, &index)?.ok_or_else(unavailable)?;
+            if item.value.world_network.is_none() {
+                item.value.world_network = Some(network);
+                tx.put(HOLDS, &index, &item.value, Some(item.version))?;
+            }
         }
-        // An offline node can still own the restriction. Do not infer its
-        // removal from an incomplete installation survey.
-        for index in self.holds.keys() {
-            if complete && index.0 == world::NAME && !current.contains(&index.1) {
+        for (index, hold) in &self.holds {
+            // Only a legacy hold without a known owner needs a full survey.
+            if index.0 == world::NAME
+                && !current.contains(&index.1)
+                && hold
+                    .world_network
+                    .map_or(complete, |owner| surveyed.contains(&owner))
+            {
                 tx.delete(HOLDS, index, None)?;
             }
         }
@@ -216,6 +230,7 @@ impl Retention {
             &Hold {
                 exception,
                 released: false,
+                world_network: None,
             },
             Some(0),
         )?;

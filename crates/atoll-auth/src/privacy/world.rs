@@ -112,7 +112,12 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
     store.read(|tx| Ok(delivery.refresh(tx, &jobs).map_err(inaccessible)?))?;
     store.write(|tx| {
         let complete = delivery.verify(tx, &jobs).map_err(inaccessible)?;
-        Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, complete)?;
+        Retention::load(tx, now)?.reconcile_world_holds(
+            tx,
+            &delivery.active,
+            &delivery.surveyed,
+            complete,
+        )?;
         for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
             if delivery.deferred.contains(&id) {
                 continue;

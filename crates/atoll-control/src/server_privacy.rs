@@ -620,7 +620,9 @@ pub struct Delivery {
     /// Requests not delivered because their original storage is unavailable.
     pub deferred: HashSet<BlobId>,
     /// Native restrictions that still require review.
-    pub active: HashMap<BlobId, Option<Timestamp>>,
+    pub active: HashMap<BlobId, (NetworkId, Option<Timestamp>)>,
+    /// Networks with complete surveys under unchanged enrollment and leases.
+    pub surveyed: HashSet<NetworkId>,
 }
 
 impl Delivery {
@@ -641,13 +643,28 @@ impl Delivery {
     pub fn verify(&mut self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<bool> {
         let current = self.checked.as_ref().ok_or_else(invalid)?;
         let mut complete = self.inventory.unchanged(current);
-        for &network in current.groups.keys() {
+        self.surveyed.clear();
+        let blocked: HashSet<_> = jobs
+            .iter()
+            .filter_map(|(id, job)| self.deferred.contains(id).then_some(job.network))
+            .collect();
+        for (&network, group) in &current.groups {
             if !current.current(tx, network)? {
                 complete = false;
                 self.deferred.extend(
                     jobs.iter()
                         .filter_map(|(id, job)| (job.network == network).then_some(*id)),
                 );
+            } else if !blocked.contains(&network)
+                && group.complete()
+                && self
+                    .inventory
+                    .groups
+                    .get(&network)
+                    .is_some_and(roots::Group::complete)
+                && self.inventory.binding(network)? == current.binding(network)?
+            {
+                self.surveyed.insert(network);
             }
         }
         Ok(self.deferred.is_empty() && complete)
@@ -688,7 +705,7 @@ pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io:
             Err(_) => group.failed = true,
         }
         match held_bans(network, group, limits.now) {
-            Ok(held) => active.extend(held),
+            Ok(held) => active.extend(held.into_iter().map(|(key, until)| (key, (network, until)))),
             Err(_) => group.failed = true,
         }
         if group.failed {
@@ -702,6 +719,7 @@ pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io:
     Ok(Delivery {
         inventory,
         checked: None,
+        surveyed: HashSet::new(),
         pending,
         deferred,
         active,

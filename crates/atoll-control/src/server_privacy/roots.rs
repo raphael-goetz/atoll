@@ -38,7 +38,7 @@ pub(super) struct Group {
 }
 
 impl Group {
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         !self.failed
             && self
                 .enrolled

@@ -462,3 +462,65 @@ async fn a_staged_archive_must_still_belong_to_the_submitting_actor_and_requeste
         );
     }
 }
+
+#[tokio::test]
+async fn ending_a_native_ban_waits_for_its_network_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let node = NodeId::generate();
+    enroll(&host, network, node);
+    enroll(&host, NetworkId::generate(), NodeId::generate());
+    let root = dir.path().join("privacy-nodes").join(node.to_string());
+    mount(&root, &f.game, node);
+    let config = root.join(format!(
+        "dev/instances/{}/data/data",
+        f.game.session().destination.backend
+    ));
+    fs::create_dir_all(&config).unwrap();
+    let bans = config.join("banned-players.json");
+    fs::write(
+        &bans,
+        serde_json::to_vec(&json!([{
+            "uuid":f.game.subject().player, "name":"visitor", "reason":"rule",
+            "source":"console", "expires":"forever"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let staff = host.staff(&f.owner, Some(network));
+    host.change(
+        &staff,
+        "privacy.erase",
+        json!({"reference": f.reference, "reason":"subject_request"}),
+    )
+    .await;
+    while host.step() {}
+    let admin = host.staff(&f.owner, None);
+    let survey = |seconds| {
+        let now = Timestamp::now()
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap();
+        host.registry.run_maintenance(&host.store, now).unwrap();
+    };
+    let held = || async {
+        host.read(&admin, "privacy.retention.preview", json!({}))
+            .await
+            .unwrap()["protected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"] == "world")
+    };
+    survey(0);
+    assert!(held().await);
+    fs::write(&bans, b"[]").unwrap();
+    let offline = dir.path().join("offline");
+    fs::rename(&root, &offline).unwrap();
+    survey(120);
+    assert!(held().await);
+    fs::rename(offline, root).unwrap();
+    survey(240);
+    assert!(!held().await);
+}
