@@ -12,6 +12,7 @@ use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page};
 use serde_json::{Value, json};
 
 struct Fixture {
+    store: Store,
     auth: Authenticator,
     registry: Registry,
     owner: Context,
@@ -37,10 +38,12 @@ fn apply_call(plan: &Plan, input: Value) -> Call {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
         let password = OperationId::generate().to_string();
         auth.bootstrap("owner", "Owner", &password).unwrap();
         Self {
+            store,
             owner: staff(&auth, "owner", &password, None),
             auth,
             registry: registry().unwrap(),
@@ -635,6 +638,19 @@ async fn rotating_node_and_agent_credentials_fences_old_connections_and_preserve
         let audit = f
             .read("audit.query", json!({"operation":"token.rotate"}))
             .await;
+        assert!(!audit["items"].as_array().unwrap().is_empty());
+        let mut dump = Vec::new();
+        f.store.export_snapshot(&mut dump).unwrap();
+        let dump = String::from_utf8(dump).unwrap();
+        assert!(
+            dump.lines()
+                .any(|line| line.contains("operation.applied") && line.contains("token.create"))
+        );
+        assert!(
+            !dump
+                .lines()
+                .any(|line| line.contains("operation.applied") && line.contains("token.rotate"))
+        );
         let visible = json!([plan, audit, f.read("token.list", json!({})).await]).to_string();
         assert!(!visible.contains(old) && !visible.contains(new));
         f.change(&f.owner, "token.revoke", target.clone())

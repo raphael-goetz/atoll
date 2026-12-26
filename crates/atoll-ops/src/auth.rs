@@ -255,6 +255,8 @@ pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
     const CONFIRM: bool = false;
     /// Only this subject may receive events about their own credentials.
     const PRIVATE_EVENTS: bool = false;
+    /// Keep a private change in the audit log alone.
+    const AUDIT_ONLY: bool = false;
 }
 
 macro_rules! contract {
@@ -378,6 +380,7 @@ contract!(
     Write,
     "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
     PRIVATE_EVENTS,
+    AUDIT_ONLY,
     ONE_TIME,
     CONFIRM
 );
@@ -467,6 +470,7 @@ impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
     const ONE_TIME_OUTPUT: bool = I::ONE_TIME;
     const HUMAN_CONFIRMATION: bool = I::CONFIRM;
     const PRIVATE_EVENTS: bool = I::PRIVATE_EVENTS;
+    const DOMAIN_EVENT_ONLY: bool = I::AUDIT_ONLY;
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         ctx.service::<S>()?.prepare(ctx, input)
     }
