@@ -637,7 +637,7 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_guest_keeps_the_engine_batch_until_it_has_room() -> Result {
     let f = Fixture::new().await?;
     let player = f.bot(4.)?;
@@ -648,7 +648,10 @@ async fn a_busy_guest_keeps_the_engine_batch_until_it_has_room() -> Result {
     let owner = Some((1, 0));
     f.game.state().inputs.push(click.clone());
     assert!(f.game.poll(&f.world, owner, false).is_empty());
-    assert_eq!(f.game.tick(&f.world, owner), [click.clone()]);
+    assert_eq!(
+        f.game.tick(&f.world, owner).as_slice(),
+        std::slice::from_ref(&click)
+    );
     f.game.state().inputs.push(click);
     assert!(f.game.poll(&f.world, Some((2, 0)), false).is_empty());
     assert!(f.game.tick(&f.world, Some((2, 0))).is_empty());
