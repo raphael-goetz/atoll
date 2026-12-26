@@ -227,7 +227,7 @@ impl Repository {
         self.acquire(true, None)
     }
 
-    pub(super) fn lock(&self) -> Result<File, BackupError> {
+    pub(in crate::backup) fn lock(&self) -> Result<File, BackupError> {
         self.acquire(false, None)
     }
 

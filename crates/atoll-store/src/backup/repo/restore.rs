@@ -90,9 +90,6 @@ impl Repository {
             }
             Err(_) => return Err(BackupError::ErasureList),
         };
-        if !exists {
-            create_private_dir(target)?;
-        }
         let mut report = staging::install(target, |private| {
             self.restore_into(
                 &manifest,
