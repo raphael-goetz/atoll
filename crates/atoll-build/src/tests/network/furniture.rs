@@ -119,6 +119,14 @@ async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
     let edit = stage.project(map)?.edit(writer()).await?;
     let placed = pieces(&edit.engine, 1).await?.remove(0);
     assert_eq!((placed.cell, placed.owner), (cell, builder));
+    // A copy has the ground below the piece, but nothing solid in its place.
+    let area = Selection::new([x + 2, y - 1, z], cell);
+    let copied = edit
+        .copy(area, Mask::Any, area.min(), Arc::default())
+        .await?;
+    let state = |y| copied.get([0, y, 0]).map(|cell| cell.state);
+    assert!(state(0).is_some_and(|ground| ground != 0));
+    assert_eq!(state(1), Some(0));
     drop(edit);
     // A save waits for a placement that is in progress.
     stage.say(builder, "save", "Saved.").await?;
