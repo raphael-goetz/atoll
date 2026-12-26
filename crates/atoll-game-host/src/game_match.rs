@@ -532,8 +532,9 @@ impl GameMatch {
         if !Arc::ptr_eq(builds, &self.builds)
             || self.build.manifest.game != next.manifest.game
             || self.status != MatchStatus::Running
+            || !self.round_active()
         {
-            return Err(BuildError::Manifest("choose a running match of this game"));
+            return Err(BuildError::Manifest("choose a running round of this game"));
         }
         self.switch(next).map_err(BuildError::Trial)?;
         self.pending = None;

@@ -413,6 +413,11 @@ fn dev_reload_keeps_live_matches_and_new_joins_on_valid_builds() -> Result {
         game.end_round(RoundOutcome::Finished);
         assert_eq!(game.build().digest(), initial.digest());
     }
+    // Compilation finished after the reviewed round had already ended.
+    let late = host.stage_reload(manifest("fixture", "5"), &first)?;
+    assert!(late.activate(Some(&mut matches[1])).is_err());
+    assert_eq!(matches[1].round(), 1);
+    assert!(!matches[1].round_active());
     let mut fresh = host.create_match(10, 0, "fixture")?;
     assert_eq!(fresh.build().digest(), active.digest());
     assert!(fresh.player_joined(player, "Late").is_some());
