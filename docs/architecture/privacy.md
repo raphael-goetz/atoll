@@ -28,7 +28,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Seats, tickets, queue positions, admission, reservations and match membership | `control.seats`, `control.queues`, proxy routing cache | Capacity, transfer and reconnect | Ticket, queue and match deadlines. Disconnect or reconcile occupied or uncertain seats before erasing. Replay digests and generation totals carry no player ID | `admission` |
 | Reports, reporters, assignees, decisions, visibility, chat digests, delivery outcomes, snapshots, staff notes and quotas | `moderation.cases`, `cases.open`, `cases.quota` | Investigation and evidence integrity | Open cases reviewed, snapshots for `evidence` after resolution, notes for `staff_notes`, resolved cases for `audit` | `cases` |
 | Sanctions, reversals, exemptions, enforcement lookups and delivery cursors | `moderation.sanctions`, `policy`, `index`, `count`, `subjects`, `current`, `changes`, `range_subjects`, enforcement bindings, deferred erasures and edge projections | Apply an active restriction across proxies and servers | Active or scheduled restrictions survive with a review, ended actions follow `audit`. Edge caches reconcile against authority | `sanctions` |
-| Appeal statements, responses, reviewers and outcomes | `moderation.appeals`, `moderation.appeals.sanction` | Review a decision | Pending appeals reviewed, then `audit` from decision | `appeals` |
+| Appeal statements, responses, reviewers and outcomes | `moderation.appeals`, `moderation.appeals.sanction` | Review a decision | Until decision or appellant erasure, then `audit` from decision unless erased | `appeals` |
 | Messages, audiences, delivery and filter results | Listener RAM, `chat.erasures` | Dispatch, participant reports and restricted evidence capture | Per-channel window up to 24 hours, private capture off by default. Erasure notice for 25 hours | `chat`, listener policy refresh |
 | Reply targets, duplicate fingerprints, sender quotas and delivery metadata without bodies | Proxy chat pipeline and connection memory | Direct replies, abuse limits and delivery checks | Reply target for the session, duplicate check up to 60 seconds, quotas until refill, last 256 outcomes for at most 24 hours. Erasure clears the player's entries on refresh | `chat`, listener policy refresh |
 | Tickets, posts, assignments, delivery and waiting indexes, notes and quotas | `support.*` and active connection memory | Continue a support conversation and hand it over | `messages` per post, `staff_notes` per note, `support` from end or last activity. Connection state ends on disconnect | `support` |
@@ -60,7 +60,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Historical copies and erasure deadlines | Backup repository, `privacy.backup_expiry` and expiry event | Recovery and removal of older generations | Configured backup schedule bounded by `backups` after erasure, excluding private export blobs | `exports`, backup scheduler, repository custodian |
 | Proxy routes, authentication, rate limiting, node caches and server profiles | Process memory, node content cache and generation status | Authenticate and route connections, provision instances | Session, bounded cache or process lifetime. Node content cache holds release bytes. Restart and reconciliation invalidate live projections | Connection teardown, `players`, `admission`, `sanctions` and `world` |
 | Resource pack replies with a random connection ID | Proxy memory, `PackObservations` | Check delivery by release | Last 512 pushes per network in this process. A reconnect gets a fresh ID without an account lookup | Proxy observation window |
-| Diagnostics, metrics, standard output, crash status and panic notices | Diagnostic sink, proxy and server metric files, generation logs and `status.json` | Diagnose failures | Bounded rotating logs and current status. Mask before storage and download, omit panic payloads. External sinks follow their custodian's schedule | Diagnostics, monitor and instance access filters |
+| Diagnostics, metrics, standard output, crash status and panic notices | Diagnostic sink, proxy and server metric files, generation logs and `status.json` | Diagnose failures | Bounded rotating logs and current status. Filters mask recognized sensitive fields and omit panic payloads. Names and text printed by console commands can remain in stored and downloadable logs until rotation. External sinks follow their custodian's schedule | Diagnostics, monitor and instance access filters |
 | Browser cookie and saved CLI credentials | Client profile and `~/.atoll/sessions.json` on the user's device | Authenticate requests | Client logout or replacement. Revocation and expiry invalidate any remaining client copy | `accounts`, `delegations` and client sign-out |
 
 ## Request an export or erasure
@@ -118,7 +118,7 @@ and internal session identifiers.
 
 ## Durability and erasure
 
-The runner advances one source per lease. A private content-addressed section
+The runner advances one source or one page of a world survey per lease. A private content-addressed section
 is staged once under the job ID and section name. An interrupted worker can
 reuse the section even if it lost the cursor update. Completion commits the
 verified archive reference, audit event and job result together. The private
@@ -133,7 +133,10 @@ entries, staff credentials, delegations, private exports and derived indexes.
 It also invalidates affected plans, receipts and pending jobs. Kraken severs
 authorship and review attribution without rewriting immutable release bytes.
 An open blocking vote remains a block. The erasing player's identity mapping
-disappears, so staff use the audited job ID for follow-up. The job result,
+disappears. Staff in that network who have `jobs.read` and `privacy.erase`
+can check the audited job ID with `job.get`. A self-erasure receipt carries
+no requester identity. The audit entry `privacy.erasure.completed` records
+the final acknowledgement. The job result,
 structured reason, exception records and backup-expiry schedule commit
 with the deletion. A failed commit leaves the previous state intact.
 
@@ -152,8 +155,9 @@ The archive reports counts of native entity links, including links on
 passengers. Erasure removes only recognized player fields with the selected
 UUID. It keeps unrelated fields and entity IDs. Unsupported or damaged
 regions, orphaned sidecars and chunks beyond the decoder's 16 MiB limit
-need operator review. Large worlds can exceed the runner's 30-second
-checkpoint lease. Check the job outcome before treating a scan as complete.
+need operator review. Surveys save their place between groups of up to four
+entity regions and between instance roots. A single page must still fit a
+worker lease. Check the job outcome before treating a scan as complete.
 This is logical erasure. It removes live records and reachable file entries.
 Unallocated database pages, unused region sectors and other free space can
 retain earlier bytes until reuse. Use storage encryption and the storage
@@ -176,6 +180,10 @@ abandoned scratch saves under the writer lock. A damaged game report within
 its retention period blocks a complete scan. Repair the file or let it reach
 the `game_results` cutoff by file modification time. The collector retries
 pending erasures on later sweeps.
+
+**Restart the static lobby after erasing an operator.** Keep that player
+disconnected until the restart. The lobby can still grant the old operator
+level from memory after the entry has been removed from disk.
 
 Active native player bans keep their enforcement ID with identifying prose
 removed. End the ban on the server to clear its hold. The next review must
@@ -210,6 +218,20 @@ world copies or third-party destinations. Their
 custodians must remove corresponding copies. Operators must also review
 arbitrary authored text in signs, books, imported worlds and published content.
 An account reference cannot reliably identify everyone mentioned in prose.
+
+### Before uploading a map
+
+Uploaded maps keep player data left by their authors. Erasure of a live
+save does not rewrite the staged or published map. Restoring that map
+can bring the data back. Work on a stopped copy before making the ZIP.
+
+1. Remove `players/`, `playerdata/`, `stats/` and `advancements/`, including
+   old saves and temporary copies.
+2. Use an NBT editor to remove `Data.Player` from `level.dat` and any
+   fallback copy. Check every dimension for player UUIDs in entity and
+   block entity data, including owners, trust lists and villager memories.
+3. Remove identifying text from books and signs. Inspect the finished ZIP
+   and leave out any backup copies or files you could not check.
 
 The `privacy.backup.expire` outbox event contains the job ID, erasure instant
 and deadline. The live `privacy.backup_expiry` table holds a digest of the
@@ -326,7 +348,8 @@ The `appeals` source owns appeal records and their per-sanction index.
 The appellant gets their statement and outcome. The staff response and other
 participants stay private. A
 decided appeal follows the `audit` period counted from the decision. A
-pending appeal is deferred with an `active_case` exception. See
+pending appeal is settled when the appellant is erased. A hold can keep
+the statement and settlement date without a staff verdict. See
 [appeal retention](appeals.md#retention-and-erasure).
 
 ## Support conversations

@@ -52,13 +52,13 @@ servers is never reached.
 
 If the player is offline, the answer waits and is shown at the next login, in
 order. After 14 days an ended conversation no longer reopens on its own.
-Before that the player's next message opens it again. Staff can reopen any
+Before that the player's next message reopens it only while it is still stored. Staff can reopen any
 ended conversation that is still stored, unless the player has a newer one.
 
 A player with 30 messages in a row without a reply cannot write more. Closing or
 resolving the conversation does not change that, and `/support` tells the player.
 To let them write again, reopen the conversation if it has ended, claim it and
-answer. Otherwise they can start a new one 14 days after the end.
+answer. Otherwise they can start a new one 14 days after the end or after earlier deletion.
 
 A conversation stays with an owner who loses the role or whose account is
 disabled. It is visible under **All open**, and someone with `support.assign`
@@ -102,7 +102,7 @@ are `support.list`, `support.get`, `support.claim`, `support.assign`,
 | Blocking a player | Not possible. Staff cannot shut one player out of support. The limits of one player are the only protection |
 | Staff reply | 1024 characters, one line of plain text |
 | Staff note | 2000 characters, one line of plain text |
-| Reopening by the player | Within 14 days after the end |
+| Reopening by the player | Within 14 days after the end, while still stored |
 | Deletion of an ended conversation | `support` days after the end, 180 by default |
 | Deletion of an open conversation | `support` days without any message, note or change of state |
 | Player messages and staff replies | `messages` days from writing, 30 by default |
