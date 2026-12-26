@@ -199,6 +199,7 @@ async fn serve(
         .map(|active| (active.view.clone(), active.release));
     let revision = required.map;
     let writable = required.writable;
+    let dev_game = required.development && required.game;
     let prepared = preparing(
         link,
         report,
@@ -234,9 +235,7 @@ async fn serve(
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
     // Game builds and manifests the node agent staged from the template's pins.
-    // Only an arena with
-    // at least one valid staged build starts the game host and its driver:
-    // without one no assignment can resolve, and other servers pay nothing.
+    // Only match servers with a staged build need the game host and driver.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let assignment = link.assignment();
@@ -255,6 +254,10 @@ async fn serve(
     } else {
         None
     };
+    ensure!(
+        !dev_game || games.is_some(),
+        "the development game is missing from this generation"
+    );
     let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
     let network = crate::network::Network::open(&server.data_dir, link.assignment())?;
