@@ -10,7 +10,7 @@ use serde_json::json;
 use super::*;
 use crate::RunningEngine;
 
-const MODEL: &[u8] = br#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{}}]}"#;
+const MODEL: &[u8] = br#"{"parent":"minecraft:block/stone"}"#;
 
 fn content(n: usize) -> Result<ContentId> {
     Ok(format!("cnt_{n:026}").parse()?)
