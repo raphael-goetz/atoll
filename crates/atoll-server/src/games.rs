@@ -33,7 +33,8 @@ use atoll_game_host::{
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
-    CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, SceneEvent, TickContext,
+    CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine, SceneEnd, SceneEvent,
+    TickContext,
 };
 use atoll_store::BlobId;
 use atoll_types::{InstanceId, PlayerId, ReleaseId};
@@ -342,9 +343,15 @@ impl MatchGames {
                 None
             };
             staged.activate(running)?;
-            Ok(())
+            anyhow::Ok(())
         })
-        .await?
+        .await??;
+        // A scene belongs to the guest that started it. Its viewers get
+        // their camera, HUD and title back before the new round goes on.
+        if let Some(review) = restart {
+            engine.end_match_scenes(MatchId(review.guest.match_id), SceneEnd::Reload);
+        }
+        Ok(())
     }
 
     fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
