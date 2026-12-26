@@ -1,6 +1,6 @@
 //! Worlds made of block cuboids.
 
-use atoll_store::{BlobId, Store};
+use atoll_store::{Storage as _, Store};
 use atoll_world::{
     Cuboid, MapMetadata, MapStore, Platform, PlayerLimits, Position, Spawn, ValidationProfile,
 };
@@ -39,7 +39,9 @@ fn platform(block: &'static str) -> Platform {
 #[test]
 fn equal_platforms_are_one_revision_that_passes_the_release_checks() -> Result {
     let dir = tempfile::tempdir()?;
-    let maps = MapStore::new(Store::open(dir.path().join("store"))?);
+    let store = Store::open(dir.path().join("store"))?;
+    let runtime = store.blobs().put(b"runtime")?;
+    let maps = MapStore::new(store);
     let first = maps.stage_platform(&platform("minecraft:stone"))?.id();
     assert_eq!(
         maps.stage_platform(&platform("minecraft:stone"))?.id(),
@@ -50,7 +52,7 @@ fn equal_platforms_are_one_revision_that_passes_the_release_checks() -> Result {
         first
     );
 
-    let profile = ValidationProfile::vanilla(BlobId::digest(b"runtime"));
+    let profile = ValidationProfile::vanilla(runtime);
     maps.validate_release(first, &profile)?;
     let copy = dir.path().join("copy");
     maps.export(first, &copy)?;
@@ -61,11 +63,13 @@ fn equal_platforms_are_one_revision_that_passes_the_release_checks() -> Result {
 #[test]
 fn a_spawn_without_a_floor_does_not_pass() -> Result {
     let dir = tempfile::tempdir()?;
-    let maps = MapStore::new(Store::open(dir.path())?);
+    let store = Store::open(dir.path())?;
+    let runtime = store.blobs().put(b"runtime")?;
+    let maps = MapStore::new(store);
     let mut platform = platform("minecraft:stone");
     platform.blocks[0].max[0] = -10;
     let revision = maps.stage_platform(&platform)?.id();
-    let profile = ValidationProfile::vanilla(BlobId::digest(b"runtime"));
+    let profile = ValidationProfile::vanilla(runtime);
     assert!(maps.validate_release(revision, &profile).is_err());
     Ok(())
 }
