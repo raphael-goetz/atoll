@@ -267,3 +267,66 @@ fn failing_owner_rolls_back_sweep_and_schedule() {
     sources.maintain(&store, now).unwrap();
     assert!(store.read(|tx| tx.get(FUTURE, &1)).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn insights_history_is_hidden_on_configuration_and_pruned_on_the_next_sweep() {
+    use atoll_store::insights::{self, Fact};
+    use atoll_types::{NetworkId, insights::Range};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let registry = crate::registry().unwrap();
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("operator", "Operator", &password).unwrap();
+    let login = auth.login("operator", &password, "fixture").unwrap();
+    let ctx = auth.context(
+        auth.authenticate(&login.token, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let old = now.checked_sub(retention::days(4)).unwrap();
+    let replay = || {
+        store
+            .write(|tx| {
+                insights::record(tx, network, 1, old, Fact::Reversal)?;
+                insights::record(tx, network, 2, now, Fact::Reversal)
+            })
+            .unwrap()
+    };
+    let count = || {
+        store
+            .read(|tx| {
+                Ok(insights::oversight(tx, network, Range::Days90, Timestamp::now())?.reversals)
+            })
+            .unwrap()
+    };
+    replay();
+    assert_eq!(count(), 2);
+    let policy = Policy {
+        history: 2,
+        ..Policy::default()
+    };
+    administer(&registry, &ctx, json!({"configure":policy}))
+        .await
+        .unwrap();
+    assert_eq!(count(), 1);
+    let report = registry
+        .dispatch(&ctx.fresh(), "privacy.retention.preview", Call::default())
+        .await
+        .unwrap();
+    // One hour, one day and the receipt for the old event.
+    assert_eq!(report["eligible"]["insights"], 3);
+    registry.run_maintenance(&store, Timestamp::now()).unwrap();
+    let report = registry
+        .dispatch(&ctx.fresh(), "privacy.retention.preview", Call::default())
+        .await
+        .unwrap();
+    assert_eq!(report["eligible"]["insights"], 0);
+    administer(&registry, &ctx, json!({"configure":Policy::default()}))
+        .await
+        .unwrap();
+    replay();
+    assert_eq!(count(), 1);
+}
