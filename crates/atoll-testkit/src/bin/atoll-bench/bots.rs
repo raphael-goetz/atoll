@@ -144,9 +144,10 @@ pub(crate) struct Tally {
     /// Client ticks the bots ran, and those the driver was too slow for.
     pub(crate) ticks: AtomicU64,
     pub(crate) skipped_ticks: AtomicU64,
-    /// Play packets received, and those that did not decode.
+    /// Play packets received.
     pub(crate) packets: AtomicU64,
-    pub(crate) undecoded: AtomicU64,
+    /// Those that did not decode, by name.
+    undecoded: Mutex<Kinds>,
     /// Fighters by (server, arena): bot index and world-local entity ID.
     targets: Mutex<Arenas>,
 }
@@ -155,6 +156,9 @@ type Arenas = HashMap<(String, usize), Vec<(usize, i32)>>;
 
 /// Everything the bots did so far, by the name it has in a record.
 pub(crate) type Counts = BTreeMap<&'static str, u64>;
+
+/// Numbers of packets by the name of their kind.
+pub(crate) type Kinds = BTreeMap<&'static str, u64>;
 
 impl Tally {
     /// Bots that play, or that left one server to join the next.
@@ -178,19 +182,33 @@ impl Tally {
             ("ticks", &self.ticks),
             ("skipped_ticks", &self.skipped_ticks),
             ("packets", &self.packets),
-            ("undecoded", &self.undecoded),
         ]
         .into_iter()
         .map(|(name, counter)| (name, counter.load(Relaxed)))
         .collect()
     }
 
+    /// Packets that did not decode since the session began.
+    pub(crate) fn undecoded(&self) -> Kinds {
+        self.undecoded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Add what one connection received since `seen`.
     fn receive(&self, bot: &Bot, seen: &mut Reception) {
         let now = bot.reception();
         self.packets.fetch_add(now.packets - seen.packets, Relaxed);
-        self.undecoded
-            .fetch_add(now.undecoded - seen.undecoded, Relaxed);
+        if now.undecoded != seen.undecoded {
+            let mut all = self
+                .undecoded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (kind, count) in bot.take_undecoded() {
+                *all.entry(kind).or_default() += count;
+            }
+        }
         self.undecoded_positions
             .fetch_add(now.undecoded_positions - seen.undecoded_positions, Relaxed);
         *seen = now;

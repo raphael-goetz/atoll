@@ -816,6 +816,7 @@ fn snapshot(procs: &[Proc], tally: &Tally) -> Result<Snapshot> {
         wire: stats::snapshot(),
         driver: procs::own_usage()?,
         actions: tally.counts(),
+        undecoded: tally.undecoded(),
     })
 }
 

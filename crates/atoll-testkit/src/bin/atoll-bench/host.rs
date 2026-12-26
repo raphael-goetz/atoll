@@ -1008,6 +1008,7 @@ fn snapshot(members: &[Member], tally: &Tally) -> Result<Snapshot> {
         wire: atoll_wire::stats::snapshot(),
         driver: procs::own_usage()?,
         actions: tally.counts(),
+        undecoded: tally.undecoded(),
     })
 }
 
