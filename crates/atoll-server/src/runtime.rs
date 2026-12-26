@@ -476,6 +476,7 @@ async fn supervise(
     }
     crate::ready(engine)?;
     tokio::pin!(signal);
+    let hurry = link.hurry();
     let mut checkpoints = crate::checkpoints::Checkpoints::new(engine);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -495,7 +496,22 @@ async fn supervise(
                 }
                 let checkpoint = checkpoints.active_or_due();
                 link.set_checkpointing(checkpoint);
-                sample(engine, link, report, console, actors).await?;
+                {
+                    let sampled = sample(engine, link, report, console, actors);
+                    tokio::pin!(sampled);
+                    // A late monitor may hold this report for some time. It
+                    // must not hold up a stop of the host for as long.
+                    tokio::select! {
+                        result = &mut sampled => result?,
+                        result = &mut signal => {
+                            hurry();
+                            if let Err(error) = sampled.await {
+                                warn!(%error, "Last sample before the shutdown failed");
+                            }
+                            return result.context("listening for shutdown signal");
+                        }
+                    }
+                }
                 // A receipt waits for the next tick. While a save holds that
                 // tick, the reports have to go on, so the switch comes after.
                 if !checkpoint

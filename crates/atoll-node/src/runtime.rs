@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    sync::watch,
     time::timeout,
 };
 use zeroize::Zeroizing;
@@ -102,6 +103,10 @@ fn write_instruction(reply: &mut Vec<u8>, kind: u8, command: &impl Serialize) ->
 }
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a healthy server waits for a monitor that is alive but late, for
+/// example on a host whose disk or processor is blocked. A monitor that has
+/// died closes the link, which ends the wait at once.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 // The engine can block a tick in a required flush. Reports announcing a
 // periodic save can defer a restart, but only real ticks renew this budget.
 const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -206,6 +211,7 @@ pub struct RuntimeLink {
     arena: Option<ArenaCommand>,
     reload: Option<reload::Instruction>,
     dev: Option<DevCommand>,
+    hurry: watch::Sender<bool>,
 }
 
 impl RuntimeLink {
@@ -249,8 +255,9 @@ impl RuntimeLink {
             arena: None,
             reload: None,
             dev: None,
+            hurry: watch::Sender::new(false),
         };
-        link.exchange(encode(&registration)?).await?;
+        link.exchange(encode(&registration)?, PATIENCE).await?;
         Ok(Some(link))
     }
 
@@ -295,9 +302,25 @@ impl RuntimeLink {
     /// Send one sample and receive the current instruction. A timeout or any
     /// transport error invalidates this stream. Do not retry on a new socket.
     /// Leaves the mobs out when the sample would not fit into a frame with them.
+    /// A server in play waits up to 30 seconds for a late monitor. A server
+    /// that is ending waits 2 seconds, so that its final save is not held up.
     pub async fn report(&mut self, report: &RuntimeReport) -> io::Result<()> {
         let bytes = report_bytes(report, self.checkpointing && report.phase.accepting())?;
-        self.exchange(bytes).await
+        let patience = if report.phase == RuntimePhase::Preparing || report.phase.accepting() {
+            PATIENCE
+        } else {
+            TIMEOUT
+        };
+        self.exchange(bytes, patience).await
+    }
+
+    /// Call the result when this process was told to stop by its host. From
+    /// then on, also in a report under way, a late monitor gets 2 seconds.
+    pub fn hurry(&self) -> impl Fn() + use<> {
+        let hurry = self.hurry.clone();
+        move || {
+            hurry.send_replace(true);
+        }
     }
 
     /// Operator console lines received since the last call, oldest first.
@@ -335,7 +358,7 @@ impl RuntimeLink {
         self.dev.take()
     }
 
-    async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
+    async fn exchange(&mut self, mut bytes: Vec<u8>, patience: Duration) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
         }
@@ -343,7 +366,8 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines, arena, dev, reload) = timeout(TIMEOUT, async {
+        let mut hurry = self.hurry.subscribe();
+        let reply = async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
             let mut arena = None;
@@ -393,8 +417,15 @@ impl RuntimeLink {
                     command => return Ok((command, lines, arena, dev, reload)),
                 }
             }
-        })
-        .await??;
+        };
+        let (command, lines, arena, dev, reload) = {
+            tokio::pin!(reply);
+            tokio::select! {
+                result = &mut reply => result?,
+                _ = hurry.wait_for(|hurry| *hurry) => timeout(TIMEOUT, &mut reply).await??,
+                () = tokio::time::sleep(patience) => return Err(io::ErrorKind::TimedOut.into()),
+            }
+        };
         self.draining = match command {
             RUN if !self.draining => false,
             DRAIN => true,
@@ -1100,6 +1131,7 @@ mod tests {
             arena: None,
             reload: None,
             dev: None,
+            hurry: watch::Sender::new(false),
         };
         let mut report = RuntimeReport {
             phase: RuntimePhase::Ready,
@@ -1409,6 +1441,78 @@ mod tests {
         exchange(&mut runtime, &mut link, &launch, &report, true, &mut outbox).await?;
         assert!(runtime.take_commands().is_empty() && runtime.draining());
         assert_eq!(outbox, ["list"]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_in_play_waits_for_a_late_monitor() -> io::Result<()> {
+        let (launch, mut link, mut runtime, report) = linked_pair()?;
+        tokio::time::pause();
+        let previous = report.clone();
+        {
+            let sent = runtime.report(&report);
+            tokio::pin!(sent);
+            for silence in [0, 20] {
+                tokio::time::advance(Duration::from_secs(silence)).await;
+                tokio::select! {
+                    biased;
+                    result = &mut sent => panic!("gave up early: {result:?}"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+            tokio::time::resume();
+            loop {
+                tokio::select! {
+                    result = &mut sent => break result?,
+                    () = tokio::time::sleep(Duration::from_millis(1)) => {
+                        link.poll(&launch, Some(&previous), false, Instant::now(), &mut Vec::new())?;
+                    }
+                }
+            }
+        }
+        // The late answer still belongs to its own report.
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &report,
+            true,
+            &mut Vec::new(),
+        )
+        .await?;
+        assert!(runtime.draining());
+        // A monitor that has died is no late one.
+        drop(link);
+        let error = runtime.report(&report).await.unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::TimedOut);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_silent_monitor_cannot_hold_up_an_ending_server() -> io::Result<()> {
+        for (phase, told, limit) in [
+            (RuntimePhase::Serving, false, PATIENCE),
+            (RuntimePhase::Serving, true, TIMEOUT),
+            (RuntimePhase::Draining, false, TIMEOUT),
+            (RuntimePhase::Saving, false, TIMEOUT),
+            (RuntimePhase::Failed, false, TIMEOUT),
+        ] {
+            let (_launch, _link, mut runtime, mut report) = linked_pair()?;
+            report.phase = phase;
+            if told {
+                runtime.hurry()();
+            }
+            tokio::time::pause();
+            let start = tokio::time::Instant::now();
+            let error = runtime.report(&report).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            let waited = start.elapsed();
+            assert!(
+                waited >= limit && waited < limit + Duration::from_secs(1),
+                "{phase:?} waited {waited:?}"
+            );
+            tokio::time::resume();
+        }
         Ok(())
     }
 
