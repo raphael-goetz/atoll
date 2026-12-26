@@ -303,7 +303,16 @@ async fn erasure_fences_other_work_and_does_not_restore_the_removed_owner() {
     claim
         .update(&store, |record, tx| {
             assert_eq!(expired_derived(tx, future)?, 2);
-            erase_derived(tx, player, Some(account), current.job_id)?;
+            erase_derived(
+                tx,
+                (
+                    atoll_types::NetworkId::generate(),
+                    atoll_types::PlayerId(Default::default()),
+                ),
+                player,
+                Some(account),
+                current.job_id,
+            )?;
             assert_eq!(expired_derived(tx, future)?, 1);
             assert_eq!(prune_derived(tx, future)?, 1);
             assert_eq!(prune_derived(tx, future)?, 0);
