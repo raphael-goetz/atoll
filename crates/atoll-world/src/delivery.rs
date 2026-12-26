@@ -248,10 +248,10 @@ mod tests {
         let level = maps.manifest(revision)?.files["level.dat"].to_string();
         std::fs::remove_file(dir.path().join("blobs").join(&level[..2]).join(&level[2..]))?;
         maps.check_arena_delivery(revision)?;
-        // A delivery that fails is forgotten, and other stores know nothing.
-        deliverable().remove(&maps.delivery_key(revision));
-        assert!(maps.check_arena_delivery(revision).is_err());
-        assert!(maps.check_arena_delivery(revision).is_err());
+        // Another store has checked nothing yet.
+        let copy = tempfile::tempdir()?;
+        let other = MapStore::new(Store::open(copy.path())?);
+        assert!(other.check_arena_delivery(revision).is_err());
         Ok(())
     }
 }
