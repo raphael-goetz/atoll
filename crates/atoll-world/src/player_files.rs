@@ -306,7 +306,7 @@ pub fn inspect(
     if !export && !found {
         // The archive uses the canonical save. A stale report cannot add
         // another person's details, or an owner the world no longer has.
-        found = reports::mentions(instance, who)? || temporary::scratch(instance, Some(who))?;
+        found = reports::mentions(instance, who)? || has_scratch(instance)?;
     }
     Ok((found, rows))
 }
@@ -343,7 +343,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
         return Ok(false);
     };
     reports::clear(instance)?;
-    temporary::scratch(instance, None)?;
+    temporary::clear_scratch(instance)?;
     if pending.is_empty() {
         lists::scan(instance, None, now, Action::Erase, &mut Vec::new())?;
         return Ok(true);

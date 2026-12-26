@@ -34,14 +34,33 @@ fn manifest(control: &Path) -> Result<Option<Manifest>> {
     Ok(Some(receipt))
 }
 
+// Neither kind can be named by CURRENT. An interrupted copy or removal
+// may contain a truncated region, so never try to decode it as a save.
+fn unpublished(name: &str) -> bool {
+    temporary::temporary_name(name)
+        || name
+            .strip_prefix(".tmp-retired-")
+            .is_some_and(|id| id.parse::<BlobId>().is_ok())
+}
+
 pub(super) fn discover(root: &Path, who: Selector) -> Result<bool> {
     let control = root.join(".atoll");
+    if !directory(&control)? {
+        return Ok(false);
+    }
+    // The engine also stages a complete import directly under .atoll.
+    if temporary::has_scratch(&control)? {
+        return Ok(true);
+    }
     let snapshots = control.join("checkpoints");
-    if directory(&control)? && directory(&snapshots)? {
+    if directory(&snapshots)? {
         for entry in fs::read_dir(snapshots)? {
-            let path = entry?.path();
+            let entry = entry?;
+            let path = entry.path();
             tree::directory(&path)?;
-            if world(&path, who, Action::Find, &mut Vec::new())? {
+            if entry.file_name().to_str().is_some_and(unpublished)
+                || world(&path, who, Action::Find, &mut Vec::new())?
+            {
                 return Ok(true);
             }
         }
@@ -69,8 +88,14 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 pub(super) fn erase(root: &Path, who: Selector) -> Result<()> {
     let control = root.join(".atoll");
+    if !directory(&control)? {
+        return Ok(());
+    }
+    // Conversion starts from a separate source and never resumes a staging
+    // directory. The instance and world leases rule out a live conversion.
+    temporary::clear_scratch(&control)?;
     let snapshots = control.join("checkpoints");
-    if !directory(&control)? || !directory(&snapshots)? {
+    if !directory(&snapshots)? {
         return Ok(());
     }
     let mut current = manifest(&control)?;
@@ -80,7 +105,7 @@ pub(super) fn erase(root: &Path, who: Selector) -> Result<()> {
         tree::directory(&old)?;
         let name = entry.file_name();
         let name = name.to_str().ok_or_else(damaged)?;
-        if name.starts_with(".tmp") {
+        if unpublished(name) {
             // An interrupted staging copy, never a published save. No engine
             // can still be writing while this process holds the world lease.
             fs::remove_dir_all(&old)?;

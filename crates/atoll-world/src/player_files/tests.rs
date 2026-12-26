@@ -178,6 +178,110 @@ fn immutable_checkpoints_are_readdressed_and_retries_preserve_the_new_receipt() 
     Ok(())
 }
 
+#[test]
+fn unfinished_entity_copies_wait_for_drain_and_never_replace_a_complete_save() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let instance = temp.path();
+    let root = instance.join("world");
+    let control = root.join(".atoll");
+    let snapshots = control.join("checkpoints");
+    fs::create_dir_all(&control)?;
+    let generation = control.join("generation");
+    fs::write(&generation, "4")?;
+    fs::write(root.join("level.dat"), b"converted")?;
+    let unrelated = control.join(".tmpAbc123");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("notes"), b"keep")?;
+    let other = control.join(".tmp-manual");
+    fs::create_dir_all(other.join("entities"))?;
+    let who = selector();
+    let now = Timestamp::now();
+
+    // Both kinds of staging can be interrupted before even the first
+    // checkpoint exists. There may be no level.dat in the copy yet.
+    for scratch in [control.join(".tmpAbc345"), instance.join(".tmpXyz123")] {
+        let channel = scratch.join("dimensions/minecraft/overworld/entities");
+        fs::create_dir_all(&channel)?;
+        fs::write(channel.join("r.0.0.pump"), b"PUMP")?;
+        assert!(inspect(instance, who, now, false)?.0);
+        assert!(inspect(instance, who, now, true)?.1.is_empty());
+        let lease = File::create(instance.join(".atoll.lock"))?;
+        lease.lock()?;
+        assert!(!clean(instance, &[who], now)?);
+        assert!(scratch.exists());
+        drop(lease);
+        assert!(clean(instance, &[who], now)?);
+        assert!(!scratch.exists());
+        assert!(!inspect(instance, who, now, false)?.0);
+    }
+
+    fs::create_dir(&snapshots)?;
+    let snapshot = tempfile::tempdir_in(&snapshots)?;
+    fs::write(snapshot.path().join("level.dat"), b"saved")?;
+    let digest = tree::digest(snapshot.path())?;
+    let published = snapshots.join(&digest);
+    fs::rename(snapshot.path(), &published)?;
+    let receipt = format!("generation = 4\ndigest = \"{digest}\"\n");
+    fs::write(control.join("CURRENT"), &receipt)?;
+    for staging in [
+        snapshots.join(".tmpAbc345"),
+        snapshots.join(format!(".tmp-retired-{}", BlobId::digest(b"old"))),
+    ] {
+        let channel = staging.join("entities");
+        fs::create_dir_all(&channel)?;
+        fs::write(channel.join("r.0.0.pump"), b"PUMP")?;
+        assert!(inspect(instance, who, now, false)?.0);
+        assert!(inspect(instance, who, now, true)?.1.is_empty());
+        assert!(clean(instance, &[who], now)?);
+        assert!(!staging.exists());
+        assert!(!inspect(instance, who, now, false)?.0);
+    }
+    assert!(clean(instance, &[who], now)?);
+    assert_eq!(fs::read_to_string(control.join("CURRENT"))?, receipt);
+    assert_eq!(tree::digest(&published)?, digest);
+    assert_eq!(fs::read(generation)?, b"4");
+    assert_eq!(fs::read(root.join("level.dat"))?, b"converted");
+    assert_eq!(fs::read(unrelated.join("notes"))?, b"keep");
+    assert!(other.join("entities").exists());
+    Ok(())
+}
+
+#[test]
+fn unknown_checkpoint_directories_are_never_discarded_as_staging() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let unknown = temp
+        .path()
+        .join("world/.atoll/checkpoints/.tmp-retired-invalid");
+    fs::create_dir_all(&unknown)?;
+    let file = unknown.join("level.dat");
+    fs::write(&file, b"keep")?;
+    assert!(clean(temp.path(), &[selector()], Timestamp::now()).is_err());
+    assert_eq!(fs::read(file)?, b"keep");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_staging_never_authorizes_cleanup_of_another_save() -> Result<()> {
+    let outside = tempfile::tempdir()?;
+    let file = outside.path().join("level.dat");
+    fs::write(&file, b"other")?;
+    let who = selector();
+    let now = Timestamp::now();
+    for parent in ["world/.atoll", "world/.atoll/checkpoints"] {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join(parent);
+        fs::create_dir_all(&folder)?;
+        let link = folder.join(".tmpAbc345");
+        std::os::unix::fs::symlink(outside.path(), &link)?;
+        assert!(inspect(temp.path(), who, now, false).is_err());
+        assert!(clean(temp.path(), &[who], now).is_err());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&file)?, b"other");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn linked_player_directory_is_never_read_or_erased() -> Result<()> {
