@@ -1345,7 +1345,7 @@ pub(crate) const CHECKPOINT_LIMIT: &str = "The way back through this checkpoint 
 fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
     match (strategy, migration) {
         (Strategy::Live, _) => {
-            "The same servers switch content at a tick boundary. Players stay connected.".into()
+            "The same servers switch content at a tick boundary. Players stay on their server. If the pack changes, a player who declines it or cannot load it moves to the waiting room".into()
         }
         (Strategy::Surge, _) => {
             "Each replacement starts beside its replica. Lobby players switch servers and active matches finish on the previous revision".into()
