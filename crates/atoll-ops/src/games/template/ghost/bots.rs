@@ -221,7 +221,12 @@ fn script(
         if solo && carried && turn == 0 {
             steps.push(hear(None, "The hunt begins"));
         }
-        steps.push(hear(Some(HAUNTED), "Lock in reach"));
+        // In solo play a push between the final step and the next
+        // once-a-second hint can leave the plate outside the bot's aim.
+        // Try the key on arrival and wait for the actual opening below.
+        if !solo {
+            steps.push(hear(Some(HAUNTED), "Lock in reach"));
+        }
         steps.push(use_item(8));
         if solo {
             // A touch breaks the turn. Step back to the same plate and
@@ -334,6 +339,10 @@ mod tests {
                 let (solo, idle) = script(seed, carried, 3, 4, true, 60).unwrap();
                 assert!(solo.len() <= 256, "seed {seed}: {} steps", solo.len());
                 assert_eq!(solo.first(), Some(&hear(None, HAUNTED)));
+                assert!(!solo.contains(&hear(Some(HAUNTED), "Lock in reach")));
+                let next = hear(Some(HAUNTED), "Lock open. Find");
+                assert_eq!(solo.iter().filter(|&s| s == &next).count(), 2);
+                assert!(solo.contains(&hear(None, "Lights on")));
                 assert_eq!(idle.last(), Some(&hear(None, "The house wins")));
                 assert_eq!(
                     solo.iter()
