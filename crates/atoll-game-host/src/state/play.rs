@@ -99,7 +99,9 @@ impl MatchData {
         } else {
             self.play.watching.clear();
             self.play.down_deadlines.clear();
-            self.play.health.clear();
+            // A round boundary can be followed by a new guest callback
+            // before the next engine sample. It cannot acknowledge a death.
+            self.play.health.retain(|_, hp| hp[0] <= 0.);
             self.play.cooldowns.clear();
         }
     }
@@ -925,8 +927,22 @@ mod tests {
         }
         assert!(game.data.play.watching.is_empty());
         assert!(game.data.effects.is_empty());
+        game.data.release_round();
+        assert!(matches!(
+            watching::Host::watch(&mut game, 1, true),
+            Err(InvalidArgument)
+        ));
+        game.data.release(None);
+        assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 0.);
+        assert!(matches!(
+            condition::Host::heal(&mut game, 1, 1.),
+            Err(InvalidArgument)
+        ));
         game.data.play.health.insert(player, [1., 20.]);
         assert!(watching::Host::watch(&mut game, 1, true).is_ok());
+        game.data.play.health.insert(player, [0., 20.]);
+        game.data.release(Some(player));
+        assert!(!game.data.play.health.contains_key(&player));
     }
 
     #[test]
