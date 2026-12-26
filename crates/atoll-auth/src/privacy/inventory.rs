@@ -64,6 +64,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
     ("atoll-build/src/journal.rs", 3, "edits"),
+    (
+        "atoll-content/src/rich_text/metrics/measure.rs",
+        2,
+        "offline font metrics",
+    ),
     ("atoll-control/src/server_privacy.rs", 2, "world"),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
@@ -119,9 +124,9 @@ const KINDS: &str = "
     results.jsonl {name}.log profile-{scenario}-{bots}-{}.txt
     {component}.json {id}.json {name}.json {}.json {sequence:020}.cmd {sequence:020}.json
     .atoll .atoll-base .atoll-matches .atoll-static .atoll.lock .lock
-    agent.lock monitor.lock CURRENT checkpoints generations generation
+    agent.lock monitor.lock server.lock CURRENT checkpoints generations generation
     control profiles server proxy node engine edge instances instance
-    players data world worlds dimensions DIM1 DIM-1 poi region
+    players playerdata data world worlds dimensions DIM1 DIM-1 minecraft poi region
     commands console last limits_failed stop locks lock status
     backup build blobs private-exports uploads objects staging
     cache catalog content games items kraken-cache-v1 journal
@@ -130,6 +135,11 @@ const KINDS: &str = "
     atoll-proxy atoll-server crates docs game-guests src target release
     game.wasm test_game.wasm test_game_next.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
+    arena.json space.json new.toml unifont.hex
+    base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
+    {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
+    {name}.prom {name}.{extension} {name}-data .tmp-retired-{name}
+    atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
 ";
 
 #[derive(Default)]
@@ -147,7 +157,9 @@ fn production(text: &str) -> String {
     for line in text.lines() {
         if in_tests {
             in_tests = line != "}";
-        } else if line == "mod tests {" || line.ends_with("_tests {") && line.starts_with("mod ") {
+        } else if matches!(line, "mod tests {" | "pub(crate) mod tests {")
+            || line.ends_with("_tests {") && line.starts_with("mod ")
+        {
             in_tests = true;
         } else if !line.trim_start().starts_with("//") {
             code.push_str(line);
@@ -209,8 +221,11 @@ impl Found {
 
         // A shared helper may get a new destination without introducing a
         // new writer. Include paths with a new extension or none at all.
-        for path in compact.split(".join(\"").skip(1) {
-            if let Some((path, _)) = path.split_once('"')
+        for arg in compact.split(".join(").skip(1) {
+            if let Some(literal) = arg.strip_prefix("format!(").unwrap_or(arg).strip_prefix('"')
+                && let Some((path, _)) = literal.split_once('"')
+                // Separators in calls to slice::join.
+                && !matches!(path, "or" | "%20" | "\\n" | "\\0")
                 && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
                 && name.bytes().any(|b| b.is_ascii_alphanumeric())
             {
@@ -312,11 +327,13 @@ fn new_tables_files_and_writes_in_known_modules_are_detected() {
         publish(dir.join("unregistered.json"), &contacts)?;
         publish(dir.join("other.unregistered"), &contacts)?;
         publish(dir.join("new_contacts"), &contacts)?;
+        publish(dir.join(format!("{id}.contacts")), &contacts)?;
     "#,
     );
     assert!(found.tables.contains("unregistered.contacts"));
     assert!(found.kinds.contains("unregistered.json"));
     assert!(found.kinds.contains("other.unregistered"));
     assert!(found.kinds.contains("new_contacts"));
+    assert!(found.kinds.contains("{id}.contacts"));
     assert_eq!(found.writers["atoll-server/src/network.rs"], 2);
 }
