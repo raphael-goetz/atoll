@@ -329,6 +329,13 @@ impl Arena {
             .ok_or(ArenaError::UnknownMatch)
     }
 
+    pub(crate) fn match_of(&self, world: Uuid) -> Option<MatchId> {
+        lock(&self.matches)
+            .iter()
+            .find(|(_, entry)| entry.world.uuid == world && entry.state != MatchState::Resetting)
+            .map(|(id, _)| *id)
+    }
+
     /// Map name of the match that runs in this world.
     pub(crate) fn map_of(&self, world: Uuid) -> Option<String> {
         lock(&self.matches)

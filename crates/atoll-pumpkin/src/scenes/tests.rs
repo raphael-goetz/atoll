@@ -1,0 +1,305 @@
+//! An unticked server lets a test hold back one chunk indefinitely and stop
+//! between any two cues, even two which are due on the same tick.
+
+use std::{error::Error, num::NonZero};
+
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_core::{
+    data::VanillaData,
+    net::{
+        ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+        java::{JavaClient, pending::PendingConnection},
+    },
+};
+use pumpkin_util::{GameMode, math::vector2::Vector2};
+use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+use serde_json::json;
+use tokio::io::DuplexStream;
+
+use super::*;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+pub(crate) fn viewer(server: &Arc<Server>) -> Result<(Arc<Player>, DuplexStream)> {
+    let (transport, peer) = tokio::io::duplex(1 << 20);
+    let (read, write) = tokio::io::split(transport);
+    let pending = PendingConnection::from_transport(
+        Box::new(read),
+        Box::new(write),
+        "127.0.0.1:23100".parse()?,
+        0,
+        PacketRateLimiter::new(false, 0., 0.),
+        Arc::downgrade(server),
+    );
+    let profile = GameProfile {
+        id: Uuid::new_v4(),
+        name: "Viewer".into(),
+        properties: Default::default(),
+        profile_actions: None,
+    };
+    let mut java = JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
+    java.connection_state.store(ConnectionState::Play);
+    java.start_outgoing_packet_task();
+    let world = &server.worlds.load()[0];
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Java(java)),
+        profile,
+        PlayerConfig::default(),
+        world,
+        GameMode::Creative,
+    ));
+    player.client.set_player(player.clone());
+    player.set_client_loaded(true);
+    world.add_player(&player)?;
+    Ok((player, peer))
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _peer: DuplexStream,
+    server: Arc<Server>,
+    player: Arc<Player>,
+    runtime: Arc<Runtime>,
+    scene: ContentId,
+}
+
+const START: Vector2<i32> = Vector2::new(0, 0);
+const NEXT: Vector2<i32> = Vector2::new(1, 0);
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: dir.path().join("world").to_string_lossy().into_owned(),
+            allow_end: false,
+            allow_nether: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let (player, peer) = viewer(&server)?;
+        player
+            .watched_section
+            .store(Cylindrical::new(START, NonZero::new(3).ok_or("view")?));
+        player
+            .living_entity
+            .entity
+            .set_pos(pumpkin_util::math::vector3::Vector3::new(14., 65., 1.));
+        for p in [START, NEXT] {
+            player
+                .world()
+                .level
+                .loaded_chunks
+                .insert(p, ChunkData::empty_sync(p.x, p.y));
+        }
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(START);
+        let scene = ContentId::generate();
+        let data = serde_json::from_value(json!({
+            "duration_ticks": 24, "cancellation": "skippable",
+            "tracks": [
+                {"kind":"camera","cues":[
+                    {"tick":0,"value":{"position":[0,1,0],"yaw":0,"pitch":0}},
+                    {"tick":8,"value":{"position":[3,2,0],"yaw":30,"pitch":0}},
+                    {"tick":21,"value":{"position":[4,2,0],"yaw":40,"pitch":0}}
+                ]},
+                {"kind":"text","cues":[{"tick":0,"value":[{"text":"Passage"}]}]},
+                {"kind":"fade","cues":[{"tick":0,"value":{
+                    "fade_in_ticks":2,"stay_ticks":1,"fade_out_ticks":2
+                }}]}
+            ]
+        }))?;
+        let catalog = Catalog::new(SceneContent {
+            scenes: [(scene, ("port:passage".parse()?, data))].into(),
+            ..Default::default()
+        })?;
+        let runtime = Arc::new(Runtime {
+            actors: Actors::new(&mut Default::default())?,
+            arena: None,
+            state: Mutex::new(State {
+                catalog: Some(Arc::new(catalog)),
+                ..State::default()
+            }),
+        });
+        hooks::install(&server, &runtime);
+        Ok(Self {
+            _dir: dir,
+            _peer: peer,
+            server,
+            player,
+            runtime,
+            scene,
+        })
+    }
+
+    fn id(&self) -> Uuid {
+        self.player.gameprofile.id
+    }
+
+    fn start(&self) -> Result<Uuid> {
+        let mut state = self.runtime.state();
+        state.play(&self.runtime, &self.server, self.id(), self.scene)?;
+        Ok(state.playing[&self.id()].owner)
+    }
+
+    fn step(&self, owner: Uuid, now: u64) -> bool {
+        self.runtime.step(&self.server, now, self.id(), owner)
+    }
+
+    fn stop(&self, reason: SceneEnd) -> bool {
+        self.runtime.state().end(&self.runtime, self.id(), reason)
+    }
+
+    fn clean(&self) {
+        assert!(self.runtime.state().playing.is_empty());
+        assert_eq!(self.player.get_camera_entity_id(), self.player.entity_id());
+        assert_eq!(*self.player.title_owner.lock().unwrap(), None);
+        assert_eq!(self.player.gamemode.load(), GameMode::Creative);
+        assert_eq!(
+            self.player.position(),
+            pumpkin_util::math::vector3::Vector3::new(14., 65., 1.)
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_phase_can_end_twice_without_a_stale_cue_or_second_release() -> Result {
+    let f = Fixture::new().await?;
+    for reason in [
+        SceneEnd::Skipped,
+        SceneEnd::Disconnected,
+        SceneEnd::Death,
+        SceneEnd::Transfer,
+        SceneEnd::Replaced,
+        SceneEnd::Reload,
+        SceneEnd::Stopped,
+    ] {
+        for phase in 0..=7 {
+            f.player
+                .chunk_sender
+                .lock()
+                .unwrap()
+                .unload_chunk(&f.player.client, NEXT);
+            let owner = f.start()?;
+            if phase >= 1 {
+                // Both chunks exist. Without the second delivery, no camera or
+                // simultaneous title may reach this client, even well past the end.
+                assert!(!f.step(owner, 1));
+                assert!(!f.step(owner, 80));
+                assert!(f.player.camera_target_id.load().is_none());
+                assert!(f.player.title_owner.lock().unwrap().is_none());
+            }
+            if phase >= 2 {
+                f.player
+                    .chunk_sender
+                    .lock()
+                    .unwrap()
+                    .mark_sent_out_of_band(NEXT);
+                assert!(f.step(owner, 81));
+                assert!(f.player.camera_target_id.load().is_some());
+                assert!(f.player.title_owner.lock().unwrap().is_none());
+            }
+            if phase >= 3 {
+                assert!(f.step(owner, 81));
+                assert_eq!(*f.player.title_owner.lock().unwrap(), Some(owner));
+            }
+            if phase >= 4 {
+                assert!(f.step(owner, 81));
+            }
+            if phase >= 5 {
+                assert!(!f.step(owner, 86));
+                assert!(f.step(owner, 89));
+            }
+            if phase >= 6 {
+                assert!(f.step(owner, 102));
+            }
+            if phase == 7 {
+                assert!(!f.step(owner, 105));
+            }
+            assert_eq!(f.stop(reason), phase < 7, "{phase} {reason:?}");
+            assert!(!f.stop(reason));
+            assert!(!f.step(owner, 110));
+            f.clean();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_and_lost_target_discard_only_the_original_owner() -> Result {
+    let f = Fixture::new().await?;
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    let old = f.start()?;
+    assert!(f.step(old, 1));
+    let target = f.player.get_camera_entity_id();
+    let new = f.start()?;
+    assert!(!f.step(old, 1));
+    assert!(f.step(new, 1));
+    assert_ne!(target, f.player.get_camera_entity_id());
+    assert!(f.step(new, 1));
+    f.player.reset_camera();
+    assert!(!f.step(new, 1));
+    f.clean();
+
+    let new = f.start()?;
+    assert!(f.step(new, 1));
+    assert!(f.step(new, 1));
+    // Another spectator target and a newer title supersede the scene.
+    f.player.set_camera_entity_id(target);
+    let next = Uuid::new_v4();
+    *f.player.take_title() = Some(next);
+    assert!(!f.step(new, 1));
+    assert!(!f.stop(SceneEnd::TargetLost));
+    assert_eq!(f.player.get_camera_entity_id(), target);
+    assert_eq!(*f.player.title_owner.lock().unwrap(), Some(next));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_during_or_between_fades_keeps_the_title() -> Result {
+    let f = Fixture::new().await?;
+    let content = SceneContent::default();
+    let fade = atoll_content::Fade {
+        fade_in_ticks: 2,
+        stay_ticks: 1,
+        fade_out_ticks: 2,
+    };
+    for during in [true, false] {
+        let mut title = presentation::Title::default();
+        let owner = Uuid::new_v4();
+        title.fade(&f.player, owner, 1, fade)?;
+        if during {
+            drop(f.player.take_title());
+        }
+        title.expire(&f.player, owner, &content, 6);
+        if !during {
+            drop(f.player.take_title());
+        }
+        title.fade(&f.player, owner, 10, fade)?;
+        assert!(f.player.title_owner.lock().unwrap().is_none());
+        title.release(&f.player, owner, &content);
+    }
+    Ok(())
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.player.client.clear_player();
+        self.server.stop();
+    }
+}

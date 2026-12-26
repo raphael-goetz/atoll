@@ -1,0 +1,534 @@
+//! One private timeline per connection. The camera moves independently of the
+//! character, so a save during a scene never captures a temporary position,
+//! game mode, seat or loadout. Effects belong to one playback, not to the
+//! player's UUID. A later connection or another subsystem can take over.
+//!
+//! The mutex serializes one complete cue with cancellation. It is released
+//! between cues, including simultaneous ones. Nothing waits on IO or spawns
+//! a timer. The next tick retries a pending chunk or spawn.
+
+mod camera;
+mod hooks;
+mod presentation;
+
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+};
+
+use atoll_content::{Key, PlaybackId, Scene, SceneActor, SoundChannel, SoundRequest, Track};
+use atoll_model::{
+    rig::Audience,
+    scene::{Action, SceneCue, Timeline},
+};
+use atoll_types::{ContentId, PlayerId, ReleaseId};
+use pumpkin_core::{entity::player::Player, server::Server};
+use pumpkin_protocol::ConnectionState;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::{
+    EMIT_PERMISSION, Huds, MatchId, RunningEngine, SoundDeliveryError, Sounds,
+    actors::{ActorError, ActorId, ActorSpec, Actors},
+    arena::Arena,
+};
+
+/// Permission for the in-game staff command. Defaults to operator level three.
+pub const SCENE_PERMISSION: &str = "atoll:scene.manage";
+
+/// Private resources from one verified registry, installed together.
+#[derive(Default)]
+pub struct SceneContent {
+    /// Require the viewer to have applied this release's pack. None for direct tests.
+    pub release: Option<ReleaseId>,
+    /// Timelines with their author-facing keys.
+    pub scenes: BTreeMap<ContentId, (Key, Scene)>,
+    /// Rig or mob ID to the model and clips of its visual actor.
+    pub actors: BTreeMap<ContentId, ActorSpec>,
+    /// Released sound runtime.
+    pub sounds: Option<Sounds>,
+    /// Active HUD layers underneath the scene.
+    pub huds: Option<Huds>,
+    /// Font IDs to Java resource locations for title spans.
+    pub fonts: BTreeMap<ContentId, String>,
+    /// Named signals for the game host, which verifies the running build.
+    pub events: Option<mpsc::Sender<SceneEvent>>,
+}
+
+/// A signal to the viewer's own game. It cannot invoke a command or operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneEvent {
+    /// The player whose timeline crossed this cue.
+    pub player: PlayerId,
+    /// The match owning the world at the time of the cue.
+    pub slot: MatchId,
+    /// A game event name. The release must declare it for that build.
+    pub name: String,
+}
+
+/// The first end reason consumes the playback. Later notifications have no effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneEnd {
+    /// The inclusive last tick has run.
+    Finished,
+    /// The viewer requested a permitted skip.
+    Skipped,
+    /// A staff request stopped playback.
+    Stopped,
+    /// This connection closed, including a switch to another backend.
+    Disconnected,
+    /// The viewer died or respawned.
+    Death,
+    /// The viewer left the world.
+    Transfer,
+    /// Another scene took over the same viewer.
+    Replaced,
+    /// The installed release changed or the pack became unavailable.
+    Reload,
+    /// Another subsystem took over the camera or removed its target.
+    TargetLost,
+    /// A delivery failed or a destination never arrived.
+    Failed,
+}
+
+/// A rejected start, invalid release or failed cue.
+#[derive(Debug, thiserror::Error)]
+pub enum SceneError {
+    /// The session is no longer ready for play.
+    #[error("The viewer is not in this world.")]
+    Offline,
+    /// A referenced scene is absent.
+    #[error("The scene is not in the active release.")]
+    Unknown,
+    /// The viewer has not applied the release.
+    #[error("The viewer needs the server resource pack.")]
+    Pack,
+    /// A different camera owner has priority.
+    #[error("The viewer already has another camera.")]
+    Camera,
+    /// The scene cannot be played by the pinned client.
+    #[error("Invalid scene: {0}")]
+    Invalid(&'static str),
+    /// A destination failed to load.
+    #[error("The camera destination did not load in time.")]
+    Timeout,
+    /// A client packet could not be queued.
+    #[error("The viewer could not receive the scene.")]
+    Delivery,
+    /// Actor playback failed.
+    #[error(transparent)]
+    Actor(#[from] ActorError),
+    /// Sound playback failed.
+    #[error(transparent)]
+    Sound(#[from] SoundDeliveryError),
+}
+
+struct Catalog {
+    content: SceneContent,
+    scenes: BTreeMap<ContentId, Arc<Scene>>,
+    keys: BTreeMap<Key, ContentId>,
+}
+
+impl Catalog {
+    fn new(mut content: SceneContent) -> Result<Self, SceneError> {
+        let mut scenes = BTreeMap::new();
+        let mut keys = BTreeMap::new();
+        for (id, (key, scene)) in std::mem::take(&mut content.scenes) {
+            if keys.insert(key, id).is_some() || !scene.analyze().1.is_empty() {
+                return Err(SceneError::Invalid("check the scene key and tracks"));
+            }
+            for track in &scene.tracks {
+                match track {
+                    Track::Actor { actor, cues } => {
+                        let spec = actor_spec(&content, actor)?;
+                        if !cues
+                            .iter()
+                            .all(|cue| spec.clips.iter().any(|clip| clip.name == cue.value))
+                        {
+                            return Err(SceneError::Invalid("missing actor clip"));
+                        }
+                    }
+                    Track::Particle { cues } => {
+                        for cue in cues {
+                            presentation::particle(&cue.value)?;
+                        }
+                    }
+                    Track::Sound { cues } => {
+                        if !cues.iter().all(|cue| {
+                            content
+                                .sounds
+                                .as_ref()
+                                .is_some_and(|s| s.registry().sound(cue.value).is_some())
+                        }) {
+                            return Err(SceneError::Invalid("missing sound"));
+                        }
+                    }
+                    Track::Text { cues } => {
+                        for cue in cues {
+                            presentation::text(&content, &cue.value)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            scenes.insert(id, Arc::new(scene));
+        }
+        Ok(Self {
+            content,
+            scenes,
+            keys,
+        })
+    }
+
+    fn ready(&self, server: &Server, viewer: PlayerId) -> bool {
+        self.content.release.is_none_or(|id| {
+            crate::packs::current(server, viewer).is_some_and(|gate| gate.base_usable(id))
+        })
+    }
+}
+
+fn actor_spec<'a>(
+    content: &'a SceneContent,
+    actor: &SceneActor,
+) -> Result<&'a ActorSpec, SceneError> {
+    let (SceneActor::Mob(id) | SceneActor::Rig(id)) = actor else {
+        return Err(SceneError::Invalid("use a rig or a mob for an actor clip"));
+    };
+    content
+        .actors
+        .get(id)
+        .ok_or(SceneError::Invalid("missing actor"))
+}
+
+pub(crate) struct Runtime {
+    actors: Actors,
+    arena: Option<Weak<Arena>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    tick: u64,
+    catalog: Option<Arc<Catalog>>,
+    playing: BTreeMap<Uuid, Playback>,
+}
+
+struct Playback {
+    owner: Uuid,
+    player: Arc<Player>,
+    world: Uuid,
+    origin: [f64; 3],
+    catalog: Arc<Catalog>,
+    timeline: Timeline,
+    camera: camera::Camera,
+    title: presentation::Title,
+    actors: BTreeMap<usize, ActorId>,
+    sounds: Vec<PlaybackId>,
+}
+
+impl RunningEngine {
+    /// Atomically replace scene resources. A rejected release leaves all
+    /// existing playbacks intact. Event handlers are installed only once.
+    pub fn install_scenes(&self, content: SceneContent) -> Result<(), SceneError> {
+        let catalog = Arc::new(Catalog::new(content)?);
+        let runtime = self.scenes.get_or_init(|| {
+            let runtime = Arc::new(Runtime {
+                actors: self.actors(),
+                arena: self.arena.as_ref().map(Arc::downgrade),
+                state: Mutex::default(),
+            });
+            hooks::install(&self.server, &runtime);
+            runtime
+        });
+        let mut state = runtime.state();
+        state.end_all(runtime, SceneEnd::Reload);
+        state.catalog = Some(catalog);
+        Ok(())
+    }
+
+    /// Start at the viewer's current feet on the next tick. A rejected
+    /// request leaves their previous scene running.
+    pub fn play_scene(&self, viewer: Uuid, scene: ContentId) -> Result<(), SceneError> {
+        let runtime = self.scenes.get().ok_or(SceneError::Unknown)?;
+        runtime.state().play(runtime, &self.server, viewer, scene)
+    }
+
+    /// Stop the viewer's current scene, returning true only for the first stop.
+    pub fn stop_scene(&self, viewer: Uuid) -> bool {
+        self.scenes
+            .get()
+            .is_some_and(|runtime| runtime.state().end(runtime, viewer, SceneEnd::Stopped))
+    }
+
+    /// End every playback at a content boundary and report how many ended.
+    /// A reload also retires the old catalog until a replacement is installed.
+    pub fn end_scenes(&self, reason: SceneEnd) -> usize {
+        let Some(runtime) = self.scenes.get() else {
+            return 0;
+        };
+        let mut state = runtime.state();
+        if reason == SceneEnd::Reload {
+            state.catalog = None;
+        }
+        state.end_all(runtime, reason)
+    }
+
+    /// Number of live timelines, including those waiting for chunks.
+    pub fn active_scenes(&self) -> usize {
+        self.scenes
+            .get()
+            .map_or(0, |runtime| runtime.state().playing.len())
+    }
+}
+
+impl State {
+    fn play(
+        &mut self,
+        runtime: &Runtime,
+        server: &Server,
+        id: Uuid,
+        scene: ContentId,
+    ) -> Result<(), SceneError> {
+        let catalog = self.catalog.clone().ok_or(SceneError::Unknown)?;
+        let scene = catalog
+            .scenes
+            .get(&scene)
+            .cloned()
+            .ok_or(SceneError::Unknown)?;
+        let player = server
+            .get_player_by_uuid(id)
+            .filter(|p| {
+                connected(p) && p.has_client_loaded() && !p.living_entity.is_dead_or_dying()
+            })
+            .ok_or(SceneError::Offline)?;
+        if !catalog.ready(server, PlayerId(id)) {
+            return Err(SceneError::Pack);
+        }
+        if player.is_observing()
+            || player.camera_target_id.load().is_some_and(|target| {
+                !self.playing.get(&id).is_some_and(|old| {
+                    Arc::ptr_eq(&old.player, &player) && old.camera.attached() == Some(target)
+                })
+            })
+        {
+            return Err(SceneError::Camera);
+        }
+        self.end(runtime, id, SceneEnd::Replaced);
+        let pos = player.position();
+        self.playing.insert(
+            id,
+            Playback {
+                owner: Uuid::new_v4(),
+                world: player.world().uuid,
+                origin: [pos.x, pos.y, pos.z],
+                player,
+                catalog,
+                timeline: Timeline::new(scene, self.tick + 1),
+                camera: camera::Camera::default(),
+                title: presentation::Title::default(),
+                actors: BTreeMap::new(),
+                sounds: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    fn end(&mut self, runtime: &Runtime, viewer: Uuid, reason: SceneEnd) -> bool {
+        let Some(playback) = self.playing.remove(&viewer) else {
+            return false;
+        };
+        playback.release(runtime, reason);
+        true
+    }
+
+    fn end_all(&mut self, runtime: &Runtime, reason: SceneEnd) -> usize {
+        let playing = std::mem::take(&mut self.playing);
+        let count = playing.len();
+        for playback in playing.into_values() {
+            playback.release(runtime, reason);
+        }
+        count
+    }
+}
+
+impl Runtime {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tick(&self, server: &Server) {
+        let (now, viewers) = {
+            let mut state = self.state();
+            state.tick += 1;
+            let viewers: Vec<_> = state.playing.iter().map(|(id, p)| (*id, p.owner)).collect();
+            (state.tick, viewers)
+        };
+        for (viewer, owner) in viewers {
+            while self.step(server, now, viewer, owner) {}
+        }
+    }
+
+    fn step(&self, server: &Server, now: u64, viewer: Uuid, owner: Uuid) -> bool {
+        let mut state = self.state();
+        let Some(p) = state.playing.get_mut(&viewer).filter(|p| p.owner == owner) else {
+            return false;
+        };
+        let reason = if let Some(reason) = p.interrupted(server) {
+            reason
+        } else {
+            p.title.expire(&p.player, p.owner, &p.catalog.content, now);
+            let Some(cue) = p.timeline.peek(now) else {
+                if !p.timeline.finished(now) {
+                    return false;
+                }
+                state.end(self, viewer, SceneEnd::Finished);
+                return false;
+            };
+            match p.apply(self, server, now, cue) {
+                Ok(true) => {
+                    p.timeline.commit();
+                    return true;
+                }
+                Ok(false) => {
+                    p.timeline.delay(now);
+                    return false;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Scene cue failed");
+                    SceneEnd::Failed
+                }
+            }
+        };
+        state.end(self, viewer, reason);
+        false
+    }
+}
+
+fn connected(player: &Player) -> bool {
+    player.client.java().is_some_and(|java| {
+        !java.is_closed() && java.connection_state.load() == ConnectionState::Play
+    })
+}
+
+impl Playback {
+    fn interrupted(&self, server: &Server) -> Option<SceneEnd> {
+        let viewer = self.player.gameprofile.id;
+        if !connected(&self.player)
+            || !server
+                .get_player_by_uuid(viewer)
+                .is_some_and(|p| Arc::ptr_eq(&p, &self.player))
+        {
+            return Some(SceneEnd::Disconnected);
+        }
+        if self.player.world().uuid != self.world {
+            return Some(SceneEnd::Transfer);
+        }
+        if self.player.living_entity.is_dead_or_dying() || !self.player.has_client_loaded() {
+            return Some(SceneEnd::Death);
+        }
+        if self.player.is_observing()
+            || self.player.camera_target_id.load() != self.camera.attached()
+        {
+            return Some(SceneEnd::TargetLost);
+        }
+        (!self.catalog.ready(server, PlayerId(viewer))).then_some(SceneEnd::Reload)
+    }
+
+    // False means no cue committed. The same camera request will be polled
+    // again without a second spawn or a second track advancing past it.
+    fn apply(
+        &mut self,
+        runtime: &Runtime,
+        server: &Server,
+        now: u64,
+        cue: SceneCue,
+    ) -> Result<bool, SceneError> {
+        let content = &self.catalog.content;
+        let viewer = PlayerId(self.player.gameprofile.id);
+        match cue.action {
+            Action::Camera {
+                from,
+                to,
+                duration_ticks,
+            } => {
+                return self.camera.move_to(
+                    &self.player,
+                    self.origin,
+                    now,
+                    &from,
+                    &to,
+                    duration_ticks,
+                );
+            }
+            Action::Actor { actor, clip } => {
+                let id = match self.actors.entry(cue.track) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => {
+                        let mut spec = actor_spec(content, &actor)?.clone();
+                        spec.world = Some(self.world);
+                        spec.position = self.origin;
+                        spec.audience = Audience::Player(viewer);
+                        spec.release = content.release;
+                        spec.hitboxes.clear();
+                        // Clip markers must not escape via global subscriptions.
+                        spec.events.clear();
+                        *entry.insert(runtime.actors.spawn(spec)?)
+                    }
+                };
+                runtime.actors.play(id, &clip)?;
+            }
+            Action::Sound(id) => {
+                let sounds = content
+                    .sounds
+                    .as_ref()
+                    .ok_or(SceneError::Invalid("missing sound runtime"))?;
+                let request = SoundRequest::new(id, SoundChannel::Records);
+                self.sounds.push(sounds.play(&[viewer], &request)?);
+            }
+            Action::Particle(burst) => presentation::burst(&self.player, self.origin, &burst)?,
+            Action::Text(text) => self.title.show(&self.player, self.owner, content, &text)?,
+            Action::Fade(fade) => self.title.fade(&self.player, self.owner, now, fade)?,
+            Action::Event(name) => {
+                if let Some(events) = &content.events
+                    && server.permission_manager.has_permission(
+                        &viewer.0,
+                        EMIT_PERMISSION,
+                        self.player.permission_lvl.load(),
+                    )
+                    && let Some(arena) = runtime.arena.as_ref().and_then(Weak::upgrade)
+                    && let Some(slot) = arena.match_of(self.world)
+                {
+                    events
+                        .try_send(SceneEvent {
+                            player: viewer,
+                            slot,
+                            name,
+                        })
+                        .map_err(|_| SceneError::Delivery)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn release(mut self, runtime: &Runtime, reason: SceneEnd) {
+        self.timeline.cancel();
+        self.camera.release(&self.player);
+        for id in self.actors.into_values() {
+            runtime.actors.remove(id);
+        }
+        let content = &self.catalog.content;
+        if let Some(sounds) = &content.sounds {
+            for id in self.sounds {
+                if let Err(error) = sounds.stop_for(id, PlayerId(self.player.gameprofile.id)) {
+                    tracing::warn!(%error, "Could not end scene audio");
+                }
+            }
+        }
+        self.title.release(&self.player, self.owner, content);
+        tracing::debug!(?reason, "Scene ended");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
