@@ -17,6 +17,7 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 /// One scripted answer.
 #[derive(Clone, Debug)]
@@ -28,6 +29,10 @@ pub enum Reply {
     /// An error status with a body that echoes the request headers, to
     /// prove that error bodies are never shown.
     Status(u16),
+    /// Take the request and never answer.
+    Stall,
+    /// This chat completion, once the test calls `notify_one`.
+    Held(Arc<Notify>, String),
 }
 
 /// A request as received.
@@ -141,6 +146,11 @@ async fn complete(
     match reply {
         Some(Reply::Answer(content)) => answer(content, true),
         Some(Reply::Unmetered(content)) => answer(content, false),
+        Some(Reply::Stall) => std::future::pending().await,
+        Some(Reply::Held(release, content)) => {
+            release.notified().await;
+            answer(content, true)
+        }
         Some(Reply::Status(code)) => {
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (

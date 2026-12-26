@@ -12,15 +12,20 @@ use atoll_auth::{
     players::{PlayerSession, Subject},
     registry,
 };
+use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
+use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd, StoredResult};
 use atoll_kraken::{DraftId, Kraken, ReviewDecision};
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
     jobs::{Job, JobRef, State},
+    moderation_staff::StaffAccounts,
+    social::PlayerReferences,
 };
-use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store};
+use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
-    ApiError, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
+    ApiError, CaseId, ErrorCode, GroupId, InstanceId, NetworkId, OperationId, Timestamp,
+    chat::{Configuration, Message, MessageId, Origin, Route},
     moderation::{Check, CheckContext, Explanation},
     players::{Destination, PlayerRef, Profile},
 };
@@ -519,6 +524,10 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     let request = json!({"reference": f.reference, "reason": "subject_request"});
     let erase: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    let names = PlayerReferences::names(&host.auth, network, f.reference)
+        .unwrap()
+        .unwrap();
+    assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
     assert!(
@@ -568,6 +577,26 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
         .await
         .unwrap();
     assert_eq!(returned, json!(f.reference));
+    // The open case may still use the erased name, which nobody knows now.
+    assert!(PlayerReferences::known(&host.auth, network, f.reference).unwrap());
+    assert_eq!(
+        PlayerReferences::names(&host.auth, network, f.reference).unwrap(),
+        None
+    );
+    host.change(
+        &staff,
+        "assistant.configure",
+        json!({"provider": {"kind": "local", "endpoint": "http://127.0.0.1:9", "model": "none"}}),
+    )
+    .await;
+    let enable = json!({"enabled": true});
+    host.change(&staff, "moderation.assist.configure", enable)
+        .await;
+    let triage = json!({"id": case});
+    match host.plan(&staff, "moderation.assist.triage", &triage).await {
+        Err(error) => assert!(error.message.contains("no longer known"), "{error:?}"),
+        Ok(_) => panic!("the case of an erased player would be sent"),
+    }
     let check = json!({"context": CheckContext::new(f.reference, Check::Login)});
     let denial = host
         .read(&staff, "sanction.preview", check.clone())
@@ -712,7 +741,17 @@ async fn verified_privacy_jobs_resume_once_redact_downloads_and_erase_sources() 
     )
     .unwrap();
     let cursor = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    // Afterwards nobody can look for the names, which is not "no names".
+    let names = || {
+        let player = PlayerReferences::names(&host.auth, network, f.reference).unwrap();
+        let account = StaffAccounts::names(&host.auth, f.account.account_id).unwrap();
+        (player, account)
+    };
+    let (player_names, account_names) = names();
+    assert!(player_names.is_some_and(|names| names.contains(&"OwnProfile".to_owned())));
+    assert!(account_names.is_some_and(|names| names.contains(&"OwnAccount".to_owned())));
     host.finish(&staff, erasure).await;
+    assert_eq!(names(), (None, None));
     let mut events = host.store.subscribe_from(cursor);
     let end = host.store.read(|tx| tx.outbox_tail()).unwrap();
     let mut scheduled = 0;
@@ -897,4 +936,223 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
         json!(f.owner.account_id)
     );
     assert!(!receipt.to_string().contains(&f.reference.to_string()));
+}
+
+/// Everyone hears everyone.
+struct Room([PlayerRef; 2]);
+
+impl Audience for Room {
+    fn candidates(&self, _: &Route) -> &[PlayerRef] {
+        &self.0
+    }
+    fn reply_target(&self, _: PlayerRef) -> Option<PlayerRef> {
+        None
+    }
+    fn member(&self, _: PlayerRef, _: &Route) -> bool {
+        true
+    }
+    fn muted(&self, _: PlayerRef, _: &Route) -> bool {
+        false
+    }
+    fn blocked(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        false
+    }
+    fn visible(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        true
+    }
+    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
+        Preference::Receive
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_reaches_the_chat_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let mut pipeline = Pipeline::new(network, Configuration::default()).unwrap();
+    let room = Room([f.reference, f.other]);
+    let mut send = |sender: PlayerRef, raw: &str| -> MessageId {
+        let message = Message {
+            sender,
+            route: Route::Public,
+            raw: raw.into(),
+            origin: Origin::Unsigned,
+            client_timestamp: None,
+        };
+        let check = Check::Chat {
+            channel: message.route.channel().into(),
+        };
+        let sent = pipeline.dispatch(
+            &message,
+            &CheckContext::new(sender, check),
+            Enforcement::Snapshot(&[]),
+            &room,
+            Timestamp::now(),
+            |_| true,
+        );
+        assert!(sent.record.delivered > 0);
+        sent.record.id
+    };
+    let theirs = send(f.reference, "synthetic one");
+    let kept = send(f.other, "synthetic two");
+    let staff = host
+        .staff(&f.owner, Some(network))
+        .with_service(pipeline.history());
+    let lookup = async |id: MessageId| {
+        host.read(&staff, "chat.evidence.public", json!({"id":id}))
+            .await
+    };
+    let found = lookup(theirs).await.unwrap().to_string();
+    assert!(found.contains("synthetic one"));
+    let shown = lookup(kept).await.unwrap().to_string();
+    assert!(shown.contains(&f.reference.to_string()));
+    let page = json!({"limit":10});
+    let stream = host.read(&staff, "chat.stream", page.clone()).await;
+    assert!(stream.unwrap().to_string().contains("synthetic one"));
+
+    let request = json!({"reference":f.reference, "reason":"subject_request"});
+    let erase: JobRef =
+        serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    host.finish(&staff, erase).await;
+
+    // The first read after the erasure, so no other operation helped.
+    let stream = host.read(&staff, "chat.stream", page).await.unwrap();
+    let messages = stream["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], json!(kept));
+    assert_eq!(lookup(theirs).await.unwrap_err().code, ErrorCode::NotFound);
+    let shown = lookup(kept).await.unwrap().to_string();
+    assert!(shown.contains("synthetic two"));
+    assert!(shown.contains(&f.other.to_string()));
+    assert!(!shown.contains(&f.reference.to_string()));
+}
+
+/// The result store as control declares it.
+const RESULTS: Table<(NetworkId, String), StoredResult> = Table::new("control.game_results", 1);
+
+/// A stored round with places and `best_ticks` in the order of `players`.
+fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
+    let instance_id = InstanceId::generate();
+    let digest = "ab".repeat(32);
+    StoredResult {
+        group_id: GroupId::generate(),
+        instance_id,
+        generation: 1,
+        recorded_at: Timestamp::now(),
+        record: GameRecord {
+            key: GameRecord::key_of(instance_id, 1, "parkour", &digest, 1, number),
+            match_id: 1,
+            game: "parkour".into(),
+            version: "1".into(),
+            digest,
+            round: number,
+            outcome: RoundEnd::Finished,
+            winner: Some(winner.into()),
+            summary: format!("{winner} was fastest"),
+            placements: (1..)
+                .zip(players)
+                .map(|(rank, (player, _))| GamePlacement {
+                    player: (*player).into(),
+                    rank,
+                    score: 0,
+                })
+                .collect(),
+            stats: players
+                .iter()
+                .map(|(player, delta)| GameStat {
+                    player: (*player).into(),
+                    stat: "best_ticks".into(),
+                    delta: *delta,
+                })
+                .collect(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn game_results_are_exported_and_forget_an_erased_player() {
+    const OWN: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let staff = host.staff(&f.owner, Some(network));
+    let put = |network: NetworkId, row: StoredResult| {
+        host.store
+            .write(|tx| {
+                tx.put(RESULTS, &(network, row.record.key.clone()), &row, None)?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    put(network, round(1, "OwnProfile", &[(OWN, 70), (OTHER, 90)]));
+    put(network, round(2, "OtherProfile", &[(OTHER, 80)]));
+    // A game may name the winner without a place.
+    put(network, round(3, "ownprofile", &[]));
+    // Another network's player is another subject.
+    let elsewhere = NetworkId::generate();
+    put(elsewhere, round(1, "OwnProfile", &[(OWN, 60)]));
+
+    let list = json!({"network_id":network});
+    let best = json!({"network_id":network, "game":"parkour", "stat":"best_ticks"});
+    let before = host
+        .read(&staff, "game.results.list", list.clone())
+        .await
+        .unwrap();
+    assert!(before.to_string().contains(OWN) && before.to_string().contains("OwnProfile"));
+    let ranked = host
+        .read(&staff, "game.results.best", best.clone())
+        .await
+        .unwrap();
+    assert_eq!(ranked[0]["player"], OWN);
+
+    // The export holds the subject's rounds and nobody else.
+    let request = json!({"reference":f.reference, "reason":"subject_request"});
+    let export = host.change(&staff, "privacy.export", request.clone()).await;
+    let export: JobRef = serde_json::from_value(export).unwrap();
+    host.finish(&staff, export).await;
+    let download = host
+        .read(&staff, "privacy.download", json!(export))
+        .await
+        .unwrap();
+    let bytes = STANDARD
+        .decode(download["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let (data, _) = unpack(&bytes);
+    let rounds = data["sections"]["game_results"].as_array().unwrap();
+    assert_eq!(rounds.len(), 2);
+    let placed = rounds.iter().find(|round| round["rank"] == 1).unwrap();
+    assert_eq!(placed["stats"], json!([{"stat":"best_ticks", "delta":70}]));
+    assert_eq!(placed["named_winner"], true);
+    assert!(!json!(rounds).to_string().contains(OTHER));
+    assert!(!json!(rounds).to_string().contains("OtherProfile"));
+
+    let erasure = host.change(&staff, "privacy.erase", request).await;
+    let erasure: JobRef = serde_json::from_value(erasure).unwrap();
+    host.finish(&staff, erasure).await;
+    let after = host.read(&staff, "game.results.list", list).await.unwrap();
+    let rows = after.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "the rounds stay");
+    let text = after.to_string().to_ascii_lowercase();
+    assert!(
+        !text.contains(OWN) && !text.contains("ownprofile"),
+        "{text}"
+    );
+    let untouched = rows.iter().find(|row| row["record"]["round"] == 2).unwrap();
+    assert_eq!(untouched["record"]["winner"], "OtherProfile");
+    let ranked = host.read(&staff, "game.results.best", best).await.unwrap();
+    assert_eq!(ranked.as_array().unwrap().len(), 1);
+    assert_eq!(ranked[0]["player"], OTHER);
+    assert_eq!(ranked[0]["value"], 80);
+    let other = host
+        .store
+        .read(|tx| tx.scan(RESULTS))
+        .unwrap()
+        .into_iter()
+        .find(|((network, _), _)| *network == elsewhere)
+        .unwrap();
+    assert_eq!(other.1.value.record.placements.len(), 1);
 }

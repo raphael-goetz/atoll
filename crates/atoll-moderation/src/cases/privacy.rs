@@ -103,6 +103,9 @@ fn staff(case: &Case, who: Subject) -> bool {
             | EventKind::Commented { by, .. }
             | EventKind::Resolved { by, .. }
             | EventKind::AppealDecided { by, .. } => *by == account,
+            EventKind::Reassigned { by, from, to } => {
+                *by == account || *from == Some(account) || *to == Some(account)
+            }
             _ => false,
         })
 }
@@ -155,6 +158,11 @@ pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, Api
                 | EventKind::Resolved { by, .. }
                 | EventKind::AppealDecided { by, .. }
                     if who.account == Some(*by) =>
+                {
+                    rows.push(json!({"role":"staff","at":event.at}));
+                }
+                EventKind::Reassigned { by, from, to }
+                    if who.account.is_some() && [Some(*by), *from, *to].contains(&who.account) =>
                 {
                     rows.push(json!({"role":"staff","at":event.at}));
                 }
@@ -211,6 +219,16 @@ fn redact(case: &mut Case, who: Subject, now: Timestamp) -> Result<(), ApiError>
                 *by = account;
                 text.clear();
             }
+            EventKind::Reassigned { by, from, to } if who.account.is_some() => {
+                if who.account == Some(*by) {
+                    *by = account;
+                }
+                for party in [from, to] {
+                    if *party == who.account {
+                        *party = Some(account);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -254,6 +272,7 @@ pub fn erase(
         }
         if key.0 == who.network && case.subject == who.reference {
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
         } else {
             redact(&mut case, who, now)?;
             tx.put(CASES, &key, &case, Some(row.version))?;
@@ -359,6 +378,7 @@ pub fn retain(
         let row = tx.get(CASES, &key)?.ok_or_else(super::missing)?;
         if delete {
             tx.delete(CASES, &key, Some(row.version))?;
+            atoll_store::insights::forget_case(tx, key.0, key.1)?;
             swept.cases_deleted.push(key);
         } else {
             let mut case = row.value;

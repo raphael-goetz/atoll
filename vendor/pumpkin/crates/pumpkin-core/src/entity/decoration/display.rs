@@ -827,6 +827,9 @@ impl EntityBase for ItemDisplayEntity {
             _ => "none",
         };
         nbt.put_string("item_display", display_mode_str.to_string());
+        if let Some(item) = self.get_item().to_nbt() {
+            nbt.put_compound("item", item);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -844,6 +847,13 @@ impl EntityBase for ItemDisplayEntity {
                 _ => 0,
             };
             self.item_display.store(mode, Ordering::Relaxed);
+        }
+        // A missing key keeps the field, like every other read here.
+        if let Some(stack) = nbt
+            .get_compound("item")
+            .and_then(ItemStack::read_item_stack)
+        {
+            self.set_item(stack);
         }
     }
 

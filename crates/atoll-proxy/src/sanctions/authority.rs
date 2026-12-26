@@ -47,6 +47,7 @@ use super::social::Query;
 pub(crate) mod appeal;
 pub(crate) mod cluster;
 pub(crate) mod relay;
+pub(crate) mod support;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -64,6 +65,8 @@ pub(super) enum Request {
         revision: u64,
         wait: bool,
     },
+    /// Erased players that no evidence buffer may hold.
+    ChatErasures,
     Migrate {
         player: PlayerId,
         name: String,
@@ -125,10 +128,39 @@ pub(super) enum Request {
         epoch: SessionEpoch,
         name: String,
     },
+    Observe {
+        wait: bool,
+    },
+    ObserveReport {
+        staff: PlayerRef,
+        started: Timestamp,
+        report: atoll_moderation::observe::Signal,
+    },
+    Moves {
+        wait: bool,
+    },
+    Moved {
+        done: atoll_auth::players::menus::MenuMove,
+        outcome: atoll_types::social::MoveOutcome,
+    },
     Appeal {
         player: PlayerId,
         epoch: SessionEpoch,
         command: appeal::Appeal,
+    },
+    /// Send a message to staff, or without a body ask for the conversation.
+    Support {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        key: OperationId,
+        body: Option<String>,
+    },
+    /// Wait a moment for staff replies to the players of this proxy.
+    SupportQueue,
+    SupportShown(support::Shown),
+    SupportUnread {
+        player: PlayerId,
+        epoch: SessionEpoch,
     },
     Report {
         player: PlayerId,
@@ -179,8 +211,22 @@ pub fn authority(
 /// The returned bearer is private to this router's lifetime, including
 /// first startup before any staff account exists.
 pub fn local_authority(store: Store, network: NetworkId, proxy: InstanceId) -> (Router, String) {
+    let auth = Authenticator::new(store.clone());
+    local_authority_with(auth, store, network, proxy)
+}
+
+/// [`local_authority`] with the authenticator of the management API in the
+/// same process. Only then do clicks that servers hand to the API reach this
+/// proxy, because the two share the clicks in progress.
+pub fn local_authority_with(
+    auth: Authenticator,
+    store: Store,
+    network: NetworkId,
+    proxy: InstanceId,
+) -> (Router, String) {
     let token = hex::encode(rand::random::<[u8; 32]>());
     let mut host = Host::new(store, network, BTreeMap::new());
+    host.auth = auth;
     host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
     (router(host), token)
 }
@@ -250,6 +296,15 @@ async fn handle(
     {
         host.wait_for_relay(proxy, after).await;
     }
+    if let Request::Observe { wait: true } = request {
+        wait_for_observation(&host).await?;
+    }
+    if let Request::SupportQueue = request {
+        support::wait(&host).await?;
+    }
+    if let Request::Moves { wait: true } = request {
+        host.auth.wait_for_clicks().await;
+    }
     let mut page = None;
     if let Request::Read { after, wait_ms } = &request
         && *wait_ms != 0
@@ -304,6 +359,42 @@ async fn wait_for_chat(host: &Host, revision: u64) -> Result<(), StatusCode> {
     timeout(Duration::from_secs(1), changed)
         .await
         .unwrap_or(Ok(()))
+}
+
+// Wake when a staff member starts or stops an observation. Timeouts, moved
+// targets and reconnects are found by the authority read that follows.
+async fn wait_for_observation(host: &Host) -> Result<(), StatusCode> {
+    let store = host.store.clone();
+    let auth = host.auth.clone();
+    let network = host.network;
+    let (tail, running) = spawn_blocking(move || {
+        let tail = store.read(|tx| tx.outbox_tail())?;
+        Ok::<_, ApiError>((tail, auth.observations_running(network)?))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    let mut changes = host.store.subscribe_from(tail);
+    let scope = format!("network:{network}");
+    let changed = async {
+        loop {
+            let event = changes
+                .recv()
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAVAILABLE)?;
+            if event.topic == Applied::TOPIC
+                && event.payload["operation"]
+                    .as_str()
+                    .is_some_and(|name| matches!(name, "observe.start" | "observe.stop"))
+                && event.payload["scope"] == scope
+            {
+                return Ok(());
+            }
+        }
+    };
+    let limit = Duration::from_millis(if running { 500 } else { 2_000 });
+    timeout(limit, changed).await.unwrap_or(Ok(()))
 }
 
 impl Host {
@@ -379,6 +470,14 @@ impl Host {
                     return Err(StatusCode::CONFLICT);
                 }
                 encode((config.revision > revision).then_some(config))?
+            }
+            Request::ChatErasures => {
+                let erased = self
+                    .store
+                    .read(|tx| Ok(atoll_chat::privacy::erased(tx, self.network)?))
+                    .map_err(|_| UNAVAILABLE)?;
+                self.relay.lock().map_err(|_| UNAVAILABLE)?.forget(&erased);
+                encode(erased)?
             }
             Request::Cluster(op) => self
                 .cluster
@@ -500,11 +599,43 @@ impl Host {
                 epoch,
                 name,
             } => encode(self.chat_lookup(&principal, proxy, player, epoch, &name)?)?,
+            Request::Observe { .. } => encode(
+                self.auth
+                    .observation_work(self.network, proxy, Timestamp::now())
+                    .map_err(status)?,
+            )?,
+            Request::ObserveReport {
+                staff,
+                started,
+                report,
+            } => encode(
+                self.auth
+                    .observation_reported(self.network, proxy, staff, started, report)
+                    .map_err(status)?,
+            )?,
+            Request::Moves { .. } => {
+                encode(self.auth.menu_moves(self.network, proxy).map_err(status)?)?
+            }
+            Request::Moved { done, outcome } => {
+                self.auth.menu_moved(&done, outcome);
+                encode(())?
+            }
             Request::Appeal {
                 player,
                 epoch,
                 command,
             } => encode(self.appeal(proxy, player, epoch, command)?)?,
+            Request::Support {
+                player,
+                epoch,
+                key,
+                body,
+            } => encode(self.support(proxy, player, epoch, key, body)?)?,
+            Request::SupportQueue => encode(self.support_queue(proxy)?)?,
+            Request::SupportShown(shown) => encode(self.support_shown(shown)?)?,
+            Request::SupportUnread { player, epoch } => {
+                encode(self.support_unread(proxy, player, epoch)?)?
+            }
             Request::Report {
                 player,
                 epoch,

@@ -11,6 +11,7 @@
 mod grant;
 mod protocol;
 pub(crate) mod rollout;
+pub(crate) mod settle;
 mod transport;
 
 use std::{future::pending, sync::Arc};
@@ -21,10 +22,13 @@ use futures_util::future::BoxFuture;
 
 pub use grant::{EntryRule, Grant};
 pub use protocol::*;
-pub use rollout::{ConsumerStatus, Recovery, Rollout, RolloutStatus};
+pub use rollout::{ConsumerStatus, FinishEffect, Recovery, Rollout, RolloutStatus};
 pub(crate) use rollout::{
     check_backup, check_rollout, check_settings, projected_release, raise_floor,
     retained_generations,
+};
+pub use settle::{
+    Controller, DECISION_TIME, Ended, NO_CONSUMER_GRACE, PUBLICATION_TIME, SettleReason, Settled,
 };
 pub use transport::*;
 

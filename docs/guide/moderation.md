@@ -17,6 +17,9 @@ timed sanctions of at most 30 days, every kind, the whole network. Permanent
 sanctions additionally need `moderation.permanent`, which only the owner
 role holds.
 
+Notifications in Discord and linked Discord accounts are optional. See
+[Discord](discord.md).
+
 ## Handle a player
 
 1. Find the player reference: `player.lookup {name}`.
@@ -26,6 +29,59 @@ role holds.
 3. Issue the sanction against that case: `sanction.issue` with `case_id`,
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
+
+## Support conversations
+
+Moderators read, assign and escalate [support conversations](support.md). To
+answer players as well, they need the role `supporter` in addition.
+
+## Read network Insights
+
+Select a network in Studio and open **Insights**. Choose 24 hours, 7 days,
+30 days or 90 days. The last point includes the current hour or day so far,
+in UTC. Choose **View data** for the chart values in a table. **Refresh**
+updates the counts. A group selection changes only players and queues.
+
+**Counting since** shows when this network began collecting figures.
+For an existing network, that is the first start of Atoll with Insights.
+New networks start counting at creation. Earlier events are excluded.
+If the selected range begins before collection or reaches beyond retained
+history, each dashboard shows the first available time. Tern uses those
+same dates when you add figures to a question.
+
+- **Activity** shows players online now, peak concurrency and estimated
+  unique players per day. A transfer within the network counts the same
+  player once. Queue waits cover admitted tickets. Abandoned tickets have
+  their own count. First reply and resolution times cover completed
+  observations. “No sample” means there was no recorded duration. The
+  median and 90th percentile are [upper estimates](../architecture/moderation-integrations.md#dashboards).
+- **Unresolved cases** includes all open and claimed cases, even older
+  ones recorded since collection began. **View unresolved cases** loads
+  all pages, oldest first. This separate read requires `moderation.read`
+  and is audited. Follow a case link to Support. Readers without assist
+  access see the case timeline. Evidence requires `moderation.evidence`.
+- **Oversight** shows repeat reports, appeal decisions, reversed sanctions,
+  explicit chat filter exceptions, failed deliveries and authorized economy
+  adjustments. Atoll has no built-in economy ledger.
+
+The CLI, REST and MCP use the same network reads. Use `insights.activity`
+with `{"range":"7d"}` and optionally a `group` ID, `insights.oversight` with
+the same range, or `insights.cases` with `{}`. Range values are `24h` (the
+default), `7d`, `30d` and `90d`. Supporters, moderators, administrators and
+the audit duty can see activity. Administrators and the audit duty can see
+oversight. The owner has all three reads.
+
+With Tern configured, open **Ask** on Insights and choose **Add activity**
+or **Add oversight**. Review the figures and edit your question before
+choosing **Send**. Only the text you send goes to the provider.
+
+## When a moderator leaves
+
+Remove their role (`role.assign` with `remove: true`). Another moderator can
+then claim their cases with `moderation.case.claim` and decide the appeals.
+To move a case while its moderator is still on the team, an account with
+`moderation.staff` runs `moderation.case.reassign {id, expected_revision,
+assignee}`; without `assignee` the case goes back to the open cases.
 
 ## Reverse a decision
 
@@ -42,16 +98,35 @@ staff directory, in Studio on the Support page or with operations:
   without one.
 - `moderation.staff.set {account_id, limits: {rank, max_duration_secs,
   scopes, address_ranges, kinds}}` creates or replaces an entry. Ranks run
-  from 1 to 999. Higher ranks can sanction lower-ranked bound staff
-  characters.
+  from 1 to 999. Ranks do not protect a moderator's own player yet, see
+  [Known limit](#known-limit).
 - `moderation.staff.remove {account_id}` returns the account to the role
   default. To end moderation entirely, remove the role: repeat
   `role.assign` with `remove: true`.
 
-Nobody changes their own entry or grants more than they hold.
+Nobody changes their own entry or grants more than they hold. The one
+exception is `address_ranges`: nobody has it by default, managers included,
+and a manager can grant it to someone else without holding it. A network with
+a single manager therefore needs a second one to give that manager the right.
 
 ## Appeals
 
-A sanctioned player files an appeal in game (`/appeal`) or from a linked
-player session. A moderator who did not take part in the sanction claims the
+A sanctioned player files an appeal in game with `/appeal`. The operations
+also accept one from a linked player session on the web, but no route creates
+such a session yet, so nobody can use that way and a banned player cannot
+appeal. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.
+
+## Known limit
+
+Atoll does not know which player belongs to which moderator. Nothing records
+that link today, so these two protections do not work yet:
+
+- A moderator can lift or shorten a sanction on their own player, and can
+  decide the appeal of their own player. Atoll only refuses whoever took part
+  in the original sanction.
+- A moderator can sanction the player of another moderator, whatever the
+  ranks are.
+
+Until then, agree in the team that nobody handles their own player, and check
+the audit log. It names who issued, lifted and decided.

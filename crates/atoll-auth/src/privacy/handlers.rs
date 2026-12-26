@@ -27,6 +27,8 @@ pub(super) fn project_rows(mut rows: Value, fields: &[&str]) -> Result<Value, Ap
 
 pub(super) fn builtins() -> Vec<Source> {
     vec![
+        // Winners are matched by name, so erase results before the profile.
+        super::results::source(),
         Source {
             name: "players",
             tables: players::PLAYER_TABLES,
@@ -135,12 +137,38 @@ pub(super) fn builtins() -> Vec<Source> {
             retain: |tx, limits| agent::privacy::retain(tx, limits.now),
         },
         audit_source(),
+        // Only the case owner can associate the open index with a subject.
+        // Closing the case removes that index entry in the same transaction.
+        // Numeric buckets, sketches and event receipts have no player key.
+        Source {
+            name: "insights",
+            tables: atoll_store::insights::TABLES,
+            discover: |_, _| Ok(false),
+            export: |_, _, _| Ok(None),
+            redact: |_, _| Ok(Value::Null),
+            erase: |_, _, _, _| Ok(()),
+            preview: |tx, limits| {
+                Ok(atoll_store::insights::expired(
+                    tx,
+                    limits.now,
+                    limits.policy.history,
+                )?)
+            },
+            retain: |tx, limits| {
+                Ok(atoll_store::insights::retain(
+                    tx,
+                    limits.now,
+                    limits.policy.history,
+                )?)
+            },
+        },
         super::sanctions::source(),
         // Annotations name their case's subject, so erase them before the case.
         super::integrations::annotations(),
         super::cases::source(),
         super::appeals::source(),
-        super::integrations::discord(),
+        super::support::source(),
+        super::chat::source(),
         Source {
             name: "social",
             tables: atoll_social::privacy::TABLES,
@@ -207,6 +235,7 @@ pub(super) fn builtins() -> Vec<Source> {
             },
         },
         files::source(),
+        super::edits::source(),
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,

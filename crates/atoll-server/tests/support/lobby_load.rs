@@ -47,6 +47,7 @@ async fn publish(root: &Path) -> Result<PathBuf> {
         initial.id(),
         &root.join("publisher/world"),
         digest.parse()?,
+        None,
     )?;
     maps.close_workspace(&workspace)?;
     let published = root.join("published");

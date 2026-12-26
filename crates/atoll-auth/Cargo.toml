@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 argon2.workspace = true
+atoll-chat.workspace = true
+atoll-control.workspace = true
 atoll-kraken.workspace = true
 atoll-moderation.workspace = true
 atoll-ops.workspace = true
@@ -17,18 +19,22 @@ atoll-store.workspace = true
 atoll-types.workspace = true
 base64.workspace = true
 blake3.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
+ring.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 zip.workspace = true
 
 [dev-dependencies]
-atoll-ai.workspace = true
+atoll-ai = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [lints]
 workspace = true

@@ -7,24 +7,42 @@ installation, namespace-only and group scopes. REST uses
 `atoll ops call kraken.draft.create`. MCP exposes `kraken_draft_create`.
 All three use the [same contracts](../../crates/atoll-ops/src/kraken.rs).
 The complete schemas are in [OpenAPI](../api/openapi.json).
+
+Select the network first. `network.list` shows the IDs. REST and MCP take the
+scope as JSON in the `X-Atoll-Scope` header, the CLI takes the same JSON, and
+Studio uses the network chosen at the top of the page.
+
+```sh
+atoll ops call kraken.environment.list --scope '{"network":"net_…"}'
+```
+
+A call without a network fails with "Select a network" and repeats this hint.
+
+A **content release** (`rel_…`) is what `kraken.release.publish` creates: every
+entry of one environment at one moment. A **published pack** is the resource
+pack that `pack.build` and `pack.publish` make from one content release. It
+carries the ID of that release. A content release without a published pack
+changes nothing about resource packs.
 For the browser workflow, see [Kraken in Studio](kraken-studio.md).
 
 ## Access and setup
 
-Every operation requires `content.read`. The table lists additional grants.
+Every operation except `history.audit` requires `content.read`. The table
+lists additional grants.
 Use `content.read` and `cms.write` for a drafting agent. Keep reviewer and
 publication credentials in a trusted staff session.
 
 | Operations under `kraken.` | Additional grant | Effect |
 | --- | --- | --- |
-| `schema.install_builtins` | `cms.review` and staff | Install five default v1 presentation schemas atomically. Identical versions are safe to repeat. Conflicting catalogs fail. |
+| `schema.install_builtins` | `cms.review` and staff | Install all built-in types atomically. Safe to repeat. An installed type that differs from this build stays as it is, and the answer names it under `differing`. `schema.install_packs`, `schema.install_interactions` and `schema.install_gameplay` install a part of the same set. |
 | `schema.register` | `cms.review` and staff | Register one immutable custom version after rechecking every live entry in the family. |
 | `schema.list`, `schema.get`, `schema.describe` | None | List versions, fetch a schema or inspect its editor hints, bindings and references. |
 | `schema.check` | None | Validate a proposed schema and page through field diagnostics for its live authoring heads. |
-| `environment.get`, `draft.list` | None | Inspect an environment’s settings and head or list its draft states and changed entry metadata. |
-| `consumer.list` | `cms.review` | Inspect assignments, download, staging, activation and the last public rejection reason. |
+| `environment.list`, `environment.get`, `draft.list` | None | List the environments, inspect the settings and head of one or list its draft states and changed entry metadata. |
+| `environment.configure` | `content.publish` and staff | Set the review policy. A live environment and every relaxed policy need confirmation with `ops.production`. |
+| `consumer.list` | `cms.review` | See the servers and proxies of an environment, the content release each one runs (`active_release`), its progress and the last public rejection reason. |
 | `entry.search`, `entry.get`, `entry.history` | None | Inspect authored saves, including exact historical revisions. |
-| `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. |
+| `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. `version` in `draft.patch` moves an entry to a later version of its schema. |
 | `draft.get`, `draft.entry`, `draft.diff`, `draft.preview`, `draft.validate`, `review.list` | None | Inspect authorship, changes, bindings, resolved dependencies, votes and discussion. |
 | `review.request` | `cms.write` | Submit your exact draft for review. |
 | `review.comment` | `cms.review` | Discuss a candidate without casting a vote. |
@@ -33,7 +51,7 @@ publication credentials in a trusted staff session.
 | `release.publish`, `release.promote` | `content.publish` and staff | Commit a reviewed release or open a locked transfer for destination review. |
 | `release.history`, `release.diff`, `release.diff_summary`, `rollout.get` | None | Inspect retained deployments, compare exact pins or inspect canary progress. |
 | `release.restore`, `rollout.schedule`, `rollout.finish` | `content.publish` and staff | Submit a restore for review or manage delivery of an approved candidate. |
-| `history.audit` | `audit.read` | Page through redacted evidence in reverse commit order. |
+| `history.audit` | Only `cms.audit`, held by owners, admins and `duty.audit` | Page through redacted evidence in reverse commit order. |
 | `retention.plan`, `retention.apply` | `content.publish` | Inspect removals. Applying them requires staff and confirmation with `ops.production`. |
 | `import.octopus.plan`, `import.octopus.apply`, `import.octopus.report` | `content.import` | [Scan, import and reconcile Octopus](octopus-import.md). Apply requires human confirmation and stages a development draft. |
 
@@ -52,16 +70,53 @@ their referrers. Raw history, schema and draft reads and writes fail closed.
 Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 
-For presentations, a staff member can plan and apply
-`kraken.schema.install_builtins` with `{}`. Rust hosts can install items with
-`Kraken::register_items`, blocks with `Kraken::register_blocks`, and fonts
-and HUDs together with `Kraken::register_huds`.
+`atoll up` installs every built-in type in its network at each start and
+leaves installed versions alone. The log names installed types that differ
+from this build. An empty type costs nothing, and the first
+entry then needs no setup step. In another network a staff member plans and
+applies `kraken.schema.install_builtins` with `{}` once.
 
-To install the complete set of
-[network, gameplay and pack schemas](kraken-gameplay.md), configure the
-network's trusted catalog and call `Kraken::register_builtins`. This also
-upgrades a presentation-only network. Supply custom bindings and types
-through the [Kraken API](../../crates/atoll-kraken/src/lib.rs).
+Two types need more than an entry. A map comes from a published world through
+`Kraken::import_map`, never from a draft, and a game needs such a map. The
+routes and events of the network settings need the trusted server groups of a
+catalog. The built-in catalog has none, so there only flags and maintenance
+can be used. A Rust host sets these groups, more bindings and more actions in
+its own [catalog](kraken-gameplay.md) and calls `Kraken::register_builtins`
+instead of the operation.
+
+## Environments
+
+Every network starts with `dev`, `staging` and `production`. A deployment
+environment from `environment.create` is a Kraken environment as well, with
+the same name. An unknown name fails with the list of existing ones. Nodes
+and server groups use the environment they were created in.
+
+Only `production`, and an environment created as live, start with one
+independent approval. Change that with `kraken.environment.configure`, or in
+Studio under **Releases** → **Change review policy**. Submitted drafts have to
+be submitted again under a new policy.
+
+The proxy of `atoll up` and its lobby belong to `dev`. A content release in
+`dev` therefore reaches players at once. Prepare in `staging` and promote to
+`dev`, or require approvals there, when several people work on the network.
+
+## What the running network shows
+
+The proxy follows its environment like any other consumer and appears in
+`kraken.consumer.list` as `proxy.…`. Within seconds after a publication,
+promotion or restore, and without a restart:
+
+- the server list shows the `atoll.server_list` entry, or the `atoll.motd`
+  entry without one. With several entries of one type the first key counts.
+  A server list ping carries no language, so the `network_default` of the entry applies.
+  An icon must be a registered asset and a PNG of 64 × 64 pixels. The whole
+  answer has room for 32,767 bytes, so keep the icon below 10 KiB. One that
+  does not fit is left out, and the proxy log names the content release.
+  Player counts change once per `refresh_ticks`. If a line gets too long for
+  its values, the last answer of this content release that fits stays. The maintenance variant is not shown yet, because the proxy does
+  not evaluate the network settings.
+
+The proxy keeps the last content release on disk and shows it after a restart.
 
 For a store created before the schema index, run
 `cms.rebuild_schema_index().await?` once per network during upgrade. It reads

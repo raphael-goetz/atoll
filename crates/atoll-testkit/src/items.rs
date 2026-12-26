@@ -65,7 +65,18 @@ impl Bot {
 
     /// Use the item in the main hand (0) or off hand (1) without a block target.
     pub async fn use_item(&self, hand: i32, sequence: i32) -> Result<(), BotError> {
-        self.send(items::use_item(hand, sequence, 0.0, 0.0)?, Change::None)
+        self.use_item_facing(hand, sequence, 0.0, 0.0).await
+    }
+
+    /// Use the item in the main hand (0) or off hand (1) with this view.
+    pub async fn use_item_facing(
+        &self,
+        hand: i32,
+        sequence: i32,
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), BotError> {
+        self.send(items::use_item(hand, sequence, yaw, pitch)?, Change::None)
             .await
     }
 

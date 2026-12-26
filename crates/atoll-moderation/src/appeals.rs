@@ -370,7 +370,7 @@ pub fn file(
             sanction,
         },
     )?;
-    tx.put(CASES, &key, &case, version)?;
+    cases::save(tx, network, &case, version, now)?;
     tx.put(APPEALS, &(network, appeal.id), &appeal, Some(0))?;
     let index = tx.get(BY_SANCTION, &(network, sanction))?;
     let index_version = index.as_ref().map_or(Some(0), |row| Some(row.version));
@@ -659,7 +659,18 @@ pub fn decide_by(
     )?;
     case.status = Status::Resolved;
     cases::close(tx, network, &case)?;
-    tx.put(CASES, &key, &case, Some(row.version))?;
+    cases::save(tx, network, &case, Some(row.version), now)?;
+    atoll_store::insights::record(
+        tx,
+        network,
+        appeal.id,
+        now,
+        match input.outcome {
+            Outcome::Uphold => atoll_store::insights::Fact::Upheld,
+            Outcome::Reduce { .. } => atoll_store::insights::Fact::Reduced,
+            Outcome::Lift => atoll_store::insights::Fact::Lifted,
+        },
+    )?;
     crate::notify::appeal(
         tx,
         network,

@@ -144,6 +144,10 @@ pub struct Instance {
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
+    /// Content release pinned for this lifetime. A running server reports the
+    /// release it verified as `runtime.release`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_release: Option<atoll_types::ReleaseId>,
     /// Latest matching observation.
     pub phase: Phase,
     /// Last matching live sample in the newest heartbeat, even if its lease has expired.
@@ -231,7 +235,13 @@ impl ListInstances {
         let mut latest = BTreeMap::new();
         for a in s.desired.assignments.values() {
             if self.group_id.is_none_or(|id| id == a.group_id) {
+                let manifest = s
+                    .desired
+                    .templates
+                    .get(&a.template_id)
+                    .and_then(|template| template.revisions.get(&a.revision));
                 let mut instance = Instance {
+                    content_release: manifest.and_then(|manifest| manifest.content_release),
                     group_kind: s.desired.groups.get(&a.group_id).map(|group| group.kind),
                     canary: s
                         .desired
@@ -245,11 +255,7 @@ impl ListInstances {
                         .rollout
                         .as_ref()
                         .is_some_and(|r| r.retiring(a)),
-                    spectator_limit: s
-                        .desired
-                        .templates
-                        .get(&a.template_id)
-                        .and_then(|template| template.revisions.get(&a.revision))
+                    spectator_limit: manifest
                         .and_then(|manifest| manifest.capacity.custom.get("spectators").copied()),
                     phase: a.phase(&s.observed),
                     live_at: None,
@@ -322,6 +328,10 @@ pub struct Work {
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
+    /// Permanent identity of the map whose revision the manifest pins. Absent
+    /// without a published map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_id: Option<atoll_world::MapId>,
     /// Exact inputs to verify before launch.
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
@@ -367,6 +377,7 @@ impl Query for Poll {
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         assignment: a.clone(),
+                        map_id: crate::maps::assigned_map(tx, a)?,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, a)?,
                         environment: s.desired.group(a.group_id)?.environment.clone(),
                     });
@@ -432,23 +443,26 @@ impl FetchArtifact {
             .map_err(|_| crate::missing("Assigned arena must be a verified small native snapshot"))
     }
 
+    /// The running lifetime's manifest, for callers that authorize further
+    /// pins of the same assignment, such as its content release.
+    pub fn assigned(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Manifest, ApiError> {
+        crate::content::assigned(
+            tx,
+            scope,
+            (self.network_id, self.node_id),
+            (self.instance_id, self.generation),
+        )
+    }
+
     /// Authorize before opening the blob. The store verifies its digest on read.
     pub fn fetch(&self, store: &Store, scope: Boundary) -> Result<Vec<u8>, ApiError> {
         store.read(|tx| {
-            let s = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
-            let a = s
-                .desired
-                .assignments
-                .get(&self.instance_id)
-                .filter(|a| a.node_id == self.node_id)
-                .ok_or_else(forbidden)?;
-            if a.generation != self.generation
-                || a.intent != crate::Intent::Run
-                || a.phase(&s.observed).terminal()
-            {
-                return Err(crate::conflict("Assignment changed during artifact transfer").into());
-            }
-            if !crate::maps::assigned_manifest(tx, &s.desired, a)?
+            if !self
+                .assigned(tx, scope)?
                 .retained_blobs()
                 .any(|pin| pin == self.digest)
             {
@@ -456,6 +470,11 @@ impl FetchArtifact {
             }
             Ok(())
         })?;
+        self.read_blob(store)
+    }
+
+    /// Read an already authorized pin. The store verifies its digest on read.
+    pub fn read_blob(&self, store: &Store) -> Result<Vec<u8>, ApiError> {
         store.blobs().get(self.digest).map_err(|error| match error {
             BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
             BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {

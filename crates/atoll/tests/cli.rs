@@ -8,8 +8,8 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use atoll_ops::SystemInfoOutput;
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId};
-use serde_json::Value;
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, PlanId};
+use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> Output {
     command().arg("--json").args(args).output().unwrap()
@@ -20,7 +20,9 @@ fn command() -> Command {
     command
         .env_remove("ATOLL_SERVER")
         .env_remove("ATOLL_TOKEN")
-        .env_remove("ATOLL_SESSION");
+        .env_remove("ATOLL_SESSION")
+        // A sign-in of the person who runs the tests must not reach them.
+        .env("HOME", concat!(env!("CARGO_TARGET_TMPDIR"), "/signed-out"));
     command
 }
 
@@ -294,7 +296,6 @@ async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
 async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, String, String) {
     use atoll_ops::{Call, Mode, Plan, PrincipalKind};
     use atoll_types::Timestamp;
-    use serde_json::json;
     use std::time::Duration;
 
     let auth = atoll_auth::Authenticator::new(atoll_store::Store::open(data).unwrap());
@@ -341,8 +342,6 @@ async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, 
 
 #[tokio::test]
 async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy() {
-    use serde_json::json;
-
     let data = tempfile::tempdir().unwrap();
     let studio = tempfile::tempdir().unwrap();
     let (dir, marker) = if cfg!(feature = "embed-studio") {
@@ -394,7 +393,6 @@ async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy(
 
 #[tokio::test]
 async fn serve_and_remote_ops_share_the_authenticated_catalog() {
-    use serde_json::json;
     let data = tempfile::tempdir().unwrap();
     let (owner, session, token) = credentials(data.path()).await;
     let (server, base) = start_server(data.path(), false);
@@ -516,7 +514,6 @@ async fn serve_and_remote_ops_share_the_authenticated_catalog() {
 }
 
 fn stdio_session(path: &std::path::Path, token: &str) {
-    use serde_json::json;
     use std::{
         io::{BufRead, BufReader},
         sync::mpsc,
@@ -594,6 +591,45 @@ fn stdio_session(path: &std::path::Path, token: &str) {
     let mut diagnostics = String::new();
     std::io::Read::read_to_string(&mut child.0.stderr.take().unwrap(), &mut diagnostics).unwrap();
     assert!(!diagnostics.contains(token));
+}
+
+#[tokio::test]
+async fn local_mcp_migrates_the_store_and_refuses_one_from_a_newer_version() {
+    use atoll_ops::STORE_MIGRATIONS;
+    use atoll_store::{Reversibility, Store, StoreMigration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (_, _, token) = issue(data, "agent", json!({"namespace":"build"})).await;
+    let profile = data.join("client.toml");
+    let settings = format!(
+        "audience = \"agent\"\ntoken_env = \"ATOLL_FIXTURE_TOKEN\"\n\
+         scope = {{ namespace = \"build\" }}\ndata_dir = {data:?}"
+    );
+    std::fs::write(&profile, settings).unwrap();
+    stdio_session(&profile, &token);
+    let store = Store::open(data).unwrap();
+    let states = store.migration_status(STORE_MIGRATIONS).unwrap();
+    assert!(states.iter().all(|state| state.done));
+
+    let mut plan = STORE_MIGRATIONS.to_vec();
+    plan.push(StoreMigration {
+        id: "test.from-a-newer-version",
+        summary: "Synthetic",
+        reversibility: Reversibility::RequiresRestore,
+        batch: |_, _| Ok(None),
+    });
+    store.run_migrations(&plan).unwrap();
+    drop(store);
+    let refused = command()
+        .args(["mcp", "--stdio", "--profile"])
+        .arg(&profile)
+        .env("ATOLL_FIXTURE_TOKEN", &token)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
 }
 
 #[tokio::test]
@@ -682,4 +718,672 @@ fn node_run_requires_a_private_identity_without_accepting_tokens_in_argv() {
     assert!(help.status.success());
     let usage = String::from_utf8(help.stdout).unwrap();
     assert!(usage.contains("--control") && usage.contains("--data-dir"));
+}
+
+/// Run one command as a person with their own home directory.
+fn person(home: &std::path::Path, input: &str, args: &[&str]) -> Output {
+    let mut child = command()
+        .env("HOME", home)
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A command that needs no input may be gone before this is written.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn printed(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn refused(output: &Output, status: i32) -> ApiError {
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    serde_json::from_slice(&output.stderr).unwrap()
+}
+
+/// Create an owner whose password the test knows.
+fn owner(data: &std::path::Path) -> String {
+    let password = OperationId::generate().to_string();
+    atoll_auth::Authenticator::new(atoll_store::Store::open(data).unwrap())
+        .bootstrap("owner", "Owner", &password)
+        .unwrap();
+    password
+}
+
+#[test]
+fn a_sign_in_serves_later_commands_until_logout() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let run = |input: &str, args: &[&str]| person(home.path(), input, args);
+
+    let error = refused(&run("", &["auth", "status", "--server", &base]), 3);
+    assert!(
+        error.details["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("atoll auth login")
+    );
+    let error = refused(
+        &run("wrong password\n", &["auth", "login", "--server", &base]),
+        3,
+    );
+    assert!(
+        error.details["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("--handle")
+    );
+
+    let login = run(
+        &format!("{password}\n"),
+        &["auth", "login", "--server", &base],
+    );
+    let result = printed(&login);
+    assert_eq!(result["signed_in"], true);
+    assert_eq!(result["handle"], "owner");
+    let path = home.path().join(".atoll/sessions.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let token = saved["sessions"][&base]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let status = run("", &["auth", "status"]);
+    for output in [&login, &status] {
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(&token) && !text.contains(&password));
+        }
+    }
+    assert_eq!(printed(&status)["credential"], "saved session");
+
+    // Neither command names the server, so both use the sign-in.
+    let remote = printed(&run("", &["ops", "list"]));
+    let remote = remote.as_array().unwrap();
+    assert!(remote.iter().any(|op| op["name"] == "plan.list"));
+    let info = printed(&run("", &["system", "info"]));
+    // This machine alone would count fewer operations.
+    assert_eq!(info["operation_count"], json!(remote.len()));
+    let local = printed(
+        &command()
+            .args(["--json", "system", "info"])
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(local["operation_count"], info["operation_count"]);
+
+    // The variable wins over the saved session.
+    let overridden = command()
+        .env("HOME", home.path())
+        .env("ATOLL_SESSION", OperationId::generate().to_string())
+        .args(["--json", "ops", "list", "--server", &base])
+        .output()
+        .unwrap();
+    refused(&overridden, 3);
+
+    assert_eq!(
+        printed(&run("", &["auth", "logout"]))["ended_on_host"],
+        true
+    );
+    let left = std::fs::read_to_string(&path).unwrap();
+    assert!(!left.contains(&token));
+    refused(&run("", &["auth", "status", "--server", &base]), 3);
+    let ended = command()
+        .env("ATOLL_SESSION", token)
+        .args(["--json", "ops", "list", "--server", &base])
+        .output()
+        .unwrap();
+    refused(&ended, 3);
+}
+
+#[test]
+fn a_script_confirms_the_plan_it_has_read() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let run = |input: &str, args: &[&str]| person(home.path(), input, args);
+    printed(&run(
+        &format!("{password}\n"),
+        &["auth", "login", "--server", &base],
+    ));
+
+    let call = [
+        "ops",
+        "call",
+        "role.create",
+        "--input",
+        r#"{"name":"script-reader","capabilities":["system.read"]}"#,
+    ];
+    let planned = printed(&run("", &[&call[..], &["--plan"]].concat()));
+    let plan = planned.get("output").unwrap_or(&planned);
+    let id = plan["plan_id"].as_str().unwrap();
+    let digest = plan["digest"].as_str().unwrap();
+
+    // Unconfirmed, the answer names the missing step for every client.
+    let error = refused(&run("", &[&call[..], &["--apply", id]].concat()), 3);
+    assert_eq!(error.message, "Staff approval required");
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("X-Atoll-Confirm-Plan"), "{guidance}");
+    assert!(guidance.contains("--approve-plan"), "{guidance}");
+
+    let other = "0".repeat(64);
+    let wrong = run(
+        "",
+        &[&call[..], &["--apply", id, "--approve-plan", &other]].concat(),
+    );
+    let error = refused(&wrong, 3);
+    assert_eq!(error.message, "Staff approval required");
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("does not match this plan"), "{guidance}");
+    let roles = || printed(&run("", &["ops", "call", "role.list"])).to_string();
+    assert!(!roles().contains("script-reader"));
+    let short = run(
+        "",
+        &[&call[..], &["--apply", id, "--approve-plan", "abc"]].concat(),
+    );
+    refused(&short, 7);
+
+    let planned = printed(&run("", &[&call[..], &["--plan"]].concat()));
+    let plan = planned.get("output").unwrap_or(&planned);
+    let (id, new) = (
+        plan["plan_id"].as_str().unwrap(),
+        plan["digest"].as_str().unwrap(),
+    );
+    assert_ne!(new, digest);
+    // The digest confirms exactly the input that was planned.
+    let changed = [
+        "ops",
+        "call",
+        "role.create",
+        "--input",
+        r#"{"name":"script-reader","capabilities":["system.read","plans.read"]}"#,
+        "--apply",
+        id,
+        "--approve-plan",
+        new,
+    ];
+    refused(&run("", &changed), 5);
+    // An API token cannot confirm, not even with the right digest.
+    let apply = [&call[..], &["--apply", id, "--approve-plan", new]].concat();
+    let token = command()
+        .env("ATOLL_SERVER", &base)
+        .env("ATOLL_TOKEN", "not-a-token")
+        .arg("--json")
+        .args(&apply)
+        .output()
+        .unwrap();
+    let error = refused(&token, 3);
+    assert!(error.message.contains("staff session"), "{error}");
+    assert!(!roles().contains("script-reader"));
+    printed(&run(
+        "",
+        &[&call[..], &["--apply", id, "--approve-plan", new]].concat(),
+    ));
+
+    // The agent token command offers the same two steps.
+    let expiry = atoll_types::Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(300))
+        .unwrap()
+        .to_string();
+    let create = [
+        "agent",
+        "token",
+        "create",
+        "--scope",
+        r#"{"namespace":"build"}"#,
+        "--capability",
+        "system.read",
+        "--label",
+        "workflow",
+        "--expires-at",
+        &expiry,
+    ];
+    let planned = printed(&run("", &[&create[..], &["--plan"]].concat()));
+    let (id, digest) = (
+        planned["plan_id"].as_str().unwrap(),
+        planned["digest"].as_str().unwrap(),
+    );
+    let issued = run(
+        "",
+        &[&create[..], &["--apply", id, "--approve-plan", digest]].concat(),
+    );
+    assert!(printed(&issued)["token"].is_string());
+}
+
+#[test]
+fn an_option_is_refused_where_it_would_do_nothing() {
+    let output = run(&["up", "--server", "http://127.0.0.1:21700"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let leading = run(&["--server", "http://127.0.0.1:21700", "auth", "bootstrap"]);
+    assert!(!leading.status.success());
+}
+
+/// Record the requests that reach a local port, and answer each with 401.
+struct Listener {
+    base: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Listener {
+    fn start() -> Self {
+        use std::io::Read;
+        let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Answer as an Atoll host does that does not know the credential.
+        let body = json_text(&ApiError::new(ErrorCode::Unauthorized, "Refused"));
+        let answer = format!(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let seen = requests.clone();
+        // The thread ends with the test process.
+        std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0; 4096];
+                let length = stream.read(&mut buffer).unwrap_or_default();
+                let text = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                seen.lock().unwrap().push(text);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        Self { base, requests }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn a_credential_from_a_variable_goes_only_to_the_named_server() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let session = signed_in(home.path(), &base, &password);
+    // The saved sign-in now belongs to another host than the variables.
+    let other = Listener::start();
+    let path = home.path().join(".atoll/sessions.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, saved.replace(&base, &other.base)).unwrap();
+
+    for name in ["ATOLL_SESSION", "ATOLL_TOKEN"] {
+        for action in ["status", "logout"] {
+            // Logout ends sessions only and does not look at a token.
+            if (name, action) == ("ATOLL_TOKEN", "logout") {
+                continue;
+            }
+            let output = command()
+                .env("HOME", home.path())
+                .env(name, &session)
+                .args(["--json", "auth", action])
+                .output()
+                .unwrap();
+            let error = refused(&output, 7);
+            assert!(error.message.contains(name), "{error}");
+            assert!(error.message.contains("--server"), "{error}");
+            assert!(!json_text(&error).contains(&session));
+        }
+    }
+    assert!(other.seen().is_empty(), "a secret went to the saved host");
+
+    let with = |action: &str, server: &str| {
+        command()
+            .env("HOME", home.path())
+            .env("ATOLL_SESSION", &session)
+            .args(["--json", "auth", action, "--server", server])
+            .output()
+            .unwrap()
+    };
+    // A 401 for a credential from outside is an error, not "ended".
+    let error = refused(&with("logout", &other.base), 3);
+    assert!(error.message.contains("does not accept"), "{error}");
+    assert_eq!(other.seen().len(), 1, "logout stops at the first refusal");
+    assert_eq!(
+        printed(&with("status", &base))["credential"],
+        "ATOLL_SESSION"
+    );
+    assert_eq!(printed(&with("logout", &base))["ended_on_host"], true);
+    refused(&with("logout", &base), 3);
+}
+
+fn json_text(error: &ApiError) -> String {
+    serde_json::to_string(error).unwrap()
+}
+
+/// Sign in and return the saved session secret.
+fn signed_in(home: &std::path::Path, base: &str, password: &str) -> String {
+    let login = ["auth", "login", "--server", base];
+    printed(&person(home, &format!("{password}\n"), &login));
+    let saved = std::fs::read(home.join(".atoll/sessions.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    saved["sessions"][base]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_configured_proxy_never_sees_plain_http() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let proxy = Listener::start();
+    let run = |args: &[&str]| {
+        let mut command = command();
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command.env(name, &proxy.base);
+            command.env(name.to_lowercase(), &proxy.base);
+        }
+        command.env_remove("NO_PROXY").env_remove("no_proxy");
+        let mut child = command
+            .env("HOME", home.path())
+            .arg("--json")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = writeln!(child.stdin.take().unwrap(), "{password}");
+        child.wait_with_output().unwrap()
+    };
+    let login = run(&["auth", "login", "--server", &base]);
+    assert!(proxy.seen().is_empty(), "the proxy received the sign-in");
+    printed(&login);
+    printed(&run(&["ops", "list"]));
+    assert!(proxy.seen().is_empty(), "the proxy received the session");
+
+    // The same proxy does serve HTTPS, so the variables above took effect.
+    let remote = run(&["ops", "list", "--server", "https://atoll.invalid"]);
+    assert!(!remote.status.success());
+    let seen = proxy.seen();
+    assert!(!seen.is_empty(), "HTTPS did not use the proxy");
+    assert!(
+        seen.iter()
+            .all(|r| r.starts_with("CONNECT atoll.invalid:443"))
+    );
+}
+
+#[test]
+fn a_second_sign_in_ends_the_session_it_replaces() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let first = signed_in(home.path(), &base, &password);
+    let second = signed_in(home.path(), &base, &password);
+    assert_ne!(first, second);
+    let list = |session: &str| {
+        command()
+            .env("ATOLL_SESSION", session)
+            .args(["--json", "ops", "list", "--server", &base])
+            .output()
+            .unwrap()
+    };
+    refused(&list(&first), 3);
+    printed(&list(&second));
+}
+
+#[test]
+fn a_command_that_looks_local_names_the_host_it_could_not_reach() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let commands = [
+        &["ops", "list"][..],
+        &["ops", "describe", "system.info"],
+        &["system", "info"],
+    ];
+    drop(server);
+    for args in commands {
+        let error = refused(&person(home.path(), "", args), 6);
+        assert!(error.message.contains(&base), "{error}");
+        let guidance = error.details["guidance"].as_str().unwrap();
+        assert!(guidance.contains("--server"), "{guidance}");
+    }
+    std::fs::write(home.path().join(".atoll/sessions.json"), "{").unwrap();
+    for args in commands {
+        let error = refused(&person(home.path(), "", args), 7);
+        assert!(error.message.contains("sessions.json"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_in_never_guesses_the_server_when_the_file_cannot_be_trusted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let path = home.path().join(".atoll/sessions.json");
+    let login = |args: &[&str]| {
+        let args = [&["auth", "login"][..], args].concat();
+        person(home.path(), &format!("{password}\n"), &args)
+    };
+
+    // An exposed file still says where the last sign-in was.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(printed(&login(&[]))["server"], json!(base));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A damaged one does not, and neither does one that cannot be read.
+    std::fs::write(&path, "{").unwrap();
+    let error = refused(&login(&[]), 7);
+    assert!(error.message.contains("--server"), "{error}");
+    assert!(error.message.contains("ATOLL_SERVER"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let error = refused(&login(&[]), 7);
+    assert!(error.message.contains("--server"), "{error}");
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&path, "{").unwrap();
+    let result = printed(&login(&["--server", &base]));
+    assert_eq!(result["server"], json!(base));
+    let lost = result["sessions_not_kept"].as_str().unwrap();
+    assert!(lost.contains("all other servers"), "{lost}");
+}
+
+#[test]
+fn the_advice_for_a_refused_variable_does_not_lead_back_to_it() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let expired = signed_in(home.path(), &base, &password);
+    // The second sign-in ends the first session.
+    signed_in(home.path(), &base, &password);
+    let with = |name: &str, value: &str, args: &[&str]| {
+        command()
+            .env("HOME", home.path())
+            .env("ATOLL_SERVER", &base)
+            .env(name, value)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let guidance = |output: &Output| {
+        let error = refused(output, 3);
+        error.details["guidance"].as_str().unwrap().to_owned()
+    };
+    for args in [
+        &["auth", "status"][..],
+        &["auth", "logout"],
+        &["ops", "list"],
+    ] {
+        let text = guidance(&with("ATOLL_SESSION", &expired, args));
+        assert!(
+            text.contains("Replace the credential in ATOLL_SESSION"),
+            "{text}"
+        );
+        assert!(text.contains("Unset it"), "{text}");
+    }
+    let id = PlanId::generate().to_string();
+    let digest = "0".repeat(64);
+    let apply = [
+        "ops",
+        "call",
+        "role.create",
+        "--input",
+        "{}",
+        "--apply",
+        &id,
+        "--approve-plan",
+        &digest,
+    ];
+    let text = guidance(&with("ATOLL_TOKEN", "unused", &apply));
+    assert!(text.starts_with("Unset ATOLL_TOKEN first"), "{text}");
+    // Following the advice works: the saved sign-in is still good.
+    printed(&person(home.path(), "", &["ops", "list"]));
+}
+
+#[test]
+fn a_sign_in_that_waits_for_the_password_keeps_what_others_saved() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let passwords = (owner(first.path()), owner(second.path()));
+    let (_first, first) = start_server(first.path(), false);
+    let (_second, second) = start_server(second.path(), false);
+    let mut waiting = command()
+        .env("HOME", home.path())
+        .args(["--json", "auth", "login", "--server", &first])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Let it get to the password. The result must be the same if it does not.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    signed_in(home.path(), &second, &passwords.1);
+    writeln!(waiting.stdin.take().unwrap(), "{}", passwords.0).unwrap();
+    printed(&waiting.wait_with_output().unwrap());
+    for server in [&first, &second] {
+        let status = person(home.path(), "", &["auth", "status", "--server", server]);
+        assert_eq!(printed(&status)["server"], json!(server));
+    }
+}
+
+#[test]
+fn a_list_without_a_network_says_what_it_leaves_out() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let run = |args: &[&str]| person(home.path(), "", args);
+    let last = |args: &[&str]| {
+        let output = command()
+            .env("HOME", home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.lines().last().unwrap().to_owned()
+    };
+    assert!(last(&["ops", "list"]).contains("network.create"));
+
+    let input = r#"{"name":"list","budget":{"cpu_millis":1000,"memory_mib":1024}}"#;
+    let create = ["ops", "call", "network.create", "--input", input];
+    let plan = printed(&run(&[&create[..], &["--plan"]].concat()));
+    let id = plan["output"]["plan_id"].as_str().unwrap();
+    let digest = plan["output"]["digest"].as_str().unwrap();
+    let apply = [&create[..], &["--apply", id, "--approve-plan", digest]].concat();
+    let network = printed(&run(&apply))["output"]["id"].clone();
+    let scope = json!({ "network": network }).to_string();
+
+    let names = |args: &[&str]| -> Vec<String> {
+        let list = printed(&run(args));
+        let name = |op: &Value| op["name"].as_str().unwrap().to_owned();
+        list.as_array().unwrap().iter().map(name).collect()
+    };
+    let all = names(&["ops", "list"]);
+    let scoped = names(&["ops", "list", "--scope", &scope]);
+    let hidden = scoped.iter().filter(|name| !all.contains(name)).count();
+    assert!(scoped.iter().any(|name| name == "player.resolve"));
+    assert!(!all.iter().any(|name| name == "player.resolve"));
+    assert_eq!(
+        last(&["ops", "list"]),
+        format!("{hidden} more operations need a network. Add --scope '{scope}' to see them")
+    );
+    assert!(!last(&["ops", "list", "--scope", &scope]).contains("--scope"));
+
+    let error = refused(&run(&["ops", "call", "instance.list"]), 7);
+    assert_eq!(error.message, "Missing required field `network_id`");
+    let form = error.details["guidance"].as_str().unwrap();
+    assert!(form.contains(r#"{"network_id":"<string>"}"#), "{form}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_password_never_goes_to_a_server_that_others_could_have_named() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let other = Listener::start();
+    let dir = home.path().join(".atoll");
+    let path = dir.join("sessions.json");
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let login = |args: &[&str]| {
+        let args = [&["auth", "login"][..], args].concat();
+        person(home.path(), &format!("{password}\n"), &args)
+    };
+    std::fs::create_dir(&dir).unwrap();
+    let planted = json!({"current": other.base, "sessions": {}}).to_string();
+    for (of_dir, of_file) in [
+        (0o700, 0o666),
+        (0o700, 0o620),
+        (0o777, 0o600),
+        (0o770, 0o644),
+    ] {
+        std::fs::write(&path, &planted).unwrap();
+        mode(&path, of_file);
+        mode(&dir, of_dir);
+        let error = refused(&login(&[]), 7);
+        assert!(error.message.contains("Other users can change"), "{error}");
+        assert!(error.message.contains("--server"), "{error}");
+        assert!(error.message.contains("ATOLL_SERVER"), "{error}");
+    }
+    // Somebody may also have removed the file.
+    std::fs::remove_file(&path).unwrap();
+    refused(&login(&[]), 7);
+    assert!(other.seen().is_empty());
+
+    mode(&dir, 0o700);
+    std::fs::write(&path, &planted).unwrap();
+    mode(&path, 0o666);
+    assert_eq!(printed(&login(&["--server", &base]))["server"], json!(base));
+    // The new file is private, so its server counts again.
+    assert_eq!(printed(&login(&[]))["server"], json!(base));
+    assert!(other.seen().is_empty());
 }

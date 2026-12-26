@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Furniture, Glyph,
-    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
+    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, Mob, RichText, Rig, SCHEMA_VERSION, Scene,
+    SceneActor, Sound, SoundEmitter, Track, Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -182,6 +183,21 @@ impl Furniture {
     }
 }
 
+impl Rig {
+    /// Validate one draft rig and collect its model and texture bindings.
+    /// The pack compiler reads the bones and clips from the model file.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Mob {
+    /// Validate one draft mob and collect its rig and drop dependencies.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
 impl Font {
     /// Validate one draft font and collect its bitmap dependencies.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
@@ -191,6 +207,27 @@ impl Font {
 
 impl Hud {
     /// Validate the complete localized draft and collect its font references.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Sound {
+    /// Validate one draft sound and collect its recordings and nested events.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl SoundEmitter {
+    /// Validate one draft emitter and collect its sound reference.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Scene {
+    /// Validate one draft scene and collect actor, sound and font references.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
         analyze_draft(|cx| self.inspect(cx))
     }
@@ -276,6 +313,121 @@ impl ContentSet {
         diagnostics.extend(graph.cycles());
         (graph, diagnostics)
     }
+
+    /// Check the bone every mob hitbox follows. [`Self::validate`] cannot do
+    /// this, because bones are inside the model files. `bones` holds the bone
+    /// names of each imported rig, repeats included. A rig without an entry
+    /// has no bones.
+    #[must_use]
+    pub fn check_hitbox_bones(&self, bones: &BTreeMap<ContentId, Vec<String>>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Definition::Mob(mob) = &entry.definition else {
+                continue;
+            };
+            let known = bones
+                .get(&mob.model)
+                .map_or(&[] as &[String], Vec::as_slice);
+            for (j, hitbox) in mob.hitboxes.iter().enumerate() {
+                let Some(bone) = &hitbox.bone else {
+                    continue;
+                };
+                let problem = match known.iter().filter(|name| *name == bone).count() {
+                    1 => continue,
+                    0 => "has no bone",
+                    _ => "has more than one bone",
+                };
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::UnresolvedReference,
+                    format!("/entries/{i}/definition/data/hitboxes/{j}/bone"),
+                    format!(
+                        "Hitbox {j} of {}: rig {} {problem} named {bone:?}",
+                        entry.key, mob.model
+                    ),
+                ));
+            }
+        }
+        diagnostics
+    }
+
+    /// Check the clips every mob names. `clips` holds the clip names of each
+    /// imported rig, for the same reason as in [`Self::check_hitbox_bones`].
+    #[must_use]
+    pub fn check_mob_clips(&self, clips: &BTreeMap<ContentId, Vec<String>>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Definition::Mob(mob) = &entry.definition else {
+                continue;
+            };
+            let known = clips.get(&mob.model);
+            for (field, clip) in mob.animations.named() {
+                if known.is_some_and(|names| names.iter().any(|name| name == clip)) {
+                    continue;
+                }
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::UnresolvedReference,
+                    format!("/entries/{i}/definition/data/animations/{field}"),
+                    format!(
+                        "Animation of {}: rig {} has no clip named {clip:?}",
+                        entry.key, mob.model
+                    ),
+                ));
+            }
+        }
+        diagnostics
+    }
+
+    /// Check each scene clip against the imported rig, including a mob's model.
+    /// A skin-only NPC has no animation rig.
+    #[must_use]
+    pub fn check_scene_clips(&self, clips: &BTreeMap<ContentId, Vec<String>>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Definition::Scene(scene) = &entry.definition else {
+                continue;
+            };
+            for (j, track) in scene.tracks.iter().enumerate() {
+                let Track::Actor { actor, cues } = track else {
+                    continue;
+                };
+                let path = format!("/entries/{i}/definition/data/tracks/{j}");
+                let rig = match actor {
+                    SceneActor::Rig(id) => *id,
+                    SceneActor::Mob(id) => {
+                        let Some(Definition::Mob(mob)) = self.entry(*id).map(|e| &e.definition)
+                        else {
+                            // ContentSet::validate reports missing and mistyped references.
+                            continue;
+                        };
+                        mob.model
+                    }
+                    SceneActor::Npc(_) => {
+                        diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::UnsupportedCombination,
+                            format!("{path}/actor/kind"),
+                            "NPCs have no animation rig. Use a rig or a mob for a scene actor.",
+                        ));
+                        continue;
+                    }
+                };
+                let known = clips.get(&rig);
+                for (k, cue) in cues.iter().enumerate() {
+                    let clip = &cue.value;
+                    if !known.is_some_and(|names| names.contains(clip)) {
+                        diagnostics.push(Diagnostic::error(
+                            DiagnosticCode::UnresolvedReference,
+                            format!("{path}/cues/{k}/value"),
+                            format!(
+                                "Rig {rig} has no clip named {clip:?} for scene {}",
+                                entry.key
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        diagnostics
+    }
 }
 
 /// Escape one dynamic RFC 6901 reference token, before joining it to a path.
@@ -342,6 +494,14 @@ impl Inspect<'_> {
                 ),
             ),
             Some(_) => {}
+        }
+    }
+
+    /// Pieces per stack of an item, 64 if it is not among the entries.
+    pub(crate) fn stack_limit(&self, item: ContentId) -> u8 {
+        match self.definitions.get(&item) {
+            Some(Definition::Item(item)) => item.stack_limit(),
+            _ => 64,
         }
     }
 

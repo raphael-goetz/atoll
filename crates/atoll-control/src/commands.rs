@@ -40,6 +40,21 @@ fn limits(total: Resources, headroom: Resources) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn port_ranges(ports: &[PortRange]) -> Result<Vec<PortRange>, ApiError> {
+    let mut ports = ports.to_vec();
+    ports.sort_by_key(|r| r.first);
+    if ports.is_empty()
+        || ports.iter().any(|r| r.first == 0 || r.last < r.first)
+        || ports.windows(2).any(|p| p[0].last >= p[1].first)
+    {
+        return Err(invalid(
+            "ports",
+            "Supply nonempty, disjoint port ranges above zero",
+        ));
+    }
+    Ok(ports)
+}
+
 fn impact(target: impl ToString, changes: impl Serialize) -> Impact {
     Impact {
         resources: vec![target.to_string()],
@@ -183,17 +198,7 @@ impl Change for RegisterNode {
         scope.network(self.network_id)?;
         name(&self.name)?;
         limits(self.capacity, self.headroom)?;
-        let mut ports = self.ports.clone();
-        ports.sort_by_key(|r| r.first);
-        if ports.is_empty()
-            || ports.iter().any(|r| r.first == 0 || r.last < r.first)
-            || ports.windows(2).any(|p| p[0].last >= p[1].first)
-        {
-            return Err(invalid(
-                "ports",
-                "Supply nonempty, disjoint port ranges above zero",
-            ));
-        }
+        let ports = port_ranges(&self.ports)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
         if self.environment.is_none()
             && (self.enrollment_id.is_some() || s.desired.environments.len() > 1)
@@ -323,6 +328,53 @@ impl Change for CordonNode {
     }
 }
 
+/// Replace the port ranges a node may assign to game servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNodePorts {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Target host.
+    pub node_id: NodeId,
+    /// Inclusive, non-overlapping process port intervals.
+    pub ports: Vec<PortRange>,
+}
+
+impl Change for SetNodePorts {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        let ports = port_ranges(&self.ports)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        if s.desired.assignments.values().any(|a| {
+            a.node_id == self.node_id
+                && !a.phase(&s.observed).terminal()
+                && !ports.iter().any(|r| (r.first..=r.last).contains(&a.port))
+        }) {
+            return Err(conflict(
+                "Keep the ports of running instances, or stop those instances first",
+            ));
+        }
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .ok_or_else(|| missing("Unknown node"))?;
+        let effects = impact(self.node_id, json!({"before": node.ports, "after": ports}));
+        s.dirty = node.ports != ports;
+        node.ports = ports;
+        let output = node.clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
 /// Reserve a template name without publishing mutable contents.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -377,6 +429,10 @@ pub struct PublishTemplate {
 
 impl Change for PublishTemplate {
     type Output = Revision;
+
+    fn component(&self) -> bool {
+        self.manifest.game.is_some()
+    }
 
     fn preview(
         &self,
@@ -453,6 +509,10 @@ pub struct CreateGroup {
     pub placement: Option<crate::PlacementPolicy>,
     /// Optional assertion, required to equal the template's limits.
     pub capacity: Option<Capacity>,
+    /// Kraken environment to follow from the start, like
+    /// `group.content.set`. Not for templates with writable worlds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 impl Change for CreateGroup {
@@ -472,7 +532,7 @@ impl Change for CreateGroup {
             child_id(self.network_id.into_ulid().into(), "group", &self.name).into(),
         );
         let manifest = s.desired.manifest(self.template_id, self.revision)?;
-        let group = Group {
+        let mut group = Group {
             id,
             name: self.name.clone(),
             environment: self.environment.clone(),
@@ -487,9 +547,14 @@ impl Change for CreateGroup {
             counter: None,
             placement: self.placement.clone(),
             canary: None,
+            content: None,
             rollout: None,
             manual: None,
         };
+        if let Some(follow) = &self.follow {
+            let policy = crate::ContentPolicy::new(store, &s.desired, &group, follow, false)?;
+            group.content = Some(policy);
+        }
         if s.desired.groups.insert(id, group).is_some() {
             return Err(conflict("Group already exists"));
         }

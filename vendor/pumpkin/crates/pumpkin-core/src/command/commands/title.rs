@@ -24,6 +24,7 @@ impl CommandExecutor for ClearOrResetExecutor {
         let reset = self.0;
 
         for target in &targets {
+            let _owner = target.take_title();
             target.try_send_client_packet(&CClearTitle::new(reset));
         }
 

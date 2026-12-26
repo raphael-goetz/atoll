@@ -141,7 +141,7 @@ pub(crate) fn read<'de, T: Deserialize<'de>>(
             location.push('/');
             location.push_str(&token);
         }
-        ImportError::invalid(location, "missing or malformed Blockbench field")
+        ImportError::invalid(location, "missing or malformed field")
     })
 }
 

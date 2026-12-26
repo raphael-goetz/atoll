@@ -1,7 +1,10 @@
 use std::{ops::Bound, path::Path, sync::Arc};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use tokio::sync::watch;
 
 use crate::{
@@ -242,6 +245,34 @@ fn visit_rows<K: DeserializeOwned, V: DeserializeOwned>(
     Ok(())
 }
 
+/// Pair keys are JSON arrays, so all keys with one first part lie together.
+fn visit_group_rows<A: Serialize, B: DeserializeOwned, V: DeserializeOwned>(
+    rows: &impl ReadableTable<&'static [u8], (u64, &'static [u8])>,
+    first: &A,
+    limit: usize,
+    mut visit: impl FnMut(B, Record<V>) -> Result<()>,
+) -> Result<()> {
+    let mut prefix = b"[".to_vec();
+    serde_json::to_writer(&mut prefix, first)?;
+    prefix.push(b',');
+    for pair in rows.range(prefix.as_slice()..)?.take(limit) {
+        let (key, row) = pair?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        let (IgnoredAny, key) = serde_json::from_slice(key.value())?;
+        let (version, bytes) = row.value();
+        visit(
+            key,
+            Record {
+                version,
+                value: serde_json::from_slice(bytes)?,
+            },
+        )?;
+    }
+    Ok(())
+}
+
 impl ReadTransaction for Snapshot {
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
         &self,
@@ -254,6 +285,25 @@ impl ReadTransaction for Snapshot {
         let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
             visit_rows(&self.0.open_table(definition)?, visit)?;
+        }
+        Ok(())
+    }
+
+    fn visit_group_prefix<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        limit: usize,
+        visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let definition = table.definition()?;
+        if table.check_schema(self.schema_version(table.name)?)? {
+            visit_group_rows(&self.0.open_table(definition)?, first, limit, visit)?;
         }
         Ok(())
     }
@@ -299,6 +349,25 @@ impl ReadTransaction for WriteTx {
         let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
             visit_rows(&self.tx.open_table(definition)?, visit)?;
+        }
+        Ok(())
+    }
+
+    fn visit_group_prefix<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        limit: usize,
+        visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let definition = table.definition()?;
+        if table.check_schema(self.schema_version(table.name)?)? {
+            visit_group_rows(&self.tx.open_table(definition)?, first, limit, visit)?;
         }
         Ok(())
     }

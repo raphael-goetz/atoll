@@ -61,7 +61,9 @@ full brightness and hosts several matches, see [Hosting arena matches](#hosting-
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
-available when game commands are disabled.
+available when game commands are disabled. The
+[operator console](../../crates/atoll-pumpkin/src/console.rs) then still
+answers `list` and `say`.
 
 The [server features](../../crates/atoll-server/Cargo.toml) select the
 [adapter features](../../crates/atoll-pumpkin/Cargo.toml). The static build
@@ -115,7 +117,8 @@ excluded from the settings report.
   Both non-generating policies refuse explicit generation. Other worker
   counts and queue capacity are positive.
 - Read-only worlds disable both `capabilities.chunk_saving` and `player_data`.
-  With no source they require `empty` and initialize a disposable void world.
+  With no source they require `empty` and initialize a disposable void world,
+  in a lobby with a platform under the spawn.
   Arena keeps changes private. Lobby rejects terrain changes entirely.
   Persistent copy-on-write overlays require a source and a write-capable
   artifact. Conversion requires a separate writable copy with chunk saving
@@ -148,12 +151,26 @@ Atoll checkpoint. Choose a safe spawn on the published terrain. The map must
 already contain `level.dat` and native Pumpkin regions with baked light. Convert
 Anvil on a writable copy before publication. Keep the published directory
 immutable for the process lifetime. Roll out a new snapshot by restarting the
-instance. Without a source, `empty` supplies air for a mapless smoke test.
-There is no floor in that world.
+instance.
+
+Without a source, or with one that stores no overworld chunk, players find a
+[platform](../../crates/atoll-pumpkin/src/lobby/platform.rs) of 9 by 9 stone
+blocks directly under the spawn and nothing else. The bundled lobby of
+`atoll up` starts like this, and so does every deployed lobby: the
+[node](../../crates/atoll-node/src/artifacts.rs) accepts a map in a template
+only for the arena distro. The server writes the platform into a temporary
+world in its data directory before the engine starts, reads it like any other
+map and deletes it at shutdown, so it still generates nothing. After a process
+was killed, its `.atoll-platform-*` folder stays in the data directory and can be
+deleted while the server is stopped. The source is never changed and must not
+contain the data directory. A map with a single chunk anywhere gets no platform, also when
+its spawn is in the air. A spawn on the lowest layer, Y -64, leaves no room for
+one.
 
 The [storage adapter](../../crates/atoll-pumpkin/src/storage.rs) takes a shared
-source lock on Unix and opens regions read-only. No scratch world, instance
-lock file, user cache, player records or checkpoints are written. Access lists
+source lock on Unix and opens regions read-only. Apart from the platform's
+temporary world, no scratch world, instance lock file, user cache, player
+records or checkpoints are written. Access lists
 can be supplied in advance. A managed process with separately pinned Kraken
 content still needs its own writable content cache outside the snapshot.
 With `missing_chunks = "reject"` the spawn chunk must exist at startup.
@@ -168,11 +185,13 @@ capabilities, no player persistence and no built-in commands even in the full
 binary. The three `server.lobby` fields above show the defaults. Spawn is the
 feet block, centered on X and Z. The border width is in blocks, centered on
 spawn, with a minimum of two. Crossing it corrects the client position.
-Falling below the overworld floor returns the player to spawn. Time is fixed
-at 0–23999 ticks and the weather stays clear. Players take no damage and do
-not spend food. Block interactions still reach event handlers so a sign or
-button can act as a trigger. The built-in use, placement, break and explosion
-paths cannot alter the map. The [engine test](../../crates/atoll-pumpkin/src/capabilities/physics.rs)
+A player in the air more than 32 blocks below the spawn returns to it at the
+end of the tick, without damage, and looks as on joining; one who stands on the
+ground there, or rides something that does, stays until the next jump or step
+down. Time is fixed at 0–23999 ticks and the weather stays clear. Players take
+no damage and do not spend food. Block interactions still reach event handlers
+so a sign or button can act as a trigger. The built-in use, placement, break and
+explosion paths cannot alter the map. The [engine test](../../crates/atoll-pumpkin/src/capabilities/physics.rs)
 also attempts placement with a held block and direct lower-level edits.
 
 The server prepares registry and tag frames at startup for the pinned Java
@@ -373,16 +392,18 @@ Use the authenticated principal and its verified Java UUID when requesting a
 visit. Keep the visit handle until the player leaves. The host checks
 `maps.read` and the [branch policy](../../crates/atoll-world/src/access.rs)
 before loading a world. Editing also needs `maps.write` and edit grants for
-the world and every applicable protected region. A block change can update
-neighbors, so restricted builders can observe the branch but cannot change
-it with vanilla tools. The engine restores a player's saved data before
+the world. A block change can update neighbors, so a builder whom one
+protected region bars can observe the branch but cannot change it with vanilla
+tools. [Bulk edits](build-edits.md#regions) stay open to them outside that
+region. The engine restores a player's saved data before
 applying the project role. The interaction gate follows mutable packet
 handlers, and checks for revocation also run on keepalive.
 
 The first visit acquires the branch writer and loads the spawn. Other
 visitors share that load or its error. New flat and void branches use their
 generator. Materialized worlds import from a private export. Conversion
-runs only on the copy. A failed open requires a fresh host. A session
+runs only on the copy. A failed open requires a fresh host, except in a host
+that owns the store alone, which may try again. A session
 selects creative flight and damage, environmental cycles, automatic
 spawning, block ticks, redstone and fluids. Redstone requires block ticks.
 Select a new profile between sessions. Changing one project's settings
@@ -399,8 +420,10 @@ the host retains the checkpoint for explicit recovery.
 
 The [session tests](../../crates/atoll-build/src/tests.rs) use a private
 loopback server. This API is for an embedded host with access to the
-catalog. Managed visit routing, editor commands and Studio controls are
-separate integration work.
+catalog. `atoll up` is one: it hosts the projects of its network in its own
+process, routes `/build open` to them and offers the edits as operations. See
+[How builders reach it](build-edits.md#how-builders-reach-it). A deployed Build
+instance on a node has no project provider. Studio has no page for builds yet.
 
 ## Revisions and live changes
 

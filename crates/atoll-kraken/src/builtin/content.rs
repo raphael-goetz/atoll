@@ -8,10 +8,11 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM};
+use super::{
+    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, Npc, RIG, SCENE, SOUND,
+    SOUND_EMITTER, in_pack,
+};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
-
-const SOUND: &str = "atoll.sound";
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
     row.key
@@ -22,7 +23,11 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 
 // Content keys also forbid segments made up entirely of dots.
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
-    if matches!(row.schema.as_str(), ITEM | BLOCK | FONT | HUD) {
+    if matches!(
+        row.schema.as_str(),
+        ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE
+    ) || in_pack(&row.schema, row.schema_version)
+    {
         key(row)?;
     }
     Ok(())
@@ -47,6 +52,9 @@ pub(super) fn dependencies(
                 Kind::Item => ITEM,
                 Kind::Font => FONT,
                 Kind::Sound => SOUND,
+                Kind::Rig => RIG,
+                Kind::Mob => MOB,
+                Kind::Npc => NPC,
                 _ => {
                     return Err(field_error(
                         id,
@@ -64,6 +72,28 @@ pub(super) fn dependencies(
         .collect()
 }
 
+// The pack needs the look and the boxes, and a map that pins the pack's registry
+// the item. The permission and action stay with the authored entry, which the
+// server reads.
+fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
+    serde_json::from_slice::<super::Furniture>(bytes).map(|piece| {
+        Definition::Furniture(atoll_content::Furniture {
+            item: Some(piece.item),
+            ..piece.shape
+        })
+    })
+}
+
+// Only the look of an NPC goes into the pack. Its text, places and actions
+// stay with the authored entry, which the server reads.
+fn figure(bytes: &[u8]) -> serde_json::Result<Definition> {
+    let npc: Npc = serde_json::from_slice(bytes)?;
+    Ok(Definition::Npc(atoll_content::Npc {
+        skin: npc.skin,
+        slim: npc.slim,
+    }))
+}
+
 impl<S: Storage> Kraken<S> {
     pub(super) fn frozen_content(
         &self,
@@ -73,7 +103,11 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<ContentSet> {
         let mut pending: Vec<_> = graph
             .values()
-            .filter(|row| roots.contains(&row.schema.as_str()))
+            .filter(|row| {
+                roots.contains(&row.schema.as_str())
+                    && (!matches!(row.schema.as_str(), NPC | FURNITURE)
+                        || in_pack(&row.schema, row.schema_version))
+            })
             .map(|row| row.id)
             .collect();
         let mut selected = BTreeSet::new();
@@ -83,7 +117,18 @@ impl<S: Storage> Kraken<S> {
                     .get(&id)
                     .filter(|row| row.id == id && !row.tombstone)
                     .ok_or_else(|| field_error(id, "/id", "select a live release entry"))?;
-                pending.extend(row.dependencies.iter().map(|edge| edge.id));
+                // What a click on an NPC or furniture leads to is no part of
+                // its look.
+                pending.extend(
+                    row.dependencies
+                        .iter()
+                        .filter(|edge| match row.schema.as_str() {
+                            NPC => false,
+                            FURNITURE => edge.schema == ITEM,
+                            _ => true,
+                        })
+                        .map(|edge| edge.id),
+                );
             }
         }
 
@@ -93,7 +138,12 @@ impl<S: Storage> Kraken<S> {
         };
         for id in selected {
             let row = &graph[&id];
-            if row.schema_version != SCHEMA_VERSION {
+            let known = match row.schema.as_str() {
+                NPC => row.schema_version,
+                FURNITURE => FURNITURE_VERSION,
+                _ => SCHEMA_VERSION,
+            };
+            if row.schema_version != known {
                 return Err(field_error(
                     id,
                     "/schema_version",
@@ -116,14 +166,20 @@ impl<S: Storage> Kraken<S> {
                 BLOCK => serde_json::from_slice(&bytes).map(Definition::Block),
                 FONT => serde_json::from_slice(&bytes).map(Definition::Font),
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
+                RIG => serde_json::from_slice(&bytes).map(Definition::Rig),
+                MOB => serde_json::from_slice(&bytes).map(Definition::Mob),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
+                SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
+                SCENE => serde_json::from_slice(&bytes).map(Definition::Scene),
+                FURNITURE => shape(&bytes),
+                NPC => figure(&bytes),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }
             .map_err(|_| field_error(id, "/payload", "invalid release payload"))?;
             content.entries.push(Entry {
                 id,
                 key: key(row)?,
-                schema_version: row.schema_version,
+                schema_version: SCHEMA_VERSION,
                 definition,
             });
         }

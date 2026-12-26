@@ -97,6 +97,17 @@ fn destinations(
             },
         );
     }
+    if network.is_some() && crate::insights::available(catalog) {
+        links.insert(
+            1,
+            Destination {
+                name: "Insights".into(),
+                href: Route::insights(network).to_string(),
+                icon: Glyph::Activity,
+                count: None,
+            },
+        );
+    }
     if network.is_some() && crate::queues::available(catalog) {
         links.insert(
             links.len() - 1,
@@ -107,6 +118,36 @@ fn destinations(
                 count: None,
             },
         );
+    }
+    if network.is_some() && crate::staff::directory_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Live players".into(),
+                href: Route::players(network).to_string(),
+                icon: Glyph::Players,
+                count: None,
+            },
+        );
+    }
+    if network.is_some() && crate::staff::chat_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Chat".into(),
+                href: Route::chat(network).to_string(),
+                icon: Glyph::Chat,
+                count: None,
+            },
+        );
+    }
+    if network.is_some() && crate::games::available(catalog) {
+        links.push(Destination {
+            name: "Games".into(),
+            href: Route::games(network, None).to_string(),
+            icon: Glyph::Play,
+            count: None,
+        });
     }
     crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
@@ -125,6 +166,8 @@ fn destinations(
             count: None,
         });
     }
+    crate::assistant::settings::navigation(network, catalog, &mut links);
+    crate::integrations::navigation(network, catalog, &mut links);
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
@@ -202,6 +245,7 @@ pub(super) fn Workspace(
     let (networks, mut reload_networks) =
         networks::use_directory(installation, catalog, network.map(|_| client), on_expired);
     let groups = use_signal(control::Groups::default);
+    crate::insights::use_filters();
     let switch_network = use_callback(move |()| switcher.set(true));
     let retry = use_callback(move |_| {
         live.write().reconnect();
@@ -233,12 +277,18 @@ pub(super) fn Workspace(
     use_context_provider(|| ShellNavigation(navigate));
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
+        Route::Insights { .. } => ("Insights", Route::insights(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Games { .. } => ("Games", Route::games(network, None)),
+        Route::Players { .. } => ("Live players", Route::players(network)),
+        Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Support { .. } | Route::PlayerStats { .. } => {
             (crate::support::title(&route), route.clone())
         }
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
+        Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
+        Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
             ("Server groups", Route::groups(network))
         }
@@ -255,7 +305,7 @@ pub(super) fn Workspace(
     let mut scope = session.scope();
     if let Route::Kraken { environment, .. } = &route {
         scope.environment =
-            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev")).into();
+            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev"));
     }
     scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
@@ -265,10 +315,16 @@ pub(super) fn Workspace(
     let editor = !matches!(
         route,
         Route::Overview { .. }
+            | Route::Insights { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Games { .. }
+            | Route::Players { .. }
+            | Route::Chat { .. }
             | Route::Support { .. }
             | Route::PlayerStats { .. }
+            | Route::TernSettings { .. }
+            | Route::IntegrationSettings { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

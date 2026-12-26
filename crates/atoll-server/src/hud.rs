@@ -12,50 +12,57 @@ use atoll_ops::{
 };
 use atoll_pack::compiler::release_hud_registry;
 use atoll_pumpkin::{HudContent, HudDeliveryError, HudScope, Huds, RunningEngine};
-use atoll_types::{PlayerId, ReleaseId};
+use atoll_types::{ContentId, PlayerId, ReleaseId};
 
 /// HUD runtime of one managed generation and the slots shown through the relay.
 #[derive(Default)]
 pub(crate) struct Commands {
     huds: Option<Huds>,
+    /// Scene titles can name fonts even when there is no HUD in this release.
+    pub(crate) fonts: BTreeMap<ContentId, String>,
     scopes: BTreeMap<PlayerId, HudScopeId>,
     slots: BTreeMap<(PlayerId, u32), HudHandle>,
 }
 
-/// Load fonts and HUDs from the release's private registry artifact and
-/// install them. Viewers see icons only once the proxy reports the same
-/// release applied; others get the text runs. A release without HUDs
-/// installs nothing.
+/// Load fonts and HUDs from the release's private registry artifact, or from
+/// `staged`, the verified registry of its Java build, and install them.
+/// Viewers see icons only once the proxy reports the same release applied;
+/// others get the text runs. A release without HUDs installs nothing.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
 ) -> Result<Commands> {
     let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT) else {
+    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
         return Ok(Commands::default());
     };
     let registry = release_hud_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    if registry.huds().next().is_none() {
-        return Ok(Commands::default());
-    }
-    let huds = engine
-        .install_huds(HudContent {
-            registry: Arc::new(registry),
-            release: Some(*release),
-            direct_pack: false,
-        })
-        .context("installing HUDs")?;
-    Ok(Commands {
-        huds: Some(huds),
+    let mut commands = Commands {
+        fonts: registry
+            .fonts()
+            .map(|font| (font.id, font.key.to_string()))
+            .collect(),
         ..Commands::default()
-    })
+    };
+    if registry.huds().next().is_some() {
+        commands.huds = Some(
+            engine
+                .install_huds(HudContent {
+                    registry: Arc::new(registry),
+                    release: Some(*release),
+                    direct_pack: false,
+                })
+                .context("installing HUDs")?,
+        );
+    }
+    Ok(commands)
 }
 
 impl Commands {
-    /// The installed runtime, for inspection.
-    #[cfg(test)]
+    /// The installed runtime shared with scene titles.
     pub(crate) fn huds(&self) -> Option<&Huds> {
         self.huds.as_ref()
     }
@@ -215,8 +222,8 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(install(&engine, None)?.huds().is_none());
-        let mut commands = install(&engine, Some(&pinned))?;
+        assert!(install(&engine, None, None)?.huds().is_none());
+        let mut commands = install(&engine, Some(&pinned), None)?;
         assert!(commands.huds().is_some());
         assert!(!commands.handle("say hello")?);
         assert!(commands.handle("atoll:hud {").is_err());
@@ -250,6 +257,34 @@ mod tests {
         bot.wait_for(bar(""), WAIT).await?;
         assert_eq!(commands.huds().map(|h| h.shown(player).len()), Some(0));
         bot.disconnect().await?;
+
+        // A release without the artifact takes the registry of its Java build.
+        let data = root.path().join("staged");
+        let store = Store::open(root.path().join("staged-publisher"))?;
+        let pin = support::provision_with_artifacts(
+            store,
+            NetworkId::generate(),
+            &data,
+            &[],
+            BTreeMap::new(),
+        )
+        .await?;
+        let settings = serde_json::from_value(json!({
+            "consumer":"hub", "environment":"dev", "projection":pin.projection,
+            "required_entry":pin.entry, "schema":MESSAGE
+        }))?;
+        let active = content::load(
+            Some(settings),
+            &data,
+            &Default::default(),
+            Some(pin.release),
+        )
+        .await?
+        .context("no verified release")?;
+        let pinned = (active.view, active.release);
+        assert!(install(&engine, Some(&pinned), None)?.huds().is_none());
+        let staged = install(&engine, Some(&pinned), Some(&pack.registry))?;
+        assert!(staged.huds().is_some());
         engine.shutdown().await?;
         Ok(())
     }

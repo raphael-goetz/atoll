@@ -116,11 +116,20 @@ fn preview_edit(
 ) -> Result<Preview, ApiError> {
     let policy = maps(ctx)?.authorize_edit(tx, &ctx.principal.scope, &ctx.principal.id, &edit)?;
     let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
+    let mut warnings = Vec::new();
+    if let MapEdit::CloneMap { map, branch, .. } | MapEdit::Branch { map, branch, .. } = &edit
+        && maps(ctx)?.is_held(tx, &ctx.principal.scope, *map, branch)?
+    {
+        warnings.push(format!(
+            "Branch \"{branch}\" is open in a build session. The copy is its last saved revision, without what was built since"
+        ));
+    }
     Ok(Preview {
         observed: encode((&observed, policy))?,
         impact: Impact {
             changes: encode(edit)?,
             resources: observed.map.into_iter().map(|id| id.to_string()).collect(),
+            warnings,
             ..Impact::default()
         },
     })

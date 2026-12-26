@@ -34,14 +34,15 @@ fn element(id: &str) -> Option<web_sys::HtmlElement> {
         .ok()
 }
 
-fn focus(_id: &str) {
+pub(crate) fn focus(_id: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(target) = element(_id) {
         let _ = target.focus();
     }
 }
 
-fn reduced_motion() -> bool {
+/// Whether the person asked the system for less motion.
+pub(crate) fn reduced_motion() -> bool {
     #[cfg(target_arch = "wasm32")]
     if let Some(query) = web_sys::window().and_then(|w| {
         w.match_media("(prefers-reduced-motion: reduce)")

@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path};
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::InstanceId;
 
-use crate::{MapStore, Result, WorldError, chunk::ChunkKind, invalid, tree};
+use crate::{MapStore, Placements, Result, WorldError, chunk::ChunkKind, invalid, tree};
 
 /// Maximum decoded bytes in a managed arena delivery, counting shared
 /// payloads each time they will be written to the private world tree.
@@ -27,7 +27,10 @@ impl MapStore {
         let profile = self.pinned_profile(instance, generation, revision)?;
         let objects = self.arena_tree(revision)?;
         self.validate_release(revision, &profile)?;
-        Ok(objects.into_values().collect())
+        // The API pages a long list and compares its digest between pages.
+        let mut objects: Vec<_> = objects.into_values().collect();
+        objects.sort_unstable();
+        Ok(objects)
     }
 
     pub(crate) fn arena_tree(&self, revision: BlobId) -> Result<HashMap<BlobId, Vec<u8>>> {
@@ -80,12 +83,13 @@ impl MapStore {
 
     /// Rebuild the private tree from content-addressed bytes under a trusted
     /// launch directory. Only the exact deployment graph is accepted. Return
-    /// the spawn blocks the engine must load before acknowledging the pin.
+    /// the spawn blocks the engine must load before acknowledging the pin, and
+    /// the models placed in the map.
     pub fn restore_arena(
         revision: BlobId,
         objects: Vec<Vec<u8>>,
         destination: &Path,
-    ) -> Result<Vec<[i32; 3]>> {
+    ) -> Result<(Vec<[i32; 3]>, Placements)> {
         if destination.try_exists()?
             || destination.is_symlink()
             || objects.len() > ARENA_MAP_OBJECTS
@@ -118,6 +122,6 @@ impl MapStore {
             spawns.push(spawn.position.xyz.map(|value| value.floor() as i32));
         }
         maps.write_snapshot(&maps.manifest(revision)?, destination)?;
-        Ok(spawns)
+        Ok((spawns, metadata.placements))
     }
 }

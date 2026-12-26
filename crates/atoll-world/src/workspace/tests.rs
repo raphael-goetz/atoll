@@ -7,11 +7,15 @@ use std::{
     thread,
 };
 
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{
+    BlobId, Storage, Store,
+    edits::{self, EditKind, EditRow, EditState},
+};
+use atoll_types::{OperationId, Timestamp};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
-    Generator, MapRecord, MapStore, Prepared, Workspace, WorldError,
+    Generator, MapRecord, MapStore, MetadataEdit, Prepared, Workspace, WorldError,
     chunk::{Chunk, ChunkKind},
     tree,
 };
@@ -141,6 +145,18 @@ fn writer_and_metadata_races_have_one_winner_and_stale_owner_is_fenced() -> Resu
         maps.close_workspace(&owner),
         Err(WorldError::Conflict)
     ));
+    // The race for the metadata starts when no session holds the branch.
+    assert!(matches!(
+        maps.update_metadata(
+            SCOPE,
+            map.id,
+            "main",
+            first.id(),
+            &maps.metadata(first.id())?
+        ),
+        Err(WorldError::InUse { .. })
+    ));
+    maps.close_workspace(&next)?;
     let change = |max| {
         let mut metadata = maps.metadata(first.id())?;
         metadata.players.max = max;
@@ -193,7 +209,29 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     assert!(maps.stage_directory(&input).is_err());
     let writable = root.join("writable");
     let digest = write_save(&writable, &workspace, &input)?;
-    let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest)?;
+    // An edit of this session belongs to the history from now on.
+    let branch = (SCOPE.to_owned(), map.id.to_string(), "main".to_owned());
+    let number = maps.store.write(|tx| {
+        let row = EditRow {
+            id: OperationId::generate(),
+            actor: "builder".into(),
+            at: Timestamp::now(),
+            generation: workspace.generation(),
+            published: false,
+            switched: None,
+            kind: EditKind::Edit,
+            state: EditState::Done,
+            plan: serde_json::Value::Null,
+            total: 0,
+            batches: Vec::new(),
+            skipped: None,
+            bytes: 0,
+        };
+        edits::start(tx, &branch, first.id(), &row)
+    })?;
+    let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest, None)?;
+    let row = maps.store.read(|tx| edits::get(tx, &branch, number))?;
+    assert!(row.ok_or("the edit is gone")?.published);
     assert!(matches!(
         maps.chunk(id, "minecraft:overworld", ChunkKind::Terrain, 0, 0)?,
         Chunk::Unsupported(_)
@@ -220,7 +258,7 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     let mut objects: Vec<_> = objects.into_values().collect();
     let restored = root.join("restored");
     assert_eq!(
-        MapStore::restore_arena(pinned, objects.clone(), &restored)?,
+        MapStore::restore_arena(pinned, objects.clone(), &restored)?.0,
         [[3, 64, 3]]
     );
     assert_eq!(fs::read(restored.join(region))?, bytes);
@@ -238,13 +276,13 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     )?;
     let digest = write_save(&writable, &workspace, &input)?;
     assert!(matches!(
-        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        maps.checkpoint_writable(&workspace, id, &writable, digest, None),
         Err(WorldError::Nbt { .. })
     ));
     assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, id);
     fs::write(writable.join(".atoll/generation"), "99")?;
     assert!(matches!(
-        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        maps.checkpoint_writable(&workspace, id, &writable, digest, None),
         Err(WorldError::Conflict)
     ));
     Ok(())
@@ -275,7 +313,7 @@ fn failed_save_or_interrupted_transaction_cannot_change_a_head() -> Result {
         let root = root.join("world");
         let digest = write_save(&root, &workspace, &input)?;
         assert!(
-            maps.checkpoint_writable(&workspace, first.id(), &root, digest)
+            maps.checkpoint_writable(&workspace, first.id(), &root, digest, None)
                 .is_err()
         );
         assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, first.id());
@@ -312,5 +350,163 @@ fn abandoned_writer_can_be_recovered_after_restart_without_evicting_a_successor(
         Err(WorldError::Conflict)
     ));
     maps.close_workspace(&owner)?;
+    Ok(())
+}
+
+#[test]
+fn nobody_moves_the_head_of_a_branch_that_a_session_holds() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let first = maps.stage_new(Generator::Flat)?;
+    let map = create(&maps, &first)?.id;
+    let mut metadata = maps.metadata(first.id())?;
+    metadata.players.max += 1;
+    let edit = MetadataEdit {
+        map,
+        branch: "main".into(),
+        revision: first.id(),
+        metadata: metadata.clone(),
+    };
+    let held = |result: crate::Result<()>| matches!(result, Err(WorldError::InUse { branch }) if branch == "main");
+    let observe = || {
+        maps.store
+            .read(|tx| Ok(edit.observe(&maps, tx, SCOPE, "builder")))
+            .unwrap()
+            .map(drop)
+    };
+
+    // Staged before the session opened, committed after it.
+    let staged = edit.prepare(&maps, SCOPE, "builder")?;
+    observe()?;
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    let grant = maps.workspace_grant(&session, "builder")?;
+    assert!(held(observe()));
+    assert!(held(
+        maps.store
+            .write(|tx| Ok(staged.commit(tx)?))
+            .map(drop)
+            .map_err(Into::into)
+    ));
+    assert!(held(
+        maps.update_metadata(SCOPE, map, "main", first.id(), &metadata)
+            .map(drop)
+    ));
+    let dependencies = maps.manifest(first.id())?.dependencies;
+    assert!(held(
+        maps.update_dependencies(SCOPE, map, "main", first.id(), dependencies)
+            .map(drop)
+    ));
+    assert_eq!(maps.get(SCOPE, map)?.revision("main")?, first.id());
+    maps.store.read(|tx| Ok(grant.check(tx)?))?;
+    maps.close_workspace(&session)?;
+    observe()?;
+    maps.update_metadata(SCOPE, map, "main", first.id(), &metadata)?;
+    Ok(())
+}
+
+#[test]
+fn a_session_whose_last_save_did_not_finish_waits_for_a_decision() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let map = create(&maps, &maps.stage_new(Generator::Flat)?)?.id;
+    let unsaved = || {
+        maps.store
+            .read(|tx| Ok(maps.unsaved_session(tx, SCOPE, map, "main")?))
+    };
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    maps.begin_close(&session, "build-a")?;
+    let generation = session.generation();
+    assert_eq!(
+        unsaved()?.map(|row| (row.generation, row.folder)),
+        Some((generation, "build-a".into()))
+    );
+    assert!(matches!(
+        maps.recover_workspace(SCOPE, map, "main", generation),
+        Err(WorldError::Conflict)
+    ));
+    let give_up = |generation| {
+        maps.store
+            .write(|tx| Ok(maps.abandon_session(tx, SCOPE, map, "main", generation)?))
+    };
+    assert!(give_up(generation + 1).is_err());
+    give_up(generation)?;
+    assert_eq!(unsaved()?, None);
+
+    // A save that finishes leaves nothing to decide.
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    maps.begin_close(&session, "build-b")?;
+    maps.close_workspace(&session)?;
+    assert_eq!(unsaved()?, None);
+    Ok(())
+}
+
+#[test]
+fn a_new_host_retires_the_writers_of_its_scope_that_no_save_waits_for() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let first = maps.stage_new(Generator::Flat)?;
+    let killed = create(&maps, &first)?.id;
+    let session = maps.open_workspace(SCOPE, killed, "main")?;
+    assert_eq!(maps.retire_writers("network:other")?, []);
+    let metadata = maps.metadata(first.id())?;
+    let change = || maps.update_metadata(SCOPE, killed, "main", first.id(), &metadata);
+    assert!(matches!(change(), Err(WorldError::InUse { .. })));
+
+    // A save that has begun is not decided by a restart.
+    maps.begin_close(&session, "build-a")?;
+    assert_eq!(maps.retire_writers(SCOPE)?, []);
+    assert!(matches!(change(), Err(WorldError::Unsaved { .. })));
+    let error = atoll_types::ApiError::from(change().unwrap_err());
+    assert!(error.message.contains("build.abandon"), "{error:?}");
+
+    maps.close_workspace(&session)?;
+    let session = maps.open_workspace(SCOPE, killed, "main")?;
+    assert_eq!(
+        maps.retire_writers(SCOPE)?,
+        [(killed, "main".to_owned(), session.generation())]
+    );
+    change()?;
+    Ok(())
+}
+
+#[test]
+fn only_the_checkpoint_that_the_receipt_names_is_kept() -> Result {
+    let temp = tempfile::tempdir()?;
+    let control = temp.path().join(".atoll");
+    let newest = BlobId::digest(b"newest").to_string();
+    for name in [newest.as_str(), "older", ".tmp123"] {
+        fs::create_dir_all(control.join("checkpoints").join(name).join("region"))?;
+    }
+    let left = || -> Result<Vec<_>> {
+        Ok(fs::read_dir(control.join("checkpoints"))?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<std::io::Result<_>>()?)
+    };
+    // Without a receipt nobody knows which one is the newest.
+    assert!(crate::drop_old_checkpoints(temp.path()).is_err());
+    assert_eq!(left()?.len(), 3);
+    fs::write(control.join("generation"), "4")?;
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = 4\ndigest = \"{newest}\"\n"),
+    )?;
+    crate::drop_old_checkpoints(temp.path())?;
+    assert_eq!(left()?, [newest.as_str()]);
+    Ok(())
+}
+
+#[test]
+fn a_world_is_nearly_full_before_it_cannot_be_saved() -> Result {
+    let temp = tempfile::tempdir()?;
+    let world = temp.path();
+    fs::create_dir_all(world.join("region"))?;
+    fs::create_dir_all(world.join(".atoll/checkpoints"))?;
+    let sized = |path: &str, bytes| fs::File::create(world.join(path))?.set_len(bytes);
+    sized("region/a", 900 << 20)?;
+    // Copies of earlier saves do not count.
+    sized(".atoll/checkpoints/old", 900 << 20)?;
+    assert!(!crate::nearly_full(world)?);
+    sized("region/b", 40 << 20)?;
+    assert!(crate::nearly_full(world)?);
     Ok(())
 }

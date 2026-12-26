@@ -45,6 +45,11 @@ impl Schematic {
         Self::read(bytes, &known)
     }
 
+    /// Check an uncompressed document that the caller has written.
+    pub fn from_nbt(bytes: Vec<u8>, known: impl Fn(&str) -> bool) -> Result<Self> {
+        Self::read(bytes, &known)
+    }
+
     fn read(bytes: Vec<u8>, known: &dyn Fn(&str) -> bool) -> Result<Self> {
         let doc = nbt::root(&bytes)?;
         let root = body(&doc)?;

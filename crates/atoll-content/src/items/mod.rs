@@ -55,7 +55,11 @@ pub struct Item {
     /// Base item from the vanilla registry.
     pub material: Key,
     /// Static Java model or rigid Blockbench project for the pack compiler.
-    pub model: AssetRef,
+    /// Without one the item looks like its base material on every client and
+    /// takes no part in the pack's model overrides; it keeps its identity,
+    /// name, lore and behaviors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<AssetRef>,
     /// Overrides applied to the base material.
     #[serde(default)]
     pub components: Box<ItemComponents>,
@@ -313,6 +317,18 @@ pub struct UseCooldown {
 }
 
 impl Item {
+    /// Pieces in one full stack, as the installed item has it.
+    pub(crate) fn stack_limit(&self) -> u8 {
+        let components = &self.components;
+        components.max_stack_size.unwrap_or_else(|| {
+            if components.durability.is_some() {
+                1
+            } else {
+                material(&self.material).map_or(64, |base| base.max_stack_size)
+            }
+        })
+    }
+
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         inspect_tooltip(cx, &self.display_name, &self.lore);
         if self.translations.len() > 64 {
@@ -371,13 +387,17 @@ impl Item {
                 "Use a namespace:node permission of at most 128 lowercase characters",
             );
         }
-        cx.asset("/model", &self.model);
+        if let Some(model) = &self.model {
+            cx.asset("/model", model);
+        }
         cx.at("/components", |cx| self.components.inspect(cx));
     }
 }
 
+/// Whether this is a `namespace:node` permission the server can look up.
 // Pumpkin resolves wildcard parents per dot-separated segment after the colon.
-fn valid_permission(node: &str) -> bool {
+#[must_use]
+pub fn valid_permission(node: &str) -> bool {
     let Some((namespace, path)) = node.split_once(':') else {
         return false;
     };

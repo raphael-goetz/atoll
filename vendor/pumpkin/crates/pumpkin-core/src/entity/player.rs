@@ -440,6 +440,21 @@ fn read_root_vehicle(nbt: &NbtCompound) -> Option<Uuid> {
     ))
 }
 
+/// Place and game mode in the player data, see [`Player::keep_state`].
+const KEPT_TAGS: [&str; 11] = [
+    "Pos",
+    "Rotation",
+    "Motion",
+    "Dimension",
+    "fall_distance",
+    "OnGround",
+    "PortalCooldown",
+    "Invulnerable",
+    "playerGameType",
+    "previousPlayerGameType",
+    "abilities",
+];
+
 fn write_last_death_location(nbt: &mut NbtCompound, dimension: &ResourceLocation, pos: &BlockPos) {
     let mut death_compound = NbtCompound::new();
     death_compound.put_string("dimension", dimension.clone());
@@ -646,8 +661,8 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and levels of the view and simulation tickets a player holds.
-pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+/// View and simulation tickets may have different centers for a remote view.
+pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Vector2<i32>, Option<i8>);
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -703,6 +718,16 @@ pub struct Player {
     pub previous_gamemode: AtomicCell<Option<GameMode>>,
     /// The entity ID of the entity that the player is currently spectating/camera targeting.
     pub camera_target_id: AtomicCell<Option<i32>>,
+    // P140: a host-paired camera exists on this connection only. Never
+    // move the character to it or look it up in the world's entity table.
+    private_camera: AtomicCell<Option<i32>>,
+    // Keep ownership changes and the corresponding packets in the same order.
+    camera_change: Mutex<()>,
+    /// P144: an embedding host may temporarily own the title surface.
+    /// Serialize its compare-and-clear with writes from vanilla commands.
+    pub title_owner: Mutex<Option<Uuid>>,
+    /// What a save writes for place and mode while staff observe on this server (P073).
+    kept_state: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's spawnpoint
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
@@ -769,6 +794,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// P141: optional host view. Only chunk delivery follows this position.
+    pub(crate) view_center: AtomicCell<Option<Vector2<i32>>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1112,6 +1139,10 @@ impl Player {
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
+            private_camera: AtomicCell::new(None),
+            camera_change: Mutex::new(()),
+            title_owner: Mutex::new(None),
+            kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
@@ -1158,6 +1189,7 @@ impl Player {
             experience_points: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            view_center: AtomicCell::new(None),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
@@ -1720,6 +1752,8 @@ impl Player {
             return;
         }
 
+        // Wait for any in-flight view change before reading its watcher set.
+        self.clean_up_chunk_tickets(&world.level);
         let cylindrical = self.watched_section.load();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
@@ -1736,10 +1770,6 @@ impl Player {
         );
 
         let level = &world.level;
-
-        // Release tickets before retention checks so the last departing player's
-        // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
-        self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
         let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
@@ -1793,12 +1823,13 @@ impl Player {
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((center, view_level, sim_level)) = held.take() {
+        self.view_center.store(None);
+        if let Some((center, view_level, body, sim_level)) = held.take() {
             if let Some(view) = view_level {
                 lock.remove_ticket(center, view);
             }
             if let Some(sim) = sim_level {
-                lock.remove_ticket(center, sim);
+                lock.remove_ticket(body, sim);
             }
         }
         lock.send_change();
@@ -1808,6 +1839,14 @@ impl Player {
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
         crate::world::chunker::update_position(self);
+    }
+
+    /// Stream terrain around a host-selected position without teleporting the
+    /// player. Pass None to resume streaming around the character.
+    pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
+        if self.view_center.swap(center) != center && !self.client.closed() {
+            crate::world::chunker::update_position(self);
+        }
     }
 
     pub fn change_world_chunks(
@@ -3167,6 +3206,7 @@ impl Player {
     }
 
     pub fn show_title(&self, text: &TextComponent, mode: &TitleMode) {
+        let _owner = (!matches!(mode, TitleMode::ActionBar)).then(|| self.take_title());
         match mode {
             TitleMode::Title => {
                 self.client.try_enqueue_packet_editioned(
@@ -3207,7 +3247,25 @@ impl Player {
         }
     }
 
+    /// Keep this guard until the title update is queued.
+    pub fn take_title(&self) -> std::sync::MutexGuard<'_, Option<Uuid>> {
+        let mut owner = self
+            .title_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owner.take().is_some() {
+            // A partial command (subtitle or times) must not inherit the
+            // host's title or its extended lifetime. Keep the guard through
+            // both the reset and the caller's replacement packet.
+            self.try_send_client_packet(&pumpkin_protocol::java::client::play::CClearTitle::new(
+                true,
+            ));
+        }
+        owner
+    }
+
     pub fn send_title_animation(&self, fade_in: i32, stay: i32, fade_out: i32) {
+        let _owner = self.take_title();
         self.try_enqueue_packet_editioned(
             &CTitleAnimation::new(fade_in, stay, fade_out),
             &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
@@ -3766,6 +3824,10 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
+            // Movement packets cannot report landing while the host owns the view.
+            if self.private_camera.load().is_some() {
+                client.reset_flying_ticks();
+            }
             if client.client_is_floating.load(Ordering::Relaxed)
                 && !allow_flight
                 && !may_fly
@@ -3858,9 +3920,11 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
-        if let Some(camera_id) = self.camera_target_id.load() {
+        if let Some(camera_id) = self.camera_target_id.load()
+            && self.private_camera.load() != Some(camera_id)
+        {
             if camera_id == self.entity_id() {
-                self.camera_target_id.store(None);
+                self.reset_camera_if(camera_id);
             } else {
                 let world = self.world();
                 if let Some(target) = world.get_entity_or_part(camera_id) {
@@ -3874,8 +3938,7 @@ impl Player {
                     }
                 } else {
                     // Target no longer exists, reset camera back to player
-                    self.camera_target_id.store(None);
-                    self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+                    self.reset_camera_if(camera_id);
                 }
             }
         }
@@ -3941,7 +4004,10 @@ impl Player {
             }
         }
 
-        let player_chunk = self.get_entity().chunk_pos.load();
+        let player_chunk = self
+            .view_center
+            .load()
+            .unwrap_or_else(|| self.get_entity().chunk_pos.load());
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
@@ -4726,22 +4792,86 @@ impl Player {
         self.living_entity.entity.entity_id
     }
 
+    /// Attach to a display already paired by the host. A spectator already
+    /// following another target keeps it. The host owns the display lifetime.
+    pub fn attach_private_camera(&self, id: i32) -> bool {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(java) = self.client.java() else {
+            return false;
+        };
+        if id == self.entity_id()
+            || java.connection_state.load() != pumpkin_protocol::ConnectionState::Play
+            || self.private_camera.load().is_some()
+            || self.camera_target_id.load().is_some()
+        {
+            return false;
+        }
+        self.private_camera.store(Some(id));
+        self.camera_target_id.store(Some(id));
+        if !java.try_send_packet(&CSetCamera::new(id.into())) {
+            self.camera_target_id.store(None);
+            self.private_camera.store(None);
+            return false;
+        }
+        java.reset_flying_ticks();
+        true
+    }
+
+    /// Return the camera only if the host still owns it. A later spectator
+    /// command or game mode change takes precedence.
+    pub fn release_private_camera(&self, id: i32) {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.private_camera.load() == Some(id) {
+            if self
+                .camera_target_id
+                .compare_exchange(Some(id), None)
+                .is_ok()
+                && self.client.java().is_some_and(|java| {
+                    !java.is_closed()
+                        && java.connection_state.load() == pumpkin_protocol::ConnectionState::Play
+                })
+            {
+                self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+            }
+            self.private_camera.store(None);
+        }
+    }
+
     /// Sets the player's camera target entity ID.
     /// If `target_id` matches the player's own entity ID, resets the camera back to the player.
     pub fn set_camera_entity_id(&self, target_id: i32) {
-        if target_id == self.entity_id() {
-            self.camera_target_id.store(None);
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.camera_target_id
+            .store((target_id != self.entity_id()).then_some(target_id));
+        self.try_send_client_packet(&CSetCamera::new(target_id.into()));
+    }
+
+    fn reset_camera_if(&self, expected: i32) {
+        let _guard = self
+            .camera_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .camera_target_id
+            .compare_exchange(Some(expected), None)
+            .is_ok()
+        {
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
-        } else {
-            self.camera_target_id.store(Some(target_id));
-            self.try_send_client_packet(&CSetCamera::new(target_id.into()));
         }
     }
 
     /// Resets the player's camera back to their own perspective.
     pub fn reset_camera(&self) {
-        self.camera_target_id.store(None);
-        self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        self.set_camera_entity_id(self.entity_id());
     }
 
     /// Gets the entity ID of the entity that the player's camera is currently attached to,
@@ -7325,6 +7455,115 @@ impl Player {
         if self.world().level.static_world.is_some() {
             return false;
         }
+        self.change_gamemode(gamemode)
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<NbtCompound>> {
+        self.kept_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps the current place and game mode for every later save, whatever a staff
+    /// observation changes until [`Self::release_state`]. What is recorded already
+    /// stays; a repeated call only adds what is missing (P073).
+    pub fn keep_state(&self) {
+        // The write itself puts the recorded values on top.
+        let mut now = NbtCompound::new();
+        EntityBase::write_nbt(self, &mut now);
+        now.child_tags.retain(|key, _| KEPT_TAGS.contains(&&**key));
+        *self.kept() = Some(now);
+    }
+
+    /// The game mode [`Self::keep_state`] recorded, while it is kept (P073).
+    pub fn kept_gamemode(&self) -> Option<GameMode> {
+        self.kept()
+            .as_ref()
+            .and_then(|kept| kept.get_int("playerGameType"))
+            .and_then(|mode| GameMode::try_from(mode).ok())
+    }
+
+    /// The recorded place as dimension, position, yaw and pitch, once it is known (P073).
+    pub fn kept_place(&self) -> Option<(String, Vector3<f64>, f32, f32)> {
+        let kept = self.kept();
+        let kept = kept.as_ref()?;
+        let position = kept.get_list("Pos")?;
+        let axis = |index: usize| position.get(index).and_then(NbtTag::extract_double);
+        let position = Vector3::new(axis(0)?, axis(1)?, axis(2)?);
+        let rotation = kept.get_list("Rotation").unwrap_or_default();
+        let angle = |index: usize| rotation.get(index).and_then(NbtTag::extract_float);
+        Some((
+            kept.get_string("Dimension")?.to_owned(),
+            position,
+            angle(0).unwrap_or(0.0),
+            angle(1).unwrap_or(0.0),
+        ))
+    }
+
+    /// Records a place and game mode instead of the ones the player had, for a player
+    /// without a usable record (P073).
+    pub fn keep_place(&self, world: &World, position: Vector3<f64>, yaw: f32, mode: GameMode) {
+        let mut abilities = Abilities::default();
+        abilities.set_for_gamemode(mode);
+        let mut kept = self.kept();
+        let kept = kept.get_or_insert_with(NbtCompound::new);
+        abilities.write_nbt(kept);
+        kept.put_int("playerGameType", mode as i32);
+        kept.put_string("Dimension", world.dimension.minecraft_name.to_string());
+        kept.put(
+            "Pos",
+            NbtTag::List(vec![
+                position.x.into(),
+                position.y.into(),
+                position.z.into(),
+            ]),
+        );
+        kept.put("Rotation", NbtTag::List(vec![yaw.into(), 0.0f32.into()]));
+    }
+
+    /// A spectator that staff observation put into this mode. Others are not told
+    /// that it joined or left (P075).
+    pub fn is_observing(&self) -> bool {
+        self.is_spectator() && self.kept().is_some()
+    }
+
+    /// Joins as a hidden spectator. Called after the player data was read and before
+    /// the player enters a world, so no other client is ever sent its body (P074).
+    pub(crate) fn join_observing(&self) {
+        self.keep_state();
+        if !self.has_played_before.load(Ordering::Relaxed)
+            && let Some(kept) = self.kept().as_mut()
+        {
+            // The first spawn is chosen later. The next `keep_state` records it.
+            for place in ["Pos", "Rotation", "Motion", "Dimension"] {
+                kept.child_tags.remove(place);
+            }
+        }
+        self.gamemode.store(GameMode::Spectator);
+        self.abilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_for_gamemode(GameMode::Spectator);
+        self.living_entity
+            .entity
+            .no_physics
+            .store(true, Ordering::Relaxed);
+        self.tab_list_listed.store(false, Ordering::Relaxed);
+    }
+
+    /// Saves store the actual place and game mode again (P073).
+    pub fn release_state(&self) {
+        *self.kept() = None;
+    }
+
+    /// Changes the game mode for a staff observation, also in a static world (P072).
+    /// Only the embedding host's observation hook calls this. Commands, plugins and
+    /// everything else keep [`Self::set_gamemode`], which a static world refuses.
+    pub fn set_observer_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
+        self.change_gamemode(gamemode)
+    }
+
+    fn change_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
         // We could send the same gamemode without any problems. But why waste bandwidth?
         // assert_ne!(
         //    self.gamemode.load(),
@@ -7390,9 +7629,10 @@ impl Player {
             crate::enchantment::EnchantmentHelper::run_location_changed_effects(&**self);
         }
 
-        if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
-            self.camera_target_id.store(None);
-            self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
+        if gamemode != GameMode::Spectator
+            && let Some(id) = self.camera_target_id.load()
+        {
+            self.reset_camera_if(id);
         }
 
         self.living_entity.entity.invulnerable.store(
@@ -8270,12 +8510,32 @@ impl Player {
     }
 
     pub fn on_handled_screen_closed(&self) {
-        let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
+        let current_screen_handler = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        self.screen_closed(current_screen_handler);
+    }
 
+    /// The client closed a window. A late close of a window the server has
+    /// already replaced leaves the current one open.
+    pub fn on_window_closed(&self, window_id: i32) {
+        let current_screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let sync_id = current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id();
+        if i32::from(sync_id) == window_id {
+            self.screen_closed(current_screen_handler);
+        }
+    }
+
+    fn screen_closed(&self, current_screen_handler: SharedScreenHandler) {
         let window_type = {
             let mut handler = current_screen_handler
                 .lock()
@@ -8305,15 +8565,20 @@ impl Player {
             player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .copy_shared_slots(current_screen_handler.clone());
         }
 
-        *self
+        // `on_closed` and the event above can make another thread open the
+        // next screen. Reset only the screen that was closed here.
+        let mut current = self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if Arc::as_ptr(&current).cast::<()>() == Arc::as_ptr(&current_screen_handler).cast::<()>() {
+            *current = self.player_screen_handler.clone();
+            drop(current);
+            self.open_container_pos.store(None);
+        }
         self.bedrock_mount_screen.store(None);
     }
 
@@ -8630,11 +8895,13 @@ impl Player {
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
         drop(screen_handler_temp);
-        self.on_screen_handler_opened(&screen_handler);
+        // Current before its contents are sent: this can run beside the tick,
+        // which would drop a fast answer to a window it does not know yet.
         *self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+        self.on_screen_handler_opened(&screen_handler);
         self.open_container_pos.store(None);
     }
 
@@ -8758,11 +9025,13 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            screen_handler_arc
+            let mut screen_handler = screen_handler_arc
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
-            return;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !screen_handler.serves_spectators() {
+                screen_handler.sync_state();
+                return;
+            }
         }
 
         if !can_use {
@@ -8942,6 +9211,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Another thread replaced the window since the check above.
+        if screen_handler.sync_id() != sync_id {
+            return;
+        }
+
         if let Some(hook) = server.item_hook.get()
             && !crate::item::hooks::allow_click(hook.as_ref(), self, &*screen_handler, &packet)
         {
@@ -8963,8 +9237,19 @@ impl Player {
             self.as_ref(),
         );
 
+        let slots = screen_handler.get_behaviour().slots.len();
+        let mut unknown = 0_usize;
         for (key, value) in packet.array_of_changed_slots {
-            screen_handler.set_received_hash(key as usize, value);
+            match usize::try_from(key) {
+                Ok(key) if key < slots => screen_handler.set_received_hash(key, value),
+                _ => unknown += 1,
+            }
+        }
+        if unknown > 0 {
+            // Once per packet, which can name 256 of them.
+            warn!(
+                "Click names {unknown} changed slots that do not exist, available slots: {slots}"
+            );
         }
 
         screen_handler.set_received_cursor_hash(packet.carried_item);
@@ -9867,6 +10152,11 @@ impl EntityBase for Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
+        if let Some(kept) = self.kept().as_ref() {
+            for (key, tag) in &kept.child_tags {
+                nbt.put(key, tag.clone());
+            }
+        }
     }
 
     #[expect(clippy::too_many_lines)]

@@ -14,8 +14,7 @@ wit-bindgen.workspace = true
 # Reads `cargo metadata` in the license test.
 serde_json.workspace = true
 
-# Test guests for the game host. `cargo xtask` never ships them; the host's
-# tests build them for `wasm32-wasip2` into a subdirectory of the target dir.
+# Test guests for the game host. The host's tests build them for `wasm32-wasip2` into a subdirectory of the target dir.
 [[example]]
 name = "test_game"
 crate-type = ["cdylib"]
@@ -27,6 +26,22 @@ crate-type = ["cdylib"]
 # Uses every part of the standard library; the host's tests play it.
 [[example]]
 name = "skirmish"
+crate-type = ["cdylib"]
+
+# Reference minigames (step 93). They read maps, kits and texts from settings.
+# `cargo xtask games` builds these three for release: they are the components
+# of the game templates.
+[[example]]
+name = "capture"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ring"
+crate-type = ["cdylib"]
+
+# The lobby parkour course, played as a game on an arena match.
+[[example]]
+name = "parkour"
 crate-type = ["cdylib"]
 
 [lints]

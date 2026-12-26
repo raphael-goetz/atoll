@@ -5,7 +5,10 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use atoll_store::{ReadTransaction, Table, WriteTransaction};
+use atoll_store::{
+    ReadTransaction, Table, WriteTransaction,
+    insights::{self, Fact},
+};
 use atoll_types::{
     AccountId, ApiError, AppealId, CaseId, ErrorCode, NetworkId, Timestamp,
     chat::{CaseSnapshot, MessageId, Outcome},
@@ -165,6 +168,17 @@ pub enum EventKind {
         by: AccountId,
         /// Outcome applied to the sanction.
         outcome: crate::appeals::Outcome,
+    },
+    /// Ownership moved without the previous assignee: a moderator took over
+    /// from someone who can no longer moderate, or a directory manager
+    /// reassigned or released the case.
+    Reassigned {
+        /// Who made the change.
+        by: AccountId,
+        /// Previous assignee, absent when the case was open.
+        from: Option<AccountId>,
+        /// New assignee, absent when the case was released.
+        to: Option<AccountId>,
     },
 }
 
@@ -367,6 +381,28 @@ pub(crate) fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<()
     Ok(())
 }
 
+// All lifecycle changes, including appeals, update the unresolved count in
+// the same transaction. Privacy edits only redact already resolved cases.
+pub(crate) fn save(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    case: &Case,
+    version: Option<u64>,
+    at: Timestamp,
+) -> Result<(), ApiError> {
+    tx.put(CASES, &(network, case.id), case, version)?;
+    insights::case(
+        tx,
+        network,
+        case.id,
+        case.revision,
+        case.created_at,
+        case.status != Status::Resolved,
+        at,
+    )?;
+    Ok(())
+}
+
 fn charge(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
@@ -515,6 +551,15 @@ fn file(
             evidence,
         },
     )?;
+    if statements > 0 {
+        insights::record(
+            tx,
+            network,
+            (case.id, case.revision),
+            filing.at,
+            Fact::RepeatReport,
+        )?;
+    }
     for reference in references {
         push(
             &mut case,
@@ -581,7 +626,7 @@ fn file(
         };
         crate::notify::case(tx, network, &case, change, filing.at)?;
     }
-    tx.put(CASES, &(network, case.id), &case, version)?;
+    save(tx, network, &case, version, filing.at)?;
     Ok(Filed {
         case_id: case.id,
         created,
@@ -643,6 +688,9 @@ pub fn list(
 pub enum Edit {
     /// Take ownership of an open case.
     Claim,
+    /// Take ownership from this assignee. The caller verified in the same
+    /// transaction that they can no longer moderate the network.
+    TakeOver(AccountId),
     /// Add a staff note.
     Comment(String),
     /// Close the case as its assignee.
@@ -662,7 +710,7 @@ pub fn edit(
 ) -> Result<Case, ApiError> {
     let row = tx.get(CASES, &(network, id))?.ok_or_else(missing)?;
     let mut case = row.value;
-    if matches!(change, Edit::Claim)
+    if matches!(change, Edit::Claim | Edit::TakeOver(_))
         && case.status == Status::Claimed
         && case.assignee == Some(staff)
     {
@@ -677,16 +725,17 @@ pub fn edit(
             if case.status != Status::Open {
                 return Err(conflict());
             }
-            // The issuer of an appealed sanction never handles its appeal.
-            if appeal
-                .as_ref()
-                .is_some_and(|appeal| appeal.excluded.contains(&staff))
-            {
-                return Err(crate::appeals::not_independent());
-            }
+            independent(appeal.as_ref(), staff)?;
             case.status = Status::Claimed;
             case.assignee = Some(staff);
             push(&mut case, at, EventKind::Claimed { by: staff })?;
+        }
+        Edit::TakeOver(from) => {
+            if case.status != Status::Claimed || case.assignee != Some(from) {
+                return Err(conflict());
+            }
+            independent(appeal.as_ref(), staff)?;
+            hand_over(&mut case, staff, Some(staff), at)?;
         }
         Edit::Comment(text) => {
             let text = self::text(&text, MAX_COMMENT)?;
@@ -725,8 +774,102 @@ pub fn edit(
             close(tx, network, &case)?;
         }
     }
-    tx.put(CASES, &(network, id), &case, Some(row.version))?;
+    save(tx, network, &case, Some(row.version), at)?;
     Ok(case)
+}
+
+// The issuer of an appealed sanction never handles its appeal.
+fn independent(appeal: Option<&crate::appeals::Appeal>, staff: AccountId) -> Result<(), ApiError> {
+    if appeal.is_some_and(|appeal| appeal.excluded.contains(&staff)) {
+        return Err(crate::appeals::not_independent());
+    }
+    Ok(())
+}
+
+fn hand_over(
+    case: &mut Case,
+    by: AccountId,
+    to: Option<AccountId>,
+    at: Timestamp,
+) -> Result<(), ApiError> {
+    let from = case.assignee.take();
+    case.assignee = to;
+    case.status = if to.is_some() {
+        Status::Claimed
+    } else {
+        Status::Open
+    };
+    push(case, at, EventKind::Reassigned { by, from, to })
+}
+
+/// Check that an unresolved case can go to `to`, or back to the open cases.
+pub fn check_reassign(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    case: &Case,
+    to: Option<AccountId>,
+) -> Result<(), ApiError> {
+    if case.status == Status::Resolved {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The case is resolved. Only an open or claimed case has an assignee to change",
+        ));
+    }
+    match to {
+        Some(staff) if case.status == Status::Claimed && case.assignee == Some(staff) => {
+            Err(invalid("assignee: this account already handles the case"))
+        }
+        Some(staff) => independent(crate::appeals::pending(tx, network, case)?.as_ref(), staff),
+        None if case.status == Status::Open => Err(invalid(
+            "assignee: nobody handles this case, so it cannot be released",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Give an unresolved case to `to`, or release it, as a directory manager.
+/// The caller checks the manager's grant and the rights of `to`.
+pub fn reassign(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    id: CaseId,
+    expected_revision: u64,
+    by: AccountId,
+    to: Option<AccountId>,
+    at: Timestamp,
+) -> Result<Case, ApiError> {
+    let row = tx.get(CASES, &(network, id))?.ok_or_else(missing)?;
+    let mut case = row.value;
+    if case.revision != expected_revision {
+        return Err(conflict());
+    }
+    check_reassign(tx, network, &case, to)?;
+    hand_over(&mut case, by, to, at)?;
+    save(tx, network, &case, Some(row.version), at)?;
+    Ok(case)
+}
+
+/// Release every case `from` has claimed in this network. Returns their IDs.
+pub fn release_claims(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    by: AccountId,
+    from: AccountId,
+    at: Timestamp,
+) -> Result<Vec<CaseId>, ApiError> {
+    let mut held = Vec::new();
+    visit(tx, network, |case| {
+        if case.status == Status::Claimed && case.assignee == Some(from) {
+            held.push(case.id);
+        }
+    })?;
+    for id in &held {
+        let row = tx.get(CASES, &(network, *id))?.ok_or_else(missing)?;
+        let mut case = row.value;
+        hand_over(&mut case, by, None, at)?;
+        save(tx, network, &case, Some(row.version), at)?;
+    }
+    Ok(held)
 }
 
 // A case reopened by an appeal is not in the open index. Never remove the

@@ -37,9 +37,13 @@ web-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The local stand-in for a model provider; tests never call a real model.
+atoll-ai = { workspace = true, features = ["fake"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
+atoll-chat.workspace = true
 atoll-kraken.workspace = true
+atoll-moderation.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true
 reqwest.workspace = true

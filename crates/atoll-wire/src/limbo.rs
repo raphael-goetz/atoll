@@ -28,7 +28,11 @@ use pumpkin_protocol::{
         server::config::SConfigPong,
     },
 };
-use pumpkin_util::{GameMode, math::vector3::Vector3, text::TextComponent};
+use pumpkin_util::{
+    GameMode,
+    math::vector3::Vector3,
+    text::{TextComponent, click::ClickEvent},
+};
 use uuid::Uuid;
 
 use crate::{CURRENT_MC_VERSION, WireError, decode, encode, read_varint};
@@ -170,6 +174,20 @@ pub fn status(text: &str) -> Result<Vec<u8>, WireError> {
     ))
 }
 
+/// Display a literal notice that ends in a clickable `action`. A click puts
+/// `command` into the player's chat field and sends nothing.
+pub fn suggestion(text: &str, action: &str, command: &str) -> Result<Vec<u8>, WireError> {
+    let action = TextComponent::text(action.to_owned())
+        .underlined()
+        .click_event(ClickEvent::SuggestCommand {
+            command: command.to_owned().into(),
+        });
+    encode(&CSystemChatMessage::new(
+        &TextComponent::text(text.to_owned()).add_child(action),
+        false,
+    ))
+}
+
 /// Disconnect a player in play with a plain reason.
 pub fn disconnect(reason: &str) -> Result<Vec<u8>, WireError> {
     encode(&CPlayDisconnect::new(&TextComponent::text(
@@ -280,6 +298,14 @@ mod tests {
             PlayPacket::SystemMessage(reason.into())
         );
         assert_eq!(notice.last(), Some(&0)); // Protocol 779's overlay flag.
+        let line = suggestion("Hello ", "[Reply]", "/support ")?;
+        assert_eq!(
+            decode_play(&line)?,
+            PlayPacket::SystemMessage("Hello [Reply]".into())
+        );
+        for part in ["suggest_command", "/support "] {
+            assert!(line.windows(part.len()).any(|w| w == part.as_bytes()));
+        }
         Ok(())
     }
 

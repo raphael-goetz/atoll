@@ -2,18 +2,22 @@
 //! rows, decorative stacks and the action ID of each clickable slot) and the
 //! engine shows it in a generic chest window. Stacks never move: every click,
 //! drag, shift-click, hotbar swap, throw and clone is answered with a full
-//! resync. Only a plain left click on a slot with an action, made against the
-//! window state the server sent last, reports that action, once, together
-//! with the server-owned view revision. Patch P064 exposes the state ID the
-//! client clicked against.
+//! resync. Only a plain left click on a slot with an action, made against
+//! contents that offered the current actions, reports that action, once,
+//! together with the server-owned view revision. Patch P064 exposes the state
+//! ID the client clicked against.
 
 use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use atoll_types::PlayerId;
+use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{entity::player::Player, server::Server};
 use pumpkin_data::{
     data_component_impl::{CustomNameImpl, ItemModelImpl},
@@ -29,9 +33,14 @@ use pumpkin_inventory::{
     slot::NormalSlot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
-use pumpkin_util::{GameMode, text::TextComponent};
+use pumpkin_util::{
+    GameMode,
+    permission::{Permission, PermissionDefault},
+    text::TextComponent,
+};
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::{EngineError, RunningEngine};
@@ -71,6 +80,7 @@ pub enum MenuEventKind {
     /// A valid click on a slot bound to this action.
     Action(u32),
     /// A click was refused: stale, not a plain click, or on an unbound slot.
+    /// Clicks above the player's allowance report nothing at all.
     Refused,
     /// The viewer closed the window or another window replaced it.
     Closed,
@@ -81,7 +91,8 @@ pub enum MenuEventKind {
 pub struct MenuEvent {
     /// Viewer.
     pub player: PlayerId,
-    /// Server-owned view revision the event refers to.
+    /// Server-owned view revision the event refers to. Never used twice, so
+    /// a late event of a closed window cannot match a newer one.
     pub revision: u64,
     /// Outcome.
     pub kind: MenuEventKind,
@@ -104,6 +115,26 @@ pub enum MenuError {
     Invalid(&'static str),
 }
 
+/// Permission node to open a menu with an item or from another menu. Granted
+/// by default. Deny it per player with [`RunningEngine::set_player_permission`].
+pub const OPEN_PERMISSION: &str = "atoll:menu.open";
+
+/// Permission node to send a game event with a menu click. Granted by default,
+/// deniable per player like [`OPEN_PERMISSION`].
+pub const EMIT_PERMISSION: &str = "atoll:menu.emit";
+
+/// Permission node to be moved to another group with a menu click. Granted by
+/// default, deniable per player like [`OPEN_PERMISSION`].
+pub const TRANSFER_PERMISSION: &str = "atoll:menu.transfer";
+
+/// Permission node to start an approved operation with a menu click. Granted
+/// by default, deniable per player like [`OPEN_PERMISSION`].
+pub const OPERATION_PERMISSION: &str = "atoll:menu.operation";
+
+/// Permission node to receive a kit with a menu click. Granted by default,
+/// deniable per player like [`OPEN_PERMISSION`].
+pub const KIT_PERMISSION: &str = "atoll:menu.kit";
+
 /// What this server knows about a viewer, for text bound in a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuViewer {
@@ -113,6 +144,65 @@ pub struct MenuViewer {
     pub spectator: bool,
     /// Players on this server, the viewer included.
     pub server_online: usize,
+    /// Client locale as a canonical tag such as `de-AT`.
+    pub locale: Option<String>,
+}
+
+/// Menu actions one player may cause per second.
+const RATE: f64 = 10.0;
+
+/// Actions a player who paused may cause at once.
+const BURST: f64 = 10.0;
+
+/// Shortest time between two log lines about one player over the limit.
+const REPORT: Duration = Duration::from_secs(30);
+
+struct Allowance {
+    left: f64,
+    at: Instant,
+    dropped: u32,
+    reported: Option<Instant>,
+}
+
+/// What each player may still cause. Checked before anything is queued, since
+/// all players of a server share the queues behind it.
+#[derive(Default)]
+struct Limits(Mutex<HashMap<Uuid, Allowance>>);
+
+impl Limits {
+    fn admit(&self, player: Uuid, now: Instant) -> bool {
+        let mut players = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !players.contains_key(&player) {
+            // Whoever was quiet this long has a full allowance again.
+            players.retain(|_, a| now.saturating_duration_since(a.at) < REPORT);
+        }
+        let allowance = players.entry(player).or_insert(Allowance {
+            left: BURST,
+            at: now,
+            dropped: 0,
+            reported: None,
+        });
+        let passed = now.saturating_duration_since(allowance.at).as_secs_f64();
+        allowance.left = (allowance.left + passed * RATE).min(BURST);
+        allowance.at = now;
+        if allowance.left >= 1.0 {
+            allowance.left -= 1.0;
+            return true;
+        }
+        allowance.dropped = allowance.dropped.saturating_add(1);
+        if allowance
+            .reported
+            .is_none_or(|last| now.saturating_duration_since(last) >= REPORT)
+        {
+            warn!(
+                dropped = allowance.dropped,
+                "a player causes too many menu actions, the excess is ignored"
+            );
+            allowance.dropped = 0;
+            allowance.reported = Some(now);
+        }
+        false
+    }
 }
 
 /// Cloneable handle to the menu runtime of one engine.
@@ -120,7 +210,9 @@ pub struct MenuViewer {
 pub struct Menus {
     server: Weak<Server>,
     events: mpsc::UnboundedSender<MenuEvent>,
-    open: Arc<Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>>,
+    open: Arc<OpenMenus>,
+    revisions: Arc<AtomicU64>,
+    limits: Arc<Limits>,
 }
 
 impl std::fmt::Debug for Menus {
@@ -129,15 +221,56 @@ impl std::fmt::Debug for Menus {
     }
 }
 
+/// The open menu of each viewer, removed when its window closes.
+#[derive(Default)]
+struct OpenMenus(Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>);
+
+impl OpenMenus {
+    // Never lock a handler while holding this: a closing handler comes here.
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Arc<Mutex<MenuHandler>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forget a closed handler, but not the one that replaced it.
+    fn forget(&self, viewer: PlayerId, closed: *const ()) {
+        let mut open = self.lock();
+        if open
+            .get(&viewer.0)
+            .is_some_and(|handler| address(handler) == closed)
+        {
+            open.remove(&viewer.0);
+        }
+    }
+}
+
+fn address<T: ?Sized>(handler: &Arc<Mutex<T>>) -> *const () {
+    Arc::as_ptr(handler).cast()
+}
+
+/// Whether the engine still shows this handler to the player.
+fn is_current(player: &Player, handler: &Arc<Mutex<MenuHandler>>) -> bool {
+    let current = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    address(&current) == address(handler)
+}
+
 struct MenuHandler {
+    this: Weak<Mutex<MenuHandler>>,
+    open: Weak<OpenMenus>,
     behaviour: ScreenHandlerBehaviour,
     inventory: Arc<SimpleInventory>,
     actions: BTreeMap<usize, u32>,
+    /// Oldest engine state ID a click may name. Raised when the actions
+    /// change and by every click that ran one, so none runs twice.
+    since: i32,
     revision: u64,
     rows: u8,
     title: Json,
     viewer: PlayerId,
     events: mpsc::UnboundedSender<MenuEvent>,
+    limits: Arc<Limits>,
     closed: bool,
 }
 
@@ -153,9 +286,17 @@ fn window(rows: u8) -> Option<WindowType> {
     })
 }
 
+fn locale(player: &Player) -> Option<String> {
+    let raw = player.config.load().locale.replace('_', "-");
+    atoll_content::rich_text::normalize_locale(&raw)
+}
+
 fn component(json: &Json) -> Result<TextComponent, MenuError> {
     serde_json::from_value(json.clone()).map_err(|_| MenuError::Invalid("text component"))
 }
+
+/// Engine state IDs count up to this value and start again at 0.
+const STATES: i32 = 0x7fff;
 
 type Rendered = (Vec<(usize, ItemStack)>, BTreeMap<usize, u32>);
 
@@ -181,6 +322,8 @@ fn render(view: &MenuView) -> Result<Rendered, MenuError> {
             stack.set_data_component(ItemModelImpl {
                 id: model.clone().into(),
             });
+            // Otherwise the item hook refuses clicks on a custom item's model.
+            stack.set_data_component(crate::items::icon());
         }
         stacks.push((index, stack));
         if let Some(action) = slot.action {
@@ -197,6 +340,26 @@ impl MenuHandler {
         }
         for (index, stack) in stacks {
             self.inventory.set_stack(index, stack);
+        }
+    }
+
+    fn state(&self) -> i32 {
+        self.behaviour.revision.load(Ordering::Relaxed) as i32 & STATES
+    }
+
+    /// Whether the actions are still those the client saw in this state.
+    fn is_fresh(&self, click: i32) -> bool {
+        let age = |state: i32| self.state().wrapping_sub(state) & STATES;
+        (0..=STATES).contains(&click) && age(click) <= age(self.since)
+    }
+
+    /// Send the contents. Clicks against earlier ones stay valid only if
+    /// asked for, and not long enough for the state counter to come round.
+    fn sync(&mut self, keep: bool) {
+        self.sync_state();
+        let state = self.state();
+        if !keep || state.wrapping_sub(self.since) & STATES > STATES / 2 {
+            self.since = state;
         }
     }
 
@@ -226,6 +389,11 @@ impl ScreenHandler for MenuHandler {
         &mut self.behaviour
     }
 
+    /// Games offer menus to eliminated players.
+    fn serves_spectators(&self) -> bool {
+        true
+    }
+
     fn quick_move(&mut self, _: &dyn InventoryPlayer, _: i32) -> ItemStack {
         ItemStack::EMPTY.clone()
     }
@@ -237,13 +405,16 @@ impl ScreenHandler for MenuHandler {
         action_type: SlotActionType,
         _: &dyn InventoryPlayer,
     ) {
-        let current = self.behaviour.revision.load(Ordering::Relaxed) as i32;
-        let fresh = self.behaviour.click_revision.take() == Some(current);
+        let click = self.behaviour.click_revision.take();
+        let fresh = click.is_some_and(|click| self.is_fresh(click));
         let action =
             (fresh && action_type == SlotActionType::Pickup && button == 0 && slot_index >= 0)
                 .then(|| self.actions.get(&(slot_index as usize)).copied())
                 .flatten();
-        self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        let admitted = self.limits.admit(self.viewer.0, Instant::now());
+        if admitted {
+            self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        }
         // Undo every client prediction: the cursor stays empty and no stack
         // leaves its slot, in the menu or in the player's inventory.
         *self
@@ -251,7 +422,7 @@ impl ScreenHandler for MenuHandler {
             .cursor_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
-        self.sync_state();
+        self.sync(!admitted || action.is_none());
     }
 
     fn on_closed(&mut self, _: &dyn InventoryPlayer) {
@@ -261,6 +432,9 @@ impl ScreenHandler for MenuHandler {
             .cursor_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        if let Some(open) = self.open.upgrade() {
+            open.forget(self.viewer, self.this.as_ptr().cast());
+        }
         if !self.closed {
             self.closed = true;
             self.emit(MenuEventKind::Closed);
@@ -290,10 +464,54 @@ impl Menus {
             name: player.gameprofile.name.clone(),
             spectator: player.gamemode.load() == GameMode::Spectator,
             server_online: self.server()?.get_player_count(),
+            locale: locale(&player),
         })
     }
 
-    /// Open a menu, replacing any open window. Returns view revision 1.
+    /// Take one action from a player's allowance of ten a second, which
+    /// clicks use too. Ask before queueing work a player caused another way,
+    /// and drop it on `false`. Logs at most one line per player and 30 s.
+    pub fn admit(&self, player: PlayerId) -> bool {
+        self.limits.admit(player.0, Instant::now())
+    }
+
+    /// Whether an online player holds a permission node now.
+    pub fn allows(&self, viewer: PlayerId, node: &str) -> bool {
+        let (Ok(server), Ok(player)) = (self.server(), self.player(viewer)) else {
+            return false;
+        };
+        let level = player.permission_lvl.load();
+        server
+            .permission_manager
+            .has_permission(&viewer.0, node, level)
+    }
+
+    /// Send one line of system chat to a player who is still here.
+    pub fn tell(&self, player: PlayerId, text: &str) {
+        if let Ok(player) = self.player(player) {
+            player.send_system_message(&TextComponent::text(text.to_owned()));
+        }
+    }
+
+    /// Whether the player's client has this release's base pack. The proxy
+    /// reports it per connection. A server without a proxy that delivers
+    /// packs cannot know and assumes that players have the pack.
+    pub fn sees_pack(&self, player: PlayerId, release: Option<ReleaseId>) -> bool {
+        self.server().is_ok_and(|server| {
+            server.pack_channel.get().is_none()
+                || release.is_some_and(|release| {
+                    crate::packs::current(&server, player)
+                        .is_some_and(|gate| gate.base_usable(release))
+                })
+        })
+    }
+
+    fn next_revision(&self) -> u64 {
+        self.revisions.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Open a menu, replacing any open window. Returns its view revision.
+    /// Revisions increase over all windows of this runtime.
     pub fn open(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let window = window(view.rows).ok_or(MenuError::Invalid("rows"))?;
@@ -306,15 +524,20 @@ impl Menus {
         behaviour.allow_grab_items = false;
         behaviour.allow_put_items = false;
         behaviour.container_slots = inventory.size();
+        let revision = self.next_revision();
         let mut handler = MenuHandler {
+            this: Weak::new(),
+            open: Arc::downgrade(&self.open),
             behaviour,
             inventory: Arc::clone(&inventory),
             actions,
-            revision: 1,
+            since: 0,
+            revision,
             rows: view.rows,
             title: view.title.clone(),
             viewer,
             events: self.events.clone(),
+            limits: Arc::clone(&self.limits),
             closed: false,
         };
         for i in 0..inventory.size() {
@@ -324,36 +547,43 @@ impl Menus {
         let own: Arc<dyn Inventory> = Arc::<PlayerInventory>::clone(&player.inventory);
         handler.add_player_slots(&own);
         handler.fill(stacks);
-        let handler = Arc::new(Mutex::new(handler));
-        self.open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(viewer.0, Arc::clone(&handler));
-        let shared: Arc<Mutex<dyn ScreenHandler>> = handler;
+        let handler = Arc::new_cyclic(|this| {
+            handler.this = Weak::clone(this);
+            Mutex::new(handler)
+        });
+        self.open.lock().insert(viewer.0, Arc::clone(&handler));
+        let shared: Arc<Mutex<dyn ScreenHandler>> = handler.clone();
         player.open_handled_screen_direct(shared, &title);
-        Ok(1)
+        if self.player(viewer).is_err() {
+            // The viewer left meanwhile, so nothing closes this window.
+            self.open.forget(viewer, address(&handler));
+            return Err(MenuError::Offline);
+        }
+        Ok(revision)
     }
 
     /// Replace the contents of the open menu in place, for a page switch,
     /// a locale change or an updated binding. A different row count or
-    /// title reopens the window, since the client cannot retitle one. Returns the new view revision. Clicks
-    /// made against the previous contents are refused.
+    /// title reopens the window, since the client cannot retitle one.
+    /// Returns the new view revision. Clicks made against the previous
+    /// contents are refused.
     pub fn update(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        self.replace(viewer, view, false)
+    }
+
+    /// Like [`Menus::update`], for new values on the same page. A click the
+    /// client made before it saw them still counts, unless the actions of the
+    /// slots changed or the window had to be reopened.
+    pub fn refresh(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        self.replace(viewer, view, true)
+    }
+
+    fn replace(&self, viewer: PlayerId, view: &MenuView, keep: bool) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let player = self.player(viewer)?;
-        let handler = self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&viewer.0)
-            .cloned()
-            .ok_or(MenuError::NotOpen)?;
-        let current = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if Arc::as_ptr(&current).cast::<()>() != Arc::as_ptr(&handler).cast::<()>() {
+        let handler = self.open.lock().get(&viewer.0).cloned();
+        let handler = handler.ok_or(MenuError::NotOpen)?;
+        if !is_current(&player, &handler) {
             return Err(MenuError::NotOpen);
         }
         let mut menu = handler.lock().unwrap_or_else(PoisonError::into_inner);
@@ -361,68 +591,99 @@ impl Menus {
             return Err(MenuError::NotOpen);
         }
         if menu.rows != view.rows || menu.title != view.title {
-            let revision = menu.revision + 1;
             menu.closed = true;
             drop(menu);
-            self.open(viewer, view)?;
-            return self.set_revision(viewer, revision);
+            return self.open(viewer, view);
         }
-        menu.revision += 1;
+        menu.revision = self.next_revision();
+        let keep = keep && menu.actions == actions;
         menu.actions = actions;
         menu.fill(stacks);
-        menu.sync_state();
+        menu.sync(keep);
         Ok(menu.revision)
     }
 
-    fn set_revision(&self, viewer: PlayerId, revision: u64) -> Result<u64, MenuError> {
-        let handler = self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&viewer.0)
-            .cloned()
-            .ok_or(MenuError::NotOpen)?;
-        handler
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .revision = revision;
-        Ok(revision)
-    }
-
-    /// Close the open menu of this runtime, if any.
+    /// Close the open menu of this runtime, if any. Any other window the
+    /// viewer has open stays.
     pub fn close(&self, viewer: PlayerId) -> Result<(), MenuError> {
+        let handler = self.open.lock().remove(&viewer.0);
         let player = self.player(viewer)?;
-        if self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&viewer.0)
-            .is_some()
-        {
+        if handler.is_some_and(|handler| is_current(&player, &handler)) {
             player.close_handled_screen();
         }
         Ok(())
+    }
+
+    /// Number of viewers with an open menu.
+    pub fn viewer_count(&self) -> usize {
+        self.open.lock().len()
     }
 }
 
 impl RunningEngine {
     /// The client locale of an online player as a canonical tag such as `de-AT`.
     pub fn player_locale(&self, player: PlayerId) -> Option<String> {
-        let player = self.server.get_player_by_uuid(player.0)?;
-        let raw = player.config.load().locale.replace('_', "-");
-        atoll_content::rich_text::normalize_locale(&raw)
+        locale(&*self.server.get_player_by_uuid(player.0)?)
     }
 
     /// Start the menu runtime. Events of every menu arrive on the receiver.
     pub fn install_menus(&self) -> (Menus, mpsc::UnboundedReceiver<MenuEvent>) {
+        for (node, description) in [
+            (
+                OPEN_PERMISSION,
+                "Open a menu with an item or from another menu",
+            ),
+            (EMIT_PERMISSION, "Send a game event with a menu click"),
+            (
+                TRANSFER_PERMISSION,
+                "Move to another group with a menu click",
+            ),
+            (
+                OPERATION_PERMISSION,
+                "Start an approved operation with a menu click",
+            ),
+            (KIT_PERMISSION, "Receive a kit with a menu click"),
+        ] {
+            // A second installation finds the node registered already.
+            let _ = self
+                .server
+                .permission_manager
+                .register_permission(Permission::new(node, description, PermissionDefault::Allow));
+        }
         let (events, receiver) = mpsc::unbounded_channel();
         (
             Menus {
                 server: Arc::downgrade(&self.server),
                 events,
                 open: Arc::default(),
+                revisions: Arc::default(),
+                limits: Arc::default(),
             },
             receiver,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_player_gets_a_burst_then_a_steady_rate_and_others_their_own() {
+        let limits = Limits::default();
+        let (busy, calm) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let start = Instant::now();
+        // 500 tries spread over one second.
+        let admitted = (0..500)
+            .filter(|i| limits.admit(busy, start + Duration::from_millis(i * 2)))
+            .count();
+        assert!((19..=20).contains(&admitted), "{admitted}");
+        assert!(limits.admit(calm, start + Duration::from_secs(1)));
+
+        // Quiet players are forgotten when a new one arrives.
+        let later = start + Duration::from_secs(60);
+        assert!(limits.admit(Uuid::from_u128(3), later));
+        let players = limits.0.lock().unwrap();
+        assert_eq!(players.len(), 1);
     }
 }

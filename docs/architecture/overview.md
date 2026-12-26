@@ -71,7 +71,7 @@ Kraken owns authored definitions. Live capacity, player progress, sanctions and 
 | External agent to control plane | Model Context Protocol (MCP) tools, resources and prompts via `atoll-mcp` and rmcp. Local clients use authenticated profiles over standard input and output. |
 | Control, node and child | Scoped node tokens authorize assignments and reports over the same API. A child authenticates its local registration, reports its generation, release, players, tick rate and memory, and acknowledges drain, save and stop. |
 | Player, proxy and backend | Java Edition 26.4.1, protocol 779, with Velocity modern forwarding on backend login. The initial resource-pack format is 104 ([ADR-0003](../adr/0003-minecraft-versions.md)). |
-| Kraken, consumers and players | Ordered WebSocket snapshots and changes with acknowledgements. HTTP serves immutable artifacts by digest. Minecraft pack responses carry a per-push UUID. |
+| Kraken, consumers and players | Ordered WebSocket snapshots and changes with acknowledgements. HTTP serves immutable artifacts by digest. Minecraft pack responses carry the UUID of the pushed layer, unique on the connection. |
 | Game and host | Rust guests use `atoll-game-sdk` and versioned WIT imports. Only granted host functions are available. |
 
 The operation and trust contracts are in [ADR-0005](../adr/0005-operation-registry.md), [ADR-0010](../adr/0010-proxy-and-admission.md), [ADR-0011](../adr/0011-ai-clients.md) and [ADR-0013](../adr/0013-security-and-privacy.md). Server registration and acknowledgements follow [docs/requirements/cloud.md](../requirements/cloud.md), CL-008–018.
@@ -178,7 +178,7 @@ sequenceDiagram
 | Content update is missed or corrupt | Replay after the last generation or fetch a fresh snapshot. Keep the last compatible cache and show its age. Withhold readiness if required policy or content is unavailable. | KR-021–029 |
 | Audit commit or event delivery fails | Abort the mutation on audit failure. After commit, retry outbox delivery by stable event ID. | [ADR-0004](../adr/0004-storage.md), [ADR-0013](../adr/0013-security-and-privacy.md) |
 | Guest traps or exceeds its budget | Stop that match, release its resources and keep sibling matches running. | [ADR-0009](../adr/0009-game-authoring.md) |
-| Telemetry falls behind | Bound queues, report gaps and keep simulation running. `atoll-observe` exposes local tracing and metrics plus a Prometheus text endpoint. | [ADR-0014](../adr/0014-observability.md) |
+| Telemetry falls behind | Bound queues, report gaps and keep simulation running. `atoll-observe` provides local tracing and metrics and can render them as Prometheus text. No process serves that text over the network yet. | [ADR-0014](../adr/0014-observability.md) |
 
 Requirement IDs above refer to the linked [network](../requirements/network.md), [cloud](../requirements/cloud.md) and [Kraken](../requirements/cms.md) contracts.
 

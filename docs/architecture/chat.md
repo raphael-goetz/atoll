@@ -48,7 +48,9 @@ attempt. The authority evaluates both directions of visibility and blocking
 in one read transaction, including party mutes and message preferences
 for private contacts. The response carries only permitted references and
 the current party ID when applicable. A failed request permits no send.
-The listener also applies the recipient's Java chat mode and text filtering.
+The listener also applies the recipient's Java chat mode: "Commands Only" and
+"Hidden" receive no player chat. The client's text filtering flag changes
+nothing, see [the flag](#text-filtering-requested-by-the-client).
 
 ### Secure chat across switches
 
@@ -155,9 +157,12 @@ authority, which answers only for a player the requester may see.
 
 ## Chat that backends produce
 
-Every message a player authors passes one pipeline exactly once before any
+A message a player authors passes one pipeline exactly once before any
 player sees it. That pipeline belongs to the component that owns delivery to
-the player's client, whichever way the message was produced:
+the player's client, whichever way the message was produced. The one exception
+is `/msg` with its aliases `/tell` and `/w` on a standalone server, where
+players log in without a proxy: the engine delivers it itself, without
+filter rules, quotas or evidence.
 
 | Producer | Standalone server | Backend behind a proxy |
 | --- | --- | --- |
@@ -165,6 +170,7 @@ the player's client, whichever way the message was produced:
 | `/me` | Engine adapter, shown as `* name body` | Proxy command, public route, relayed like public chat |
 | `/say` from a player | Engine adapter, shown as `[name] body` | Refused by the backend |
 | `/teammsg`, `/tm` | Engine adapter, team members only, shown as `[team] <name> body` | Refused by the backend |
+| `/msg`, `/tell`, `/w` | Engine, no pipeline and no filter | Proxy command, direct route |
 | Extension or game send in a player's name | `RunningEngine::chat_as` | Refused by the backend |
 | Console, command block, game system messages | Not player chat: no pipeline | Not player chat: no pipeline |
 
@@ -266,9 +272,9 @@ timestamp or mismatched epoch receives no callback.
   body. Keep decoration separate from signed content. Never sign a replacement
   on a player's behalf or reinterpret a signed command as signed public chat.
 - Use `Unsigned` for permitted unsigned sources. `Modified` covers rewritten
-  bodies and masking, including recipient-specific masking. Render these as
-  literal unsigned or system output. Never send the unmasked body alongside a
-  mask, including as a signed fallback, hover field or translation argument.
+  bodies and masking by a filter rule. Render these as literal unsigned or
+  system output. Never send the unmasked body alongside a mask, including as a
+  signed fallback, hover field or translation argument.
 - Maintain signed ordering and acknowledgement state across backend changes,
   including suppressed messages. Reject late packets from former generations.
   Do not reset the chain, fabricate receipts or replay a previously accepted
@@ -340,6 +346,18 @@ The rolling flood window spans channels. A repeat fingerprint is specific to
 the sender and canonical channel, including replies. Full tracking tables deny
 new entries until space expires.
 
+### Text filtering requested by the client
+
+A Java client sends a text filtering flag with its settings. It copies the
+flag from the profanity filter of the player's Microsoft account, where it is
+often on. In Atoll the flag masks nothing: the player reads what everybody
+else reads. Only a `mask` rule of the network's filter masks a message. It
+replaces the whole message, not single words, and does so for every recipient
+alike. The rules apply to every message that passes the pipeline, which leaves
+out [`/msg` on a standalone server](#chat-that-backends-produce). Add a rule
+with `chat.config.update`, or in [`[server.chat]`](../../crates/atoll-server/README.md#standalone-public-chat)
+on a standalone server.
+
 ## Evidence lifecycle
 
 Attach `pipeline.history()` to the correct network's authenticated request
@@ -372,6 +390,13 @@ that reporter. The owned case copy includes the outcomes, exact displays,
 audiences, capture and preservation times and a BLAKE3 digest. Never send the
 case copy to the reporter. Missing and expired references are unavailable.
 Step 84 owns atomic case persistence, integrity checks and review access.
+An [erasure](privacy.md#durability-and-erasure) commits a row in
+`chat.erasures`. Every registry read applies it first, and every listener
+applies it with its next policy refresh, about once a second: the player's
+messages leave the buffers, their reference leaves the recipient lists of
+other messages, and nothing of theirs is captured again. Text that others
+wrote stays. Messages waiting in the relay for another proxy are dropped too.
+The row is pruned after 25 hours, when no window can reach back.
 Restarting the process discards ordinary buffers and local quota state. Preserved case copies follow the [case retention](cases.md#retention-and-erasure).
 
 ## Reproduce the checks

@@ -30,8 +30,10 @@
 pub mod backup;
 mod blob;
 mod dump;
+pub mod edits;
 mod embedded;
 mod error;
+pub mod insights;
 mod migrations;
 mod outbox;
 
@@ -107,6 +109,48 @@ pub trait ReadTransaction {
     ) -> Result<()>
     where
         K::Owned: DeserializeOwned;
+
+    /// Visit only the rows whose pair key starts with `first`, in encoded key
+    /// order, such as those of one network. Adapters read no other rows; this
+    /// default filters a full visit.
+    fn visit_group<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        self.visit_group_prefix(table, first, usize::MAX, visit)
+    }
+
+    /// Get at most the first `limit` rows of a group in encoded key order.
+    /// The embedded adapter stops reading as soon as the limit is reached.
+    fn visit_group_prefix<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        limit: usize,
+        mut visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let wanted = serde_json::to_vec(first)?;
+        let mut count = 0;
+        self.visit(table, |(group, key): (A, B), row| {
+            if count < limit && serde_json::to_vec(&group)? == wanted {
+                visit(key, row)?;
+                count += 1;
+            }
+            Ok(())
+        })
+    }
 
     /// Collect a small typed table. Prefer [Self::visit] for large data sets.
     fn scan<K: ToOwned + ?Sized, V: DeserializeOwned>(

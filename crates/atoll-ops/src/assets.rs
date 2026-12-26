@@ -19,6 +19,7 @@ use atoll_pack::assets::{
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
+use atoll_world::chunk::schematic::Schematic;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,6 +51,8 @@ pub enum AssetUse {
     Model,
     /// A Blockbench project (`.bbmodel`).
     Blockbench,
+    /// A Sponge v3 schematic for the build tools (`.schem`).
+    Schematic,
 }
 
 impl AssetUse {
@@ -59,6 +62,7 @@ impl AssetUse {
             Self::Sound => ".ogg",
             Self::Model => ".json",
             Self::Blockbench => ".bbmodel",
+            Self::Schematic => ".schem",
         }
     }
 
@@ -67,6 +71,8 @@ impl AssetUse {
         let lower = name.to_ascii_lowercase();
         Some(if lower.ends_with(".bbmodel") {
             Self::Blockbench
+        } else if lower.ends_with(".schem") {
+            Self::Schematic
         } else if lower.ends_with(".ogg") {
             Self::Sound
         } else if lower.ends_with(".json") {
@@ -179,7 +185,8 @@ pub fn library_hashes(
         .unwrap_or_default())
 }
 
-/// Path and digest of every asset in a scope, for pack compilation.
+/// Path and digest of every asset in a scope that a pack can contain, for pack
+/// compilation. Schematics are for the build tools only.
 pub fn bindings(
     tx: &impl ReadTransaction,
     scope: &str,
@@ -190,10 +197,34 @@ pub fn bindings(
             row.value
                 .paths
                 .into_values()
+                .filter(|a| a.kind != AssetKind::Schematic)
                 .map(|a| (a.path, a.hash))
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Bind a path without the upload pipeline.
+#[cfg(test)]
+pub(crate) fn bind(store: &atoll_store::Store, scope: &str, path: &str, bytes: &[u8]) -> BlobId {
+    use atoll_store::{Storage, WriteTransaction};
+
+    let hash = store.blobs().put(bytes).unwrap();
+    let summary = AssetSummary {
+        path: path.into(),
+        hash,
+        kind: AssetKind::Texture,
+        used_as: AssetUse::Texture,
+        size: bytes.len() as u64,
+    };
+    store
+        .write(|tx| {
+            let mut index = tx.get(INDEX, scope)?.map(|r| r.value).unwrap_or_default();
+            index.paths.insert(path.into(), summary.clone());
+            tx.put(INDEX, scope, &index, None)
+        })
+        .unwrap();
+    hash
 }
 
 /// Assets of a scope that fit one use, newest path order, bounded.
@@ -266,6 +297,9 @@ fn declared(used_as: AssetUse, grid: Option<GlyphGrid>) -> Result<DeclaredKind<'
         AssetUse::Sound => DeclaredKind::Sound,
         AssetUse::Model => DeclaredKind::Model,
         AssetUse::Blockbench => DeclaredKind::Blockbench,
+        AssetUse::Schematic => {
+            return Err(invalid("A schematic is not part of a resource pack"));
+        }
     })
 }
 
@@ -314,6 +348,15 @@ fn validate(
     used_as: AssetUse,
     grid: Option<GlyphGrid>,
 ) -> Result<Checked, ApiError> {
+    if used_as == AssetUse::Schematic {
+        let record = schematic_record(bytes)?;
+        blobs.put(bytes).map_err(|_| unavailable())?;
+        return Ok(Checked {
+            record,
+            findings: Vec::new(),
+            textures: Vec::new(),
+        });
+    }
     let pipeline = AssetPipeline::new(blobs);
     let record = pipeline
         .ingest(bytes, declared(used_as, grid)?, &Limits::default())
@@ -388,6 +431,25 @@ fn validate(
     Ok(checked)
 }
 
+/// Check a schematic file. Whether its blocks exist is known only to the
+/// server that pastes it.
+pub(crate) fn schematic_record(bytes: &[u8]) -> Result<AssetRecord, ApiError> {
+    if bytes.len() > Limits::default().max_bytes {
+        return Err(invalid("The schematic exceeds the asset size limit"));
+    }
+    let schematic = Schematic::import(bytes, |_| true)
+        .map_err(|error| invalid(format!("The schematic was rejected: {error}")))?;
+    Ok(AssetRecord {
+        hash: BlobId::digest(bytes),
+        kind: AssetKind::Schematic,
+        size: bytes.len() as u64,
+        metadata: AssetMetadata::Schematic {
+            size: schematic.size(),
+            data_version: schematic.data_version(),
+        },
+    })
+}
+
 /// Library path of a texture embedded in the project at `model`, for example
 /// `demo:textures/lantern/wood.png` for `demo:models/lantern.bbmodel`.
 fn texture_path(model: &str, name: &str, index: usize, numbered: bool) -> String {
@@ -440,7 +502,7 @@ impl Operation for Register {
     const NAME: &'static str = "asset.register";
     const SUMMARY: &'static str =
         "Validate an uploaded file and add it to the network's asset library";
-    const DESCRIPTION: &'static str = "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.";
+    const DESCRIPTION: &'static str = "Checks the file for its declared use (texture, font, sound, model JSON, Blockbench project or schematic) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.";
     const CAPABILITY: &'static str = "content.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -507,6 +569,101 @@ fn insert(
     Ok(())
 }
 
+/// Refuse assets beyond the count or the byte quota of a library.
+fn check_room(
+    ctx: &Context,
+    index: &Index,
+    added: usize,
+    replaced: u64,
+    incoming: u64,
+) -> Result<(), ApiError> {
+    if index.paths.len().saturating_add(added) > MAX_ASSETS {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!("A network can hold at most {MAX_ASSETS} assets"),
+        ));
+    }
+    let quota = uploads::Uploads::from_context(ctx).limits().asset_quota;
+    if index
+        .bytes
+        .saturating_sub(replaced)
+        .saturating_add(incoming)
+        > quota
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "The asset library of this network would exceed its {} quota",
+                uploads::human(quota)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Check that the library can take a schematic at this path. Returns the
+/// version of the asset it would replace.
+pub(crate) fn check_schematic(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    path: &str,
+    record: &AssetRecord,
+    replace: bool,
+) -> Result<Option<u64>, ApiError> {
+    check_path(path, AssetUse::Schematic)?;
+    let scope = &ctx.principal.scope;
+    let current = existing(tx, scope, path)?;
+    if current.is_some() && !replace {
+        return Err(occupied(path));
+    }
+    let index = tx
+        .get(INDEX, scope.as_str())?
+        .map(|r| r.value)
+        .unwrap_or_default();
+    let replaced = current.as_ref().map_or(0, |row| row.value.size);
+    let added = usize::from(current.is_none());
+    check_room(ctx, &index, added, replaced, record.size)?;
+    Ok(current.map(|row| row.version))
+}
+
+/// Enter a schematic whose bytes are already in the shared blob store.
+pub(crate) fn insert_schematic(
+    ctx: &Context,
+    tx: &mut WriteTx,
+    path: String,
+    record: &AssetRecord,
+    replace: bool,
+) -> Result<AssetEntry, ApiError> {
+    let scope = ctx.principal.scope.as_str();
+    let mut index = tx.get(INDEX, scope)?.map(|r| r.value).unwrap_or_default();
+    let entry = AssetEntry {
+        path,
+        hash: record.hash,
+        kind: record.kind,
+        used_as: AssetUse::Schematic,
+        size: record.size,
+        metadata: record.metadata.clone(),
+        findings: Vec::new(),
+        textures: Vec::new(),
+        file_name: None,
+        registered_at: Timestamp::now(),
+        registered_by: ctx.principal.id.clone(),
+    };
+    insert(tx, scope, &mut index, &entry, replace)?;
+    tx.put(INDEX, scope, &index, None)?;
+    Ok(entry)
+}
+
+/// Digest and bytes of a schematic in a scope's library.
+pub fn schematic(store: &Store, scope: &str, path: &str) -> Result<(BlobId, Vec<u8>), ApiError> {
+    let asset = store.read(|tx| Ok(find(tx, scope, Some(path), None)?))?;
+    if asset.kind != AssetKind::Schematic {
+        return Err(invalid("This asset is not a schematic"));
+    }
+    let bytes = store.blobs().get(asset.hash).map_err(|_| unavailable())?;
+    Ok((asset.hash, bytes))
+}
+
 impl Mutation for Register {
     fn prepare(&self, ctx: &Context, input: &RegisterInput) -> Result<Context, ApiError> {
         let store = store(ctx)?;
@@ -538,7 +695,8 @@ impl Mutation for Register {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "Select a network before registering assets",
-            ));
+            )
+            .with_guidance(crate::context::NETWORK_ADVICE));
         }
         let upload = uploads::observe(tx, &ctx.principal, input.upload)?;
         let current = existing(tx, scope, &input.path)?;
@@ -577,27 +735,7 @@ impl Mutation for Register {
             incoming = incoming.saturating_add(texture.record.size);
             paths.push(path.to_owned());
         }
-        if index.paths.len().saturating_add(added) > MAX_ASSETS {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!("A network can hold at most {MAX_ASSETS} assets"),
-            ));
-        }
-        let quota = uploads::Uploads::from_context(ctx).limits().asset_quota;
-        if index
-            .bytes
-            .saturating_sub(replaced)
-            .saturating_add(incoming)
-            > quota
-        {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!(
-                    "The asset library of this network would exceed its {} quota",
-                    uploads::human(quota)
-                ),
-            ));
-        }
+        check_room(ctx, &index, added, replaced, incoming)?;
         Ok(Preview {
             observed: json!({
                 "upload": upload,

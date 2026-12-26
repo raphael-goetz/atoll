@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use atoll_ops::{
     Context, Preview,
     auth::{AgentPolicy, AgentRules, Change, GetAgentPolicy, Query},
+    build::MAPS_AUDIT,
 };
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::ApiError;
@@ -21,15 +22,17 @@ use crate::{
 
 const POLICY: Table<Option<Scope>, AgentRules> = Table::new("auth.agent_policy", 1);
 
-/// Staff approvals and credential management are never transferable.
+/// Staff approvals and credential management are never transferable. Nor is
+/// naming the application that proves Discord accounts.
 pub(super) fn delegable(grant: &str) -> bool {
     !(grant.starts_with("auth.")
         || grant.starts_with("audit.")
         || grant.starts_with("privacy.")
         || grant.starts_with("players.")
+        || roles::private_target(grant)
         || matches!(
             grant,
-            "ops.production" | "plans.approve" | "webhooks.private"
+            MAPS_AUDIT | "cms.audit" | "ops.production" | "plans.approve" | "discord.manage"
         ))
 }
 

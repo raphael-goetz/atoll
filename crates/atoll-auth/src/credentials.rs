@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::{
-    AccountState, Authenticator, Issued, Scope, Service, Source, TokenInfo, TokenKind,
+    Account, AccountState, Authenticator, Issued, Scope, Service, Source, TokenInfo, TokenKind,
     accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, validate_scope},
     agent, denied, forbidden, global_staff, invalid, password, preview, record_exchange, roles,
 };
@@ -165,6 +165,91 @@ impl Authority for LocalNode {
     }
 }
 
+/// What an active account may do itself in this scope, without a token.
+fn staff_grants(
+    tx: &impl ReadTransaction,
+    account: &Account,
+    scope: Option<&Scope>,
+) -> Result<BTreeSet<String>, ApiError> {
+    if account.state != AccountState::Active {
+        return Err(denied());
+    }
+    let mut grants = roles::grants(tx, &account.assignments, scope)?;
+    // Installation-wide assignments can delegate these grants, but each
+    // request has to name the network whose data it will read.
+    if !matches!(scope, Some(Scope::Network(_))) {
+        grants.retain(|grant| {
+            !grant.starts_with("players.")
+                && !grant.starts_with("privacy.")
+                && !grant.starts_with("insights.")
+        });
+    }
+    // Only an explicitly scoped node credential can exercise these.
+    grants.retain(|grant| !node_grant(grant));
+    grants.insert("auth.logout".into());
+    if scope.is_some() {
+        grants
+            .retain(|g| g == "auth.logout" || !(g.starts_with("auth.") || g.starts_with("audit.")));
+    }
+    Ok(grants)
+}
+
+/// The staff account behind accepted work that outlives its session. Every
+/// check reads the account and its roles again, so disabling or deleting the
+/// account or taking a role away ends the work. The ended session stays the
+/// reference of the work and grants nothing.
+struct AccountProof {
+    store: Store,
+    account: AccountId,
+    scope: Option<Scope>,
+    generation: Option<String>,
+}
+
+impl AccountProof {
+    fn grants(&self, tx: &impl ReadTransaction) -> Result<BTreeSet<String>, ApiError> {
+        let row = tx.get(ACCOUNTS, &self.account)?.ok_or_else(denied)?;
+        staff_grants(tx, &row.value, self.scope.as_ref())
+    }
+
+    fn check_live(
+        &self,
+        tx: &impl ReadTransaction,
+        principal: &Principal,
+        capability: &str,
+    ) -> Result<(), ApiError> {
+        if principal.id != self.account.to_string()
+            || principal.kind() != PrincipalKind::Staff
+            || principal.scope != scope_key(self.scope.as_ref())
+        {
+            return Err(denied());
+        }
+        if !self.grants(tx)?.contains(capability) {
+            return Err(forbidden());
+        }
+        Ok(())
+    }
+}
+
+impl Authority for AccountProof {
+    fn generation(&self) -> Option<String> {
+        self.generation.clone()
+    }
+
+    fn check(
+        &self,
+        principal: &Principal,
+        capability: &str,
+        tx: Option<&WriteTx>,
+    ) -> Result<(), ApiError> {
+        if let Some(tx) = tx {
+            return self.check_live(tx, principal, capability);
+        }
+        self.store
+            .read(|snapshot| Ok(self.check_live(snapshot, principal, capability)?))
+            .map_err(Into::into)
+    }
+}
+
 impl Credential {
     fn kind(&self) -> PrincipalKind {
         self.delegation
@@ -203,43 +288,34 @@ impl Credential {
             return Err(denied());
         }
         let issuer = account(tx, self.issuer)?.value;
+        let Some(delegation) = &self.delegation else {
+            return Ok((staff_grants(tx, &issuer, scope)?, String::new()));
+        };
         if issuer.state != AccountState::Active {
             return Err(denied());
         }
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
-        // Player management is available only in an exact staff network scope.
-        if self.delegation.is_some() || !matches!(scope, Some(Scope::Network(_))) {
-            grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
+        if !matches!(scope, Some(Scope::Network(_))) {
+            grants.retain(|grant| !grant.starts_with("insights."));
         }
+        // Player management is available only in an exact staff network scope.
+        grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));
         // Staff may delegate these grants but only an explicitly scoped node
         // credential can discover or exercise them. Check the stored boundary
         // even when a caller supplies a network scope on the current request.
-        if !self
-            .delegation
-            .as_ref()
-            .is_some_and(|d| scoped_node(d.kind, d.scope.as_ref()))
-        {
+        if !scoped_node(delegation.kind, delegation.scope.as_ref()) {
             grants.retain(|grant| !node_grant(grant));
         }
+        // A local agent token cannot be presented as a scoped remote one.
+        if (delegation.kind == TokenKind::Agent || delegation.scope.is_some())
+            && delegation.scope.as_ref() != scope
+        {
+            return Err(forbidden());
+        }
+        grants.retain(|g| agent::delegable(g) && delegation.capabilities.contains(g));
         let mut policy_revision = String::new();
-        if let Some(delegation) = &self.delegation {
-            // A local agent token cannot be presented as a scoped remote one.
-            if (delegation.kind == TokenKind::Agent || delegation.scope.is_some())
-                && delegation.scope.as_ref() != scope
-            {
-                return Err(forbidden());
-            }
-            grants.retain(|g| agent::delegable(g) && delegation.capabilities.contains(g));
-            if mcp || delegation.kind == TokenKind::Agent {
-                policy_revision = agent::restrict(tx, scope, &mut grants)?;
-            }
-        } else {
-            grants.insert("auth.logout".into());
-            if scope.is_some() {
-                grants.retain(|g| {
-                    g == "auth.logout" || !(g.starts_with("auth.") || g.starts_with("audit."))
-                });
-            }
+        if mcp || delegation.kind == TokenKind::Agent {
+            policy_revision = agent::restrict(tx, scope, &mut grants)?;
         }
         Ok((grants, policy_revision))
     }
@@ -375,6 +451,26 @@ impl atoll_ops::ReviewerAuthority for Authenticator {
             return Err(forbidden());
         }
         Ok(())
+    }
+
+    fn reaches(&self, principal: &Principal, scope: &str) -> BTreeSet<String> {
+        let (Some(credential), Ok(scope)) = (principal.credential(), parse_scope(scope)) else {
+            return BTreeSet::new();
+        };
+        self.store
+            .read(|tx| {
+                let row = tx.get(CREDENTIALS, &credential)?.ok_or_else(denied)?.value;
+                if row.issuer.to_string() != principal.id
+                    || row.kind() != principal.kind()
+                    || principal.generation() != Some(generation(&row.verifier))
+                {
+                    return Ok(BTreeSet::new());
+                }
+                let agent = !principal.policy_revision().is_empty();
+                let (grants, _) = row.grants(tx, scope.as_ref(), Timestamp::now(), agent)?;
+                Ok(grants)
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -515,7 +611,9 @@ impl Authenticator {
     }
 
     /// Restore the original credential for trusted, persisted job work without
-    /// extending its lifetime. Never supply an owner from transport input.
+    /// extending its lifetime. Work that outlives its staff session runs with
+    /// the current state and grants of the account instead. Never supply an
+    /// owner from transport input.
     pub fn job_context(&self, owner: &atoll_ops::jobs::JobOwner) -> Result<Context, ApiError> {
         self.restore_job_owner(owner)
             .map_err(|error| self.failure("job.authenticate", OperationId::generate(), error))
@@ -527,6 +625,9 @@ impl Authenticator {
         }
         let credential = owner.credential.ok_or_else(denied)?;
         let scope = parse_scope(&owner.scope)?;
+        if owner.outlives_session {
+            return self.restore_job_account(owner, credential, scope);
+        }
         let principal = self.store.read(|tx| {
             let row = tx.get(CREDENTIALS, &credential)?.ok_or_else(denied)?.value;
             let principal = row.principal(
@@ -536,11 +637,36 @@ impl Authenticator {
                 Timestamp::now(),
                 !owner.policy_revision.is_empty(),
             )?;
-            if atoll_ops::jobs::JobOwner::from(&principal) != *owner {
+            if !owner.matches(&principal) {
                 return Err(denied().into());
             }
             Ok(principal)
         })?;
+        Ok(self.context(principal))
+    }
+
+    fn restore_job_account(
+        &self,
+        owner: &atoll_ops::jobs::JobOwner,
+        credential: TokenId,
+        scope: Option<Scope>,
+    ) -> Result<Context, ApiError> {
+        if owner.kind != PrincipalKind::Staff {
+            return Err(denied());
+        }
+        let proof = AccountProof {
+            store: self.store.clone(),
+            account: owner.subject.parse().map_err(|_| denied())?,
+            scope,
+            generation: owner.generation.clone(),
+        };
+        let grants = self.store.read(|tx| Ok(proof.grants(tx)?))?;
+        let mut principal = Principal::new(owner.subject.clone(), grants);
+        principal.scope = owner.scope.clone();
+        let principal = principal.authenticated(PrincipalKind::Staff, credential, proof);
+        if !owner.matches(&principal) {
+            return Err(denied());
+        }
         Ok(self.context(principal))
     }
 

@@ -5,7 +5,8 @@
 //! [cases] holds reports, case timelines and preserved evidence.
 //! [appeals] lets a sanctioned player contest a decision in its case.
 //! [notify] records outbox facts for optional notifications.
-//! [stats] counts cases and appeals for the support dashboard.
+//! [stats] counts cases, appeals and conversations for the support dashboard.
+//! [support] holds the conversations between players and staff.
 
 pub mod appeals;
 pub mod cases;
@@ -13,6 +14,8 @@ pub mod decisions;
 pub mod edge;
 pub mod feed;
 pub mod notify;
+pub mod observe;
 pub mod policy;
 pub mod stats;
+pub mod support;
 pub use decisions::privacy;

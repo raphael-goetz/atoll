@@ -12,7 +12,8 @@ use atoll_store::{BlobId, Storage};
 use tempfile::TempDir;
 
 use crate::{
-    Dependencies, Manifest, MapMetadata, MapStore, Prepared, RegionIndex, Result, WorldError,
+    Dependencies, Manifest, MapMetadata, MapStore, Placement, Prepared, RegionIndex, Result,
+    WorldError,
     archive::{self, MAX_BYTES, MAX_FILES, safe_path},
     chunk::{self, ChunkKind, MAX_NBT_BYTES},
     invalid, metadata, region,
@@ -132,6 +133,36 @@ pub(crate) fn digest(root: &Path) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     Tree::default().walk(root, "", Some(&mut hash))?;
     Ok(hash.finalize().to_hex().to_string())
+}
+
+/// Whether a world folder is close to what a revision can hold: nine tenths
+/// of the size or the number of files. A host stops large changes there, while
+/// the world can still be saved. Reads no file contents.
+pub fn nearly_full(root: &Path) -> Result<bool> {
+    fn walk(dir: &Path, bytes: &mut u64, files: &mut usize) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            // The control folder is no part of a revision.
+            if entry.file_name() == ".atoll" {
+                continue;
+            }
+            *files += 1;
+            if *files > MAX_FILES {
+                return Ok(());
+            }
+            match entry.metadata() {
+                Ok(info) if info.is_dir() => walk(&entry.path(), bytes, files)?,
+                Ok(info) => *bytes = bytes.saturating_add(info.len()),
+                // The engine replaces files while the world is open.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+    let (mut bytes, mut files) = (0, 0);
+    walk(root, &mut bytes, &mut files)?;
+    Ok(bytes > MAX_BYTES / 10 * 9 || files > MAX_FILES / 10 * 9)
 }
 
 fn dimension(path: &str) -> Result<String> {
@@ -273,7 +304,7 @@ impl MapStore {
     /// Import a quiescent, private Anvil tree. Do not pass an active server
     /// directory or a directory that another process can modify during intake.
     pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
-        self.stage_tree(root, None, None)
+        self.stage_tree(root, None, None, None)
     }
 
     // An overlay masks entire region files, never individual missing slots.
@@ -283,6 +314,7 @@ impl MapStore {
         root: &Path,
         parent: Option<BlobId>,
         base: Option<&Manifest>,
+        placements: Option<BTreeMap<String, Placement>>,
     ) -> Result<Prepared> {
         let mut tree = Tree::default();
         tree.walk(root, "", None)?;
@@ -375,6 +407,9 @@ impl MapStore {
         };
         for dim in dimensions.keys() {
             metadata.dimensions.entry(dim.clone()).or_default();
+        }
+        if let Some(placements) = placements {
+            metadata.placements = placements;
         }
         self.finish(Manifest {
             version: 1,

@@ -162,13 +162,13 @@ mod schema;
 mod storage;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTransaction};
 use atoll_types::ApiError;
 #[cfg(not(target_arch = "wasm32"))]
-use atoll_types::{ContentId, Cursor, ErrorCode, NetworkId, Page};
+use atoll_types::{ContentId, Cursor, ErrorCode, NetworkId, Page, ReleaseId};
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
@@ -185,7 +185,7 @@ pub use publish::Candidate;
 #[cfg(not(target_arch = "wasm32"))]
 pub use release::{
     BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
-    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange,
+    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 
@@ -208,6 +208,7 @@ pub struct Kraken<S = Store> {
     network: NetworkId,
     attribution: history::Attribution,
     binding_permissions: HashSet<String>,
+    in_use: BTreeSet<ReleaseId>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -219,7 +220,17 @@ impl<S: Storage> Kraken<S> {
             network,
             attribution: history::Attribution::system(),
             binding_permissions: HashSet::new(),
+            in_use: BTreeSet::new(),
         }
+    }
+
+    /// Protect releases that other domains depend on, such as those that
+    /// deployed servers run, from [Self::plan_retention] and from
+    /// [Self::apply_retention]. Read them in the transaction that collects.
+    /// Releases that this network no longer retains are ignored.
+    pub fn with_releases_in_use(mut self, releases: BTreeSet<ReleaseId>) -> Self {
+        self.in_use = releases;
+        self
     }
 
     /// Set the exact effective grants for authoring interaction bindings.
@@ -534,8 +545,11 @@ fn install(
     for schema in schemas {
         changed |= catalog.insert((schema.id.clone(), schema.version));
         let key = (network, schema.id.clone(), schema.version);
-        if allow_identical && tx.get(SCHEMAS, &key)?.is_some_and(|r| r.value == *schema) {
-            continue;
+        if allow_identical && let Some(saved) = tx.get(SCHEMAS, &key)? {
+            if schema.matches_saved(&saved.value) {
+                continue;
+            }
+            return Err(schema.conflict().into());
         }
         tx.put(SCHEMAS, &key, schema, Some(0))?;
         tx.append(

@@ -455,6 +455,66 @@ fn replacement_reuses_only_an_applied_prefix_and_removes_deleted_layers() {
 }
 
 #[test]
+fn an_optional_replacement_during_play_keeps_the_old_layers_until_it_is_applied() {
+    let start = |old_required, new_required, phase| {
+        let mut session = PackSession::new(SESSION);
+        let first = [pack(1, 0, old_required)];
+        session
+            .register(release(1), &first, Phase::Configuration, NOW, END)
+            .unwrap();
+        assert_eq!(
+            session.respond(SESSION, release(1), id(1), Loaded, NOW),
+            [if old_required {
+                Activate(release(1))
+            } else {
+                Refresh(id(1))
+            }]
+        );
+        let next = [pack(2, 0, new_required)];
+        let actions = session
+            .register(release(2), &next, phase, NOW, END)
+            .unwrap();
+        (session, actions)
+    };
+    let offered = [Hold, Push(id(2)), Activate(release(2))];
+    for old_required in [true, false] {
+        for refusal in [Declined, FailedDownload, Timeout] {
+            let (mut session, actions) = start(old_required, false, Phase::Play);
+            assert_eq!(actions, offered);
+            let actions = if refusal == Timeout {
+                session.expire(END)
+            } else {
+                session.respond(SESSION, release(2), id(2), refusal, NOW)
+            };
+            // Only the refused layer leaves the client.
+            assert_eq!(actions, [Pop(id(2)), Fallback(id(2))]);
+            assert!(!session.base_usable(release(2)));
+            // Whatever comes next clears the old layer.
+            assert_eq!(
+                session
+                    .register(release(3), &[pack(3, 0, true)], Phase::Play, NOW, END)
+                    .unwrap(),
+                [Hold, Pop(id(1)), Push(id(3))]
+            );
+        }
+        let (mut session, _) = start(old_required, false, Phase::Play);
+        assert_eq!(
+            session.respond(SESSION, release(2), id(2), Loaded, NOW),
+            [Refresh(id(2)), Pop(id(1))]
+        );
+        assert!(session.base_usable(release(2)));
+    }
+    // A required replacement, and any before play, still pops first.
+    let (_, actions) = start(false, true, Phase::Play);
+    assert_eq!(actions, [Hold, Pop(id(1)), Push(id(2))]);
+    let (_, actions) = start(false, false, Phase::Configuration);
+    assert_eq!(
+        actions,
+        [Hold, Pop(id(1)), Push(id(2)), Activate(release(2))]
+    );
+}
+
+#[test]
 fn retry_after_a_failed_suffix_must_replace_the_withdrawn_prefix_too() {
     let mut session = PackSession::new(SESSION);
     let base = pack(1, 0, true);
@@ -620,4 +680,48 @@ fn invalid_stacks_cannot_displace_a_ready_release() {
     );
     assert_eq!(session.active(), Some(target));
     assert!(session.packs()[0].usable);
+}
+
+#[test]
+fn a_repeated_layer_gets_the_same_ids_on_every_connection() {
+    let mut round = Vec::new();
+    for _ in 0..2 {
+        let mut session = PackSession::new(Uuid::new_v4());
+        let mut ids = Vec::new();
+        for target in [1, 2, 3] {
+            let mut packs = [pack(1, 0, true)];
+            session.renew(&mut packs);
+            session
+                .register(release(target), &packs, Phase::Play, NOW, END)
+                .unwrap();
+            ids.push(packs[0].uuid);
+            // A different layer in between withdraws the first one.
+            let mut other = [pack(2, 0, true)];
+            session.renew(&mut other);
+            session
+                .register(release(target + 3), &other, Phase::Play, NOW, END)
+                .unwrap();
+        }
+        assert_eq!(ids[0], id(1));
+        assert!(ids[1] != ids[0] && ids[2] != ids[1] && ids[2] != ids[0]);
+        round.push(ids);
+    }
+    assert_eq!(round[0], round[1]);
+}
+
+#[test]
+fn an_unchanged_applied_layer_is_not_pushed_again() {
+    let mut session = PackSession::new(SESSION);
+    let mut packs = [pack(1, 0, true)];
+    session
+        .register(release(1), &packs, Phase::Play, NOW, END)
+        .unwrap();
+    let actions = session.respond(SESSION, release(1), id(1), Loaded, NOW);
+    assert_eq!(actions, [Activate(release(1))]);
+    session.renew(&mut packs);
+    let actions = session
+        .register(release(2), &packs, Phase::Play, NOW, END)
+        .unwrap();
+    assert_eq!(actions, [Activate(release(2))]);
+    assert_eq!(session.packs()[0].pack.uuid, id(1));
 }

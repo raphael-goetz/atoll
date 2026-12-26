@@ -241,6 +241,9 @@ pub struct QueueView {
     pub rankings: u64,
     /// Room deadlines and closed rosters.
     pub rooms: BTreeMap<GroupId, Countdown>,
+    /// Groups whose matches cannot run their game, until one does. Kept after
+    /// the refused match and its waiting players are gone.
+    pub failures: BTreeMap<GroupId, MatchFailure>,
     /// Outstanding tickets in arrival order.
     pub tickets: Vec<TicketView>,
 }
@@ -259,6 +262,15 @@ pub enum MatchPhase {
     Running,
     /// Pending transfers are cancelled. Wait for slot retirement.
     Closing,
+}
+
+/// Why the matches of a group do not get their game.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MatchFailure {
+    /// What the arena or the allocator refused.
+    pub reason: String,
+    /// First match that failed for this reason.
+    pub since: Timestamp,
 }
 
 /// Redacted allocation lifecycle for operators.
@@ -280,4 +292,8 @@ pub struct MatchView {
     pub deadline: Timestamp,
     /// Number of players in the frozen roster.
     pub players: u32,
+    /// Why the lease closed before its round, such as a game the arena
+    /// refused to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

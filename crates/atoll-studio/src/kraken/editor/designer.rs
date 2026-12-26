@@ -201,7 +201,12 @@ fn reserved(id: &str) -> bool {
             | "atoll.item"
             | "atoll.font"
             | "atoll.hud"
+            | "atoll.furniture"
             | "atoll.mob"
+            | "atoll.rig"
+            | "atoll.sound"
+            | "atoll.sound_emitter"
+            | "atoll.scene"
             | "atoll.game"
             | "atoll.map"
             | "atoll.kit"
@@ -209,6 +214,7 @@ fn reserved(id: &str) -> bool {
             | "atoll.network_settings"
             | "atoll.menu"
             | "atoll.npc"
+            | "atoll.hologram"
     )
 }
 

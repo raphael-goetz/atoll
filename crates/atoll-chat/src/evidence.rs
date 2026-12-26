@@ -58,6 +58,30 @@ pub struct Occupancy {
     pub bytes: usize,
 }
 
+/// One approved public message for the staff chat stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamItem {
+    /// Buffer sequence. Resume after it.
+    pub cursor: u64,
+    /// Redacted delivery record.
+    pub record: DeliveryRecord,
+    /// Distinct approved display texts, in delivery order. Never held text.
+    pub texts: Vec<String>,
+}
+
+/// One page of [History::public_since].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamPage {
+    /// Matching messages in capture order.
+    pub items: Vec<StreamItem>,
+    /// Cursor to resume from. Covers scanned entries the filter skipped.
+    pub next: u64,
+    /// Entries after the requested cursor have expired or been evicted, or the
+    /// history started over since. `next` is below the cursor only in the
+    /// second case; the page then starts at the oldest entry.
+    pub gap: bool,
+}
+
 // In-flight reports pin immutable encoded bytes while the buffer rotates.
 #[derive(Clone)]
 struct Entry {
@@ -85,6 +109,8 @@ impl Entry {
 struct Buffer {
     limit: Window,
     // Sequence order also breaks ties when messages share a timestamp.
+    // Sequences only grow until the host restarts, which starts over at one.
+    next: u64,
     entries: BTreeMap<u64, Entry>,
     authors: BTreeMap<PlayerRef, LinkedList<u64>>,
     bytes: usize,
@@ -94,6 +120,7 @@ impl Buffer {
     fn new(limit: Window) -> Self {
         Self {
             limit,
+            next: 1,
             entries: BTreeMap::new(),
             authors: BTreeMap::new(),
             bytes: 0,
@@ -128,11 +155,15 @@ impl Buffer {
     fn push(&mut self, evidence: &Evidence) -> Result<(), ApiError> {
         let record = &evidence.dispatch.record;
         self.expire(record.at);
-        let sequence = match self.entries.last_key_value() {
-            Some((_, entry)) if entry.at > record.at => return Err(unavailable()),
-            Some((last, _)) => last.checked_add(1).ok_or_else(unavailable)?,
-            None => 0,
-        };
+        if self
+            .entries
+            .last_key_value()
+            .is_some_and(|(_, entry)| entry.at > record.at)
+        {
+            return Err(unavailable());
+        }
+        let sequence = self.next;
+        self.next = sequence.checked_add(1).ok_or_else(unavailable)?;
         let entry = Entry {
             id: record.id,
             sender: record.sender,
@@ -165,6 +196,34 @@ impl Buffer {
         Ok(())
     }
 
+    // Drop what these players sent and take them off the recipient lists of
+    // what others sent.
+    fn forget(&mut self, players: &BTreeSet<PlayerRef>) -> Result<(), ApiError> {
+        for player in players {
+            for sequence in self.authors.remove(player).unwrap_or_default() {
+                if let Some(entry) = self.entries.remove(&sequence) {
+                    self.bytes -= entry.cost();
+                }
+            }
+        }
+        let names: Vec<String> = players.iter().map(ToString::to_string).collect();
+        for entry in self.entries.values_mut() {
+            // Decode only what mentions one of them.
+            let text = std::str::from_utf8(&entry.bytes).map_err(|_| unavailable())?;
+            if !names.iter().any(|name| text.contains(name)) {
+                continue;
+            }
+            let mut evidence = entry.decode()?;
+            strip(&mut evidence, players);
+            let before = entry.cost();
+            entry.bytes = serde_json::to_vec(&evidence)
+                .map_err(|_| unavailable())?
+                .into();
+            self.bytes = self.bytes - before + entry.cost();
+        }
+        Ok(())
+    }
+
     fn get(&self, id: MessageId, now: Timestamp) -> Option<&Entry> {
         self.entries
             .values()
@@ -176,6 +235,15 @@ impl Buffer {
 struct Buffers {
     public: Buffer,
     private: BTreeMap<String, Buffer>,
+    // Erased players. A session that outlives the erasure for a moment must
+    // not refill the buffers.
+    erased: BTreeSet<PlayerRef>,
+}
+
+fn strip(evidence: &mut Evidence, players: &BTreeSet<PlayerRef>) {
+    for shown in &mut evidence.dispatch.displayed {
+        shown.recipients.retain(|player| !players.contains(player));
+    }
 }
 
 /// Shared read handle. All user-facing accesses must pass through the registry
@@ -193,6 +261,7 @@ impl History {
             buffers: Arc::new(Mutex::new(Buffers {
                 public: Buffer::new(config.public_window),
                 private: private_buffers(config),
+                erased: BTreeSet::new(),
             })),
         }
     }
@@ -208,7 +277,9 @@ impl History {
         let mut buffers = self.lock(self.network)?;
         // A disabled, resized or recreated capture must never inherit older data.
         if buffers.public.limit != config.public_window || missed {
+            let next = buffers.public.next;
             buffers.public = Buffer::new(config.public_window);
+            buffers.public.next = next;
         }
         let mut next = private_buffers(config);
         if !missed {
@@ -224,8 +295,34 @@ impl History {
         Ok(())
     }
 
+    /// Drop the messages of erased players and their entries as recipients of
+    /// other messages. Supply every current row of [crate::privacy::erased].
+    /// Until a row is pruned, nothing about that player is captured again.
+    pub fn forget(&self, network: NetworkId, erased: &BTreeSet<PlayerRef>) -> Result<(), ApiError> {
+        let mut buffers = self.lock(network)?;
+        let new: BTreeSet<_> = erased.difference(&buffers.erased).copied().collect();
+        if !new.is_empty() {
+            buffers.public.forget(&new)?;
+            for buffer in buffers.private.values_mut() {
+                buffer.forget(&new)?;
+            }
+        }
+        // Remember them only after every buffer succeeded, so a failure retries.
+        buffers.erased.clone_from(erased);
+        Ok(())
+    }
+
     pub(crate) fn capture(&self, policy: Retention, evidence: &Evidence) -> Result<(), ApiError> {
         let mut buffers = self.lock(self.network)?;
+        if buffers.erased.contains(&evidence.dispatch.record.sender) {
+            return Ok(());
+        }
+        let stripped = (!buffers.erased.is_empty()).then(|| {
+            let mut copy = evidence.clone();
+            strip(&mut copy, &buffers.erased);
+            copy
+        });
+        let evidence = stripped.as_ref().unwrap_or(evidence);
         match policy {
             Retention::Public => buffers.public.push(evidence),
             Retention::Private(None) => Ok(()),
@@ -249,6 +346,84 @@ impl History {
             entries: buffers.public.entries.len(),
             bytes: buffers.public.bytes,
         })
+    }
+
+    /// Network whose buffers this handle holds.
+    pub fn network(&self) -> NetworkId {
+        self.network
+    }
+
+    /// Highest sequence assigned in the public buffer, zero before the first
+    /// message. A live reader compares it with its cursor to learn of news.
+    pub fn latest(&self, network: NetworkId) -> Result<u64, ApiError> {
+        Ok(self.lock(network)?.public.next - 1)
+    }
+
+    /// Approved public messages after `after` in capture order, at most
+    /// `limit`. Rejected and held attempts are skipped; held text is never
+    /// returned. `gap` reports that entries after the cursor have expired or
+    /// been evicted. A cursor above the newest sequence is from before a host
+    /// restart: it is a gap too, and the page starts at the oldest entry. The
+    /// caller applies access checks and audit.
+    pub fn public_since(
+        &self,
+        network: NetworkId,
+        after: u64,
+        limit: usize,
+        mut keep: impl FnMut(&DeliveryRecord) -> bool,
+        now: Timestamp,
+    ) -> Result<StreamPage, ApiError> {
+        // Copy the shared bytes under the lock, decode after releasing it.
+        let (after, entries, gap) = {
+            let mut buffers = self.lock(network)?;
+            buffers.public.expire(now);
+            let latest = buffers.public.next - 1;
+            let restarted = after > latest;
+            let after = if restarted { 0 } else { after };
+            let gap = restarted
+                || match buffers.public.entries.keys().next() {
+                    Some(first) => *first > after.saturating_add(1),
+                    None => latest > after,
+                };
+            let entries: Vec<(u64, Entry)> = buffers
+                .public
+                .entries
+                .range(after.saturating_add(1)..)
+                .filter(|(_, entry)| entry.at <= now)
+                .map(|(seq, entry)| (*seq, entry.clone()))
+                .collect();
+            (after, entries, gap)
+        };
+        let mut page = StreamPage {
+            items: Vec::new(),
+            next: after,
+            gap,
+        };
+        for (cursor, entry) in entries {
+            if page.items.len() >= limit {
+                break;
+            }
+            // Every scanned entry advances the cursor, matching or not, so a
+            // filtered reader never rescans the same window.
+            page.next = cursor;
+            let evidence = entry.decode()?;
+            let dispatch = evidence.dispatch;
+            if dispatch.displayed.is_empty() || !keep(&dispatch.record) {
+                continue;
+            }
+            let mut texts: Vec<String> = Vec::new();
+            for shown in dispatch.displayed {
+                if !texts.contains(&shown.display.text) {
+                    texts.push(shown.display.text);
+                }
+            }
+            page.items.push(StreamItem {
+                cursor,
+                record: dispatch.record,
+                texts,
+            });
+        }
+        Ok(page)
     }
 
     /// Newest public records, with no captured text or private channel metadata.

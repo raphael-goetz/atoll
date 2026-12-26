@@ -47,7 +47,10 @@ server maintenance. Use an offline copy if this isolation is unavailable.
 ## Configure the control host
 
 Set `ATOLL_OCTOPUS_CONFIG` to the path of a JSON file readable by the control
-host and its job worker. Keep the file under operator control. Use one stable
+host and its job worker, then start (or restart) `atoll up` or `atoll api
+serve`. Without the variable the import answers `Octopus import is not
+configured`. If the control host cannot reach a running Octopus, use a profile
+that reads an [offline export or dump](#offline-alternatives) instead. Keep the file under operator control. Use one stable
 alias per source and network. Aliases accept 1–64 ASCII letters, digits,
 underscores or hyphens. Only the alias crosses the operation boundary.
 Replace the synthetic network ID, locations and schema with local values.

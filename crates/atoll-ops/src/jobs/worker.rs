@@ -13,8 +13,8 @@ use super::{
     STAGING_TTL, Slot, Staging, State, internal, queue,
 };
 use crate::{
-    AuditEvent, Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
-    WriteServices, encode,
+    AuditEvent, Context, Impact, Mutation, Operation, Preview, PrincipalKind, RegistrationError,
+    Registry, Risk, WriteServices, encode,
     mutation::{VerifiedReview, digest, inspect},
     plans::verify_consent,
 };
@@ -53,6 +53,11 @@ pub trait JobOperation: Operation<Output = JobRef> {
     const HUMAN_CONFIRMATION: bool = false;
     /// Additional grants protecting the accepted work and its staff review.
     const RELATED_GRANTS: &'static [&'static str] = &[];
+    /// Finish the work of a staff member who signed out meanwhile. The host
+    /// then restores their account with its current grants. A disabled or
+    /// deleted account and a withdrawn grant still end the job. Work started
+    /// with a token always ends with the token.
+    const OUTLIVES_SESSION: bool = false;
 
     /// Inspect domain preconditions and disclose the intended effects. Repeated
     /// inside both admission and publication transactions.
@@ -62,6 +67,18 @@ pub trait JobOperation: Operation<Output = JobRef> {
         input: &Self::Input,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError>;
+
+    /// Record the accepted job next to the domain data it belongs to, in the
+    /// admission transaction. An error refuses the job.
+    fn admitted(
+        &self,
+        _ctx: &Context,
+        _input: &Self::Input,
+        _job: JobId,
+        _tx: &mut WriteTx,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
 
     /// Run one bounded, replay-safe step. A lost lease may repeat this exact
     /// computation. The first checkpoint is null. Return in under 30 seconds.
@@ -147,9 +164,10 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
             ));
         }
         let preview = inspect(self, ctx, &input, tx)?;
+        let id = JobId::generate();
+        self.0.admitted(ctx, &input, id, tx)?;
         let input = encode(input)?;
         let (plan_id, digest) = ctx.committing_plan().ok_or_else(internal)?;
-        let id = JobId::generate();
         let now = Timestamp::now();
         Staging {
             review: review::<O>(&input, &preview)?,
@@ -168,7 +186,11 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
         });
         tx.put(ACTIVE, &(), &active, None)?;
         Record {
-            owner: JobOwner::from(&ctx.principal),
+            owner: JobOwner {
+                outlives_session: O::OUTLIVES_SESSION
+                    && ctx.principal.kind() == PrincipalKind::Staff,
+                ..JobOwner::from(&ctx.principal)
+            },
             capability: O::CAPABILITY.to_owned(),
             request_id: ctx.request_id,
             job: Job {
@@ -307,7 +329,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
     fn execute(&self, store: &Store, claim: &Claim, mut ctx: Context) -> Result<(), ApiError> {
         let record = &claim.record;
         let id = record.job.job_id;
-        if JobOwner::from(&ctx.principal) != record.owner || record.capability != O::CAPABILITY {
+        if !record.owner.matches(&ctx.principal) || record.capability != O::CAPABILITY {
             return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
         }
         ctx.principal.authorize(O::CAPABILITY, None)?;
@@ -328,7 +350,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
             for grant in O::RELATED_GRANTS {
                 ctx.principal.authorize(grant, Some(tx))?;
             }
-            if JobOwner::from(&ctx.principal) != record.owner {
+            if !record.owner.matches(&ctx.principal) {
                 return Err(ApiError::new(ErrorCode::Forbidden, "Job authority changed"));
             }
             match step {

@@ -26,7 +26,9 @@ the backup is complete.
    existing key file or to write one inside the data directory.
 
 2. Configure the repository as the owner. The repository must be outside the
-   data directory, preferably on another disk. The operations below work
+   data directory, preferably on another disk. Under the systemd units,
+   [allow writing to it](installation.md#allow-a-backup-repository) first.
+   The operations below work
    through REST, MCP and the CLI alike; the CLI form needs `ATOLL_SERVER` and
    `ATOLL_TOKEN` for the running host:
 
@@ -39,19 +41,40 @@ the backup is complete.
    }'
    ```
 
-   Apply the plan. The first backup starts within seconds.
+   Read the plan, then apply it. The first backup starts within seconds. The
+   plan shows the retention in words, also when you leave `retention` out and
+   get the default. If it lists generations under `removed`, applying it
+   deletes them and needs the production approval (`ops.production`), as
+   `backup.prune` does.
+
+   A plan for the path that is already configured is refused while that
+   directory holds no repository. Check that its disk or network share is
+   mounted. If its disk has died, you can still switch backups off: send the
+   same `retention` and `recipient` with `"enabled": false`. That plan shows
+   the advice as a warning and creates nothing. A new path gets a new
+   repository. Atoll no longer looks after the
+   old one, and the plan names it: delete its generations by hand, before the
+   deadline of any open privacy erasure.
 
 3. Watch `atoll ops call backup.status`. Its `unsatisfied` list names every
-   unmet policy: not configured, disabled, the latest run failed, the newest
-   backup older than twice the interval, or retained generations above the
-   storage limit.
+   unmet policy:
+
+   | State | What to do |
+   | --- | --- |
+   | Backups are not configured or are disabled | Configure or enable them |
+   | The latest run failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
+   | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
+   | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
+   | Backup manifests cannot be read | Repair the named files in `generations/` or remove them. Until then those generations cannot be restored, are not deleted even after a privacy erasure, and no space is freed |
+   | The repository holds no generation that can be read | Nothing can be restored. Run `backup.create` |
+   | Every generation that can be read is from before a privacy erasure | They are deleted within days. Make sure that a new backup succeeds |
 
 | Operation | Grant | Built-in roles | Effect |
 | --- | --- | --- | --- |
 | `backup.status`, `backup.list`, `backup.verify` | `backups.read` | admin, owner | Inspect settings, generations and object integrity |
 | `backup.create` | `backups.run` | admin, owner | Take a generation now |
-| `backup.configure` | `backups.manage` | owner | Repository, recipient, interval and retention |
-| `backup.prune` | `backups.manage` | owner | Apply retention now |
+| `backup.configure` | `backups.manage`, and `ops.production` if its plan deletes generations | owner | Repository, recipient, interval and retention |
+| `backup.prune` | `backups.manage` and `ops.production` | owner | Delete the generations its plan lists |
 
 Taking and checking backups is routine administration. Where backups go and
 which generations are deleted is an owner decision.
@@ -64,7 +87,40 @@ which generations are deleted is an owner decision.
 | Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | A persistent world's live, unsaved files |
+| Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | All other files of the data directory | Lock and staging files |
+
+### How current a world in a backup is
+
+A backup holds each persistent world as of its last checkpoint, not its live
+files. A running server takes one every 15 minutes. Set the interval in its
+configuration; `0` leaves only the final checkpoint of a shutdown:
+
+```toml
+[server.storage]
+checkpoint_seconds = 900
+```
+
+A new world gets its first checkpoint after a minute at the latest. A
+checkpoint needs free space for a full copy of the world and a tenth more, and
+the two newest ones are kept. If one fails, the previous one stays current and
+the server logs a warning.
+
+A checkpoint makes the game wait twice, each time within one tick. The log
+line shows both, in `flush_ms` and `stalled_ms`:
+
+| Wait | Limit |
+| --- | --- |
+| The server writes unsaved changes to disk (`flush_ms`, and again at the start of `stalled_ms`) | None. The engine cannot stop halfway through a save |
+| It copies what changed in the last seconds (`settling_ms`, part of `stalled_ms`) | About half a second and 256 MiB. Past either, the checkpoint is given up and the previous one stays current. From the third in a row that is logged as a warning |
+
+The checkpoint at shutdown has neither limit. If the flush takes long, set a
+shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
+all loaded chunks are written every time, so a smaller `view_distance` or
+a faster disk helps as well.
+
+While checkpoints and backups succeed, a world in the newest backup is at most
+as old as both intervals together.
 
 ### Encryption and integrity
 
@@ -80,16 +136,30 @@ without any key and names each missing, truncated or damaged object.
 
 ### Retention and storage limits
 
-After every backup the scheduler keeps the newest generation of each of the
-latest `hourly` hours, `daily` days and `weekly` weeks, plus the newest
-generation, and deletes the rest. Manifests are deleted first; an object is
-deleted only when no surviving generation lists it. A backup that would
-exceed `max_bytes`, or that hits a full disk or any write error, fails and
-removes only the objects it wrote itself; earlier generations stay intact.
+The scheduler keeps the newest generation of each of the latest `hourly`
+hours, `daily` days and `weekly` weeks, plus the newest generation, and
+deletes the rest without asking again. It does so after every backup, every
+hour, and within seconds of a new configuration, also while backups are
+disabled or fail. Manifests are deleted first; an object is deleted only when
+no surviving generation lists it.
+
+A backup that fails removes only the objects it wrote itself. What happens
+when there is no room depends on what ran out:
+
+| No room | What Atoll does |
+| --- | --- |
+| The backup would exceed `max_bytes` | It measures the whole backup. If the generations that this backup replaces under the retention free enough, it deletes them and tries once more. Otherwise it deletes nothing and the run fails |
+| The disk of the repository is full | It deletes the same generations and tries once more. The missing size is unknown, so the second attempt can fail as well, and those generations are gone |
+| The disk of the data directory is full | It deletes nothing and the run fails |
+
+The newest generation is never deleted to make room.
 
 A privacy erasure records a backup deadline. Every generation taken before
 the erasure is deleted one day before that deadline, even if retention would
-keep it.
+keep it. If that would leave no readable generation and backups are enabled,
+Atoll takes a new backup first. While that fails, the last ones stay until
+about two hours before the deadline. Then they are deleted, and nothing can be
+restored until a backup succeeds.
 
 ## Restore
 
@@ -103,15 +173,55 @@ atoll restore --repository /srv/atoll-backups \
 atoll up --data-dir /var/lib/atoll/control-restored
 ```
 
-`--generation <id>` picks an older generation (see `backup.list`).
+Without `--generation`, the newest generation that can be read is restored.
+The report names manifests that cannot be read under `unreadable`; one of them
+may be newer. `--generation <id>` picks another generation (see
+`backup.list`), and one with an unreadable manifest is refused by name.
 `--verify-only` decrypts and checks a generation without writing anything.
 Restore refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
-the target empty again. Every persistent world is rebuilt from its
+the target empty again. The one exception is `node/dev/cursor.json`: restore
+leaves this file out without checking it, while `--verify-only` still names a
+damaged one. Every persistent world is rebuilt from its
 checkpoint.
 
+The backup runs while the network does, so the files of the local node can be
+newer than the records of the control plane. On the first start the node's
+records of its servers follow the control plane: every ended generation goes,
+with its logs, except those that the control plane lists as started. The copy
+in the backup stays. Worlds and other files in the `data` folder of a server
+stay as the backup read them and can be newer. A node on another host is not
+part of the backup. It keeps what it saw last and refuses a control plane that
+went back behind that.
+
+A restored network starts without running servers. `atoll up` starts the lobby
+again. Other servers that ran at the time of the backup usually become
+`failed`, and nothing replaces them by itself. The same holds for a server
+that had used up its restarts. Look for them with `instance.list`, and run
+`group.reconcile` once for each group that has one:
+
+```sh
+atoll ops call instance.list --input '{"network_id":"<network>"}'
+atoll ops call group.reconcile --plan \
+  --input '{"network_id":"<network>","group_id":"<group>"}'
+```
+
+Apply each plan.
+
+If an earlier version starts the restored folder first, it leaves the file
+`node/dev/restored` in place. The first start of a newer version then removes
+the old generations as described above, and starts no server until those that
+still run have ended.
+
+Earlier versions could end the start of a restored installation with
+`Local node repeatedly exited` and "inconsistent assignment, identity or
+resource reservation". See
+[Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
+
 Writes after the newest generation are lost, so the interval bounds the
-recovery point: 15 minutes meets the provisional limit. The automated
+recovery point of the store: 15 minutes meets the provisional limit. A world
+goes back to its [last checkpoint](#how-current-a-world-in-a-backup-is) in
+that generation. The automated
 restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
 in `crates/atoll/tests/up.rs`) backs up a running installation, deletes it,
 restores it, starts it and compares accounts, audit history, blobs and world
@@ -119,6 +229,56 @@ checkpoints, and prints the measured time against the provisional 30 minute
 recovery time.
 
 ## Upgrade
+
+### Before the upgrade: Discord links are dropped
+
+Links between a Minecraft player and a Discord account that an earlier version
+stored never proved who owns the Discord account. The first start of this
+version deletes them and their open codes. Players link again with
+`/link discord` after you [set up Discord](discord.md). The previous version
+refuses a store that this version has started with, so going back means
+restoring the backup taken before the update.
+
+The operations `discord.link.request`, `discord.link.confirm` and
+`discord.link.remove` and the grant `discord.link` no longer exist. The role
+`integration.discord` holds no Discord grant any more; remove it from accounts
+and revoke tokens that were issued only for it. A custom role that names
+`discord.link` keeps its other grants and can be assigned and removed as before.
+Webhooks to Discord keep working and need no change.
+
+If you build your own host program with an external verifier that uses the
+provider name `discord`, its links stay as they are, but it can no longer add new
+ones: only the signed command does. Remove such links with `player.unlink` if you
+do not trust them.
+
+### After the upgrade: roles reach support conversations
+
+[Live support](support.md) stores private conversations with players. Existing
+role holders get access without a new assignment:
+
+- `supporter` can read and answer them, and read and write staff notes.
+- `moderator` and `admin` can read, assign and escalate them. They cannot
+  answer or read notes unless they also hold `supporter`.
+- The owner can do all of it.
+- A custom role or token that already holds `support.read` or `support.respond`
+  gets what these grants allow now. Tokens see states, but no message text, and
+  cannot answer.
+
+Check who holds these roles and grants before you tell players about `/support`.
+
+The proxy now answers `/support` itself, before a server sees it. If one of your
+servers has its own `/support` command, players no longer reach it. Rename it.
+
+### Before the upgrade: webhook addresses are no longer shown
+
+`webhook.get` and `webhook.list` return only scheme and host of an address, for
+example `https://receiver.example.invalid/…`. Change scripts that read the full
+address, and keep the addresses somewhere else. They are sealed with a second
+key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
+Atoll's backups hold both; if you copy files by hand, copy both. See
+[the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
+
+### Steps
 
 1. Download and verify the new archive as in the [quickstart](quickstart.md).
 2. Run `atoll ops call backup.create --plan`, apply it, and wait until
@@ -135,6 +295,58 @@ recovery time.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
 
+### After the upgrade: save a local model provider again
+
+A model provider at a loopback or private address, so every local provider,
+now needs a permission that only an owner of the whole installation has. One
+saved by an earlier version is not contacted until an owner opens **Tern
+settings** in each network concerned, checks the address and saves it again.
+Until then Tern says so and AI moderation assist is off; it resumes by itself
+after the save. A provider at a public address keeps working.
+
+### After the upgrade: add the second menu schema
+
+This concerns networks that installed the menu and NPC schemas with an earlier
+version. In Studio, choose **Install built-in types** in the content
+explorer of Kraken CMS, or run `kraken.schema.install_interactions`. It
+adds version 2 of `atoll.menu` and version 3 of `atoll.npc` next to the
+earlier versions, and the new schema `atoll.hologram`. Entries of earlier
+versions stay valid, menus of version 1 keep working, and Tern can draft menus
+again.
+
+New menus use version 2. A menu of version 1 cannot name an operation, move a
+player to another group or give a kit with the built-in roles. To bring one to
+version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
+edits or with `"edits": []`, then submit and publish the draft. The fields stay
+the same.
+
+Bringing a menu to version 2 or an NPC to version 3 has two consequences,
+because a release that is brought back must keep every entry's schema version:
+
+- `kraken.release.restore` refuses a whole earlier release that holds the
+  entry in an earlier version ("restore would change the deployed schema version").
+  Restore the other entries by naming their IDs in `entries`, or correct the
+  entry in a draft and publish that. If one of the two releases carries its own
+  build, only the draft is left.
+- `kraken.rollout.schedule` refuses the release that moves the entry, because
+  it could not go back by itself. Publish that release directly, and use
+  guarded rollouts again for the ones after it.
+
+### After the upgrade: add NPCs with a place and holograms
+
+A network of `atoll up` gets version 3 of `atoll.npc` and the new schema
+`atoll.hologram` at the next start. In another network, install the built-in
+types again, as above. NPCs of earlier versions stay
+valid and are not shown, because they have no place. To show one, bring it to
+version 3 with `kraken.draft.patch` and add `placements`. The two consequences
+above hold for this step as well. In version 3 a skin must be 64 by 64 pixels.
+
+An operation approved with `menu.actions.approve` can now be started from a
+menu slot, an NPC, a reply in its dialogue and a hologram. This includes the
+approvals given before the upgrade. Look through them with
+`menu.actions.list` and take back with `menu.actions.revoke` what players
+should not start there.
+
 ### Store versions and migrations
 
 | Check | What happens |
@@ -147,11 +359,42 @@ Every store migration declares how to go back:
 
 | Declaration | Going back to the previous version |
 | --- | --- |
-| `rollback` | Stop the new version and start the old one. |
+| `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+
+This version contains one store migration:
+
+| Migration | Declaration | Effect |
+| --- | --- | --- |
+| `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.
 
 To roll back, stop Atoll, restore the generation taken in step 2 into a new
 directory and start the previous executable with that directory.
+
+### Changes for scripts
+
+These versions add `atoll auth login`, which keeps a session for later
+commands. Scripts on a machine or account where somebody signed in see this:
+
+| Command | Before | Now |
+| --- | --- | --- |
+| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
+| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
+| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
+| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
+| `atoll ops list` against a host, without `--json` and without `--scope` | Printed the operations | Prints one more line on standard output if operations are missing because they need a network |
+
+A second `atoll auth login` to the same host ends the session it replaces. Its
+confirmations no longer count, and commands that still run with it fail, for
+example a long `atoll ops upload`. Scripts that run in parallel each use their
+own `HOME` or `ATOLL_SESSION`. [Review from a
+script](../architecture/ai.md#review-from-a-script) says how long the session
+of a reviewer must last.
+
+A script that must not depend on a sign-in sets `HOME` to its own directory or
+names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
+local answers.

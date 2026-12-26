@@ -101,7 +101,7 @@ fn message(explanation: &Explanation) -> Message {
     }
 }
 
-fn channel_valid(name: &str) -> bool {
+pub(crate) fn channel_valid(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.bytes().all(|c| {

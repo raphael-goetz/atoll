@@ -30,7 +30,6 @@ struct World {
     blocked: Option<(PlayerRef, PlayerRef)>,
     hidden: Option<(PlayerRef, PlayerRef)>,
     hide: Option<PlayerRef>,
-    mask: Option<PlayerRef>,
 }
 
 impl Audience for World {
@@ -63,8 +62,6 @@ impl Audience for World {
     fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
         if self.hide == Some(player) {
             Preference::Hide
-        } else if self.mask == Some(player) {
-            Preference::Mask
         } else {
             Preference::Receive
         }
@@ -100,7 +97,6 @@ impl World {
             blocked: None,
             hidden: None,
             hide: None,
-            mask: None,
         }
     }
 
@@ -373,13 +369,12 @@ fn installed_rules_hold_mask_and_reject_without_reusing_unchecked_text() -> Resu
 }
 
 #[test]
-fn evidence_reconstructs_only_acknowledged_variants_and_preserves_signed_original() -> Result {
+fn evidence_names_only_acknowledged_recipients_and_preserves_signed_original() -> Result {
     let mut w = World::new();
     let plain = w.candidates[0];
-    let masked = PlayerRef::generate();
+    let second = PlayerRef::generate();
     let failed = PlayerRef::generate();
-    w.candidates.extend([masked, failed]);
-    w.mask = Some(masked);
+    w.candidates.extend([second, failed]);
     let mut pipe = Pipeline::new(w.network, config())?;
     let mut msg = w.message(Route::Public, "original");
     msg.origin = Origin::Verified {
@@ -397,34 +392,24 @@ fn evidence_reconstructs_only_acknowledged_variants_and_preserves_signed_origina
     assert_eq!(result.record.delivered, 2);
     for outcome in [
         Outcome::Attempted,
-        Outcome::Transformed,
         Outcome::DeliveryFailed,
         Outcome::Delivered,
     ] {
         assert!(result.record.outcomes.contains(&outcome));
     }
+    assert!(!result.record.outcomes.contains(&Outcome::Transformed));
     let history = pipe.history();
     assert_eq!(history.records(w.network, 1, w.now)?[0], result.record);
     let evidence = history.public(w.network, result.record.id, w.now)?;
     assert!(evidence.dispatch.displayed == result.displayed);
-    assert_eq!(result.displayed.len(), 2);
-    for (who, text, provenance) in [
-        (plain, "original", Presentation::PreserveOriginal),
-        (masked, "***", Presentation::Modified),
-    ] {
-        let variant = result
-            .displayed
-            .iter()
-            .find(|d| d.recipients == [who])
-            .ok_or("missing variant")?;
-        assert_eq!(variant.display.text, text);
-        assert_eq!(variant.display.presentation, provenance);
-        assert!(
-            attempted
-                .iter()
-                .any(|d| d.recipient == who && d.display == variant.display)
-        );
-    }
+    // Everybody gets the message as written, with its signature intact.
+    let [shown] = result.displayed.as_slice() else {
+        return Err("expected one variant".into());
+    };
+    assert_eq!(shown.recipients, [plain, second]);
+    assert_eq!(shown.display.text, "original");
+    assert_eq!(shown.display.presentation, Presentation::PreserveOriginal);
+    assert!(attempted.iter().all(|d| d.display == shown.display));
     msg.raw = "edited".into();
     let edited = w.run(&mut pipe, &msg, &[]);
     assert_eq!(edited.record.delivered, 3);
@@ -537,30 +522,41 @@ fn aliases_and_policy_reload_preserve_duplicate_and_quota_debt() -> Result {
 }
 
 #[test]
-fn failed_mask_does_not_change_the_delivered_representation() -> Result {
+fn a_mask_rule_reaches_every_recipient_alike_even_if_one_send_fails() -> Result {
     let mut w = World::new();
-    let masked = PlayerRef::generate();
-    w.candidates.push(masked);
-    w.mask = Some(masked);
-    let mut pipe = Pipeline::new(w.network, config())?;
+    let reached = w.candidates[0];
+    let failed = PlayerRef::generate();
+    w.candidates.push(failed);
+    let mut config = config();
+    config.filters[0].rules.push(Rule {
+        matcher: Matcher::Exact("sample".into()),
+        action: Action::Mask,
+    });
+    let mut pipe = Pipeline::new(w.network, config)?;
+    let mut attempted = Vec::new();
     let result = pipe.dispatch(
         &w.message(Route::Public, "sample"),
         &w.facts,
         Enforcement::Snapshot(&[]),
         &w,
         w.now,
-        |send| send.recipient != masked,
+        |send| {
+            attempted.push(send.display.text.clone());
+            send.recipient != failed
+        },
     );
+    assert_eq!(attempted, ["***", "***"]);
     assert_eq!(
         result.record.outcomes,
         [
             Outcome::Attempted,
+            Outcome::Transformed,
             Outcome::DeliveryFailed,
             Outcome::Delivered
         ]
     );
     assert_eq!(result.displayed.len(), 1);
-    assert_eq!(result.displayed[0].display.text, "sample");
+    assert_eq!(result.displayed[0].recipients, [reached]);
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::{
         Arc,
@@ -10,17 +10,23 @@ use std::{
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
-    decode_login, decode_play, edge, exchange, packs, serverbound, switch,
+    decode_login, decode_play, edge, exchange,
+    figures::FigurePacket,
+    packs,
+    serverbound::{self, ChatMode, ClientSettings},
+    switch,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
     net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION, Reception};
+use crate::{
+    Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION, PackStore, Reception,
+};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
@@ -173,11 +179,22 @@ pub(super) async fn connect(
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
+    play.observe_effects = options.observe_effects;
     play.observe_chunks = options.observe_chunks;
     play.observe_blocks = options.observe_blocks;
+    play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
+    play.pack_delay = options.pack_delay;
+    play.load_delay = options.load_delay;
+    play.pack_store = options.pack_store;
     play.lenient = options.lenient;
-    play.view_distance = options.view_distance;
+    play.auto_respawn = options.auto_respawn;
+    play.locale = options.locale;
+    play.settings = ClientSettings {
+        view_distance: options.view_distance,
+        chat_mode: options.chat_mode,
+        text_filtering: options.text_filtering,
+    };
     let first_batch = play.first_batch.subscribe();
     let received = play.received.clone();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
@@ -201,6 +218,7 @@ pub(super) async fn connect(
         entity_id,
         position,
         first_batch,
+        sneaking: false.into(),
         actions,
         events,
         received,
@@ -215,6 +233,9 @@ pub(super) enum Change {
         to: [f64; 3],
     },
     Look(f32, f32),
+    /// The packet is empty: the task builds it from all current settings.
+    ChatMode(ChatMode),
+    Respawn,
     Step {
         from: [f64; 3],
         to: [f64; 3],
@@ -229,6 +250,19 @@ pub(super) struct Action {
     pub(super) sent: oneshot::Sender<Result<(), BotError>>,
 }
 
+/// An answer that a Minecraft client gives only after some work.
+enum Late {
+    Pack(Uuid, Vec<packs::Status>),
+    World,
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Play {
     writer: Writer,
     updates: broadcast::Sender<BotEvent>,
@@ -239,11 +273,23 @@ struct Play {
     observe_chunks: bool,
     observe_blocks: bool,
     received: Arc<Received>,
+    observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
+    pack_delay: Duration,
+    load_delay: Duration,
+    pack_store: Option<PackStore>,
+    late: Vec<(Instant, Late)>,
+    /// Which packet table the server reads.
+    in_play: bool,
     lenient: bool,
-    view_distance: i8,
+    auto_respawn: bool,
+    settings: ClientSettings,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
+    observe_effects: bool,
+    interactions: HashSet<i32>,
+    figures: HashSet<i32>,
+    locale: String,
 }
 
 impl Play {
@@ -262,12 +308,35 @@ impl Play {
             observe_chunks: false,
             observe_blocks: false,
             received: Arc::default(),
+            observe_sounds: false,
             pack_responses: Default::default(),
+            pack_delay: Duration::ZERO,
+            load_delay: Duration::ZERO,
+            pack_store: None,
+            late: Vec::new(),
+            in_play: false,
             lenient: false,
-            view_distance: 4,
+            auto_respawn: true,
+            settings: ClientSettings::default(),
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
+            observe_effects: false,
+            interactions: HashSet::new(),
+            figures: HashSet::new(),
+            locale: "en_us".into(),
         }
+    }
+
+    // Names of other entities look the same on the wire.
+    fn figure(&mut self, packet: FigurePacket) {
+        match &packet {
+            FigurePacket::Spawned { entity, .. } => {
+                self.figures.insert(*entity);
+            }
+            FigurePacket::Data { entity, .. } if !self.figures.contains(entity) => return,
+            _ => {}
+        }
+        self.emit(BotEvent::Figure(packet));
     }
 
     fn emit(&self, event: BotEvent) {
@@ -277,26 +346,93 @@ impl Play {
 
     async fn pack_push(&mut self, pack: packs::Push, in_play: bool) -> Result<(), BotError> {
         let uuid = pack.uuid;
+        let hash = pack.sha1.clone();
         self.emit(BotEvent::PackPush {
             in_play,
             pack: pack.into(),
         });
-        if let Some(replies) = self.pack_responses.next() {
-            for status in replies {
-                self.writer
-                    .write(packs::response(uuid, status, in_play)?)
-                    .await?;
+        let Some(mut replies) = self.pack_responses.next() else {
+            return Ok(());
+        };
+        if replies.contains(&packs::Status::Loaded)
+            && let Some(store) = &self.pack_store
+            && store.fetch(uuid, &hash)
+        {
+            self.emit(BotEvent::PackDownload { uuid, hash });
+        }
+        if !self.pack_delay.is_zero() && replies.len() > 1 {
+            let rest = replies.split_off(1);
+            self.late
+                .push((Instant::now() + self.pack_delay, Late::Pack(uuid, rest)));
+        }
+        self.pack_replies(uuid, replies, in_play).await
+    }
+
+    async fn pack_replies(
+        &mut self,
+        uuid: Uuid,
+        replies: Vec<packs::Status>,
+        in_play: bool,
+    ) -> Result<(), BotError> {
+        for status in replies {
+            self.writer
+                .write(packs::response(uuid, status, in_play)?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// A client stops working on a pack that the server withdraws.
+    fn pack_pop(&mut self, uuid: Option<Uuid>, in_play: bool) {
+        self.late.retain(|(_, late)| match late {
+            Late::Pack(id, _) => uuid.is_some_and(|uuid| uuid != *id),
+            Late::World => true,
+        });
+        self.emit(BotEvent::PackPop { in_play, uuid });
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.late.iter().map(|(at, _)| *at).min()
+    }
+
+    /// Give every late answer whose time has come, in the current phase.
+    async fn answer_late(&mut self) -> Result<(), BotError> {
+        let now = Instant::now();
+        while let Some(index) = self.late.iter().position(|(at, _)| *at <= now) {
+            match self.late.remove(index).1 {
+                Late::Pack(uuid, replies) => {
+                    self.pack_replies(uuid, replies, self.in_play).await?;
+                }
+                Late::World => self.writer.write(serverbound::player_loaded()?).await?,
             }
         }
         Ok(())
     }
 
+    /// The next frame, giving late answers while waiting for it. Frame reads
+    /// are not cancellation-safe, so one read lasts until its frame is whole.
+    async fn next(&mut self, reader: &mut Reader) -> Result<Vec<u8>, BotError> {
+        let frame = reader.read();
+        tokio::pin!(frame);
+        loop {
+            let due = self.due();
+            tokio::select! {
+                packet = &mut frame => return Ok(packet?),
+                () = until(due) => self.answer_late().await?,
+            }
+        }
+    }
+
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
         self.writer
-            .write(serverbound::client_information_with(self.view_distance)?)
+            .write(serverbound::client_information_with(
+                &self.locale,
+                self.settings,
+                false,
+            )?)
             .await?;
         loop {
-            let frame = reader.read().await?;
+            let frame = self.next(reader).await?;
             let response = match decode_config(&frame)? {
                 ConfigPacket::KnownPacks => serverbound::known_packs()?,
                 ConfigPacket::KeepAlive(id) => serverbound::config_keep_alive(id)?,
@@ -306,10 +442,7 @@ impl Play {
                     continue;
                 }
                 ConfigPacket::PackPop(uuid) => {
-                    self.emit(BotEvent::PackPop {
-                        in_play: false,
-                        uuid,
-                    });
+                    self.pack_pop(uuid, false);
                     continue;
                 }
                 ConfigPacket::RegistryData | ConfigPacket::Other => continue,
@@ -317,6 +450,7 @@ impl Play {
                     self.writer
                         .write(serverbound::finish_configuration()?)
                         .await?;
+                    self.in_play = true;
                     return Ok(());
                 }
                 ConfigPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
@@ -330,12 +464,17 @@ impl Play {
     async fn join_world(&mut self, reader: &mut Reader) -> Result<i32, BotError> {
         loop {
             self.loaded = false;
+            self.in_play = false;
+            // The world is gone, a pack still loads.
+            self.late.retain(|(_, late)| !matches!(late, Late::World));
             self.players.clear();
+            self.interactions.clear();
             (self.yaw, self.pitch) = (0.0, 0.0);
             self.configure(reader).await?;
             let mut login_id = None;
             loop {
-                match self.decode(&reader.read().await?)? {
+                let frame = self.next(reader).await?;
+                match self.decode(&frame)? {
                     PlayPacket::Login { entity_id } if login_id.is_none() => {
                         login_id = Some(entity_id);
                     }
@@ -372,8 +511,10 @@ impl Play {
                 let frame = reader.read();
                 tokio::pin!(frame);
                 loop {
+                    let due = self.due();
                     tokio::select! {
                         packet = &mut frame => break packet?,
+                        () = until(due) => self.answer_late().await?,
                         request = requests.recv() => {
                             let Some(action) = request else {
                                 self.writer.shutdown().await?;
@@ -409,12 +550,22 @@ impl Play {
             let _ = action.sent.send(Err(BotError::MovementInterrupted));
             return Ok(());
         }
-        self.writer.write(action.packet).await?;
+        let packet = match action.change {
+            Change::ChatMode(mode) => {
+                // A later configuration repeats the new setting.
+                self.settings.chat_mode = mode;
+                serverbound::client_information_with(&self.locale, self.settings, true)?
+            }
+            _ => action.packet,
+        };
+        self.writer.write(packet).await?;
         match action.change {
-            Change::None => (),
+            Change::None | Change::ChatMode(_) => (),
             Change::Move { to, .. } => {
                 self.location.send_replace(to);
             }
+            // The respawn teleport sends a fresh "loaded".
+            Change::Respawn => self.loaded = false,
             Change::Look(yaw, pitch) => (self.yaw, self.pitch) = (yaw, pitch),
             Change::Step { to, yaw, pitch, .. } => {
                 self.location.send_replace(to);
@@ -426,7 +577,7 @@ impl Play {
         Ok(())
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+    fn decode(&mut self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
         self.received.packets.fetch_add(1, Relaxed);
         match self.interpret(bytes) {
             Err(_) if self.lenient => {
@@ -440,7 +591,7 @@ impl Play {
         }
     }
 
-    fn interpret(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+    fn interpret(&mut self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
         use atoll_wire::migration::{Notice, observe};
         if let Some(notice) = observe(bytes)? {
             self.emit(match notice {
@@ -455,6 +606,17 @@ impl Play {
         if let Some(hud) = atoll_wire::hud::decode(bytes)? {
             self.emit(BotEvent::Hud(hud));
         }
+        if self.observe_sounds
+            && let Some(sound) = atoll_wire::sounds::decode(bytes)?
+        {
+            self.emit(BotEvent::Heard(sound));
+        }
+        if let Some(player) = atoll_wire::player::decode(bytes)? {
+            self.emit(BotEvent::Player(player));
+        }
+        if let Some(packet) = atoll_wire::figures::decode(bytes)? {
+            self.figure(packet);
+        }
         if let Some(window) = atoll_wire::menus::decode(bytes)? {
             self.emit(BotEvent::Window(window));
         }
@@ -465,16 +627,18 @@ impl Play {
         {
             self.emit(event);
         }
+        if self.observe_effects
+            && let Some(effect) = atoll_wire::effects::decode(bytes)?
+        {
+            self.emit(BotEvent::Effect(effect));
+        }
         Ok(packet)
     }
 
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
             PlayPacket::PackPush(pack) => self.pack_push(pack, true).await?,
-            PlayPacket::PackPop(uuid) => self.emit(BotEvent::PackPop {
-                in_play: true,
-                uuid,
-            }),
+            PlayPacket::PackPop(uuid) => self.pack_pop(uuid, true),
             PlayPacket::KeepAlive(id) => {
                 self.writer.write(serverbound::keep_alive(id)?).await?;
                 self.emit(BotEvent::KeepAlive);
@@ -506,7 +670,12 @@ impl Play {
                     )?)
                     .await?;
                 if !self.loaded {
-                    self.writer.write(serverbound::player_loaded()?).await?;
+                    if self.load_delay.is_zero() {
+                        self.writer.write(serverbound::player_loaded()?).await?;
+                    } else {
+                        self.late
+                            .push((Instant::now() + self.load_delay, Late::World));
+                    }
                     self.loaded = true;
                 }
                 self.location.send_replace(position);
@@ -522,7 +691,7 @@ impl Play {
             PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
-            PlayPacket::Health(health) if health <= 0.0 => {
+            PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".
                 self.emit(BotEvent::Died);
                 self.writer.write(serverbound::respawn()?).await?;
@@ -548,13 +717,29 @@ impl Play {
                 entity_id,
                 position,
             } => {
+                if self.observe_effects {
+                    self.emit(BotEvent::EntityPosition {
+                        entity_id,
+                        position,
+                    });
+                }
+                if self.interactions.contains(&entity_id) {
+                    self.emit(BotEvent::Interaction(InteractionChange::Moved(
+                        entity_id, position,
+                    )));
+                }
                 self.track(entity_id, |_| position);
             }
             PlayPacket::EntitiesRemoved(ids) => {
                 for id in &ids {
                     self.players.remove(id);
+                    self.interactions.remove(id);
+                    self.figures.remove(id);
                 }
                 self.emit(BotEvent::EntitiesRemoved(ids));
+            }
+            PlayPacket::OtherSpawned { entity_id, kind } => {
+                self.emit(BotEvent::OtherSpawned { entity_id, kind });
             }
             PlayPacket::DisplaySpawned {
                 entity_id,
@@ -568,6 +753,22 @@ impl Play {
             PlayPacket::DisplayData { entity_id, data } => {
                 self.emit(BotEvent::DisplayData { entity_id, data });
             }
+            PlayPacket::InteractionSpawned {
+                entity_id,
+                position,
+            } => {
+                self.interactions.insert(entity_id);
+                self.emit(BotEvent::Interaction(InteractionChange::Spawned(
+                    entity_id, position,
+                )));
+            }
+            PlayPacket::InteractionData {
+                entity_id,
+                width,
+                height,
+            } => self.emit(BotEvent::Interaction(InteractionChange::Sized(
+                entity_id, width, height,
+            ))),
             PlayPacket::Login { .. } | PlayPacket::StartConfiguration => {
                 return Err(WireError::Invalid("unexpected play transition").into());
             }
@@ -600,6 +801,35 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn absolute_targets_are_visible_even_for_a_non_player_camera() -> Result<(), BotError> {
+        let (client, _peer) = tokio::io::duplex(128);
+        let (_, write) = split(client);
+        let (updates, mut events) = broadcast::channel(8);
+        let mut play = Play::new(
+            Writer::new(Box::new(write)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        let position = [17.5, 65.0, 0.5];
+        let packet = PlayPacket::EntityPosition {
+            entity_id: 7,
+            position,
+        };
+        play.receive(packet.clone()).await?;
+        assert!(events.is_empty());
+        play.observe_effects = true;
+        play.receive(packet).await?;
+        assert_eq!(
+            events.recv().await?,
+            BotEvent::EntityPosition {
+                entity_id: 7,
+                position
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn pack_script_spans_configuration_and_play_in_push_order()
     -> Result<(), Box<dyn std::error::Error>> {
         let (client, mut peer) = tokio::io::duplex(4096);
@@ -611,6 +841,11 @@ mod tests {
             updates,
             watch::Sender::new([0.0; 3]),
         );
+        let settings = ClientSettings {
+            chat_mode: ChatMode::Commands,
+            text_filtering: true,
+        };
+        play.settings = settings;
         play.pack_responses = vec![
             vec![Status::Accepted, Status::Downloaded, Status::Loaded],
             vec![],
@@ -648,7 +883,7 @@ mod tests {
         drop(play);
         drop(reader);
         for expected in [
-            serverbound::client_information()?,
+            serverbound::client_information_with("en_us", settings, false)?,
             packs::response(base, Status::Accepted, false)?,
             packs::response(base, Status::Downloaded, false)?,
             packs::response(base, Status::Loaded, false)?,
@@ -707,6 +942,79 @@ mod tests {
         assert!(matches!(play.decode(&[id])?, PlayPacket::Other));
         let seen = play.received.read();
         assert_eq!((seen.undecoded, seen.undecoded_positions), (2, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_accepts_at_once_and_reports_the_pack_and_world_later()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (client, mut peer) = tokio::io::duplex(4096);
+        let (read, write) = split(client);
+        let mut reader = Reader::new(BufReader::new(Box::new(read)));
+        let (updates, mut events) = broadcast::channel(16);
+        let mut play = Play::new(
+            Writer::new(Box::new(write)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        let store = PackStore::default();
+        play.pack_responses =
+            vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]; 2].into_iter();
+        play.pack_delay = Duration::from_millis(200);
+        play.pack_store = Some(store.clone());
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let id = Uuid::from_u128(1);
+        let offer = || {
+            packs::push(
+                id,
+                "https://example.invalid/pack.zip",
+                hash,
+                true,
+                None,
+                false,
+            )
+        };
+        let server = async {
+            write_frame(&mut peer, offer()?, None).await?;
+            assert_eq!(
+                read_frame(&mut peer, None).await?,
+                serverbound::client_information()?
+            );
+            let accepted = packs::response(id, Status::Accepted, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, accepted);
+            let started = Instant::now();
+            let downloaded = packs::response(id, Status::Downloaded, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, downloaded);
+            assert!(started.elapsed() >= Duration::from_millis(150));
+            let loaded = packs::response(id, Status::Loaded, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, loaded);
+            // A withdrawn pack is never reported.
+            write_frame(&mut peer, offer()?, None).await?;
+            assert_eq!(read_frame(&mut peer, None).await?, accepted);
+            write_frame(&mut peer, packs::pop(id, false)?, None).await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            write_frame(&mut peer, edge::finish_configuration()?, None).await?;
+            assert_eq!(
+                read_frame(&mut peer, None).await?,
+                serverbound::finish_configuration()?
+            );
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (configured, served) = tokio::join!(play.configure(&mut reader), server);
+        configured?;
+        served?;
+        play.late.push((Instant::now(), Late::World));
+        play.answer_late().await?;
+        assert_eq!(
+            read_frame(&mut peer, None).await?,
+            serverbound::player_loaded()?
+        );
+        let mut downloads = 0;
+        while let Ok(event) = events.try_recv() {
+            downloads += usize::from(matches!(event, BotEvent::PackDownload { .. }));
+        }
+        assert_eq!(downloads, 1);
+        assert!(!store.fetch(id, hash));
         Ok(())
     }
 

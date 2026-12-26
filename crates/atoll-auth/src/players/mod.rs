@@ -32,19 +32,26 @@
 //!    Exchange it via [Authenticator::linked_session] and recheck the handle with
 //!    [Authenticator::linked_context] for each request.
 //!
+//! Discord does not use this exchange. Its two proofs are a code from the game
+//! and a signed interaction, see [discord].
+//!
 //! Declare new persistent player data in the table inventory below and register
 //! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
 //! requester verification, retention cutoffs and the surrounding audited write.
 
+pub mod console;
+pub mod discord;
 pub mod game;
+mod insights;
 mod links;
+pub mod menus;
 mod operations;
 pub mod privacy;
 mod sessions;
 
 use atoll_ops::{
-    Context, Principal, PrincipalKind, Risk,
-    audit::{AuditMetadata, AuditRow, Outcome},
+    Context, Mode, Principal, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
 };
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{
@@ -59,7 +66,14 @@ use crate::{Authenticator, audit, conflict, invalid};
 
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
-pub(super) use operations::register;
+pub(super) fn register(
+    registry: &mut atoll_ops::Registry,
+) -> Result<(), atoll_ops::RegistrationError> {
+    operations::register(registry)?;
+    console::register(registry)?;
+    discord::register(registry)?;
+    menus::register(registry)
+}
 pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
@@ -76,6 +90,10 @@ struct PlayerRecord {
     reference: PlayerRef,
     profile: Profile,
     history: IdentityHistory,
+    /// An erased player came back under the reference a restriction had held.
+    /// Older text may use names that this record no longer has.
+    #[serde(default)]
+    resumed: bool,
 }
 
 // Declare every player table here. The privacy inventory is generated from
@@ -98,6 +116,7 @@ player_tables! {
     STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
     LINKED_SESSIONS: Subject => Vec<links::Grant> = "linked_sessions";
     PENDING: Subject => Pending = "pending";
+    DISCORD_CODES: Subject => discord::Code = "discord_codes";
 }
 
 fn missing() -> ApiError {
@@ -124,6 +143,23 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
             .store
             .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
     }
+
+    fn names(
+        &self,
+        network: NetworkId,
+        player: PlayerRef,
+    ) -> Result<Option<Vec<String>>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(REFERENCES, &(network, player))? else {
+                return Ok(None);
+            };
+            let player = row.value;
+            let profile = tx.get(PROFILES, &Subject { network, player })?;
+            Ok(profile
+                .filter(|row| !row.value.resumed)
+                .map(|row| row.value.names()))
+        })?)
+    }
 }
 
 fn random<const N: usize>() -> Result<[u8; N], ApiError> {
@@ -143,6 +179,24 @@ fn resolve(
         .ok_or_else(missing)?
         .value;
     Ok(Subject { network, player })
+}
+
+impl PlayerRecord {
+    /// Every retained name, including the current one.
+    fn names(self) -> Vec<String> {
+        let mut names: Vec<_> = self.history.names.into_iter().map(|p| p.value).collect();
+        names.push(self.profile.name);
+        names
+    }
+}
+
+/// Every retained name of a player, including the current one.
+pub(crate) fn known_names(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+) -> Result<Vec<String>, ApiError> {
+    let row = tx.get(PROFILES, &subject)?;
+    Ok(row.map_or_else(Vec::new, |row| row.value.names()))
 }
 
 fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
@@ -197,16 +251,17 @@ fn upsert(
     } else {
         // Use all 128 bits of entropy. A public reference must not encode a
         // creation time or be computable from a known UUID and network.
-        let reference =
-            match atoll_moderation::privacy::resume_reference(tx, network, subject.player, now)? {
-                Some(held) => held,
-                None => PlayerRef::from_ulid(u128::from_be_bytes(random()?).into()),
-            };
+        let held = atoll_moderation::privacy::resume_reference(tx, network, subject.player, now)?;
+        let reference = match held {
+            Some(held) => held,
+            None => PlayerRef::from_ulid(u128::from_be_bytes(random()?).into()),
+        };
         tx.put(REFERENCES, &(network, reference), &subject.player, Some(0))?;
         PlayerRecord {
             reference,
             profile: profile.clone(),
             history: IdentityHistory::default(),
+            resumed: held.is_some(),
         }
     };
     if tx
@@ -274,7 +329,55 @@ impl Authenticator {
 fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result<(), ApiError> {
     let request_id = audit_proxy(tx, subject, operation)?;
     tx.append("operation.applied", (operation, request_id))?;
+    if matches!(
+        operation,
+        "player.login" | "player.transfer" | "player.disconnect"
+    ) {
+        console::changed(tx, subject.network)?;
+    }
     Ok(())
+}
+
+impl Authenticator {
+    /// Enter what a linked character did for its staff account in the game.
+    /// `details` must hold nothing that a person wrote. Blocks.
+    pub fn record_in_game(
+        &self,
+        principal: &Principal,
+        operation: &str,
+        target: String,
+        details: serde_json::Value,
+        error: Option<ErrorCode>,
+    ) -> Result<(), ApiError> {
+        let row = AuditRow {
+            actor: principal.id.clone(),
+            kind: principal.kind(),
+            delegation: principal.credential().map(|id| id.to_string()),
+            operation: operation.into(),
+            scope: principal.scope.clone(),
+            target,
+            request_id: OperationId::generate(),
+            timestamp: Timestamp::now(),
+            outcome: match error {
+                None => Outcome::Success,
+                Some(ErrorCode::Forbidden | ErrorCode::Unauthorized) => Outcome::Denied,
+                Some(_) => Outcome::Failed,
+            },
+            metadata: AuditMetadata {
+                risk: Some(Risk::Write),
+                reason: error,
+                request: Some(AuditRequest {
+                    surface: "game".into(),
+                    tool: operation.into(),
+                    mode: Mode::Apply,
+                    params: details,
+                }),
+                ..Default::default()
+            },
+        };
+        self.store.write(|tx| Ok(audit::append(tx, row)?))?;
+        Ok(())
+    }
 }
 
 fn audit_proxy(

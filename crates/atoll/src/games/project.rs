@@ -1,0 +1,459 @@
+//! A game with its author's own code: `atoll game new`, `build`, `check` and
+//! `push`. The author's cargo compiles it on the author's machine.
+
+use std::{
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command as Process, Stdio},
+};
+
+use atoll_ops::games::{COMPONENT_BYTES, GuestManifest, Scenario, Template, Trial, starter};
+use atoll_store::{BlobId, Storage, Store};
+use atoll_types::{ApiError, ErrorCode};
+use clap::{Arg, ArgMatches, Command, arg, value_parser};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{invalid, remote};
+
+/// The part of a project that Atoll reads.
+const GAME: &str = "game.json";
+
+/// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.
+const SDK: [(&str, &str); 10] = [
+    (
+        "sdk/src/lib.rs",
+        include_str!("../../../atoll-game-sdk/src/lib.rs"),
+    ),
+    (
+        "sdk/src/cooldowns.rs",
+        include_str!("../../../atoll-game-sdk/src/cooldowns.rs"),
+    ),
+    (
+        "sdk/src/game.rs",
+        include_str!("../../../atoll-game-sdk/src/game.rs"),
+    ),
+    (
+        "sdk/src/kits.rs",
+        include_str!("../../../atoll-game-sdk/src/kits.rs"),
+    ),
+    (
+        "sdk/src/objectives.rs",
+        include_str!("../../../atoll-game-sdk/src/objectives.rs"),
+    ),
+    (
+        "sdk/src/progress.rs",
+        include_str!("../../../atoll-game-sdk/src/progress.rs"),
+    ),
+    (
+        "sdk/src/rng.rs",
+        include_str!("../../../atoll-game-sdk/src/rng.rs"),
+    ),
+    (
+        "sdk/src/teams.rs",
+        include_str!("../../../atoll-game-sdk/src/teams.rs"),
+    ),
+    (
+        "sdk/src/zones.rs",
+        include_str!("../../../atoll-game-sdk/src/zones.rs"),
+    ),
+    (
+        "sdk/wit/game.wit",
+        include_str!("../../../atoll-game-sdk/wit/game.wit"),
+    ),
+];
+
+/// The workspace's requirement, as a test checks.
+const BINDGEN: &str = r#"wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }"#;
+
+const MANIFEST: &str = r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "game"
+crate-type = ["cdylib"]
+
+[dependencies]
+atoll-game-sdk = { path = "sdk" }
+
+[workspace]
+"#;
+
+const TOOLCHAIN: &str = r#"[toolchain]
+channel = "stable"
+targets = ["wasm32-wasip2"]
+"#;
+
+const SUITE: &str = r#"//! Bots play the suite in `game.json`: the objective, the failure path, and a
+//! replay of both. A broken objective or a timer that outlives its round fails.
+
+use std::process::Command;
+
+#[test]
+fn bots_play_the_suite() {
+    let atoll = std::env::var_os("ATOLL").unwrap_or_else(|| "atoll".into());
+    for step in ["build", "check"] {
+        let status = Command::new(&atoll)
+            .args(["game", step, env!("CARGO_MANIFEST_DIR")])
+            .status()
+            .expect("install atoll, or name its executable in ATOLL");
+        assert!(status.success(), "atoll game {step} failed");
+    }
+}
+"#;
+
+const README: &str = r"# {name}
+
+A game for Atoll, made from the template `{template}`.
+
+- `src/lib.rs` is the game. `sdk/` holds the bindings and the game SDK.
+- `game.json` holds the capabilities, the settings of a local test, and the
+  suite: what the bots do, how the round must end, and the failure path.
+
+```sh
+atoll game build .             # compile, and print the digest
+atoll game check .             # let bots play the suite on this machine
+cargo test                     # both
+atoll game push . --key <key>  # make it the development build of a game
+```
+
+The key belongs to a game on your network, made from the same template in
+Studio or with `game.scaffold`. On the network the settings come from that
+game, not from this file.
+";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    /// Template whose map the local test uses.
+    template: Template,
+    /// Host capabilities the component calls.
+    capabilities: std::collections::BTreeSet<String>,
+    /// Settings of the local test.
+    settings: std::collections::BTreeMap<String, String>,
+    /// Bots, their steps and the expected end.
+    scenario: Scenario,
+}
+
+pub(crate) fn command() -> Command {
+    let dir = || {
+        arg!([dir] "Project directory")
+            .default_value(".")
+            .value_parser(value_parser!(PathBuf))
+    };
+    Command::new("game")
+        .about("Make games: from a template, or with your own code")
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("new")
+                .about("Write a Rust project for a game to a new directory")
+                .arg(arg!(<dir> "Directory to create").value_parser(value_parser!(PathBuf)))
+                .arg(
+                    Arg::new("template")
+                        .long("template")
+                        .value_name("NAME")
+                        .required(true)
+                        .value_parser(Template::ALL.map(Template::name)),
+                ),
+        )
+        .subcommand(
+            Command::new("build")
+                .about("Compile a game project with your own cargo and print its digest")
+                .arg(dir())
+                .args_conflicts_with_subcommands(true),
+        )
+        .subcommand(
+            Command::new("check")
+                .about("Let bots play the suite of a built project on this machine")
+                .arg(dir()),
+        )
+        .subcommand(remote::options(
+            Command::new("push")
+                .about("Upload a built project as the development build of a game")
+                .arg(dir())
+                .arg(arg!(--key <KEY> "Key of the game on the network").required(true)),
+            &remote::OPTIONS,
+        ))
+}
+
+/// Run one of the project commands. `None` if another one was chosen.
+pub(crate) async fn run(matches: &ArgMatches) -> Option<Result<Value, ApiError>> {
+    let (name, args) = matches.subcommand_matches("game")?.subcommand()?;
+    // `game build push` is the operation of that name.
+    if !matches!(name, "new" | "build" | "check" | "push") || args.subcommand_name().is_some() {
+        return None;
+    }
+    let dir = args.get_one::<PathBuf>("dir")?.clone();
+    if name == "push" {
+        return Some(push(matches, args, &dir).await);
+    }
+    let template = args.try_get_one::<String>("template").ok().flatten();
+    let template = template.and_then(|name| Template::from_name(name));
+    let check = name == "check";
+    let done = tokio::task::spawn_blocking(move || match template {
+        Some(template) => create(&dir, template),
+        None if check => play(&dir),
+        None => build(&dir),
+    })
+    .await
+    .unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Internal, "The command stopped")));
+    Some(done)
+}
+
+fn unwritable(_: io::Error) -> ApiError {
+    ApiError::new(ErrorCode::Unavailable, "Cannot write the project")
+}
+
+fn encode(value: &impl Serialize) -> Result<String, ApiError> {
+    let mut text = serde_json::to_string_pretty(value)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode the project"))?;
+    text.push('\n');
+    Ok(text)
+}
+
+fn scratch() -> Result<(tempfile::TempDir, Store), ApiError> {
+    let dir = tempfile::tempdir().map_err(unwritable)?;
+    let store = Store::open(dir.path())?;
+    Ok((dir, store))
+}
+
+fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name.len() <= 32
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        })
+        .ok_or_else(|| {
+            invalid("Name the directory with lowercase letters, digits, - or _, and a letter first")
+        })?;
+    if dir.symlink_metadata().is_ok() {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This directory exists. Name a new one",
+        ));
+    }
+    let (_scratch, store) = scratch()?;
+    let start = starter(&store, template)?;
+    let project = Project {
+        template,
+        capabilities: start.guest.capabilities,
+        settings: start.guest.settings,
+        scenario: start.scenario,
+    };
+    let source = match template {
+        Template::Capture => include_str!("../../../atoll-game-sdk/examples/capture.rs"),
+        Template::Ring => include_str!("../../../atoll-game-sdk/examples/ring.rs"),
+        Template::Parkour => include_str!("../../../atoll-game-sdk/examples/parkour.rs"),
+    };
+    let sdk = format!(
+        "[package]\nname = \"atoll-game-sdk\"\nversion = \"{}\"\nedition = \"2024\"\nlicense = \"MIT OR Apache-2.0\"\npublish = false\n\n[dependencies]\n{BINDGEN}\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let fill = |text: &str| {
+        text.replace("{name}", name)
+            .replace("{template}", template.name())
+    };
+    let written = [
+        ("Cargo.toml", fill(MANIFEST)),
+        ("rust-toolchain.toml", TOOLCHAIN.to_owned()),
+        (".gitignore", "/target\n".to_owned()),
+        ("README.md", fill(README)),
+        (GAME, encode(&project)?),
+        ("src/lib.rs", source.to_owned()),
+        ("tests/suite.rs", SUITE.to_owned()),
+        ("sdk/Cargo.toml", sdk),
+    ]
+    .into_iter()
+    .chain(SDK.map(|(path, text)| (path, text.to_owned())));
+    let mut files = Vec::new();
+    for (path, text) in written {
+        let to = dir.join(path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(unwritable)?;
+        }
+        fs::write(to, text).map_err(unwritable)?;
+        files.push(path);
+    }
+    Ok(json!({"template": template.name(), "files": files}))
+}
+
+fn component(dir: &Path) -> PathBuf {
+    dir.join("target/wasm32-wasip2/release/game.wasm")
+}
+
+fn read_project(dir: &Path) -> Result<Project, ApiError> {
+    let bytes = fs::read(dir.join(GAME))
+        .map_err(|_| invalid("There is no game.json here. Start with atoll game new"))?;
+    serde_json::from_slice(&bytes).map_err(|error| invalid(&format!("game.json: {error}")))
+}
+
+fn read_component(dir: &Path) -> Result<Vec<u8>, ApiError> {
+    let path = component(dir);
+    let found = fs::symlink_metadata(&path).map_err(|_| invalid("Run atoll game build first"))?;
+    // A push uploads this file. A link could name any other file of its author.
+    if !found.is_file() {
+        return Err(invalid(
+            "The component is a link. Run atoll game build again",
+        ));
+    }
+    if found.len() > COMPONENT_BYTES as u64 {
+        return Err(invalid("The component is larger than 8 MiB"));
+    }
+    fs::read(path).map_err(|_| invalid("Cannot read the component"))
+}
+
+/// Compile with the cargo of the person who runs this. Its output goes to the
+/// error stream, so the result stays readable for scripts.
+fn build(dir: &Path) -> Result<Value, ApiError> {
+    read_project(dir)?;
+    let dir = fs::canonicalize(dir).map_err(|_| invalid("Cannot open the project"))?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let status = Process::new(cargo)
+        .args(["build", "--release", "--lib", "--target", "wasm32-wasip2"])
+        .arg("--target-dir")
+        .arg(dir.join("target"))
+        .current_dir(&dir)
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map_err(|_| {
+            ApiError::new(ErrorCode::Unavailable, "Cannot run cargo")
+                .with_guidance("Install Rust from rustup.rs, with the target wasm32-wasip2.")
+        })?;
+    if !status.success() {
+        return Err(invalid("The game does not compile"));
+    }
+    let bytes = read_component(&dir)?;
+    Ok(json!({
+        "component": component(Path::new(".")),
+        "digest": BlobId::digest(&bytes),
+        "size": bytes.len(),
+    }))
+}
+
+/// Play the suite in the same process, world and limits as `game.test`.
+fn play(dir: &Path) -> Result<Value, ApiError> {
+    let project = read_project(dir)?;
+    let bytes = read_component(dir)?;
+    project
+        .scenario
+        .check(&project.settings)
+        .map_err(|issues| {
+            let first = issues
+                .first()
+                .map(|issue| format!("{}: {}", issue.path, issue.message));
+            invalid(&format!("game.json: {}", first.unwrap_or_default()))
+        })?;
+    let (_scratch, store) = scratch()?;
+    let start = starter(&store, project.template)?;
+    let trial = Trial {
+        component: store
+            .blobs()
+            .put(&bytes)
+            .map_err(atoll_store::Error::from)?,
+        manifest: GuestManifest {
+            game: start.guest.game,
+            version: "local".into(),
+            capabilities: project.capabilities,
+            settings: project.settings,
+        },
+        world: start.world,
+        scenario: project.scenario,
+        seed: start.seed,
+    };
+    let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot run the test here");
+    let exe = std::env::current_exe().map_err(failed)?;
+    let finding = super::test(&exe, &store, trial, |_| true).map_err(|error| {
+        tracing::warn!(%error, "cannot run a game test");
+        ApiError::new(ErrorCode::Unavailable, "Cannot run the test here")
+    })?;
+    let passed = finding.startup.passed && finding.playability.passed;
+    let shown = serde_json::to_value(&finding)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode the result"))?;
+    if passed {
+        return Ok(shown);
+    }
+    let why = if finding.startup.passed {
+        &finding.playability.detail
+    } else {
+        &finding.startup.detail
+    };
+    let mut error = ApiError::new(ErrorCode::Conflict, format!("The suite failed: {why}"));
+    error.details = shown;
+    Err(error)
+}
+
+async fn push(matches: &ArgMatches, args: &ArgMatches, dir: &Path) -> Result<Value, ApiError> {
+    let project = read_project(dir)?;
+    let bytes = read_component(dir)?;
+    let key = args
+        .get_one::<String>("key")
+        .ok_or_else(|| invalid("Add --key"))?;
+    let remote = remote::Remote::from_args(matches)?
+        .ok_or_else(|| invalid("Supply --server or run atoll auth login; a push goes to a host"))?;
+    let input = json!({
+        "key": key,
+        "digest": BlobId::digest(&bytes),
+        "capabilities": project.capabilities,
+        "scenario": project.scenario,
+    });
+    remote.push_game(&component(dir), input).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_has_the_template_the_sdk_and_a_suite() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = include_str!("../../../../Cargo.toml");
+        assert!(workspace.contains(BINDGEN));
+        for template in Template::ALL {
+            let dir = root.path().join(template.name());
+            create(&dir, template).unwrap();
+            let project = read_project(&dir).unwrap();
+            assert!(project.scenario.check(&project.settings).is_ok());
+            for (path, text) in SDK {
+                assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
+            }
+            let manifest: toml::Table =
+                toml::from_str(&fs::read_to_string(dir.join("Cargo.toml")).unwrap()).unwrap();
+            assert_eq!(manifest["package"]["name"].as_str(), Some(template.name()));
+            #[cfg(unix)]
+            {
+                let built = component(&dir);
+                fs::create_dir_all(built.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(dir.join("README.md"), &built).unwrap();
+                let error = read_component(&dir).unwrap_err();
+                assert!(error.message.contains("link"), "{error}");
+                fs::remove_file(&built).unwrap();
+                fs::write(&built, "component").unwrap();
+                assert_eq!(read_component(&dir).unwrap(), b"component");
+            }
+            // An existing project is never overwritten.
+            assert_eq!(
+                create(&dir, template).unwrap_err().code,
+                ErrorCode::Conflict
+            );
+        }
+        assert!(create(&root.path().join("Bad Name"), Template::Ring).is_err());
+        let sources =
+            fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../atoll-game-sdk/src"))
+                .unwrap()
+                .count();
+        assert_eq!(
+            sources + 1,
+            SDK.len(),
+            "a source of the SDK is missing here"
+        );
+    }
+}

@@ -14,6 +14,7 @@ they live in the repository.
 |---|---|
 | [Quickstart](guide/quickstart.md) | Go from a download to a running lobby and Studio in a few commands. |
 | [Installation](guide/installation.md) | Verify a release, install it as a service or run it in containers. |
+| [Build in the game](guide/building.md) | Open a map as a project, select, fill, copy and undo. |
 | [Upgrades and backups](guide/upgrades.md) | Replace the executable or keep a copy of the data directory. |
 | [Troubleshooting](guide/troubleshooting.md) | Fix ports in use, a missing owner account or a blocked start. |
 | [Architecture overview](architecture/overview.md) | Understand the topology, the data flows and the crate map. |

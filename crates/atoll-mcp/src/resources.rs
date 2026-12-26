@@ -138,7 +138,7 @@ const VIEWS: &[View] = &[
     View {
         path: "kraken/releases/{release_id}",
         operation: "kraken.release.get",
-        title: "Kraken release manifest",
+        title: "Content release manifest",
     },
 ];
 

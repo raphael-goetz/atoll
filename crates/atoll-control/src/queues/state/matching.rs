@@ -11,14 +11,14 @@ use atoll_routing::{
     matchmaking::{Deferred, Rules},
     seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
 };
-use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, NetworkId, Timestamp};
+use atoll_store::{BlobId, Storage, Store, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, GroupId, NetworkId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{Book, after};
 use crate::{
     ArenaAction, Boundary, GetRoutingPolicy, Instance, ListInstances, Query, admission,
-    queues::{self, MatchPhase, MatchView, RoomPolicy},
+    queues::{self, MatchFailure, MatchPhase, MatchView, RoomPolicy},
     repository::Snapshot,
 };
 
@@ -44,6 +44,13 @@ pub(super) struct Lease {
     existing_slots: BTreeSet<u32>,
     sequence: Option<u64>,
     roster: Vec<Participant>,
+    /// Game build the template pins, until the arena acknowledged running it
+    /// in the created match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game: Option<BlobId>,
+    /// Sequence of the game assignment command once submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_sequence: Option<u64>,
 }
 
 impl Lease {
@@ -128,6 +135,14 @@ impl Book {
         true
     }
 
+    /// Record why the group's matches run no game. A retry that fails for
+    /// the same reason keeps the first record and writes nothing.
+    fn fail(&mut self, group: GroupId, reason: String, since: Timestamp) {
+        if self.failures.get(&group).is_none_or(|f| f.reason != reason) {
+            self.failures.insert(group, MatchFailure { reason, since });
+        }
+    }
+
     /// Check sibling holds even between coordinator pulses. A cancellation
     /// invalidates every unconfirmed handoff immediately.
     pub(crate) fn valid_match(
@@ -204,6 +219,12 @@ impl Round<'_> {
         lease.view.phase = MatchPhase::Closing;
     }
 
+    /// Keep the reason on the match and, past its end, on the group.
+    fn unplayable(&self, book: &mut Book, lease: &mut Lease, reason: String) {
+        book.fail(lease.view.group, reason.clone(), self.now);
+        lease.view.reason = Some(reason);
+    }
+
     /// Return true while this lease still owns a slot or owes cleanup.
     fn progress(
         &self,
@@ -240,6 +261,17 @@ impl Round<'_> {
         }
         let current = arena.and_then(|a| a.matches.iter().find(|m| Some(m.id) == lease.view.slot));
         let expired = self.now >= lease.view.deadline;
+        if expired
+            && lease.view.phase == MatchPhase::Preparing
+            && lease.game_sequence.is_some()
+            && let Some(build) = lease.game
+        {
+            self.unplayable(
+                book,
+                lease,
+                format!("The arena did not run game build {build} in time"),
+            );
+        }
         if lease.view.phase != MatchPhase::Closing
             && (expired
                 || (lease.view.phase == MatchPhase::Preparing && !self.valid(tx, book, lease))
@@ -250,6 +282,36 @@ impl Round<'_> {
                     })))
         {
             self.abort(book, ledger, lease);
+        }
+        // Run the template's game in the created match before seating anyone.
+        // A refused assignment (unknown build, no game host) closes the
+        // match; the tickets show `Preparation` and are offered again.
+        // Without an answer the lease ends at its preparation deadline.
+        if lease.view.phase == MatchPhase::Preparing
+            && let (Some(build), Some(match_id)) = (lease.game, lease.view.slot)
+        {
+            if lease.game_sequence.is_none() {
+                if current.is_some_and(|m| m.state == "ready")
+                    && let Some(seq) =
+                        self.submit(tx, instance, ArenaAction::Game { match_id, build })?
+                {
+                    lease.sequence = Some(seq);
+                    lease.game_sequence = Some(seq);
+                }
+                return Ok(true);
+            }
+            match ack {
+                Some(ack) if ack.match_id == Some(match_id) => {
+                    lease.game = None;
+                    book.failures.remove(&lease.view.group);
+                }
+                Some(_) => {
+                    let reason = format!("The arena refused to run game build {build}");
+                    self.unplayable(book, lease, reason);
+                    self.abort(book, ledger, lease);
+                }
+                None => return Ok(true),
+            }
         }
         match lease.view.phase {
             MatchPhase::Preparing => {
@@ -365,12 +427,22 @@ impl Round<'_> {
                 None => Some(Deferred::Capacity),
             },
         };
+        // While a refused match closes no slot is free, and its successor may
+        // be refused too. Keep telling the players that the game is the
+        // problem until an arena runs it.
+        let shown = if matches!(reason, None | Some(Deferred::Capacity))
+            && book.failures.contains_key(&self.room.group)
+        {
+            Some(Deferred::Preparation)
+        } else {
+            reason
+        };
         for t in book
             .entries
             .values_mut()
             .filter(|t| t.room == Some(self.room.group))
         {
-            t.reason = reason;
+            t.reason = shown;
         }
         // A missing teammate or rejected shape may require a new arrival.
         // Reopen without changing the age or sequence of existing members.
@@ -388,7 +460,11 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             .policy
             .rooms
             .iter()
-            .any(|r| r.matchmaking.is_some()))
+            .any(|r| r.matchmaking.is_some())
+            || queues::load(tx, network)?
+                .entries
+                .values()
+                .any(|t| t.expires <= now))
     })?;
     if !active {
         return Ok(());
@@ -404,6 +480,12 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             return Ok(());
         }
         let original = book.clone();
+        // The last detached ticket gets no further position pulse. Reap
+        // expired grace even when there are no matchmaking rooms or clients.
+        book.expire(now);
+        if !policy.rooms.iter().any(|r| r.matchmaking.is_some()) {
+            return book.commit(tx, network, &original, policy.lobby, now, None);
+        }
         let routes = GetRoutingPolicy {
             network_id: network,
         }
@@ -440,7 +522,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             round.tick(tx, &mut book, &mut ledger)?;
         }
         if original != book {
-            queues::save(tx, network, &book)?;
+            book.commit(tx, network, &original, policy.lobby, now, None)?;
             tx.put(admission::LEDGER, &network, &ledger, None)?;
         }
         Ok(())

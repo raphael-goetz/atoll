@@ -2,4 +2,5 @@
 
 mod allocation;
 mod anvil;
+mod platform;
 mod validation;

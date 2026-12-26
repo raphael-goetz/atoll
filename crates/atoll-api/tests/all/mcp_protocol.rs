@@ -12,7 +12,7 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::{Authenticator, Scope};
 use atoll_mcp::OperationServer;
-use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
+use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry, build::MAPS_AUDIT};
 use atoll_store::Store;
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId, Timestamp};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -65,17 +65,23 @@ async fn confirmed(registry: &Registry, staff: &Context, name: &str, input: Valu
     registry.dispatch(&ctx, name, call).await.unwrap()
 }
 
-// The delegation ceiling of crates/atoll-auth: staff administration, audit,
-// privacy, player records, approvals and node enrollment never transfer.
+// The delegation ceiling of crates/atoll-auth (`delegable` in src/agent.rs):
+// staff administration, audit (of build projects and content history too),
+// privacy, player records, private targets, the Discord application, production
+// and plan approvals never transfer. Node grants are only for node tokens, so no agent gets them either.
 fn delegable(grant: &str) -> bool {
     !(["auth.", "audit.", "privacy.", "players."]
         .iter()
         .any(|prefix| grant.starts_with(prefix))
         || matches!(
             grant,
-            "ops.production"
+            MAPS_AUDIT
+                | "cms.audit"
+                | "discord.manage"
+                | "ops.production"
                 | "plans.approve"
                 | "webhooks.private"
+                | "assistant.private"
                 | "node.assignments"
                 | "node.report"
         ))
@@ -515,6 +521,13 @@ async fn suite(host: &Host, transport: &Transport) {
             .is_err()
     );
 
+    // job.get takes its field at the top level. Wrapped in input it is refused
+    // with the expected shape, before the registry sees an input.
+    let misplaced = json!({"input":{"job_id":"misplaced-marker"}});
+    let misplaced = call(&client, "job_get", misplaced).await.unwrap_err();
+    assert_eq!(misplaced.code, ErrorCode::InvalidInput);
+    assert_eq!(misplaced.details["expected"]["job_id"], "<string>");
+
     // Every call is audited with the tool, mode, outcome and redacted input.
     let rows = host.audit(&delegation).await;
     let creates: Vec<_> = rows
@@ -538,7 +551,16 @@ async fn suite(host: &Host, transport: &Transport) {
     }
     assert!(rows.iter().any(|row| row["operation"] == "environment.list"
         && row["metadata"]["request"]["tool"] == "environment_list"));
+    let refused = rows
+        .iter()
+        .find(|row| {
+            row["operation"] == "job.get"
+                && row["metadata"]["request"]["params"] == json!({"redacted_keys":1})
+        })
+        .expect("the misplaced call has an audit row");
+    assert_ne!(refused["outcome"], "success");
     let trail = serde_json::to_string(&rows).unwrap();
+    assert!(!trail.contains("misplaced-marker"));
     assert!(!trail.contains(&first_token) && !trail.contains("staging"));
     let denials = host.audit(&reader_delegation).await;
     assert!(
@@ -596,8 +618,8 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .count();
     assert_eq!(tools.len(), eligible);
     // Only changes with secret inputs or one-time secret results, the
-    // approval control, the Studio assistant's own turns and the moderation
-    // assist's model turn stay out.
+    // approval control, the Studio assistant's own turns, the moderation
+    // assist's model turn and the notes staff keep about a player stay out.
     // Every other read is a tool.
     let excluded: Vec<_> = registry
         .all_descriptors()
@@ -605,12 +627,14 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .collect();
     assert!(excluded.iter().all(|op| op.supports_plan
         || op.name.starts_with("assistant.")
-        || op.name == "moderation.assist.triage"));
+        || op.name == "moderation.assist.triage"
+        || op.name == "support.note.list"));
     for name in [
         "plan.approve",
         "token.create",
         "auth.login",
         "moderation.assist.triage",
+        "support.note.list",
     ] {
         assert!(excluded.iter().any(|op| op.name == name), "{name}");
     }

@@ -1,0 +1,827 @@
+//! Live staff console through the real registry: directory fields per role,
+//! stale actions and the observation handoff with restore.
+#![cfg(test)]
+
+use atoll_auth::{
+    Authenticator, Issued, Scope,
+    players::{
+        PlayerSession, Subject,
+        console::{DIRECTORY_TOPIC, DirectoryEvent},
+        game::Command,
+    },
+    registry,
+};
+use atoll_moderation::observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage};
+use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
+use atoll_store::{EventStream, Storage, Store};
+use atoll_types::{
+    ApiError, ErrorCode, InstanceId, NetworkId, OperationId,
+    players::{Destination, PlayerRef, Profile},
+};
+use serde_json::{Value, json};
+
+struct Host {
+    auth: Authenticator,
+    registry: Registry,
+    store: Store,
+    network: NetworkId,
+}
+
+impl Host {
+    fn staff(&self, session: &Issued) -> Context {
+        self.scoped(session, Some(Scope::Network(self.network)))
+    }
+
+    fn scoped(&self, session: &Issued, scope: Option<Scope>) -> Context {
+        let principal = self
+            .auth
+            .authenticate(&session.token, PrincipalKind::Staff, scope)
+            .unwrap();
+        self.auth.context(principal)
+    }
+
+    async fn read(&self, ctx: &Context, op: &str, input: Value) -> Result<Value, ApiError> {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        self.registry.dispatch(&ctx.fresh(), op, call).await
+    }
+
+    async fn plan(&self, ctx: &Context, op: &str, input: &Value) -> Result<Plan, ApiError> {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let value = self.registry.dispatch(&ctx.fresh(), op, call).await?;
+        Ok(serde_json::from_value(value).unwrap())
+    }
+
+    async fn apply(
+        &self,
+        ctx: &Context,
+        op: &str,
+        plan: &Plan,
+        input: Value,
+    ) -> Result<Value, ApiError> {
+        let request = ctx.fresh().with_approval(plan, &ctx.principal);
+        let call = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(plan.plan_id),
+        };
+        self.registry.dispatch(&request, op, call).await
+    }
+
+    async fn change(&self, ctx: &Context, op: &str, input: Value) -> Result<Value, ApiError> {
+        let plan = self.plan(ctx, op, &input).await?;
+        self.apply(ctx, op, &plan, input).await
+    }
+
+    fn login(&self, name: &str, player: &str, backend: InstanceId) -> PlayerSession {
+        self.auth
+            .player_login(
+                Subject {
+                    network: self.network,
+                    player: player.parse().unwrap(),
+                },
+                Profile {
+                    name: name.into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend,
+                    world: "lobby".into(),
+                },
+            )
+            .unwrap()
+    }
+
+    fn transfer(&self, session: &PlayerSession, backend: InstanceId) -> PlayerSession {
+        let mut destination = session.session().destination.clone();
+        destination.backend = backend;
+        self.auth.player_transfer(session, destination).unwrap()
+    }
+
+    async fn account(&self, owner: &Context, handle: &str, role: &str) -> Issued {
+        let password = OperationId::generate().to_string();
+        let id = self
+            .change(
+                owner,
+                "account.create",
+                json!({"handle":handle, "display_name":handle, "password":password}),
+            )
+            .await
+            .unwrap();
+        self.change(
+            owner,
+            "role.assign",
+            json!({"account_id":id, "role":role, "scope":{"network":self.network}}),
+        )
+        .await
+        .unwrap();
+        self.auth.login(handle, &password, "fixture").unwrap()
+    }
+
+    // Link a staff account to a game character with the in-game confirmation.
+    async fn link(&self, owner: &Context, game: &PlayerSession, user: &Issued, name: &str) {
+        let lookup = self
+            .read(owner, "player.lookup", json!({"name":name}))
+            .await
+            .unwrap();
+        let reference: PlayerRef = serde_json::from_value(lookup).unwrap();
+        let proof = self
+            .auth
+            .verify_external(self.network, "atoll", &user.token)
+            .unwrap();
+        let start = owner.fresh().with_service(proof);
+        let input = json!({"reference":reference, "provider":"atoll"});
+        let plan = self
+            .plan(&start, "player.link.start", &input)
+            .await
+            .unwrap();
+        let challenge = self
+            .apply(&start, "player.link.start", &plan, input)
+            .await
+            .unwrap();
+        let code = challenge["confirmation"].as_str().unwrap();
+        let confirm = owner.fresh().with_service(game.link_decision(code, true));
+        let input = json!({"reference":reference, "confirmation":code, "accept":true});
+        let plan = self
+            .plan(&confirm, "player.link.confirm", &input)
+            .await
+            .unwrap();
+        self.apply(&confirm, "player.link.confirm", &plan, input)
+            .await
+            .unwrap();
+    }
+}
+
+struct Fixture {
+    host: Host,
+    supporter: Context,
+    moderator: Context,
+    staff: PlayerSession,
+    target: PlayerSession,
+    lobby: InstanceId,
+    arena: InstanceId,
+    password: String,
+    _dir: tempfile::TempDir,
+}
+
+const STAFF: &str = "00000000-0000-4000-8000-0000000000a1";
+const TARGET: &str = "00000000-0000-4000-8000-0000000000b2";
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host {
+        auth: Authenticator::new(store.clone()),
+        registry: registry().unwrap(),
+        store,
+        network: NetworkId::generate(),
+    };
+    let password = OperationId::generate().to_string();
+    host.auth.bootstrap("owner", "Owner", &password).unwrap();
+    let owner = host.auth.login("owner", &password, "fixture").unwrap();
+    let admin = host.scoped(&owner, None);
+    let owner = host.staff(&owner);
+    let helper = host.account(&admin, "helper", "supporter").await;
+    let warden = host.account(&admin, "warden", "moderator").await;
+    let (lobby, arena) = (InstanceId::generate(), InstanceId::generate());
+    let staff = host.login("WardenAlt", STAFF, lobby);
+    let target = host.login("Suspect", TARGET, arena);
+    host.link(&owner, &staff, &warden, "WardenAlt").await;
+    Fixture {
+        supporter: host.staff(&helper),
+        moderator: host.staff(&warden),
+        host,
+        staff,
+        target,
+        lobby,
+        arena,
+        password,
+        _dir: dir,
+    }
+}
+
+async fn directory(f: &Fixture, ctx: &Context, input: Value) -> Result<Value, ApiError> {
+    f.host.read(ctx, "player.directory", input).await
+}
+
+fn row<'a>(listing: &'a Value, name: &str) -> &'a Value {
+    listing["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap_or_else(|| panic!("{name} missing from {listing}"))
+}
+
+#[tokio::test]
+async fn two_roles_see_different_fields_and_actions_and_follow_changes() {
+    let f = fixture().await;
+    let mut events = f.host.store.subscribe_from(0);
+    let all = json!({"limit":50});
+    let helper = directory(&f, &f.supporter, all.clone()).await.unwrap();
+    let warden = directory(&f, &f.moderator, all.clone()).await.unwrap();
+    assert_eq!(helper["total"], 2);
+    let seen = row(&helper, "Suspect");
+    assert_eq!(seen["server"], json!(f.arena));
+    assert!(seen["session"].is_null());
+    assert_eq!(seen["actions"], json!([]));
+    let full = row(&warden, "Suspect");
+    assert_eq!(full["session"]["epoch"], json!(f.target.session().epoch));
+    assert_eq!(full["session"]["destination"]["world"], "lobby");
+    assert!(full["session"]["world_confirmed_at"].is_string());
+    assert_eq!(
+        full["actions"],
+        json!(["observe.spectate", "observe.teleport"])
+    );
+    // Search and filters. Session fields stay behind their grant.
+    let found = directory(&f, &f.supporter, json!({"limit":5, "query":"susp"}))
+        .await
+        .unwrap();
+    assert_eq!(found["total"], 1);
+    let on_lobby = directory(&f, &f.moderator, json!({"limit":5, "server":f.lobby}))
+        .await
+        .unwrap();
+    assert_eq!(on_lobby["players"][0]["name"], "WardenAlt");
+    let proxy = f.target.session().destination.proxy;
+    let denied = directory(&f, &f.supporter, json!({"limit":5, "proxy":proxy})).await;
+    assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
+    let by_proxy = directory(&f, &f.moderator, json!({"limit":5, "proxy":proxy}))
+        .await
+        .unwrap();
+    assert_eq!(by_proxy["total"], 1);
+
+    // Join, transfer and leave each publish a network-only notification.
+    let network = f.host.network;
+    let mut directory_events = async || {
+        loop {
+            let event = events.recv().await.unwrap().unwrap();
+            if event.topic == DIRECTORY_TOPIC {
+                let change: DirectoryEvent = serde_json::from_value(event.payload).unwrap();
+                assert_eq!(change.network, network);
+                return event.seq;
+            }
+        }
+    };
+    let mut last = 0;
+    for _ in 0..2 {
+        last = directory_events().await;
+    }
+    let late = f
+        .host
+        .login("Latecomer", "00000000-0000-4000-8000-0000000000c3", f.lobby);
+    assert!(directory_events().await > last);
+    assert_eq!(
+        directory(&f, &f.supporter, all.clone()).await.unwrap()["total"],
+        3
+    );
+    let moved = f.host.transfer(&late, f.arena);
+    directory_events().await;
+    let now = directory(&f, &f.moderator, all.clone()).await.unwrap();
+    assert_eq!(row(&now, "Latecomer")["server"], json!(f.arena));
+    assert_eq!(
+        row(&now, "Latecomer")["session"]["epoch"],
+        json!(moved.session().epoch)
+    );
+    f.host
+        .auth
+        .player_disconnect(moved.subject(), moved.session().epoch)
+        .unwrap();
+    directory_events().await;
+    assert_eq!(directory(&f, &f.supporter, all).await.unwrap()["total"], 2);
+}
+
+fn target_of(listing: &Value, name: &str) -> Value {
+    let row = row(listing, name);
+    json!({
+        "reference": row["reference"],
+        "epoch": row["session"]["epoch"],
+        "destination": row["session"]["destination"],
+    })
+}
+
+fn snapshot(server: InstanceId) -> Snapshot {
+    Snapshot {
+        server,
+        world: "lobby".into(),
+        position: [4.5, 70.0, 12.5],
+        rotation: [180.0, 0.0],
+        game_mode: GameMode::Survival,
+        own_camera: true,
+        visible: true,
+    }
+}
+
+#[tokio::test]
+async fn a_stale_action_changes_nothing_and_a_handoff_restores_the_snapshot() {
+    let f = fixture().await;
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    // Supporters can neither see the session nor start an observation.
+    let refused = f.host.plan(&f.supporter, "observe.start", &input).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let plan = f
+        .host
+        .plan(&f.moderator, "observe.start", &input)
+        .await
+        .unwrap();
+    // The target transfers between review and confirmation.
+    let target = f.host.transfer(&f.target, f.lobby);
+    let stale = f
+        .host
+        .apply(&f.moderator, "observe.start", &plan, input.clone())
+        .await;
+    assert_eq!(stale.unwrap_err().code, ErrorCode::Conflict);
+    let none = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert!(none.is_null(), "{none}");
+    let stale_plan = f.host.plan(&f.moderator, "observe.start", &input).await;
+    assert_eq!(stale_plan.unwrap_err().code, ErrorCode::Conflict);
+
+    // Move the target back to the arena, then start against the fresh row.
+    let target = f.host.transfer(&target, f.arena);
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let started = f
+        .host
+        .change(&f.moderator, "observe.start", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(started["stage"], "snapshotting");
+    assert_eq!(started["applied"], false);
+    let again = f.host.change(&f.moderator, "observe.start", input).await;
+    assert_eq!(again.unwrap_err().code, ErrorCode::Conflict);
+    // Refused attempts name their target in the audit log like the accepted
+    // one does: the same reference, never the player's own.
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    let audit = f
+        .host
+        .read(
+            &admin,
+            "audit.query",
+            json!({"limit":50, "operation":"observe.start"}),
+        )
+        .await
+        .unwrap();
+    let rows = audit["items"].as_array().unwrap();
+    let accepted = rows.iter().find(|r| r["outcome"] == "success").unwrap();
+    for outcome in ["denied", "failed"] {
+        let mut refused = rows.iter().filter(|r| r["outcome"] == outcome).peekable();
+        assert!(refused.peek().is_some(), "{audit}");
+        assert!(refused.all(|r| r["target"] == accepted["target"]));
+    }
+    assert_ne!(accepted["target"], "observe.start");
+    let suspect = row(&listing, "Suspect")["reference"].as_str().unwrap();
+    assert!(!audit.to_string().contains(suspect));
+
+    let staff = f.staff.session().destination.clone();
+    let reference: PlayerRef =
+        serde_json::from_value(row(&listing, "WardenAlt")["reference"].clone()).unwrap();
+    let report = |signal| {
+        f.host
+            .auth
+            .observation_report(f.host.network, reference, signal)
+            .unwrap()
+            .unwrap()
+    };
+    let taken = snapshot(staff.backend);
+    let (_, effects) = report(Signal::Snapshot(taken.clone()));
+    assert_eq!(effects, [Effect::Transfer { server: f.arena }]);
+    // The proxy's completed transfer reaches the observation through the
+    // session authority, not through a separate report.
+    let moved = f.host.transfer(&f.staff, f.arena);
+    let view = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["stage"], "awaiting_ready");
+    assert_eq!(view["applied"], false);
+    // Race: the target moves before the destination acknowledges.
+    let old = target.session().epoch;
+    f.host.transfer(&target, f.lobby);
+    let (observation, effects) = report(Signal::Ready {
+        server: f.arena,
+        target: old,
+    });
+    assert_eq!(effects, [Effect::Restore(taken.clone())]);
+    assert_eq!(
+        observation.stage,
+        Stage::Restoring {
+            outcome: Outcome::TargetMoved
+        }
+    );
+    assert!(!observation.applied());
+    // The staff character reconnects before the restore is confirmed: the
+    // snapshot survives the server switch and the restore is repeated.
+    f.host
+        .auth
+        .player_disconnect(moved.subject(), moved.session().epoch)
+        .unwrap();
+    f.host.login("WardenAlt", STAFF, f.arena);
+    let view = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["stage"]["restoring"]["outcome"], "target_moved");
+    let (observation, effects) = report(Signal::Restored);
+    assert_eq!(
+        observation.stage,
+        Stage::Closed {
+            outcome: Outcome::TargetMoved,
+            restored: true
+        }
+    );
+    assert_eq!(effects.len(), 1);
+}
+
+#[tokio::test]
+async fn observation_requires_a_linked_online_character_and_restores_on_disconnect() {
+    let f = fixture().await;
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"teleport"});
+    // Own character is refused.
+    let own = json!({"target":target_of(&listing, "WardenAlt"), "mode":"teleport"});
+    let refused = f.host.plan(&f.moderator, "observe.start", &own).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+    // Offline staff character.
+    f.host
+        .auth
+        .player_disconnect(f.staff.subject(), f.staff.session().epoch)
+        .unwrap();
+    let offline = f.host.plan(&f.moderator, "observe.start", &input).await;
+    assert_eq!(offline.unwrap_err().code, ErrorCode::Conflict);
+    let staff = f.host.login("WardenAlt", STAFF, f.lobby);
+    f.host
+        .change(&f.moderator, "observe.start", input)
+        .await
+        .unwrap();
+    let reference: PlayerRef =
+        serde_json::from_value(row(&listing, "WardenAlt")["reference"].clone()).unwrap();
+    let taken = snapshot(f.lobby);
+    f.host
+        .auth
+        .observation_report(f.host.network, reference, Signal::Snapshot(taken.clone()))
+        .unwrap();
+    // Disconnect during the transfer stage restores on the next login.
+    f.host
+        .auth
+        .player_disconnect(staff.subject(), staff.session().epoch)
+        .unwrap();
+    let view = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["stage"]["restoring"]["outcome"], "disconnected");
+    f.host.login("WardenAlt", STAFF, f.lobby);
+    let (observation, effects) = f
+        .host
+        .auth
+        .observation_report(f.host.network, reference, Signal::Restored)
+        .unwrap()
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(observation.snapshot, Some(taken));
+    // The observation is closed; a late acknowledgement changes nothing.
+    assert!(
+        f.host
+            .auth
+            .observation_report(
+                f.host.network,
+                reference,
+                Signal::Ready {
+                    server: f.arena,
+                    target: f.target.session().epoch
+                }
+            )
+            .unwrap()
+            .is_none()
+    );
+    // Stopping a finished observation reports its final state.
+    let stopped = f
+        .host
+        .change(&f.moderator, "observe.stop", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(stopped["stage"]["closed"]["restored"], true);
+}
+
+#[tokio::test]
+async fn a_code_from_studio_links_the_character_that_types_it_once() {
+    let f = fixture().await;
+    // The fixture links its moderator without asking whether the character
+    // acts for the account, like links from before that question. Such a link
+    // gives no rights in the game, until the same character confirms again.
+    let Subject { network, player } = f.staff.subject();
+    let acting = || f.host.auth.linked_staff(network, player.0);
+    assert!(acting().is_err());
+    let renewed = f
+        .host
+        .change(&f.moderator, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let command = renewed["command"].as_str().unwrap();
+    let code = command.strip_prefix("/link ").unwrap().to_owned();
+    let answer = |command| f.host.auth.game_command(&f.staff, command).unwrap();
+    assert!(answer(Command::Link(code)).contains("acts for the account"));
+    assert!(acting().is_err());
+    assert!(answer(Command::ConfirmLink).contains("now linked"));
+    assert_eq!(acting().unwrap().id, f.moderator.principal.id);
+    let linked = f.host.plan(&f.moderator, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
+    let refused = f.host.plan(&f.supporter, "observe.link", &json!({})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    // A builder links a character without the right to observe players.
+    let mason = f.host.account(&admin, "mason", "builder").await;
+    let mason = f.host.staff(&mason);
+    let refused = f.host.plan(&mason, "observe.link", &json!({})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let own = f
+        .host
+        .change(&mason, "build.link", json!({}))
+        .await
+        .unwrap();
+    assert!(own["command"].as_str().unwrap().starts_with("/link "));
+    let scout = f.host.account(&admin, "scout", "moderator").await;
+    let staff = f.host.staff(&scout);
+    let game = f
+        .host
+        .login("ScoutAlt", "00000000-0000-4000-8000-0000000000c3", f.lobby);
+    let listing = directory(&f, &staff, json!({"limit":10})).await.unwrap();
+    let start = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let unlinked = f.host.plan(&staff, "observe.start", &start).await;
+    assert_eq!(unlinked.unwrap_err().code, ErrorCode::Conflict);
+
+    let first = f
+        .host
+        .change(&staff, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let second = f
+        .host
+        .change(&staff, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let code = |answer: &Value| {
+        let command = answer["command"].as_str().unwrap();
+        command.strip_prefix("/link ").unwrap().to_owned()
+    };
+    let run = |command| f.host.auth.game_command(&game, command).unwrap();
+    let redeem = |code: String| run(Command::Link(code));
+    // A newer code replaces the first, and an unknown one links nothing.
+    assert!(redeem(code(&first)).starts_with("Unknown or expired"));
+    assert!(redeem("AAAAAAAAAAAA".into()).starts_with("Unknown or expired"));
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
+
+    // The code alone links nothing. The player sees whose account it is, and
+    // another player cannot answer for them.
+    let question = redeem(code(&second));
+    assert!(question.contains("scout") && question.contains("/link confirm"));
+    assert!(question.contains("acts for the account"), "{question}");
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    let confirm = f.host.auth.game_command(&f.target, Command::ConfirmLink);
+    assert!(confirm.unwrap().starts_with("Nothing to confirm"));
+    assert!(redeem(code(&second)).starts_with("Unknown or expired"));
+    assert!(run(Command::ConfirmLink).contains("now linked"));
+    assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
+    f.host.plan(&staff, "observe.start", &start).await.unwrap();
+    let linked = f.host.plan(&staff, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
+
+    // The player takes it back without any staff permission.
+    assert!(run(Command::RemoveLink).contains("no longer linked"));
+    assert!(run(Command::RemoveLink).contains("not linked"));
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    f.host
+        .plan(&staff, "observe.link", &json!({}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_the_proxy_holding_the_staff_character_gets_and_reports_its_work() {
+    let f = fixture().await;
+    let network = f.host.network;
+    let proxy = f.staff.session().destination.proxy;
+    let work = |proxy| {
+        f.host
+            .auth
+            .observation_work(network, proxy, atoll_types::Timestamp::now())
+            .unwrap()
+    };
+    assert!(work(proxy).is_empty());
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    f.host
+        .change(&f.moderator, "observe.start", input.clone())
+        .await
+        .unwrap();
+    assert!(work(InstanceId::generate()).is_empty());
+    let found = work(proxy).remove(0);
+    assert_eq!(found.effects, [Effect::CaptureSnapshot { server: f.lobby }]);
+    assert_eq!(found.epoch, f.target.session().epoch);
+    let report = |proxy, started, signal| {
+        f.host
+            .auth
+            .observation_reported(network, proxy, found.staff, started, signal)
+    };
+    let taken = Signal::Snapshot(snapshot(f.lobby));
+    // Another proxy, or a report about an earlier observation, does nothing.
+    let other = InstanceId::generate();
+    let earlier = "2026-01-01T00:00:00Z".parse().unwrap();
+    assert!(
+        report(other, found.started, taken.clone())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(report(proxy, earlier, taken.clone()).unwrap().is_empty());
+    // A proxy cannot claim a transfer or a stop.
+    assert!(report(proxy, found.started, Signal::Stop).is_err());
+    assert_eq!(
+        report(proxy, found.started, taken.clone()).unwrap(),
+        [Effect::Transfer { server: f.arena }]
+    );
+    // The target leaves while the staff character is on its way: the next
+    // look ends the handoff without waiting for the stage's timeout.
+    f.host.transfer(&f.target, f.lobby);
+    let found = work(proxy).remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
+    let effects = report(proxy, found.started, Signal::HomeLost).unwrap();
+    assert_eq!(effects.len(), 1);
+    let view = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["stage"]["closed"]["restored"], false);
+    assert!(work(proxy).is_empty());
+}
+
+#[tokio::test]
+async fn losing_the_grant_ends_a_running_observation() {
+    let f = fixture().await;
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    f.host
+        .change(&f.moderator, "observe.start", input)
+        .await
+        .unwrap();
+    let proxy = f.staff.session().destination.proxy;
+    let work = || {
+        f.host
+            .auth
+            .observation_work(f.host.network, proxy, atoll_types::Timestamp::now())
+            .unwrap()
+    };
+    let found = work().remove(0);
+    f.host
+        .auth
+        .observation_reported(
+            f.host.network,
+            proxy,
+            found.staff,
+            found.started,
+            Signal::Snapshot(snapshot(f.lobby)),
+        )
+        .unwrap();
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    f.host
+        .change(
+            &admin,
+            "role.assign",
+            json!({"account_id":f.moderator.principal.id, "role":"moderator",
+                "scope":{"network":f.host.network}, "remove":true}),
+        )
+        .await
+        .unwrap();
+    let found = work().remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
+}
+
+#[tokio::test]
+async fn erasing_a_staff_character_ends_only_its_own_observation() {
+    let f = fixture().await;
+    let network = f.host.network;
+    // A second staff member on the same proxy as the first.
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let keeper = f
+        .host
+        .account(&f.host.scoped(&owner, None), "keeper", "moderator")
+        .await;
+    let player = "00000000-0000-4000-8000-0000000000c3";
+    let second = f.host.login("KeeperAlt", player, f.lobby);
+    f.host
+        .link(&f.host.staff(&owner), &second, &keeper, "KeeperAlt")
+        .await;
+    let keeper = f.host.staff(&keeper);
+
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let work = |proxy, now| f.host.auth.observation_work(network, proxy, now).unwrap();
+    let begin = async |staff: &Context, session: &PlayerSession| {
+        f.host
+            .change(staff, "observe.start", input.clone())
+            .await
+            .unwrap();
+        let proxy = session.session().destination.proxy;
+        let found = work(proxy, atoll_types::Timestamp::now()).remove(0);
+        let taken = Signal::Snapshot(snapshot(f.lobby));
+        f.host
+            .auth
+            .observation_reported(network, proxy, found.staff, found.started, taken)
+            .unwrap();
+        (proxy, found)
+    };
+    let (_, first) = begin(&f.moderator, &f.staff).await;
+
+    // The first staff member leaves in the middle and is erased.
+    let subject = f.staff.subject();
+    f.host
+        .auth
+        .player_disconnect(subject, f.staff.session().epoch)
+        .unwrap();
+    let stage = |staff| {
+        let found = f.host.auth.observation(network, staff).unwrap();
+        found.map(|o| o.stage)
+    };
+    assert!(matches!(stage(first.staff), Some(Stage::Restoring { .. })));
+    f.host
+        .store
+        .write(|tx| {
+            atoll_auth::players::privacy::PrivacyRegistry::default().erase(tx, subject)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(stage(first.staff), None);
+
+    // A row an older version left behind neither stops nor outlives the poll.
+    let orphan = PlayerRef::generate();
+    let left = atoll_moderation::observe::Observation::start(
+        atoll_moderation::observe::Mode::Spectate,
+        orphan,
+        f.lobby,
+        f.target.session().epoch,
+        f.arena,
+        atoll_types::Timestamp::now(),
+    )
+    .0;
+    f.host
+        .store
+        .write(|tx| {
+            atoll_moderation::observe::save(tx, network, orphan, &left)?;
+            Ok(())
+        })
+        .unwrap();
+    let (proxy, second) = begin(&keeper, &second).await;
+    assert_eq!(stage(orphan), None);
+
+    // The other observation still times out and restores.
+    let later = atoll_types::Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(16))
+        .unwrap();
+    let found = work(proxy, later).remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
+    f.host
+        .auth
+        .observation_reported(
+            network,
+            proxy,
+            second.staff,
+            second.started,
+            Signal::Restored,
+        )
+        .unwrap();
+    assert!(matches!(
+        stage(second.staff),
+        Some(Stage::Closed { restored: true, .. })
+    ));
+}

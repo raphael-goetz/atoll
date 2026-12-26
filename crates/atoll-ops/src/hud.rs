@@ -109,7 +109,7 @@ macro_rules! query {
 query!(
     ListFonts,
     "font.list",
-    "List fonts and glyph counts in a published release in permanent ID order",
+    "List fonts and glyph counts in a published content release in permanent ID order",
     ListInput,
     Vec<FontSummary>
 );

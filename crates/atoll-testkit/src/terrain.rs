@@ -14,6 +14,11 @@ const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
 const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
 const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
 const SOUND: i32 = 120;
+const GAME_EVENT: i32 = 40;
+const SET_CAMERA: i32 = 96;
+const SET_PASSENGERS: i32 = 110;
+// Game event 3 announces a new game mode; its value is the mode number.
+const CHANGE_GAME_MODE: u8 = 3;
 const PLAYER_ACTION: u8 = 41;
 const USE_ITEM_ON: u8 = 66;
 
@@ -47,6 +52,20 @@ pub(super) fn observe(
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),
         SOUND if chunks => Some(sound(body)?),
+        GAME_EVENT => {
+            let mut event = [0; 5];
+            body.read_exact(&mut event)?;
+            let value = f32::from_be_bytes([event[1], event[2], event[3], event[4]]);
+            (event[0] == CHANGE_GAME_MODE).then_some(BotEvent::GameMode(value as u8))
+        }
+        SET_CAMERA => Some(BotEvent::Camera(read_varint(&mut body)?)),
+        SET_PASSENGERS => {
+            let vehicle = read_varint(&mut body)?;
+            let riders = (0..read_varint(&mut body)?)
+                .map(|_| read_varint(&mut body))
+                .collect::<Result<_, _>>()?;
+            Some(BotEvent::Passengers { vehicle, riders })
+        }
         _ => return super::items::observe(bytes),
     })
 }
@@ -90,8 +109,8 @@ fn target([x, y, z]: [i32; 3]) -> Result<[u8; 8], WireError> {
 
 impl Bot {
     /// Start and finish mining the top face using two consecutive action sequences.
-    /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2
-    /// and finish 3. The server completes a slow block once its own tick count
+    /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2,
+    /// finish 3 and release a used item 6. The server completes a slow block once its own tick count
     /// reaches the mining time.
     pub async fn dig(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
         let finish = sequence
@@ -113,6 +132,15 @@ impl Bot {
         packet.extend(target(position)?);
         packet.push(1);
         write_varint(&mut packet, sequence)?;
+        self.send(packet, Change::None).await
+    }
+
+    /// Stop using the held item, as a client does when the player lets go of
+    /// the use key: a bow shoots, a crossbow stays loaded.
+    pub async fn release_item(&self) -> Result<(), BotError> {
+        let mut packet = vec![PLAYER_ACTION, 6];
+        packet.extend(target([0; 3])?);
+        packet.extend([0, 0]);
         self.send(packet, Change::None).await
     }
 

@@ -6,7 +6,10 @@ mod auth;
 mod console;
 mod content;
 mod control;
+mod games;
+mod insights;
 mod instances;
+mod integrations;
 mod kraken;
 mod library;
 mod live;
@@ -18,14 +21,18 @@ mod players_board;
 mod queues;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
+mod staff;
 mod support;
 mod theme;
 mod workspace;
 
+use assistant::settings::TernSettings;
 use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use insights::Insights;
+use integrations::IntegrationSettings;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
@@ -75,6 +82,8 @@ enum Route {
     #[redirect("/index.html?:network", |network: Option<String>| Route::Overview { network })]
     #[route("/overview?:network")]
     Overview { network: Option<String> },
+    #[route("/insights?:network")]
+    Insights { network: Option<String> },
     #[route("/maps?:network")]
     Maps { network: Option<String> },
     #[route("/maps/:map/:branch/:revision?:network&:camera")]
@@ -87,6 +96,11 @@ enum Route {
     },
     #[route("/queues?:network")]
     Queues { network: Option<String> },
+    #[route("/games?:network&:game")]
+    Games {
+        network: Option<String>,
+        game: Option<String>,
+    },
     #[route("/support?:network&:case")]
     Support {
         network: Option<String>,
@@ -94,6 +108,10 @@ enum Route {
     },
     #[route("/players?:network")]
     PlayerStats { network: Option<String> },
+    #[route("/settings/tern?:network")]
+    TernSettings { network: Option<String> },
+    #[route("/settings/integrations?:network")]
+    IntegrationSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -110,6 +128,10 @@ enum Route {
         path: Option<String>,
         file: Option<String>,
     },
+    #[route("/players/live?:network")]
+    Players { network: Option<String> },
+    #[route("/chat?:network")]
+    Chat { network: Option<String> },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
     // The host serves named operation workspaces directly, including on reload.
@@ -134,13 +156,19 @@ impl Route {
     fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
         match self {
             Self::Overview { network }
+            | Self::Insights { network }
             | Self::Maps { network }
             | Self::MapViewer { network, .. }
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
+            | Self::Games { network, .. }
+            | Self::Players { network }
+            | Self::Chat { network }
             | Self::Support { network, .. }
             | Self::PlayerStats { network }
+            | Self::TernSettings { network }
+            | Self::IntegrationSettings { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -154,6 +182,18 @@ impl Route {
         }
     }
 
+    fn players(id: Option<NetworkId>) -> Self {
+        Self::Players {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
+    fn chat(id: Option<NetworkId>) -> Self {
+        Self::Chat {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
     fn queues(id: Option<NetworkId>) -> Self {
         Self::Queues {
             network: id.map(|id| id.to_string()),
@@ -163,7 +203,11 @@ impl Route {
     fn with_network(&self, id: Option<NetworkId>) -> Self {
         match self {
             Self::Overview { .. } => Self::overview(id),
+            Self::Insights { .. } => Self::insights(id),
             Self::Queues { .. } => Self::queues(id),
+            Self::Games { .. } => Self::games(id, None),
+            Self::Players { .. } => Self::players(id),
+            Self::Chat { .. } => Self::chat(id),
             Self::Support { .. } => Self::Support {
                 network: id.map(|id| id.to_string()),
                 case: None,
@@ -171,6 +215,8 @@ impl Route {
             Self::PlayerStats { .. } => Self::PlayerStats {
                 network: id.map(|id| id.to_string()),
             },
+            Self::TernSettings { .. } => assistant::settings::route(id),
+            Self::IntegrationSettings { .. } => integrations::route(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
@@ -266,6 +312,21 @@ fn Queues(network: Option<String>) -> Element {
 }
 
 #[component]
+fn Games(network: Option<String>, game: Option<String>) -> Element {
+    rsx! { games::GamesScreen { game } }
+}
+
+#[component]
+fn Players(network: Option<String>) -> Element {
+    rsx! { staff::PlayersScreen {} }
+}
+
+#[component]
+fn Chat(network: Option<String>) -> Element {
+    rsx! { staff::ChatScreen {} }
+}
+
+#[component]
 fn Groups(network: Option<String>) -> Element {
     rsx! { instances::GroupsScreen {} }
 }
@@ -310,6 +371,7 @@ mod tests {
         let id = NetworkId::generate();
         for route in [
             Route::overview(Some(id)),
+            Route::insights(Some(id)),
             Route::operations(Some(id), "player.lookup".into()),
             Route::operations(None, String::new()),
         ] {

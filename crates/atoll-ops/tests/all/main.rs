@@ -2,11 +2,13 @@
 
 mod appeals;
 mod assist;
+mod assistant;
 mod backups;
 mod blocks;
 mod cases;
 mod chat;
 mod control;
+mod games;
 mod hud;
 mod items;
 mod kraken;
@@ -21,4 +23,5 @@ mod registry;
 mod sanctions;
 mod sanctions_auth;
 mod social;
+mod support;
 mod webhooks;

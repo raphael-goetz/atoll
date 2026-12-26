@@ -288,3 +288,63 @@ async fn late_region_writes_wait_for_publication_and_resume_even_on_error() -> R
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_persistent_item_display_keeps_its_stack_across_a_restart() -> Result {
+    use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
+    use pumpkin_data::entity::EntityType;
+
+    let dir = tempfile::tempdir()?;
+    let config = EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..Distro::Build.settings()
+    };
+    let mut stack = ItemStack::new(3, &Item::DIAMOND);
+    stack.set_custom_name("Shown".into());
+
+    let engine = Engine::start(config.clone()).await?;
+    engine.run_console_command("forceload add 8 8").await?;
+    engine.load_chunk(0, 0, true).await?;
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let entity = Entity::new(
+        Arc::clone(&world),
+        Vector3::new(8.5, 200., 8.5),
+        &EntityType::ITEM_DISPLAY,
+    );
+    let uuid = entity.entity_uuid;
+    let display = ItemDisplayEntity::new(entity);
+    display.set_item(stack.clone());
+    let (_, spawned) = engine
+        .commands()
+        .try_enqueue(move |_| world.spawn_entity(display))?
+        .wait()
+        .await?;
+    assert!(spawned);
+    engine.drain(Duration::ZERO).await?;
+
+    let next = Engine::start(config).await?;
+    next.run_console_command("forceload add 8 8").await?;
+    next.load_chunk(0, 0, false).await?;
+    let world = Arc::clone(&next.server.worlds.load()[0]);
+    // The forced chunk activates its saved entities on a later tick.
+    let loaded = timeout(Duration::from_secs(30), async {
+        loop {
+            next.commands().try_enqueue(|_| ())?.wait().await?;
+            if let Some(entity) = world.get_entity_by_uuid(uuid) {
+                return Ok::<_, crate::CommandError>(entity);
+            }
+        }
+    })
+    .await??;
+    let shown = loaded
+        .cast_any()
+        .downcast_ref::<ItemDisplayEntity>()
+        .ok_or("not an item display")?
+        .get_item();
+    assert!(shown.are_equal(&stack), "the stack changed on reload");
+    drop((loaded, world));
+    next.shutdown().await?;
+    Ok(())
+}

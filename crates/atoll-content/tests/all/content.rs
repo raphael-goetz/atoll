@@ -94,12 +94,7 @@ fn release() -> ContentSet {
                 json!({"title":title,"columns":9,"rows":3,"background":glyph,
                 "slots":[{"item":id(1),"index":0,"action":"lobby.visit.v1"}]}),
             ),
-            entry(
-                10,
-                "npc",
-                json!({"model":id(4), "display_name":title,
-                "dialogue":[[{"text":"Hello"}]], "on_interact":"lobby.open.v1"}),
-            ),
+            entry(10, "npc", json!({"skin":model, "slim":true})),
             entry(
                 11,
                 "scene",
@@ -109,7 +104,10 @@ fn release() -> ContentSet {
                     {"kind":"sound","cues":[{"tick":2,"value":id(6)}]},
                     {"kind":"particle","cues":[{"tick":4,"value":{
                         "position":[0,1,2],"count":3,"particle":"minecraft:flame"}}]},
-                    {"kind":"text","cues":[{"tick":40,"value":title}]}
+                    {"kind":"text","cues":[{"tick":40,"value":title}]},
+                    {"kind":"fade","cues":[{"tick":30,"value":{
+                        "fade_in_ticks":3,"stay_ticks":4,"fade_out_ticks":3}}]},
+                    {"kind":"event","cues":[{"tick":40,"value":"intro_done"}]}
                 ]}),
             ),
         ],
@@ -118,6 +116,44 @@ fn release() -> ContentSet {
             .map(|a| (a.path, a.hash))
             .collect(),
         retired: BTreeSet::from([id(12)]),
+    }
+}
+
+#[test]
+fn scene_clips_resolve_on_the_actors_rig_and_point_to_the_authored_cue() {
+    let mut set = release();
+    let clips = BTreeMap::from([(id(4), vec!["wave".into()])]);
+    let npc = set.check_scene_clips(&clips);
+    assert_eq!(npc.len(), 1);
+    assert_eq!(npc[0].code, DiagnosticCode::UnsupportedCombination);
+    assert_eq!(
+        npc[0].path,
+        "/entries/10/definition/data/tracks/1/actor/kind"
+    );
+
+    for actor in [SceneActor::Rig(id(4)), SceneActor::Mob(id(5))] {
+        let Definition::Scene(scene) = &mut set.entries[10].definition else {
+            unreachable!()
+        };
+        scene.tracks[1] = Track::Actor {
+            actor,
+            cues: vec![Cue {
+                tick: 2,
+                value: "wave".into(),
+            }],
+        };
+        let (dependencies, diagnostics) = scene.analyze();
+        assert!(diagnostics.is_empty());
+        assert_eq!(dependencies.references[0].path, "/tracks/1/actor/id");
+        assert!(set.validate().is_empty());
+        assert!(set.check_scene_clips(&clips).is_empty());
+        let missing = set.check_scene_clips(&BTreeMap::new());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, DiagnosticCode::UnresolvedReference);
+        assert_eq!(
+            missing[0].path,
+            "/entries/10/definition/data/tracks/1/cues/0/value"
+        );
     }
 }
 
@@ -172,10 +208,10 @@ fn all_kinds_round_trip_with_typed_forward_and_reverse_edges() {
         graph.dependents(id(1)).collect::<Vec<_>>(),
         [id(2), id(5), id(9)]
     );
-    assert_eq!(graph.dependents(id(4)).collect::<Vec<_>>(), [id(5), id(10)]);
+    assert_eq!(graph.dependents(id(4)).collect::<Vec<_>>(), [id(5)]);
     assert_eq!(
         graph.dependents(id(7)).collect::<Vec<_>>(),
-        [id(1), id(8), id(9), id(10), id(11)]
+        [id(1), id(8), id(9), id(11)]
     );
     assert_eq!(graph.nodes[&id(2)].assets.len(), 2);
     assert_eq!(graph.nodes[&id(11)].references[0].expected, Kind::Npc);
@@ -342,10 +378,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
             "/entries/4/definition/data/spawn_rules/0/max_light",
             json!(6),
         ),
-        (
-            "/entries/9/definition/data/dialogue/0/0/translate",
-            json!("hello"),
-        ),
+        ("/entries/8/definition/data/title/0/text", json!("hello")),
     ];
     for (path, value) in &changes {
         *json.pointer_mut(path).unwrap() = value.clone();
@@ -357,7 +390,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
     assert_diagnostic(
         &set,
         DiagnosticCode::InvalidRange,
-        "/entries/9/definition/data/dialogue/0/0",
+        "/entries/8/definition/data/title/0",
     );
 }
 
@@ -396,4 +429,128 @@ fn long_dependency_chains_do_not_recurse_on_the_call_stack() {
     let errors = set.validate();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].code, DiagnosticCode::UnresolvedReference);
+}
+
+#[test]
+fn a_hitbox_follows_exactly_one_known_bone() {
+    // Older documents without a bone keep their exact form.
+    let plain = release();
+    let mut json = serde_json::to_value(&plain).unwrap();
+    let boxes = "/entries/4/definition/data/hitboxes";
+    assert!(json.pointer(boxes).unwrap()[0].get("bone").is_none());
+    assert!(plain.check_hitbox_bones(&BTreeMap::new()).is_empty());
+
+    json.pointer_mut(boxes).unwrap()[0]["bone"] = json!("head");
+    let set: ContentSet = serde_json::from_value(json.clone()).unwrap();
+    assert!(set.validate().is_empty());
+    let rig = |names: &[&str]| {
+        BTreeMap::from([(
+            id(4),
+            names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(),
+        )])
+    };
+    assert!(set.check_hitbox_bones(&rig(&["body", "head"])).is_empty());
+    for bones in [rig(&["body"]), rig(&["head", "head"]), BTreeMap::new()] {
+        let errors = set.check_hitbox_bones(&bones);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, DiagnosticCode::UnresolvedReference);
+        assert_eq!(errors[0].path, format!("{boxes}/0/bone"));
+        assert!(errors[0].message.contains("lobby:mob/5"));
+    }
+
+    json.pointer_mut(boxes).unwrap()[0]["bone"] = json!(" ");
+    let set: ContentSet = serde_json::from_value(json).unwrap();
+    assert_diagnostic(
+        &set,
+        DiagnosticCode::InvalidRange,
+        "/entries/4/definition/data/hitboxes/0/bone",
+    );
+}
+
+#[test]
+fn a_mob_has_limits_and_each_names_its_field() {
+    let mob = "/entries/4/definition/data";
+    let with = |field: &str, value: Value| -> ContentSet {
+        let mut json = serde_json::to_value(release()).unwrap();
+        let mob = json.pointer_mut(mob).unwrap().as_object_mut().unwrap();
+        match field.split_once('/') {
+            Some((outer, inner)) => mob[outer][inner] = value,
+            None => mob[field] = value,
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    let drop = |max: u32| json!({"item": id(1), "min": 1, "max": max, "chance": 1});
+    let hitbox = |side: f32| json!([{"min": [0, 0, 0], "max": [1, side, 1]}]);
+    let wander = json!({"kind": "wander", "radius": 64});
+    let rule = json!({"biome": "minecraft:plains", "min_light": 0, "max_light": 7, "weight": 1});
+    for (field, most, over, path) in [
+        (
+            "drops",
+            json!(vec![drop(1); 16]),
+            json!(vec![drop(1); 17]),
+            "",
+        ),
+        (
+            "goals",
+            json!(vec![wander.clone(); 8]),
+            json!(vec![wander; 9]),
+            "",
+        ),
+        (
+            "spawn_rules",
+            json!(vec![rule.clone(); 16]),
+            json!(vec![rule; 17]),
+            "",
+        ),
+        (
+            "goals",
+            json!([{"kind": "wander", "radius": 64}]),
+            json!([{"kind": "wander", "radius": 65}]),
+            "/0/radius",
+        ),
+        (
+            "goals",
+            json!([{"kind": "look_at_player", "range": 64}]),
+            json!([{"kind": "look_at_player", "range": 65}]),
+            "/0/range",
+        ),
+        (
+            "goals",
+            json!([{"kind": "melee", "reach": 16, "cooldown_ticks": 1}]),
+            json!([{"kind": "melee", "reach": 17, "cooldown_ticks": 1}]),
+            "/0/reach",
+        ),
+        ("stats/max_health", json!(1024), json!(1025), ""),
+        ("stats/attack_damage", json!(1024), json!(1025), ""),
+        ("hitboxes", hitbox(16.), hitbox(16.5), "/0/max/1"),
+    ] {
+        assert!(with(field, most).validate().is_empty(), "{field}");
+        let path = format!("{mob}/{field}{path}");
+        assert_diagnostic(&with(field, over), DiagnosticCode::InvalidRange, &path);
+    }
+
+    // 64 stacks of 64, but a stack of this item is a single piece.
+    assert!(with("drops", json!([drop(64)])).validate().is_empty());
+    let mut json = serde_json::to_value(with("drops", json!([drop(65)]))).unwrap();
+    let entries = json["entries"].as_array_mut().unwrap();
+    let item = entries
+        .iter_mut()
+        .find(|e| e["id"] == json!(id(1)))
+        .unwrap();
+    item["definition"]["data"]["components"] = json!({"max_stack_size": 1});
+    let set: ContentSet = serde_json::from_value(json).unwrap();
+    assert_diagnostic(&set, DiagnosticCode::InvalidRange, &format!("{mob}/drops"));
+}
+
+#[test]
+fn a_mob_has_no_more_hitboxes_than_the_runtime_accepts() {
+    let boxes = "/entries/4/definition/data/hitboxes";
+    let with = |count: usize| -> ContentSet {
+        let mut json = serde_json::to_value(release()).unwrap();
+        let list = json.pointer_mut(boxes).unwrap();
+        *list = json!(vec![list[0].clone(); count]);
+        serde_json::from_value(json).unwrap()
+    };
+    assert!(with(MAX_HITBOXES).validate().is_empty());
+    assert_diagnostic(&with(MAX_HITBOXES + 1), DiagnosticCode::InvalidRange, boxes);
 }

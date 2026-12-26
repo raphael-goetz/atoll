@@ -30,6 +30,7 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
                 paths[crate::uploads::UPLOADS] = upload_route(false);
                 paths[crate::uploads::PARTS] = upload_route(true);
             }
+            "discord.get" => paths[crate::discord::ROUTE] = interaction_route(),
             "asset.get" => paths[crate::uploads::ASSET] = asset_route(),
             _ => {}
         }
@@ -110,6 +111,32 @@ fn upload_route(part: bool) -> Value {
             (ok): {"description": "Stored", "headers": trace_header(), "content": {"application/json": {"schema": {"type":"object"}}}},
             "413": {"$ref":"#/components/responses/Failure"},
             "default": {"$ref":"#/components/responses/Failure"}
+        }
+    }})
+}
+
+// Discord calls this route with its own signature instead of a credential.
+fn interaction_route() -> Value {
+    json!({"post":{
+        "operationId": "discordInteraction",
+        "summary": "Receive a signed interaction of the network's own Discord application",
+        "description": "Only for Discord. Answers 404 until discord.configure sets the application's public key.",
+        "security": [],
+        "parameters": [
+            {"name":"network","in":"path","required":true,"schema":{"type":"string"}},
+            {"name":"X-Signature-Ed25519","in":"header","required":true,"schema":{"type":"string","pattern":"^[0-9a-fA-F]{128}$"}},
+            {"name":"X-Signature-Timestamp","in":"header","required":true,"schema":{"type":"string"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type":"object"}}}},
+        "responses": {
+            "200": {"description": "Interaction response", "content": {"application/json": {"schema": {"type":"object"}}}},
+            "400": {"description": "Signed, but not a known interaction"},
+            "401": {"description": "Missing or wrong signature, or an old timestamp"},
+            "404": {"description": "No Discord application is configured for this network"},
+            "408": {"description": "The body did not arrive in time"},
+            "413": {"description": "Body too large"},
+            "429": {"description": "Rate limit exceeded"},
+            "503": {"description": "Unavailable or at capacity"}
         }
     }})
 }

@@ -139,6 +139,20 @@ impl Prepared {
     }
 }
 
+/// Every object of a world, away from the store that staged it.
+#[derive(Clone, Debug)]
+pub struct PortableWorld {
+    id: BlobId,
+    objects: Vec<Vec<u8>>,
+}
+
+impl PortableWorld {
+    /// Immutable manifest address.
+    pub fn id(&self) -> BlobId {
+        self.id
+    }
+}
+
 /// Additional GC roots. Branches and pending upload pins are automatic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +280,37 @@ impl MapStore {
             tx.put(EPOCH, &(), &id, Some(0))?;
             Ok(id)
         })?)
+    }
+
+    /// Read a world that this store staged, to keep it in another store later.
+    /// For small worlds: every object is held in memory.
+    pub fn portable(&self, world: &Prepared) -> Result<PortableWorld> {
+        let mut objects = Vec::new();
+        for id in self.upload_objects(world.id())? {
+            objects.push(self.store.blobs().get(id)?);
+        }
+        Ok(PortableWorld {
+            id: world.id(),
+            objects,
+        })
+    }
+
+    /// Store a world that was staged elsewhere, inside the write transaction
+    /// that names it.
+    pub fn keep(&self, tx: &mut WriteTx, world: &PortableWorld) -> Result<Prepared> {
+        let epoch = match tx.get(EPOCH, &())? {
+            Some(row) => row.value,
+            None => {
+                let id = OperationId::generate();
+                tx.put(EPOCH, &(), &id, Some(0))?;
+                id
+            }
+        };
+        for bytes in &world.objects {
+            self.store.blobs().put(bytes)?;
+        }
+        self.verify_objects(world.id)?;
+        Ok(self.prepared(world.id, epoch))
     }
 
     /// Recheck the manifest, all indexes, file and chunk digests, gameplay

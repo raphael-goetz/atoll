@@ -119,7 +119,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     let store = bootstrap::open_store(args)?;
     let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
+    let games = crate::games::lab(&store)?;
     let mut api = Api::new(registry.clone(), store.clone())
+        .with_games(games.clone())
         .with_authenticator(auth.clone())
         .with_origin(browser_origin.clone());
     if args.get_flag("mcp") {
@@ -155,7 +157,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         result = serve => result.map_err(failed)?,
         () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
         () = rollouts(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Rollout worker stopped")),
-        result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result?,
+        () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Menu click worker stopped")),
+        result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result?,
     }
     Ok(Value::Null)
 }
@@ -168,8 +171,26 @@ pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
         ["network.write"],
     ));
     let mut previous = std::collections::BTreeSet::new();
+    let mut gates = atoll_ops::environments::Gates::default();
+    if let Err(error) = atoll_ops::environments::sync(&context).await {
+        tracing::warn!(code=?error.code, "Cannot open content environments for existing deployment environments");
+    }
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        // A gate on a content release must not wait for a decision forever.
+        if let Err(error) = gates.pass(&context).await {
+            tracing::warn!(code=?error.code, "Content rollout pass failed, retrying");
+        }
+        // Groups that follow a Kraken environment get its current release
+        // as a new revision and a rolling deploy, which the pass below drives.
+        match atoll_ops::follow::follow_content(registry, &context).await {
+            Ok(errors) => {
+                for (id, error) in &errors {
+                    tracing::warn!(group=%id, code=?error.code, "Content release not followed, inspect group.get");
+                }
+            }
+            Err(error) => tracing::warn!(code=?error.code, "Content follow pass failed, retrying"),
+        }
         match atoll_ops::control::advance_rollouts(registry, &context).await {
             Ok(errors) => {
                 for (id, error) in &errors {
@@ -192,7 +213,11 @@ pub(super) async fn autoscale(store: atoll_store::Store) {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         let worker = store.clone();
         let pass = tokio::task::spawn_blocking(move || {
-            atoll_control::scaling::run_once(&worker, atoll_types::Timestamp::now())
+            let now = atoll_types::Timestamp::now();
+            if atoll_control::expire_console(&worker, now).is_err() {
+                tracing::warn!("Console text expiration failed, retrying");
+            }
+            atoll_control::scaling::run_once(&worker, now)
         })
         .await;
         match pass {

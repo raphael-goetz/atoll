@@ -18,6 +18,23 @@ const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
 pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
     Table::new("control.transitions", 1);
 
+/// Parent group of each managed replica, including stopped instances.
+/// A replica keeps its group across restarts and generation changes.
+pub fn instance_groups(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> atoll_store::Result<BTreeMap<InstanceId, GroupId>> {
+    let Some(desired) = tx.get(DESIRED, &network)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(desired
+        .value
+        .assignments
+        .into_iter()
+        .map(|(instance, placement)| (instance, placement.group_id))
+        .collect())
+}
+
 /// All direct template pins, including prior revisions. Union with Kraken's
 /// retained releases and other domains' roots before collecting blobs.
 pub fn retained_blobs(tx: &impl ReadTransaction) -> Result<HashSet<BlobId>, ApiError> {
@@ -89,6 +106,18 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// Typed receipt.
     type Output: Clone + Serialize + JsonSchema + Send + Sync + 'static;
 
+    /// Fields of `impact.changes` that a server reports all the time. A plan
+    /// shows them and stays valid when they change.
+    const REPORTED: &'static [&'static str] = &[];
+
+    /// Whether only a person may decide about this change.
+    const PERSON: bool = false;
+
+    /// Whether servers may start a game component because of this change.
+    fn component(&self) -> bool {
+        false
+    }
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(
@@ -113,8 +142,30 @@ pub struct Prepared<T> {
     pub(crate) queues: Option<Box<crate::queues::PendingSettings>>,
     pub(crate) scaling: Option<crate::scaling::PendingEvents>,
     pub(crate) console: Option<Box<crate::access::PendingCommand>>,
+    pub(crate) results: Option<Box<crate::results::PendingResults>>,
     output: T,
     snapshot: Snapshot,
+}
+
+impl<T> Prepared<T> {
+    /// The same effects with another public answer.
+    #[must_use]
+    pub fn map<U>(self, answer: impl FnOnce(T) -> U) -> Prepared<U> {
+        Prepared {
+            impact: self.impact,
+            observed: self.observed,
+            sample: self.sample,
+            arena_activity: self.arena_activity,
+            routing: self.routing,
+            limits: self.limits,
+            queues: self.queues,
+            scaling: self.scaling,
+            console: self.console,
+            results: self.results,
+            output: answer(self.output),
+            snapshot: self.snapshot,
+        }
+    }
 }
 
 impl<T: Clone> Prepared<T> {
@@ -140,6 +191,7 @@ impl<T: Clone> Prepared<T> {
                 .get(NETWORKS, &())?
                 .map(|row| row.value)
                 .unwrap_or_default();
+            atoll_store::insights::start(tx, network.id, Timestamp::now())?;
             index.insert(network.id, network.clone());
             tx.put(NETWORKS, &(), &index, Some(version))?;
         }
@@ -178,6 +230,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(console) = &self.console {
             console.commit(tx)?;
+        }
+        if let Some(results) = &self.results {
+            results.commit(tx)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -277,6 +332,7 @@ impl Snapshot {
             queues: None,
             scaling: None,
             console: None,
+            results: None,
             impact,
             output,
             snapshot: self,

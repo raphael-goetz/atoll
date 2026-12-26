@@ -1,6 +1,7 @@
 //! Authored menu and NPC interactions. Resolution only visits the pinned graph.
 
 mod action;
+mod figure;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,12 @@ use super::{
 };
 use crate::Dependency;
 pub use action::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use figure::check_places;
+pub use figure::{
+    Caption, HOLOGRAM, Hologram, MAX_CAPTION_BYTES, MAX_DIALOGUE_DEPTH, MAX_FIGURES,
+    MAX_FIGURES_PER_PLACE, MAX_HOLOGRAM_LINES, MAX_PLACEMENTS, Placement, RenderedNode,
+};
 
 /// Paginated inventory menu.
 pub const MENU: &str = "atoll.menu";
@@ -35,6 +42,11 @@ pub struct Menu {
     /// The first page opens by default.
     #[schemars(length(min = 1, max = 16))]
     pub pages: Vec<MenuPage>,
+    /// Custom items that open this menu when a player uses them. An item's
+    /// own permission node still decides who may use it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), extend("uniqueItems" = true))]
+    pub opened_by: Vec<ContentId>,
 }
 
 /// A standard nine-column inventory.
@@ -62,7 +74,9 @@ pub struct MenuSlot {
     pub index: u8,
     /// Permanent identity of the item icon.
     pub item: ContentId,
-    /// Localized text for the icon.
+    /// Localized text for the icon. The placeholder `rank` shows a dash until
+    /// players have ranks, and `queue_position` until players can queue from a
+    /// server.
     pub label: Localized,
     /// Optional click binding.
     pub action: Option<Action>,
@@ -137,7 +151,7 @@ impl Menu {
     }
 }
 
-/// A skin and an authored conversation. Placement and spawning belong to the host.
+/// A character that stands at authored places and talks.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Npc {
@@ -145,9 +159,26 @@ pub struct Npc {
     pub locales: LocalePolicy,
     /// Localized nameplate.
     pub name: Localized,
-    /// Namespaced PNG path and expected digest.
-    pub skin: AssetRef,
-    /// Optional binding on direct interaction.
+    /// Namespaced PNG path and expected digest of a 64 by 64 pixel skin. It
+    /// ships in the pack of the release. Without one, and for a player without
+    /// the pack, the NPC has a default look.
+    pub skin: Option<AssetRef>,
+    /// The skin has slim arms.
+    #[serde(default)]
+    pub slim: bool,
+    /// Distance in blocks up to which a player sees the NPC.
+    #[serde(default = "figure::npc_view_range")]
+    #[schemars(range(min = 4, max = 128))]
+    pub view_range: u16,
+    /// Where the NPC stands. Without a place it is not shown.
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub placements: Vec<Placement>,
+    /// Hidden until a game shows it in its match.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Optional binding on direct interaction. The dialogue opens on a click
+    /// only without one.
     pub on_click: Option<Action>,
     /// Dialogue tree, starting at the first node.
     #[schemars(length(min = 1, max = 64))]
@@ -250,6 +281,21 @@ impl Menu {
             allows,
             edges: Vec::new(),
         };
+        if self.opened_by.len() > 16 {
+            return Err(Problem::new("/opened_by", "select at most 16 items"));
+        }
+        let mut openers = BTreeSet::new();
+        for (i, item) in self.opened_by.iter().enumerate() {
+            let path = format!("/opened_by/{i}");
+            if !openers.insert(*item) {
+                return Err(Problem::new(path, "select each item once"));
+            }
+            check.edges.push(Dependency {
+                id: *item,
+                schema: ITEM.into(),
+                path,
+            });
+        }
         for (i, page) in self.pages.iter().enumerate() {
             let path = format!("/pages/{i}");
             check.text(&page.title, &format!("{path}/title"), LABEL)?;
@@ -342,12 +388,20 @@ impl Npc {
             edges: Vec::new(),
         };
         check.text(&self.name, "/name", LABEL)?;
-        if !self.skin.path.path().ends_with(".png") || self.skin.path.as_str().len() > 256 {
+        // Entries of the first two versions had no such limit.
+        if !self.placements.is_empty() {
+            self.caption(viewer)?;
+        }
+        if self.skin.as_ref().is_some_and(|skin| {
+            !skin.path.path().ends_with(".png") || skin.path.as_str().len() > 256
+        }) {
             return Err(Problem::new(
                 "/skin/path",
                 "use a namespaced PNG path of at most 256 bytes",
             ));
         }
+        figure::check_view(self.view_range)?;
+        figure::check_placements(&self.placements)?;
         if let Some(action) = &self.on_click {
             check.action(action, "/on_click")?;
         }
@@ -365,8 +419,8 @@ impl Npc {
         }
         // Every node except the root must have exactly one incoming edge.
         let mut seen = BTreeSet::from([0]);
-        let mut pending = vec![0];
-        while let Some(i) = pending.pop() {
+        let mut pending = vec![(0, 1)];
+        while let Some((i, depth)) = pending.pop() {
             let node = &self.dialogue[i];
             let path = format!("/dialogue/{i}");
             check.text(&node.text, &format!("{path}/text"), Limits::MESSAGE)?;
@@ -390,7 +444,14 @@ impl Npc {
                                 "select a child without a parent or cycle",
                             ));
                         }
-                        pending.push(child);
+                        // Entries of the first two versions had no such limit.
+                        if depth >= MAX_DIALOGUE_DEPTH && !self.placements.is_empty() {
+                            return Err(Problem::new(
+                                format!("{path}/next"),
+                                "end each branch after at most 16 nodes",
+                            ));
+                        }
+                        pending.push((child, depth + 1));
                     }
                     (None, Some(action)) => check.action(action, &format!("{path}/action"))?,
                     _ => {

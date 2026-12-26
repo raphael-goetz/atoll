@@ -2,14 +2,21 @@
 
 mod actors;
 mod blocks;
+mod checkpoints;
 mod console;
 mod content;
+mod furniture;
 pub mod games;
 mod hud;
 mod items;
 mod menus;
+mod mobs;
+mod network;
+mod observe;
 pub mod packs;
 mod runtime;
+mod scenes;
+mod sounds;
 
 use std::{
     fs,
@@ -176,9 +183,14 @@ async fn reload(args: &Args, engine: &RunningEngine) -> Result<()> {
     log_settings(&report)
 }
 
+/// `say` answers through a log event of its command, not through the console
+/// output like other commands. Without it an operator sees no result. The mobs
+/// log why a spawn rule places nothing, which an operator cannot see elsewhere.
+const DEFAULT_LOG: &str =
+    "warn,atoll_server=info,atoll_pumpkin::mobs=info,pumpkin_core::command::commands::say=info";
+
 fn init_tracing() -> Result<()> {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("warn,atoll_server=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .try_init()
@@ -229,6 +241,7 @@ pub async fn run() -> Result<()> {
     // Benchmark hook, off unless the variable is set. It only reads metrics.
     let stats = std::env::var_os("ATOLL_STATS_FILE").map(PathBuf::from);
     let mut every = tokio::time::interval(Duration::from_millis(500));
+    let mut checkpoints = checkpoints::Checkpoints::new(&engine);
     loop {
         let reconfigure = async {
             #[cfg(unix)]
@@ -247,7 +260,8 @@ pub async fn run() -> Result<()> {
                     tracing::warn!(%error, "Rejected server settings");
                 }
             }
-            _ = every.tick(), if stats.is_some() => {
+            _ = every.tick() => {
+                checkpoints.poll(&engine).await;
                 if let Some(path) = &stats {
                     write_stats(path, &engine.tick_registry().render_prometheus());
                 }

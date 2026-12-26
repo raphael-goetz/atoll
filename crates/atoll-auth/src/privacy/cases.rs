@@ -3,7 +3,7 @@
 //! The rest of the case record follows `policy.audit`.
 
 use atoll_moderation::cases::privacy::{self as owner, Key, Protection};
-use atoll_ops::privacy::Grounds;
+use atoll_ops::{assist, privacy::Grounds};
 use atoll_types::ApiError;
 use serde_json::Value;
 
@@ -52,6 +52,8 @@ pub(super) fn source() -> Source {
                 limits.protect(tx, NAME, &key, Grounds::ActiveCase, review, None)?;
             }
             for key in outcome.removed {
+                // A summary of the case may retell what the subject wrote.
+                assist::erase_case(tx, key.0, key.1)?;
                 limits.complete(tx, NAME, &key)?;
             }
             Ok(())

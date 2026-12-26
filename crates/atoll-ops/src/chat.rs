@@ -1,27 +1,31 @@
-//! Registry adapter. Network, linked participant and live investigation proof
+//! Chat operations. Network, linked participant and live investigation proof
 //! are provided by authentication and the trusted host, never by query data.
 
 use atoll_chat::{
     config,
     evidence::{History, Investigation},
     filter::CompiledFilter,
+    privacy,
 };
+use std::collections::{BTreeMap, BTreeSet};
+
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp,
+    AccountId, ApiError, CaseId, ErrorCode, InstanceId, NetworkId, Timestamp,
     chat::{
         Change, Configuration, Configure, DeliveryRecord, Evidence, MessageId, ParticipantView,
         Retention,
-        filter::{Action, FilterSet},
+        filter::{Action, FilterSet, Matcher},
     },
+    players::PlayerRef,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices, encode,
+    Registry, Risk, WriteServices, context::needs_network, encode,
 };
 
 fn denied() -> ApiError {
@@ -33,7 +37,7 @@ fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)
+        .ok_or_else(|| needs_network(denied(), &ctx.principal))
 }
 
 fn staff(ctx: &Context) -> Result<AccountId, ApiError> {
@@ -123,8 +127,58 @@ impl Mutation for Update {
     }
 
     fn apply(&self, ctx: &Context, input: Configure, tx: &mut WriteTx) -> Result<u64, ApiError> {
-        config::commit(tx, network(ctx)?, &input)
+        let network = network(ctx)?;
+        let before = match &input.change {
+            Change::Filter { name, rules } if rules.iter().any(|r| r.action == Action::Allow) => {
+                config::load(tx, network)?.filters.into_iter().find(|f| {
+                    f.name == *name
+                        && f.rules != *rules
+                        && f.rules.iter().any(|r| r.action != Action::Allow)
+                })
+            }
+            _ => None,
+        };
+        let revision = config::commit(tx, network, &input)?;
+        if let Some(old) = before {
+            // The commit just validated and stored this successor.
+            let new = config::version(tx, network, old.name.clone(), old.revision + 1)?;
+            if overrides_filter(&old, &new) {
+                atoll_store::insights::record(
+                    tx,
+                    network,
+                    (Self::NAME, revision),
+                    Timestamp::now(),
+                    atoll_store::insights::Fact::FilterOverride,
+                )?;
+            }
+        }
+        Ok(revision)
     }
+}
+
+// Count a publication only when an explicit exception demonstrates a change.
+// Each valid matcher matches its own literal after folding. Running that text
+// through the new filter therefore cannot return the no-match default. Earlier
+// rules still win, and a comparison over budget proves nothing.
+fn overrides_filter(old: &FilterSet, new: &FilterSet) -> bool {
+    let (Ok(before), Ok(after)) = (CompiledFilter::compile(old), CompiledFilter::compile(new))
+    else {
+        return false;
+    };
+    new.rules
+        .iter()
+        .filter(|rule| rule.action == Action::Allow)
+        .any(|rule| {
+            let text = match &rule.matcher {
+                Matcher::Exact(text) | Matcher::Pattern(text) | Matcher::Fuzzy { text, .. } => text,
+            };
+            before
+                .evaluate(text)
+                .is_ok_and(|r| r.action != Action::Allow)
+                && after
+                    .evaluate(text)
+                    .is_ok_and(|r| r.action == Action::Allow)
+        })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -150,6 +204,16 @@ struct Evaluate {
 struct List {
     #[schemars(range(min = 1, max = 100))]
     limit: u16,
+}
+
+/// The attached history, after dropping every player erased by now. The
+/// listener does the same on its next refresh.
+fn history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
+    let history = ctx.service::<History>()?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    let erased = store.read(|tx| Ok(privacy::erased(tx, network)?))?;
+    history.forget(network, &erased)?;
+    Ok(history)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -251,8 +315,7 @@ query!(
     Vec<DeliveryRecord>,
     |ctx, network, input| {
         staff(&ctx)?;
-        ctx.service::<History>()?
-            .records(network, input.limit, Timestamp::now())
+        history(&ctx, network)?.records(network, input.limit, Timestamp::now())
     }
 );
 
@@ -265,8 +328,7 @@ query!(
     Evidence,
     |ctx, network, input| {
         staff(&ctx)?;
-        ctx.service::<History>()?
-            .public(network, input.id, Timestamp::now())
+        history(&ctx, network)?.public(network, input.id, Timestamp::now())
     }
 );
 
@@ -282,7 +344,7 @@ query!(
             return Err(denied());
         }
         let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
-        ctx.service::<History>()?.investigate(
+        history(&ctx, network)?.investigate(
             network,
             staff(&ctx)?,
             input.case_id,
@@ -309,10 +371,200 @@ query!(
             return Err(denied());
         }
         let participant = principal.id.parse().map_err(|_| denied())?;
-        ctx.service::<History>()?
-            .participant(network, participant, input.id, Timestamp::now())
+        history(&ctx, network)?.participant(network, participant, input.id, Timestamp::now())
     }
 );
+
+/// Capability for reading the live public chat stream.
+pub const STREAM_GRANT: &str = "moderation.chat";
+/// Operation name of the staff chat stream, also its live subscription.
+pub const STREAM: &str = "chat.stream";
+
+/// Where a sender currently plays. The identity host implements it from the
+/// session authority, so the stream can filter and label by server.
+pub trait Locator: Send + Sync + 'static {
+    /// Current backend of the player's live session, if any.
+    fn backend(
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        player: PlayerRef,
+    ) -> Result<Option<InstanceId>, ApiError>;
+}
+
+/// Staff stream query. Resume with the previous page's `next`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamQuery {
+    /// Exclusive cursor. Zero starts at the oldest retained message.
+    #[serde(default)]
+    pub after: u64,
+    /// Page size.
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: u16,
+    /// Only this channel. It must be a channel with public retention.
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// Only senders whose live session is on this server.
+    #[serde(default)]
+    pub server: Option<InstanceId>,
+    /// Only this sender.
+    #[serde(default)]
+    pub player: Option<PlayerRef>,
+}
+
+/// One approved public message.
+#[derive(Serialize, JsonSchema)]
+pub struct StreamMessage {
+    /// Resume after this cursor.
+    pub cursor: u64,
+    /// Source reference for evidence and reports.
+    pub id: MessageId,
+    /// Capture time.
+    pub at: Timestamp,
+    /// Opaque sender reference.
+    pub sender: PlayerRef,
+    /// Canonical channel.
+    pub channel: String,
+    /// Distinct approved texts as delivered. Never held or withheld text.
+    pub texts: Vec<String>,
+    /// Sender's current server at read time, if online.
+    pub server: Option<InstanceId>,
+}
+
+/// A page of the stream.
+#[derive(Serialize, JsonSchema)]
+pub struct StreamPage {
+    /// Matching messages, oldest first.
+    pub messages: Vec<StreamMessage>,
+    /// Cursor for the next request, also past skipped messages. Lower than
+    /// the requested one when the history started over.
+    pub next: u64,
+    /// Messages after the requested cursor are missing: they expired, or the
+    /// host restarted and this page starts at the oldest message it has.
+    pub gap: bool,
+}
+
+struct Stream<L>(std::marker::PhantomData<L>);
+
+impl<L: Locator> Operation for Stream<L> {
+    type Input = StreamQuery;
+    type Output = StreamPage;
+    const NAME: &'static str = STREAM;
+    const SUMMARY: &'static str = "Follow approved public chat with a resumable cursor";
+    const DESCRIPTION: &'static str = "Approved public messages after a cursor, filtered by channel, server and sender. Access is checked on every page and every live delivery; a revoked grant cannot resume from a saved cursor. The audit records the read, never the bodies.";
+    const CAPABILITY: &'static str = STREAM_GRANT;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl<L: Locator> ReadOperation for Stream<L> {
+    async fn execute(&self, ctx: &Context, input: StreamQuery) -> Result<StreamPage, ApiError> {
+        if ctx.principal.kind() != PrincipalKind::Staff {
+            return Err(denied());
+        }
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        let history = ctx.service::<History>()?.clone();
+        let network = network(ctx)?;
+        tokio::task::spawn_blocking(move || {
+            store
+                .read(|tx| Ok(stream::<L>(tx, &history, network, input)?))
+                .map_err(ApiError::from)
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Chat worker stopped"))?
+    }
+}
+
+fn stream<L: Locator>(
+    tx: &impl ReadTransaction,
+    history: &History,
+    network: NetworkId,
+    input: StreamQuery,
+) -> Result<StreamPage, ApiError> {
+    if !(1..=100).contains(&input.limit) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            "Supply a limit from 1 to 100",
+        ));
+    }
+    // Per-channel check on the server: only channels with public retention
+    // reach this stream. Private captures stay behind a case grant.
+    let config = config::load(tx, network)?;
+    let public: BTreeSet<String> = config
+        .channels
+        .iter()
+        .filter(|c| c.retention == Retention::Public)
+        .map(|c| c.name.clone())
+        .collect();
+    if let Some(channel) = &input.channel
+        && !public.contains(channel)
+    {
+        return Err(denied());
+    }
+    let mut located = BTreeMap::new();
+    let mut locate = |sender: PlayerRef| -> Result<Option<InstanceId>, ApiError> {
+        if let Some(found) = located.get(&sender) {
+            return Ok(*found);
+        }
+        let found = L::backend(tx, network, sender)?;
+        located.insert(sender, found);
+        Ok(found)
+    };
+    let mut failure = None;
+    history.forget(network, &privacy::erased(tx, network)?)?;
+    let page = history.public_since(
+        network,
+        input.after,
+        usize::from(input.limit),
+        |record| {
+            if !public.contains(&record.channel)
+                || input.channel.as_ref().is_some_and(|c| *c != record.channel)
+                || input.player.is_some_and(|p| p != record.sender)
+            {
+                return false;
+            }
+            match input.server {
+                None => true,
+                Some(server) => match locate(record.sender) {
+                    Ok(found) => found == Some(server),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                        false
+                    }
+                },
+            }
+        },
+        Timestamp::now(),
+    )?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let messages = page
+        .items
+        .into_iter()
+        .map(|item| {
+            Ok(StreamMessage {
+                cursor: item.cursor,
+                id: item.record.id,
+                at: item.record.at,
+                sender: item.record.sender,
+                server: locate(item.record.sender)?,
+                channel: item.record.channel,
+                texts: item.texts,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    Ok(StreamPage {
+        messages,
+        next: page.next,
+        gap: page.gap,
+    })
+}
+
+/// Install the staff chat stream with the host's session locator.
+pub fn register_stream<L: Locator>(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(Stream::<L>(std::marker::PhantomData))
+}
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Update)?;

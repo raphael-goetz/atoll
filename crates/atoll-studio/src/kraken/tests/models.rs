@@ -2,6 +2,8 @@
 //! router: the item and furniture editors and the model workbench.
 #![cfg(test)]
 
+mod mob;
+
 use super::*;
 
 #[tokio::test]
@@ -22,14 +24,6 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     let n = serde_json::from_value(network["id"].clone()).unwrap();
     let staff = base.clone().with_scope(Scope::Network(n));
     change(&staff, "kraken.schema.install_packs", json!({})).await;
-    // Furniture uses the standard registration with the content model's schema.
-    let schema = crate::content::furniture_schema();
-    change(
-        &staff,
-        "kraken.schema.register",
-        json!({ "schema": schema }),
-    )
-    .await;
     let route = |view: View| view.route(Some(n), "dev").to_string();
     open(
         &base,
@@ -41,13 +35,12 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
             "No model loaded",
             "Preview in game",
             "Spawn actor",
-            "Register furniture schema",
         ],
     )
     .await;
     let entry = |schema: &str| View::Entry {
         schema: schema.into(),
-        version: 1,
+        version: if schema == "atoll.furniture" { 2 } else { 1 },
         id: String::new(),
         draft: String::new(),
     };
@@ -61,10 +54,7 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     open(
         &base,
         &route(entry("atoll.furniture")),
-        &[
-            "3D preview",
-            "Placing furniture in game is not available yet",
-        ],
+        &["3D preview", "Preview model", "Save draft"],
     )
     .await;
     server.abort();
@@ -79,6 +69,7 @@ mod library {
     use atoll_store::Store;
     use atoll_types::{NetworkId, Scope};
     use dioxus::prelude::*;
+    use dioxus_history::{History, MemoryHistory};
     use serde_json::json;
     use tokio::time::timeout;
 
@@ -86,7 +77,7 @@ mod library {
         Route,
         kraken::View,
         library::{Phase, Source, change, list, send, upload_asset},
-        route_tests::{change as confirm, open, serve_raw},
+        route_tests::{change as confirm, interact, open, serve_raw, settle},
     };
 
     /// Drive the real state machine; render only what the file list shows.
@@ -226,11 +217,24 @@ mod library {
             id: String::new(),
             draft: String::new(),
         };
-        open(
-            &base,
-            &new.route(Some(n), "dev").to_string(),
-            &["Choose a file from this network", "No file is bound yet"],
-        )
+        // An item needs no model: the picker appears once the author adds one.
+        let path = new.route(Some(n), "dev").to_string();
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(base.clone());
+        dom.rebuild_in_place();
+        let html = settle(&mut dom, "the new item form", |html| {
+            html.contains("Add Model")
+        })
+        .await;
+        assert!(html.contains("uses the look of"));
+        assert!(!html.contains("No file is bound yet"));
+        interact(&mut dom, "kr-value2f6d6f64656c-add", None);
+        settle(&mut dom, "the asset picker", |html| {
+            html.contains("Choose a file from this network")
+                && html.contains("No file is bound yet")
+        })
         .await;
         open(
             &base,

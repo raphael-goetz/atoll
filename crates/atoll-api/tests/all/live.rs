@@ -944,3 +944,64 @@ async fn rate_and_live_concurrency_are_per_subject() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(response.headers()["cache-control"], "no-store");
 }
+
+#[tokio::test]
+async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
+    let host = Host::new(Limits::default()).await;
+    let post = async || {
+        let response = host
+            .http
+            .post(format!("{}/v1/operations/{}", host.url, Increment::NAME))
+            .header("cookie", host.cookie())
+            .header("origin", &host.url)
+            .json(&json!({"mode":"plan","input":{"amount":1}}))
+            .send()
+            .await
+            .unwrap();
+        (
+            response.status(),
+            response.json::<ApiError>().await.unwrap(),
+        )
+    };
+    let (status, error) = post().await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(
+        guidance.to_lowercase().contains("x-atoll-csrf"),
+        "{guidance}"
+    );
+
+    // A disabled account loses its open sessions in the same way.
+    let password = OperationId::generate().to_string();
+    let account = json!({"handle":"operator","display_name":"Operator","password":password});
+    let account = host.approved("account.create", account).await;
+    let session = host.auth.login("operator", &password, "fixture").unwrap();
+    let operator = Client::new(&host.url).unwrap().cookie(&session.token);
+    operator.discover_page(None).await.unwrap();
+    host.approved("account.disable", json!({"account_id":account}))
+        .await;
+    let error = operator
+        .plan(Increment::NAME, &json!({"amount":1}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+    let response = host
+        .http
+        .post(format!("{}/v1/operations/{}", host.url, Increment::NAME))
+        .header("cookie", format!("atoll_session={}", session.token))
+        .header("origin", &host.url)
+        .json(&json!({"mode":"plan","input":{"amount":1}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let plan = host.owner.plan("auth.logout", &json!({})).await.unwrap();
+    host.owner
+        .apply::<Value>("auth.logout", &json!({}), plan.plan_id, None)
+        .await
+        .unwrap();
+    let (status, error) = post().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+}

@@ -902,6 +902,27 @@
           "value"
         ]
       },
+      "Cue6": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "$ref": "#/$defs/Fade"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
       "CustomModelData": {
         "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
         "type": "object",
@@ -1143,6 +1164,24 @@
               "kind",
               "data"
             ]
+          },
+          {
+            "description": "A [`SoundEmitter`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/SoundEmitter"
+              },
+              "kind": {
+                "type": "string",
+                "const": "sound_emitter"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
           }
         ]
       },
@@ -1284,6 +1323,39 @@
         "additionalProperties": false,
         "required": [
           "slot"
+        ]
+      },
+      "Fade": {
+        "description": "One fade must have positive total duration and end within the scene.",
+        "type": "object",
+        "properties": {
+          "fade_in_ticks": {
+            "description": "Ticks spent covering the screen.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "fade_out_ticks": {
+            "description": "Ticks spent uncovering the screen.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "stay_ticks": {
+            "description": "Ticks at full cover.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "fade_in_ticks",
+          "stay_ticks",
+          "fade_out_ticks"
         ]
       },
       "Font": {
@@ -1541,7 +1613,8 @@
                 "description": "Positive radius in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 64
               }
             },
             "additionalProperties": false,
@@ -1562,7 +1635,8 @@
                 "description": "Positive maximum distance in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 64
               }
             },
             "additionalProperties": false,
@@ -1572,7 +1646,7 @@
             ]
           },
           {
-            "description": "Strike a nearby target.",
+            "description": "Walk to the nearest player and strike when close enough.",
             "type": "object",
             "properties": {
               "cooldown_ticks": {
@@ -1585,11 +1659,20 @@
                 "type": "string",
                 "const": "melee"
               },
+              "range": {
+                "description": "Positive distance in blocks at which the mob notices a player.",
+                "type": "number",
+                "format": "float",
+                "default": 16.0,
+                "exclusiveMinimum": 0,
+                "maximum": 64
+              },
               "reach": {
                 "description": "Positive attack reach in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 16
               }
             },
             "additionalProperties": false,
@@ -1599,6 +1682,52 @@
               "cooldown_ticks"
             ]
           }
+        ]
+      },
+      "Hitbox": {
+        "description": "One damage target of an actor. Players aim at an upright box with a square\nbase that encloses this one, but the server tests this exact box. Split a\nlong, thin or slanted target into several short boxes. Otherwise a click on\nthe empty part of the enclosing box is taken from whatever is behind it and\nhas no effect.",
+        "type": "object",
+        "properties": {
+          "bone": {
+            "description": "Name of the model bone to follow. The corners are then relative to\nthe bone's pivot, and the box moves, turns and scales with the bone.\nWithout it the box stays at the actor's origin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "damage": {
+            "description": "Factor on the damage of a hit here, such as 2 for a weak spot. Zero\nmakes the box armor that takes the hit without harm.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "maximum": 100,
+            "minimum": 0
+          },
+          "max": {
+            "description": "Upper corner, strictly above the minimum along every axis.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "min": {
+            "description": "Lower corner.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "min",
+          "max"
         ]
       },
       "Hud": {
@@ -2004,8 +2133,15 @@
             "$ref": "#/$defs/Key"
           },
           "model": {
-            "description": "Static Java model or rigid Blockbench project for the pack compiler.",
-            "$ref": "#/$defs/AssetRef"
+            "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "permission": {
             "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -2038,8 +2174,7 @@
         "additionalProperties": false,
         "required": [
           "display_name",
-          "material",
-          "model"
+          "material"
         ]
       },
       "ItemComponents": {
@@ -2360,27 +2495,42 @@
         "description": "An animated actor with one authoritative health pool and drop table.",
         "type": "object",
         "properties": {
+          "animations": {
+            "description": "Clips for standing and walking.",
+            "$ref": "#/$defs/MobAnimations",
+            "default": {}
+          },
+          "body": {
+            "description": "Collision with blocks.",
+            "$ref": "#/$defs/MobBody",
+            "default": {
+              "height": 1.7999999523162842,
+              "width": 0.6000000238418579
+            }
+          },
           "drops": {
-            "description": "Independent rolls on death.",
+            "description": "Independent rolls on death, at most 16. Together they can drop at most\n64 stacks.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/DropEntry"
-            }
+            },
+            "maxItems": 16
           },
           "goals": {
-            "description": "Highest priority first.",
+            "description": "Highest priority first, at most 8.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/Goal"
-            }
+            },
+            "maxItems": 8
           },
           "hitboxes": {
-            "description": "Damage targets relative to the actor.",
+            "description": "Damage targets relative to the actor, at most 64, each at most 16\nblocks long. A block between the player and a target protects it.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/Bounds"
+              "$ref": "#/$defs/Hitbox"
             }
           },
           "model": {
@@ -2388,12 +2538,13 @@
             "$ref": "#/$defs/ContentId"
           },
           "spawn_rules": {
-            "description": "Empty for manually spawned actors.",
+            "description": "Empty for manually spawned actors, at most 16.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/SpawnRule"
-            }
+            },
+            "maxItems": 16
           },
           "stats": {
             "description": "Base statistics.",
@@ -2407,6 +2558,52 @@
           "hitboxes"
         ]
       },
+      "MobAnimations": {
+        "description": "Clips of the rig that the mob plays by itself. Without a clip the rig\nkeeps its bind pose.",
+        "type": "object",
+        "properties": {
+          "idle": {
+            "description": "Exact clip name while the mob stands.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "walk": {
+            "description": "Exact clip name while the mob walks.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MobBody": {
+        "description": "Size of the upright box that collides with blocks. It is independent of\nthe hitboxes and the visible model.",
+        "type": "object",
+        "properties": {
+          "height": {
+            "description": "Height in blocks.",
+            "type": "number",
+            "format": "float",
+            "exclusiveMinimum": 0,
+            "maximum": 8
+          },
+          "width": {
+            "description": "Width and depth in blocks.",
+            "type": "number",
+            "format": "float",
+            "exclusiveMinimum": 0,
+            "maximum": 8
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "width",
+          "height"
+        ]
+      },
       "MobStats": {
         "description": "Authoritative statistics shared by all of a mob's hitboxes.",
         "type": "object",
@@ -2415,13 +2612,23 @@
             "description": "Base attack strength in hit points.",
             "type": "number",
             "format": "float",
+            "maximum": 1024,
+            "minimum": 0
+          },
+          "hurt_cooldown_ticks": {
+            "description": "Ticks after a hit in which another hit only counts for the damage by\nwhich it exceeds the first one, as for vanilla mobs. Zero lets every\nhit count in full.",
+            "type": "integer",
+            "format": "uint32",
+            "default": 10,
+            "maximum": 1200,
             "minimum": 0
           },
           "max_health": {
             "description": "Maximum health in hit points.",
             "type": "number",
             "format": "float",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 1024
           },
           "movement_speed": {
             "description": "Movement speed in blocks per tick.",
@@ -2438,54 +2645,37 @@
         ]
       },
       "Npc": {
-        "description": "A non-player character with localized dialogue and an optional operation binding.",
+        "description": "The look of a non-player character, compiled from its authored entry. The\ntext, places and actions stay with that entry.",
         "type": "object",
         "properties": {
-          "dialogue": {
-            "description": "Dialogue lines in authored order.",
-            "type": "array",
-            "default": [],
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/TextSpan"
+          "skin": {
+            "description": "Skin image of 64 by 64 pixels. Absent for a default look.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetRef"
+              },
+              {
+                "type": "null"
               }
-            }
-          },
-          "display_name": {
-            "description": "Nameplate text.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/TextSpan"
-            }
-          },
-          "model": {
-            "description": "Permanent ID of a [`Rig`].",
-            "$ref": "#/$defs/ContentId"
-          },
-          "on_interact": {
-            "description": "Registered operation invoked when the player interacts.",
-            "type": [
-              "string",
-              "null"
             ]
+          },
+          "slim": {
+            "description": "The skin has slim arms.",
+            "type": "boolean",
+            "default": false
           }
         },
-        "additionalProperties": false,
-        "required": [
-          "model",
-          "display_name"
-        ]
+        "additionalProperties": false
       },
       "ParticleCue": {
         "description": "A burst of particles at a scene-local position.",
         "type": "object",
         "properties": {
           "count": {
-            "description": "Number of particles to emit, bounded by the signed Java packet field.",
+            "description": "Number of particles to emit in one burst.",
             "type": "integer",
             "format": "uint32",
-            "maximum": 2147483647,
+            "maximum": 1024,
             "minimum": 1
           },
           "particle": {
@@ -2602,6 +2792,7 @@
             "items": {
               "$ref": "#/$defs/Track"
             },
+            "maxItems": 32,
             "minItems": 1
           }
         },
@@ -2686,7 +2877,7 @@
             "minItems": 3
           },
           "yaw": {
-            "description": "Rider orientation relative to the furniture in degrees.",
+            "description": "Rider orientation relative to the furniture in degrees,\ncounterclockwise from above. At zero the rider faces the way the front\n(north) of the model does.",
             "type": "number",
             "format": "float"
           }
@@ -2720,6 +2911,302 @@
         "additionalProperties": false,
         "required": [
           "variants"
+        ]
+      },
+      "SoundArea": {
+        "description": "Where an emitter is audible. Coordinates are absolute world blocks.",
+        "oneOf": [
+          {
+            "description": "Plays at a position for viewers within the radius. The client fades it\nwith distance, for mono recordings only.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "point"
+              },
+              "position": {
+                "description": "Source position.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "radius": {
+                "description": "Distance at which a viewer starts and stops hearing it.",
+                "type": "number",
+                "format": "float",
+                "maximum": 256,
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "position",
+              "radius"
+            ]
+          },
+          {
+            "description": "Follows every viewer inside the box.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "region"
+              },
+              "max": {
+                "description": "Upper corner, exclusive.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "min": {
+                "description": "Lower corner, inclusive.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "min",
+              "max"
+            ]
+          },
+          {
+            "description": "Follows every viewer who stands in this biome.",
+            "type": "object",
+            "properties": {
+              "biome": {
+                "description": "Biome key, such as `minecraft:plains`.",
+                "$ref": "#/$defs/Key"
+              },
+              "kind": {
+                "type": "string",
+                "const": "biome"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "biome"
+            ]
+          },
+          {
+            "description": "Follows every viewer in the place, or in its dimension `world`.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "everywhere"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
+      "SoundChannel": {
+        "description": "Volume slider of the client that a sound belongs to.",
+        "oneOf": [
+          {
+            "description": "Only the master volume applies.",
+            "type": "string",
+            "const": "master"
+          },
+          {
+            "description": "Background music. A viewer hears one music emitter at a time.",
+            "type": "string",
+            "const": "music"
+          },
+          {
+            "description": "Jukeboxes and note blocks.",
+            "type": "string",
+            "const": "records"
+          },
+          {
+            "description": "Rain and thunder.",
+            "type": "string",
+            "const": "weather"
+          },
+          {
+            "description": "Blocks.",
+            "type": "string",
+            "const": "blocks"
+          },
+          {
+            "description": "Hostile creatures.",
+            "type": "string",
+            "const": "hostile"
+          },
+          {
+            "description": "Friendly creatures.",
+            "type": "string",
+            "const": "neutral"
+          },
+          {
+            "description": "Players.",
+            "type": "string",
+            "const": "players"
+          },
+          {
+            "description": "Ambience.",
+            "type": "string",
+            "const": "ambient"
+          },
+          {
+            "description": "Voice and speech.",
+            "type": "string",
+            "const": "voice"
+          },
+          {
+            "description": "Interface sounds.",
+            "type": "string",
+            "const": "ui"
+          }
+        ]
+      },
+      "SoundEmitter": {
+        "description": "A placed sound with its own schedule per viewer. It starts when a viewer\nenters the area and stops when they leave.",
+        "type": "object",
+        "properties": {
+          "area": {
+            "description": "Where the sound is audible.",
+            "$ref": "#/$defs/SoundArea"
+          },
+          "chance": {
+            "description": "Probability of each start.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "channel": {
+            "description": "Volume slider. On `music` only the emitter with the highest priority\nplays for a viewer.",
+            "$ref": "#/$defs/SoundChannel",
+            "default": "ambient"
+          },
+          "interval_ticks": {
+            "description": "Ticks between two starts. Defaults to the length of the recording.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "maximum": 1728000,
+            "minimum": 10
+          },
+          "pitch": {
+            "description": "Pitch multiplier within the range of the client.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "maximum": 2,
+            "minimum": 0.5
+          },
+          "place": {
+            "description": "Map or server template that the coordinates belong to.",
+            "$ref": "#/$defs/SoundPlacement"
+          },
+          "priority": {
+            "description": "Decides between music emitters that overlap. The highest one plays.",
+            "type": "integer",
+            "format": "int32",
+            "default": 0
+          },
+          "repeat": {
+            "description": "Start again for as long as the viewer stays.",
+            "type": "boolean",
+            "default": true
+          },
+          "sound": {
+            "description": "Sound to play.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "volume": {
+            "description": "Volume multiplier. Above one it only extends the audible distance.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0,
+            "maximum": 16
+          },
+          "world": {
+            "description": "Dimension such as `minecraft:overworld`, or every dimension of the\nplace when absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "sound",
+          "place",
+          "area"
+        ]
+      },
+      "SoundPlacement": {
+        "description": "The one place of the network that a placed sound belongs to.",
+        "oneOf": [
+          {
+            "description": "Match worlds created from this map, on any server.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "map"
+              },
+              "map": {
+                "description": "Permanent map ID, which all revisions of a published map share. A\nmatch created from a map without an ID is known by its map name.",
+                "type": "string",
+                "pattern": "^(map_[0-7][0-9A-HJKMNP-TV-Z]{25}|[a-z0-9._-]{1,64})$"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "map"
+            ]
+          },
+          {
+            "description": "The own worlds of every server that runs this template, in any group\nand environment, but not the matches on it.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "template"
+              },
+              "template": {
+                "description": "Server template.",
+                "$ref": "#/$defs/TemplateId"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "template"
+            ]
+          }
         ]
       },
       "SoundSource": {
@@ -2827,6 +3314,14 @@
             "description": "Required biome registry key.",
             "$ref": "#/$defs/Key"
           },
+          "max_alive": {
+            "description": "Most mobs of this kind that natural spawning keeps alive on one\nserver. Mobs that an operator spawns count, but are never refused.",
+            "type": "integer",
+            "format": "uint32",
+            "default": 4,
+            "maximum": 64,
+            "minimum": 1
+          },
           "max_light": {
             "description": "Highest eligible light level, inclusive.",
             "type": "integer",
@@ -2855,6 +3350,10 @@
           "max_light",
           "weight"
         ]
+      },
+      "TemplateId": {
+        "type": "string",
+        "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
       },
       "TextSpan": {
         "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
@@ -3018,6 +3517,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3045,6 +3545,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue2"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3069,6 +3570,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue3"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3092,6 +3594,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue4"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3115,11 +3618,60 @@
                 "items": {
                   "$ref": "#/$defs/Cue5"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
                 "type": "string",
                 "const": "text"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Cover and uncover this viewer's screen.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Timings for each fade.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue6"
+                },
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "fade"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Named gameplay events delivered on behalf of this viewer.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Game event names, each up to 64 characters.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue2"
+                },
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "event"
               }
             },
             "additionalProperties": false,
@@ -3298,6 +3850,11 @@
             "description": "A [`Scene`] document.",
             "type": "string",
             "const": "scene"
+          },
+          {
+            "description": "A [`SoundEmitter`] document.",
+            "type": "string",
+            "const": "sound_emitter"
           }
         ]
       },

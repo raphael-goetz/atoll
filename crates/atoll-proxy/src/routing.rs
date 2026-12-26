@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_routing::{
-    Purpose, Rejection, RouteRequest, Target,
+    Decision, Purpose, Rejection, RouteRequest, Target,
     seats::{RequestId, SeatError},
 };
 use atoll_types::{InstanceId, moderation::Check};
@@ -30,6 +30,9 @@ pub(super) struct Attempt<'a> {
     pub(super) source: Option<SocketAddr>,
     pub(super) failed: &'a [(String, u64)],
     pub(super) grant: Option<&'a Target>,
+    /// The server this player leaves is being replaced. Tell a refusal that
+    /// stays from a destination worth waiting for.
+    pub(super) evacuates: bool,
 }
 
 pub(super) struct Assignment<'a> {
@@ -41,34 +44,58 @@ pub(super) struct Assignment<'a> {
     request: RouteRequest,
 }
 
+/// How a held seat stands in the newest directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Standing {
+    /// The destination takes this player.
+    Current,
+    /// The same process lifetime, momentarily not ready. A server changes its
+    /// lifecycle phase when its first player connects, and until its next
+    /// heartbeat the directory has no matching observation of it.
+    Paused,
+    /// Expired, replaced, closed or no longer allowed.
+    Gone,
+}
+
 impl Assignment<'_> {
+    pub(super) fn current(&self) -> bool {
+        self.standing() == Standing::Current
+    }
+
     /// Recheck eligibility against the latest policy and generation at every
     /// forwarding barrier. A check of an existing hold is not a new allocation.
-    pub(super) fn current(&self) -> bool {
+    pub(super) fn standing(&self) -> Standing {
         if self.seat.expired() {
-            return false;
+            return Standing::Gone;
         }
         let old = &self.backend;
         let view = self.proxy.directory.snapshot();
-        view.backends().iter().any(|b| {
-            if b.replica != old.replica
-                || b.generation != old.generation
-                || b.endpoint != old.endpoint
-                || b.group != old.group
-                || b.instance != old.instance
-                || b.routing_group != old.routing_group
-                || b.lobby != old.lobby
-                || b.release != old.release
-                || b.phase != old.phase
-                || b.includes_local != old.includes_local
+        let same = view.backends().iter().find(|b| {
+            b.replica == old.replica
+                && b.generation == old.generation
+                && b.endpoint == old.endpoint
+                && b.group == old.group
+                && b.instance == old.instance
+                && b.routing_group == old.routing_group
+                && b.lobby == old.lobby
+                && b.release == old.release
+                && b.phase == old.phase
+                && b.includes_local == old.includes_local
+                && b.hosted == old.hosted
+        });
+        // A heartbeat can count this reservation's own connection during
+        // world load. It cannot grant an extra seat or prove our arrival.
+        match same {
+            Some(b)
+                if view
+                    .policy
+                    .allows_held(&self.request, &b.candidate(), now()) =>
             {
-                return false;
+                Standing::Current
             }
-            // A heartbeat can count this reservation's own connection during
-            // world load. It cannot grant an extra seat or prove our arrival.
-            view.policy
-                .allows_held(&self.request, &b.candidate(), now())
-        })
+            Some(b) if !b.ready && !b.draining && !b.failed && !b.blocked => Standing::Paused,
+            _ => Standing::Gone,
+        }
     }
 }
 
@@ -125,10 +152,12 @@ impl Proxy {
             source,
             failed,
             grant,
+            evacuates,
         } = attempt;
         let identity = registration.identity.as_ref();
         let member = registration.member()?;
         self.seats.settled(member.player).await?;
+        self.hosted.settled(member.player).await?;
         let view = self.directory.snapshot();
         // Standalone directories can give a trusted instance a short replica
         // name. Managed directories already use the canonical instance ID.
@@ -146,6 +175,10 @@ impl Proxy {
         let mut admitted = Vec::with_capacity(view.backends().len());
         let mut denial = None;
         for b in view.backends() {
+            // Another process may host it. A shared authority knows no seats.
+            if b.hosted && self.seats.network.is_some() {
+                continue;
+            }
             if source == Some(b.endpoint)
                 || failed
                     .iter()
@@ -177,6 +210,7 @@ impl Proxy {
         {
             return Err(error);
         }
+        let barred = denial.is_some();
         let mut denial = None;
         let pressure = self
             .seats
@@ -186,11 +220,24 @@ impl Proxy {
             )
             .await
             .map_err(|_| ProxyError::Backend)?;
+        let hosted = if admitted.iter().any(|b| b.hosted) {
+            let pressure = self
+                .hosted
+                .run(move |authority| authority.pressure(member.player))
+                .await
+                .map_err(|_| ProxyError::Backend)?;
+            Some(pressure)
+        } else {
+            None
+        };
         let candidates: Vec<_> = admitted
             .iter()
             .map(|b| {
                 let mut replica = b.candidate();
-                pressure.apply(&mut replica, b.includes_local);
+                match &hosted {
+                    Some(hosted) if b.hosted => hosted.apply(&mut replica, b.includes_local),
+                    _ => pressure.apply(&mut replica, b.includes_local),
+                }
                 replica
             })
             .collect();
@@ -282,12 +329,27 @@ impl Proxy {
                 }
             }
         }
+        if evacuates && denial.is_none() && !full && lasting(&decision, barred) {
+            denial = Some(ProxyError::Denied);
+        }
         Err(denial.unwrap_or(if full {
             ProxyError::Full
         } else {
             ProxyError::Backend
         }))
     }
+}
+
+/// Whether waiting cannot help a player who has to leave: a rule refuses every
+/// destination, or a restriction bars the player from one of them. The others
+/// can still be starting then. An old server is better than no move at all.
+fn lasting(decision: &Decision, barred: bool) -> bool {
+    decision.selected.is_none()
+        && (barred
+            || !decision
+                .rejected
+                .iter()
+                .any(|entry| matches!(entry.reason, Rejection::Unready | Rejection::Offline)))
 }
 
 #[cfg(test)]
@@ -297,6 +359,7 @@ mod tests {
         Admission, AdmissionPolicy, MojangVerifier, Profile, ProxyConfig, StaticDirectory,
     };
     use atoll_control::admission::Authority;
+    use atoll_routing::{CompiledPolicy, Rule, RuleSet};
     use std::net::Ipv4Addr;
     use tokio::sync::Notify;
 
@@ -308,6 +371,7 @@ mod tests {
             source: None,
             failed: &[],
             grant: None,
+            evacuates: false,
         }
     }
 
@@ -340,6 +404,86 @@ mod tests {
                 self.access.subscribe()
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_drain_tells_a_lasting_refusal_from_a_lobby_that_is_starting() -> anyhow::Result<()> {
+        let lobby = |name: &str, release: &str| Backend {
+            routing_group: "hub".into(),
+            release: Some(release.into()),
+            ..Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, 25566).into(), 5)
+        };
+        // Only the old release is open to players.
+        let policy = Arc::new(CompiledPolicy::compile(
+            1,
+            &RuleSet {
+                rules: vec![Rule {
+                    name: "old".into(),
+                    release: Some("old".into()),
+                    ..Default::default()
+                }],
+            },
+        )?);
+        let starting = Backend {
+            ready: false,
+            ..lobby("other", "old")
+        };
+        let draining = Backend {
+            draining: true,
+            ..lobby("other", "old")
+        };
+        let elsewhere = Backend {
+            routing_group: "arena".into(),
+            ..starting.clone()
+        };
+        let route = RouteRequest {
+            group: Some("hub".into()),
+            purpose: Purpose::StaffMove,
+            protocol: PROTOCOL_VERSION,
+            excluded: vec!["old".into()],
+            ..Default::default()
+        };
+        for (other, evacuates, denied) in [
+            (None, true, true),
+            (None, false, false),
+            (Some(starting.clone()), true, false),
+            (Some(draining), true, true),
+            (Some(elsewhere), true, true),
+        ] {
+            let mut lobbies = vec![lobby("old", "old"), lobby("new", "new")];
+            lobbies.extend(other);
+            let (_publisher, live) = crate::DirectoryPublisher::new(
+                crate::Snapshot::new(1, lobbies)?.with_policy(policy.clone()),
+            );
+            let proxy = Proxy::new(
+                ProxyConfig::default(),
+                format!("{:032x}", rand::random::<u128>()),
+                Arc::new(live),
+                Arc::new(MojangVerifier::new()?),
+            )
+            .await?;
+            let player = proxy.switches.register(&Profile::offline("Player"))?;
+            let attempt = Attempt {
+                evacuates,
+                ..login(&player)
+            };
+            let error = proxy.assign(route.clone(), attempt).await.err();
+            assert_eq!(
+                matches!(error, Some(ProxyError::Denied)),
+                denied,
+                "{error:?}"
+            );
+            assert_eq!(
+                matches!(error, Some(ProxyError::Backend)),
+                !denied,
+                "{error:?}"
+            );
+        }
+        // A sanction on the open lobby stays, whatever else is starting.
+        let decision = policy.evaluate(&route, &[starting.candidate()], now());
+        assert!(!lasting(&decision, false));
+        assert!(lasting(&decision, true));
+        Ok(())
     }
 
     #[tokio::test]

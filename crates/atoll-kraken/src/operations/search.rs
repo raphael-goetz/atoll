@@ -349,7 +349,9 @@ impl Query for History {
     }
 }
 
-/// Install the default presentation catalog on a fresh network.
+/// Install every built-in content type. Safe to repeat. `atoll up` does this
+/// for its network. The other installers add a part of the same set. A type
+/// with another installed definition stays as it is and is named.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InstallBuiltins {}
@@ -358,6 +360,10 @@ pub struct InstallBuiltins {}
 #[derive(Serialize, JsonSchema)]
 pub struct Installed {
     added: Vec<String>,
+    /// Installed types whose definition differs from this build. They stay in
+    /// place, because installed versions are immutable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    differing: Vec<String>,
 }
 
 impl Change for InstallBuiltins {
@@ -369,14 +375,8 @@ impl Change for InstallBuiltins {
         cms: &Kraken,
         actor: Actor,
     ) -> Result<Prepared<Installed>> {
-        install_catalog(
-            tx,
-            cms,
-            actor,
-            builtin::BindingCatalog::default()
-                .presentation_schemas()
-                .into(),
-        )
+        let schemas = builtin::BindingCatalog::default().schemas();
+        install_catalog(tx, cms, actor, schemas, true)
     }
 }
 
@@ -394,11 +394,11 @@ impl Change for InstallPackSchemas {
         cms: &Kraken,
         actor: Actor,
     ) -> Result<Prepared<Installed>> {
-        install_catalog(tx, cms, actor, builtin::pack_schemas().into())
+        install_catalog(tx, cms, actor, builtin::pack_schemas().into(), false)
     }
 }
 
-/// Install the `atoll.menu` and `atoll.npc` schemas with this build's
+/// Install the `atoll.menu`, `atoll.npc` and `atoll.hologram` schemas with this build's
 /// default viewer bindings and action catalog as one staff action. Safe to
 /// repeat. Item icons need `schema.install_packs` as well.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -417,9 +417,35 @@ impl Change for InstallInteractionSchemas {
         let schemas = builtin::BindingCatalog::default()
             .schemas()
             .into_iter()
-            .filter(|s| s.id == builtin::MENU || s.id == builtin::NPC)
+            .filter(|s| [builtin::MENU, builtin::NPC, builtin::HOLOGRAM].contains(&s.id.as_str()))
             .collect();
-        install_catalog(tx, cms, actor, schemas)
+        install_catalog(tx, cms, actor, schemas, false)
+    }
+}
+
+/// Install the game, map, kit, reward and network settings schemas as one
+/// staff action. Safe to repeat. A route may name every group; the router
+/// refuses one that does not exist.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallGameplaySchemas {}
+
+impl Change for InstallGameplaySchemas {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        use builtin::{GAME, KIT, MAP, NETWORK_SETTINGS, REWARD};
+        let schemas = builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .filter(|s| [GAME, MAP, KIT, REWARD, NETWORK_SETTINGS].contains(&s.id.as_str()))
+            .collect();
+        install_catalog(tx, cms, actor, schemas, false)
     }
 }
 
@@ -428,29 +454,53 @@ fn install_catalog(
     cms: &Kraken,
     actor: Actor,
     schemas: Vec<Schema>,
+    keep_differing: bool,
 ) -> Result<Prepared<Installed>> {
     actor.require_staff()?;
     let n = cms.network;
-    let mut added = Vec::new();
     for def in &schemas {
         def.check()?;
-        match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
-            Some(saved) if saved.value != *def => {
-                return Err(release::conflict(
-                    "built-in schema or binding catalog differs",
-                ));
-            }
-            Some(_) => (),
-            None => added.push(def.id.clone()),
-        }
     }
-    let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
+    let version = schemas.iter().map(|schema| schema.version).max();
+    let sync = builtin::BuiltinSync::compare(tx, n, schemas)?;
+    // Versions are immutable. A network keeps the mob definition of an earlier
+    // build and still gets the schemas it lacks.
+    let refused: Vec<_> = sync
+        .differing
+        .iter()
+        .filter(|id| !keep_differing && *id != builtin::MOB)
+        .cloned()
+        .collect();
+    if !refused.is_empty() {
+        let mut error = ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "these installed types differ from this build: {}",
+                refused.join(", ")
+            ),
+        );
+        error.details = json!({"differing": refused});
+        return Err(error);
+    }
+    let added = sync.added();
+    let mut impact = impact(
+        n,
+        json!({"add":added, "differing":sync.differing, "version":version}),
+    );
+    if !sync.differing.is_empty() {
+        impact.warnings.push(format!(
+            "These installed types differ from this build and stay as they are: {}.",
+            sync.differing.join(", ")
+        ));
+    }
     impact.recovery =
         vec!["Installed versions are immutable. Use a new version for corrections.".into()];
-    Ok(Prepared::new(json!(schemas), impact, move |tx| {
-        crate::install(tx, n, &schemas, true)?;
+    let observed = json!((&sync.missing, &sync.differing));
+    Ok(Prepared::new(observed, impact, move |tx| {
+        crate::install(tx, n, &sync.missing, true)?;
         Ok(Installed {
             added: added.clone(),
+            differing: sync.differing.clone(),
         })
     })
     .tracking(history::Resource::Catalog))

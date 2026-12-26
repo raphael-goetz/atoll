@@ -6,10 +6,10 @@ use std::{
 };
 
 use atoll_auth::Authenticator;
-use atoll_store::Store;
+use atoll_control::{Boundary, ListNetworks, Query};
+use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode};
 use clap::{ArgMatches, Command, arg, value_parser};
-use console::Term;
 use serde_json::{Value, json};
 
 use crate::invalid;
@@ -38,9 +38,23 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
             .create(&data)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot create data directory"))?;
     }
-    let store = Store::open(data)?;
+    prepare(Store::open(data)?)
+}
+
+/// Bring an opened store up to date. Every command that opens one does this
+/// first, and it refuses a store that a newer version has migrated.
+pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    atoll_ops::assistant::charge_lost_requests(&store)?;
+    // Only the network directory is needed. Old events are never replayed.
+    let now = atoll_types::Timestamp::now();
+    store.write(|tx| {
+        for network in (ListNetworks {}).query(tx, Boundary::Installation)? {
+            atoll_store::insights::start(tx, network.id, now)?;
+        }
+        Ok(())
+    })?;
     Ok(store)
 }
 
@@ -65,34 +79,63 @@ pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
 }
 
 fn read_password() -> Result<String, ApiError> {
-    let failed = |_| invalid("Cannot read the owner password");
+    let password = secret("Owner password: ")?;
+    if io::stdin().is_terminal() && password != secret("Confirm password: ")? {
+        return Err(invalid("Password confirmation did not match"));
+    }
+    Ok(password)
+}
+
+/// Read one secret at a hidden prompt, or as the next line of piped input.
+pub(super) fn secret(label: &str) -> Result<String, ApiError> {
     if io::stdin().is_terminal() {
-        let terminal = Term::stderr();
-        if !terminal.is_term() {
-            return Err(invalid(
-                "Use an interactive terminal or pipe one line on stdin",
-            ));
-        }
-        terminal.write_str("Owner password: ").map_err(failed)?;
-        let password = terminal.read_secure_line().map_err(failed)?;
-        terminal.write_str("Confirm password: ").map_err(failed)?;
-        if password != terminal.read_secure_line().map_err(failed)? {
-            return Err(invalid("Password confirmation did not match"));
-        }
-        return Ok(password);
+        return crate::session::prompt(label);
     }
     // Leave room for CRLF plus an extra byte so oversized input fails validation.
-    let mut password = String::new();
+    let mut line = String::new();
     io::stdin()
         .lock()
         .take(1024 + 3)
-        .read_line(&mut password)
-        .map_err(failed)?;
-    if password.ends_with('\n') {
-        password.pop();
-        if password.ends_with('\r') {
-            password.pop();
+        .read_line(&mut line)
+        .map_err(|_| invalid("Cannot read the password from stdin"))?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
         }
     }
-    Ok(password)
+    Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
+
+    use super::*;
+
+    #[test]
+    fn opening_the_store_charges_requests_of_a_stopped_process() {
+        const LEDGER: Table<str, Value> = Table::new("assistant.ledger", 1);
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let left = json!({"tokens_used": 5, "cost_used_micros": 0, "tokens_reserved": 700,
+            "cost_reserved_micros": 0, "uncertain_micros": 0, "requests": 2});
+        Store::open(&data)
+            .unwrap()
+            .write(|tx| tx.put(LEDGER, "network", &left, None))
+            .unwrap();
+        let args = command()
+            .try_get_matches_from([
+                OsStr::new("bootstrap"),
+                OsStr::new("--data-dir"),
+                data.as_os_str(),
+            ])
+            .unwrap();
+        let store = open_store(&args).unwrap();
+        let row = store.read(|tx| tx.get(LEDGER, "network")).unwrap().unwrap();
+        assert_eq!(row.value["tokens_used"], 705);
+        assert_eq!(row.value["tokens_reserved"], 0);
+    }
 }

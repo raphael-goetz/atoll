@@ -44,7 +44,7 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.online_mode` | Defaults to true. False accepts unverified names on loopback, derives offline UUIDs, skips encryption and emits a warning. Use only for local development. |
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
 | `proxy.backend_compression` | Request the client threshold from compatible Atoll backends during v4 forwarding. Defaults to false. |
-| `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. |
+| `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. A login waits for the end of the same player's previous connection for at most a quarter of this time, and never longer than 3 s. The time it waited is added to the deadline. |
 | `proxy.max_connections` | Hard concurrent socket session limit including incomplete logins and status. Default 512, range 1–65536. |
 | `proxy.switch_staff` | List of UUID strings authorized for `/server` and `/send`. Empty by default. Offline loopback identities are unverified and suitable only for tests. |
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
@@ -146,9 +146,9 @@ them out of logs and operator views.
 
 For the bundled network see [offering a release with
 `atoll up`](../../docs/architecture/pack-hosting.md). The optional
-`--lobby-pack` selection is scoped to the otherwise unpinned seed lobby.
-It uses the ordinary seat deadline and never replaces a different
-runtime pin.
+`--lobby-pack` selection is scoped to the bundled lobby. There it replaces
+the pack of the release the server runs. It uses the ordinary seat deadline
+and leaves the runtime pin as it is.
 
 For a release pin with pack delivery enabled, the authority adds the pack
 timeout to the arrival hold once, rounded up to whole seconds and capped by
@@ -191,7 +191,8 @@ For live delivery, publish the artifacts first, then update the same backend
 generation's `release` with `DirectoryPublisher::replace`. A custom directory
 can implement `BackendDirectory::pack_updates` with the same snapshot feed.
 Each viewer keeps confirmed identical layers in order. Changed layers are
-withdrawn top-down and offered with fresh UUIDs. A failed required replacement
+withdrawn top-down. Every connection offers the same layer under the same UUID
+first, and another one if it returns to a layer it had withdrawn. A failed required replacement
 moves that viewer to spectator limbo without automatic retries. If limbo is
 unavailable, the connection closes. Reconnect or request an authorized move
 to try again. A standalone static directory takes new pins on restart.
@@ -323,8 +324,19 @@ lists the player's sanctions with each appeal's outcome. The
 the player is muted or confined. The [authority](src/sanctions/authority/appeal.rs)
 resolves the player from the owning session epoch, never from the command,
 and commits the appeal with its audit row and private event in one
-transaction. Banned players appeal through a linked web session. See
+transaction. A banned player would need a linked web session, which no route
+creates yet, so they cannot appeal. See
 [appeals](../../docs/architecture/appeals.md).
+
+### Support in game
+
+`/support` runs in the same place, so it also works while muted or confined.
+A session can use it ten times a minute. More never leaves the proxy.
+The [authority](src/sanctions/authority/support.rs) stores the message before
+the player is told that it was sent. The
+[delivery worker](src/sanctions/support.rs) asks for the queued replies of the
+players on this proxy, writes each line and then acknowledges it. If it stops
+in between, the line is shown again. See [live support](../../docs/guide/support.md).
 
 ### Measurements
 
@@ -394,7 +406,10 @@ for [network sanctions](#network-sanctions).
    The advertised maximum is still configured on each listener.
 
 The control host serializes ownership and seat operations. A duplicate
-login cannot displace an existing owner. The lease binds the proxy, player
+login cannot displace an existing owner. With `cluster = true`, a player who
+reconnects at once can still be refused once: their login waits until the
+proxy has ended the old session, but the control host may not have received
+that disconnect yet. The next attempt normally works. The lease binds the proxy, player
 and session epoch. A transfer changes the epoch. Delayed commands, renewals
 and disconnects cannot change its replacement. The trusted edge supplies
 verified routing permissions and matchmaking facts. The host resolves

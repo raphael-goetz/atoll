@@ -1,0 +1,114 @@
+# Live support
+
+Players write to your team with `/support` in the game. Staff answer in
+Studio on the **Support** page. Each player has one private conversation per
+network. It survives server changes, disconnects and restarts.
+
+## Give people access
+
+Support needs no setup. Assign a role in the network with `role.assign`:
+
+| Role | Can do |
+| --- | --- |
+| `supporter` | Read, claim, answer, set who is waited for, resolve, close, reopen, escalate their own, read and write staff notes |
+| `moderator`, `admin` | Read, assign to a supporter, escalate any conversation. No answers and no notes |
+| owner | All of this |
+
+A moderator who also answers players gets the role `supporter` as well. The two
+together can act on conversations of others.
+
+The grants behind this are `support.read`, `support.respond`,
+`support.notes` and `support.assign`.
+
+## What players do
+
+| Command | Effect |
+| --- | --- |
+| `/support <message>` | Starts or continues the conversation |
+| `/support` | Shows its state and the last messages |
+
+A reply appears as a private line that starts with `[Support]`. A click on
+`[Reply]` puts `/support` into the chat field. The fixed texts follow the
+player's client language in English and German. Messages never enter public
+chat or the chat evidence. Muted players can use the command.
+
+If a reply was sent while the connection was breaking, the player may have
+missed it. The next login then shows one line that points to `/support`. If
+more is unread than fits, `/support` starts at the oldest unread reply and says
+that there is more.
+
+The proxy answers `/support` itself. A command of the same name on one of your
+servers is never reached.
+
+## Answer a player
+
+1. Open **Support** and choose a conversation. Players who wait for an answer
+   come first. The filter shows yours, the unassigned ones, those that wait
+   for staff, or the ended ones.
+2. Press **Claim**. If a colleague was faster, Studio names their account.
+3. Write the answer. Below it you see `Queued` until the player's proxy has
+   shown it, then `Delivered`, and `Read` once the player reacted.
+4. Press **Resolve** when it is solved or **Close** to end it.
+
+If the player is offline, the answer waits and is shown at the next login, in
+order. After 14 days an ended conversation no longer reopens on its own.
+Before that the player's next message opens it again. Staff can reopen any
+ended conversation that is still stored, unless the player has a newer one.
+
+A player with 30 messages in a row without a reply cannot write more. Closing or
+resolving the conversation does not change that, and `/support` tells the player.
+To let them write again, reopen the conversation if it has ended, claim it and
+answer. Otherwise they can start a new one 14 days after the end.
+
+A conversation stays with an owner who loses the role or whose account is
+disabled. It is visible under **All open**, and someone with `support.assign`
+can give it to a colleague.
+
+**Staff notes** have their own panel with a dashed border. Players never see
+them, and an export of the player's data does not contain them.
+
+Only a person in a staff session can answer, or read and write staff notes. API
+tokens, MCP clients and the assistant are refused. With `support.read` they can
+list conversations and read states, but the message text is withheld from them.
+
+## States
+
+| State | Meaning | Next |
+| --- | --- | --- |
+| Unassigned | Nobody owns it | Claim, assign, escalate, close |
+| Assigned | Owned, not answered yet | Reply, wait, assign, release, escalate, resolve, close |
+| Waiting for the player | Staff answered | The same |
+| Waiting for staff | The player wrote | The same |
+| Escalated | Needs someone who may assign | Claim, assign, close |
+| Resolved | Solved | Close, reopen |
+| Closed | Ended | Reopen |
+
+Studio only offers the actions that your account can use now. The operations
+are `support.list`, `support.get`, `support.claim`, `support.assign`,
+`support.release`, `support.wait`, `support.escalate`, `support.resolve`,
+`support.close`, `support.reopen`, `support.reply`, `support.note.add` and
+`support.note.list`. Players have `support.send` and `support.mine`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Conversations | One per player and network at a time |
+| Player message | 512 characters, one line of plain text without `§` or text direction characters. The game's chat field holds about 250 characters, `/support` included, so the 512 apply to other ways in |
+| Player pace | One message in 3 seconds, 20 in 10 minutes, 30 in a row without a staff reply, see [above](#answer-a-player) |
+| Limit for the whole network | None. The inbox reads every stored conversation for each list and after each change |
+| `/support` with or without text | 10 times a minute in one game session |
+| Blocking a player | Not possible. Staff cannot shut one player out of support. The limits of one player are the only protection |
+| Staff reply | 1024 characters, one line of plain text |
+| Staff note | 2000 characters, one line of plain text |
+| Reopening by the player | Within 14 days after the end |
+| Deletion of an ended conversation | 180 days after the end, with messages and notes |
+| Deletion of an open conversation | 180 days without any message, note or change of state, with messages and notes |
+| Retention policy | Does not change these periods |
+| Banned players | Cannot reach support: no web session for players exists yet, see [appeals](../architecture/appeals.md#file-an-appeal) |
+| Notice when staff close, resolve or reopen | None. The player sees the state with `/support` |
+| Delivery after a login or server change | Up to about two seconds later |
+| Crash of a proxy or of the control plane while a reply is shown | The player can see that line twice. The conversation holds it once |
+| Connection that breaks while a reply is shown | The reply can count as delivered although the player did not see it. The next login points to `/support`, which shows it |
+| Assigning in Studio | By account ID, not by name |
+| Not available | Attachments, Discord relay of messages, reward corrections from a conversation |

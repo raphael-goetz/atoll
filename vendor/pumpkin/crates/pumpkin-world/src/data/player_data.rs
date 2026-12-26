@@ -1,7 +1,7 @@
 use pumpkin_nbt::compound::NbtCompound;
-use std::fs::{File, create_dir_all};
+use std::fs::{File, create_dir_all, remove_file, rename};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, error};
 use uuid::Uuid;
 
@@ -125,8 +125,10 @@ impl PlayerDataStorage {
 
     /// Saves player data to NBT file and updates cache.
     ///
-    /// This function saves the player's data to a .dat file on disk and also
-    /// updates the in-memory cache with the latest data.
+    /// The data is written to a file beside the .dat file, which then takes its
+    /// place. A process that dies in between leaves the old file or the new one.
+    /// After a power loss the file can be older than this save, see
+    /// [`Self::save_player_data_synced`].
     ///
     /// # Arguments
     ///
@@ -137,6 +139,24 @@ impl PlayerDataStorage {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
+        self.replace_player_data(uuid, data, false)
+    }
+
+    /// [`Self::save_player_data`] that returns once the data is on the disk.
+    pub fn save_player_data_synced(
+        &self,
+        uuid: &Uuid,
+        data: NbtCompound,
+    ) -> Result<(), PlayerDataError> {
+        self.replace_player_data(uuid, data, true)
+    }
+
+    fn replace_player_data(
+        &self,
+        uuid: &Uuid,
+        data: NbtCompound,
+        sync: bool,
+    ) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
         if !cfg!(feature = "world-write") || !self.is_save_enabled() {
             return Ok(());
@@ -152,21 +172,76 @@ impl PlayerDataStorage {
             return Err(PlayerDataError::Io(e));
         }
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file) {
-                    error!("Failed to write compressed player data for {uuid}: {e}");
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    debug!("Saved player data for {uuid} to disk");
-                    Ok(())
-                }
-            }
+        // The next save overwrites what a killed process left under this name.
+        let new = path.with_extension("dat.new");
+        let result = write_player_data(&new, data, sync)
+            .and_then(|()| rename(&new, &path).map_err(PlayerDataError::Io));
+        match &result {
+            Ok(()) => debug!("Saved player data for {uuid} to disk"),
             Err(e) => {
-                error!("Failed to create player data file for {uuid}: {e}");
-                Err(PlayerDataError::Io(e))
+                error!("Failed to save player data for {uuid}: {e}");
+                let _ = remove_file(&new);
             }
         }
+        result
+    }
+}
+
+fn write_player_data(path: &Path, data: NbtCompound, sync: bool) -> Result<(), PlayerDataError> {
+    let file = File::create(path)?;
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, &file)
+        .map_err(|e| PlayerDataError::Nbt(e.to_string()))?;
+    if sync {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "world-write"))]
+mod tests {
+    use super::*;
+
+    fn data(level: i32) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        data.put_int("level", level);
+        data
+    }
+
+    fn level(storage: &PlayerDataStorage, uuid: &Uuid) -> Option<i32> {
+        let (found, data) = storage.load_player_data(uuid).unwrap();
+        found.then(|| data.get_int("level")).flatten()
+    }
+
+    /// A save writes beside the file, so whoever dies in it leaves this.
+    #[test]
+    fn a_save_that_was_cut_short_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(dir.path(), true);
+        let uuid = Uuid::from_u128(1);
+        let cut = dir.path().join(format!("{uuid}.dat.new"));
+
+        std::fs::write(&cut, [0x1f, 0x8b, 8]).unwrap();
+        assert_eq!(level(&storage, &uuid), None);
+        storage.save_player_data(&uuid, data(1)).unwrap();
+        assert!(!cut.exists());
+
+        std::fs::write(&cut, [0x1f, 0x8b, 8]).unwrap();
+        assert_eq!(level(&storage, &uuid), Some(1));
+        storage.save_player_data_synced(&uuid, data(2)).unwrap();
+        assert_eq!(level(&storage, &uuid), Some(2));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_last_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(dir.path(), true);
+        let uuid = Uuid::from_u128(1);
+        storage.save_player_data(&uuid, data(1)).unwrap();
+        // Nothing can be written under the name of the new file.
+        std::fs::create_dir(dir.path().join(format!("{uuid}.dat.new"))).unwrap();
+        assert!(storage.save_player_data(&uuid, data(2)).is_err());
+        assert!(storage.save_player_data_synced(&uuid, data(2)).is_err());
+        assert_eq!(level(&storage, &uuid), Some(1));
     }
 }

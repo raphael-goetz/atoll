@@ -150,6 +150,38 @@ impl Grant {
         ))
     }
 
+    /// Project one exact published release of this grant's environment, for
+    /// a host that provisions a consumer's cache before the consumer starts.
+    /// The result is sealed like a hub snapshot at the release's generation,
+    /// so [crate::client::Client::receive] verifies and stages it unchanged.
+    pub fn pinned<S: Storage>(
+        &self,
+        cms: &Kraken<S>,
+        hello: &Hello,
+        release: atoll_types::ReleaseId,
+    ) -> Result<Snapshot> {
+        let projection = self.projection(cms.network, hello)?;
+        let manifest = cms.release(release)?;
+        if manifest.environment != self.environment {
+            return Err(denied());
+        }
+        let mut snapshot = Snapshot {
+            cursor: super::Cursor {
+                generation: manifest.generation,
+                projection,
+                digest: BlobId::digest(&[]),
+            },
+            release: Some(release),
+            published_at: cms.release_audit(release)?.at,
+            entries: Default::default(),
+            artifacts: Default::default(),
+            compatibility: Default::default(),
+        };
+        self.project(cms, hello, &manifest, None, &mut snapshot)?;
+        snapshot.seal()?;
+        Ok(snapshot)
+    }
+
     fn matching<'a>(
         &'a self,
         row: &'a RevisionMetadata,
@@ -274,7 +306,8 @@ fn prune_dangling(entries: &mut BTreeMap<ContentId, ContentRevision>, mut partia
         if !seen.insert(id) {
             continue;
         }
-        if crate::builtin::validation::supported(&entries[&id].schema) {
+        let row = &entries[&id];
+        if crate::builtin::validation::supported(&row.schema, row.schema_version) {
             remove.push(id);
         } else if let Some(more) = parents.get(&id) {
             partial.extend(more);

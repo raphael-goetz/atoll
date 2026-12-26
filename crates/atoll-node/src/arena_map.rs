@@ -2,13 +2,14 @@
 //! the authenticated runtime link and verifies all objects before restoring.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read},
     path::Path,
 };
 
 use atoll_store::BlobId;
-use atoll_world::{ARENA_MAP_BYTES, ARENA_MAP_OBJECTS, MapStore};
+use atoll_world::{ARENA_MAP_BYTES, ARENA_MAP_OBJECTS, MapId, MapStore, Placement};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 const DELIVERY: &str = "arena-map.json";
@@ -36,19 +37,25 @@ pub(super) fn staged(directory: &Path) -> bool {
 /// match. The name and location cannot be selected by an operator command.
 pub struct ArenaMap {
     directory: tempfile::TempDir,
+    /// Permanent identity, which later revisions keep. Absent for a map that
+    /// was never published under one.
+    pub id: Option<MapId>,
     /// Verified content identity.
     pub revision: BlobId,
     /// Published entry points, in block coordinates.
     pub spawns: Vec<[i32; 3]>,
+    /// Models placed in the map, by their permanent name.
+    pub placements: BTreeMap<String, Placement>,
 }
 
 impl ArenaMap {
     /// Restore the node's generation-local handoff under the launch directory.
-    pub fn restore(revision: BlobId) -> io::Result<Self> {
-        Self::load(Path::new("."), revision)
+    pub fn restore(revision: BlobId, id: Option<MapId>) -> io::Result<Self> {
+        Self::load(Path::new("."), revision, id)
     }
 
-    fn load(root: &Path, revision: BlobId) -> io::Result<Self> {
+    /// Restore the handoff that the node left in the directory `root`.
+    pub fn load(root: &Path, revision: BlobId, id: Option<MapId>) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -68,12 +75,24 @@ impl ArenaMap {
             .map(|value| STANDARD.decode(value).map_err(|_| invalid()))
             .collect::<io::Result<Vec<_>>>()?;
         let directory = tempfile::tempdir_in(root)?;
-        let spawns = MapStore::restore_arena(revision, bytes, &directory.path().join("world"))
-            .map_err(|_| invalid())?;
+        let (spawns, placements) =
+            MapStore::restore_arena(revision, bytes, &directory.path().join("world")).map_err(
+                |error| {
+                    let mut text = format!("arena map integrity check failed: {error}");
+                    let mut cause = std::error::Error::source(&error);
+                    while let Some(error) = cause {
+                        text = format!("{text}: {error}");
+                        cause = error.source();
+                    }
+                    io::Error::new(io::ErrorKind::InvalidData, text)
+                },
+            )?;
         Ok(Self {
             directory,
+            id,
             revision,
             spawns,
+            placements,
         })
     }
 
@@ -95,7 +114,7 @@ mod tests {
         assert!(!staged(root));
         stage(root, vec![STANDARD.encode(b"wrong root")])?;
         assert!(staged(root));
-        assert!(ArenaMap::load(root, BlobId::digest(b"assigned")).is_err());
+        assert!(ArenaMap::load(root, BlobId::digest(b"assigned"), None).is_err());
         let file = fs::File::create(root.join(DELIVERY))?;
         file.set_len(MAX_ENCODED as u64 + 1)?;
         assert!(!staged(root));

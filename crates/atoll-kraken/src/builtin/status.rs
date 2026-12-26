@@ -112,6 +112,16 @@ impl Motd {
 }
 
 impl CompiledMotd {
+    /// Minimum time between evaluations in game ticks.
+    pub fn refresh_ticks(&self) -> u16 {
+        self.refresh_ticks
+    }
+
+    /// The entry's own default language, for a viewer without a known one.
+    pub fn default_locale(&self) -> &str {
+        &self.locales.network_default
+    }
+
     /// Select a maintenance variant and resolve the two lines.
     pub fn render(&self, locale: &str, values: &Values) -> Result<MotdPreview, Problem> {
         let lines = select(&self.lines, self.maintenance.as_ref(), values)?;
@@ -264,6 +274,16 @@ impl ServerList {
 }
 
 impl CompiledServerList {
+    /// Minimum time between evaluations in game ticks.
+    pub fn refresh_ticks(&self) -> u16 {
+        self.refresh_ticks
+    }
+
+    /// The entry's own default language, for a viewer without a known one.
+    pub fn default_locale(&self) -> &str {
+        &self.locales.network_default
+    }
+
     /// Resolve display counts, components and the string version label.
     pub fn render(&self, locale: &str, values: &Values) -> Result<ServerListPreview, Problem> {
         let listing = select(&self.normal, self.maintenance.as_ref(), values)?;

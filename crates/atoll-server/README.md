@@ -49,8 +49,10 @@ See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 Direct Java logins use one [public chat pipeline](../atoll-pumpkin/src/chat.rs)
 per running engine. Pumpkin validates each message first. The engine respects
 cancelled events, restricted recipients, hidden players, disabled chat and
-isolated match worlds. It sends approved text as unsigned chat and masks it
-for players who request text filtering. The [standard defaults](../../docs/architecture/chat.md)
+isolated match worlds. It sends approved text as unsigned chat. Only a `mask`
+rule below masks a message, as a whole and for every player alike. A client that
+[asks for filtered text](../../docs/architecture/chat.md#text-filtering-requested-by-the-client)
+gets the same text. The [standard defaults](../../docs/architecture/chat.md)
 include duplicate detection, sender and channel quotas, and a 15-minute,
 64 MiB rolling public buffer. A trusted host can obtain the network and
 history with `RunningEngine::chat_history`.
@@ -68,7 +70,8 @@ The same table accepts `limits` and `public_window` using the
 identifies the loaded rules. Player references, quotas and evidence last
 for the engine lifetime. Standalone dispatch covers public chat, `/me`,
 `/say` and `/teammsg` from players and sends in a player's name, which share
-one quota and one history. Other commands remain with Pumpkin, and there is
+one quota and one history. Other commands remain with Pumpkin, including
+`/msg`, `/tell` and `/w`, which the rules do not filter, and there is
 no network sanctions or social authority for direct logins. Forwarded servers reject a local chat table
 and leave dispatch to the proxy.
 
@@ -100,7 +103,7 @@ loopback stream carries proof back to the proxy for the authority to commit.
 Failed or expired confirmations close the connection. Standalone servers
 keep their existing Java handshake.
 
-For a pinned Kraken release, provision the SDK's verified offline cache at
+For a pinned content release, provision the SDK's verified offline cache at
 `data_dir/kraken-cache-v1` and include the following top-level table in the
 template configuration. Use the grant's projection fingerprint and the
 identity of an entry required by this runtime.
@@ -116,8 +119,9 @@ schema = "atoll.message"
 
 The [loader](src/content.rs) supports Kraken's default JSON compiler profile
 and built-in presentation schemas. It checks the release of the compiled
-entry against the template pin. An unavailable or incompatible release,
-unimplemented game component or required pack blocks readiness. Omit both
+entry against the template pin. An unavailable or incompatible release or a
+required pack blocks readiness, as does a [staged game
+build](../../docs/architecture/game-host.md) that the arena rejects. Omit both
 the table and the release pin for a world without managed content.
 
 On drain the server closes admission before acknowledging the request.
@@ -160,7 +164,7 @@ profile. Choose a projection with a compatible required entry such as
 `atoll.message`. The loader does not register required pack UUIDs, so
 [pack-dependent schema rows](../atoll-kraken/src/builtin/client.rs) such as
 `atoll.item` cannot appear in that projection. Installing the registry leaves
-the template's game and required-pack restrictions in force. The
+the template's required-pack restriction in force. The
 [proxy](#pack-dependent-content) handles client downloads separately.
 
 The server checks the manifest digest, Java target and
@@ -264,14 +268,18 @@ releases the alias. Aliases expire on restart. The receipt confirms queueing.
 Check the instance log for a rejected request.
 
 Provision the [verified Kraken cache](#managed-launch) with the default
-compatibility profile. In the release's `BuildOutput.artifacts`, bind
-`registry` to the private registry bytes of the published Java pack and each
-rig's namespaced model path to its original `.bbmodel` bytes. Grant the
-server both artifact names with `Grant::allow_artifact`. The
-[live test](src/actors/tests.rs) shows how to compile and provision a rig.
-The loader checks the release, registry digest, target, active rig definition
-and model digest before spawning. Only sessions with the matching usable
+compatibility profile. The rigs, clips and bone names come from the private
+registry of the published Java pack, which the node stages next to the
+release. The [live test](src/actors/tests.rs) shows how to compile and
+provision a rig. The loader checks the release and the registry digest before
+spawning. Only sessions with the matching usable
 base pack see the [actor's displays](../../docs/architecture/actor-runtime.md).
+
+### Released mobs
+
+The [mob loader](src/mobs.rs) installs the mobs of the release before play and
+accepts `mob.spawn` and `mob.clear` through the same queue. See
+[custom mobs](../../docs/architecture/mobs.md).
 
 ### Sanctions on managed sessions
 
@@ -338,7 +346,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
+| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens a map in place. Without one it puts a platform under the spawn. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 The arena distro hosts several disposable matches in one process, each in

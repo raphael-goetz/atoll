@@ -11,12 +11,46 @@ from an operation. `--json` turns both into machine-readable output. Set
 | `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through an SSH tunnel, or run `atoll api serve` with TLS for remote access. |
 | `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
 | `Press Ctrl-C to set up the first owner` | The data directory has no owner account yet. | Stop Atoll, run `atoll auth bootstrap` with the same `--data-dir`, then start it again. |
+| `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
+| `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
 | `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
+| A player sees "The connection to the server was interrupted" | The proxy ended the connection: no server could take the player, the client did not answer in time or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log of `atoll up`. It names the cause and no player. |
 | The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
+| "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## Masked chat
+
+A message that arrives as `***` matched a `mask` rule of the network's chat
+filter. The rule replaces the whole message, for every player.
+`chat.config.get` lists the rules and `chat.filter.evaluate` tests a text. A
+standalone server has its rules in
+[`[server.chat]`](../../crates/atoll-server/README.md#standalone-public-chat)
+of its settings file. The profanity filter of a Microsoft
+account does not matter: the client reports it, but in Atoll it
+[masks nothing](../architecture/chat.md#text-filtering-requested-by-the-client).
+
+## A restored installation does not start
+
+`atoll up` ends with `Local node repeatedly exited` and the log repeats
+"inconsistent assignment, identity or resource reservation". The backup holds
+node files that are newer than its control plane records. Restore the same
+generation again with a current Atoll, into a new directory.
+
+If you cannot update, do this in the folder that you just restored, and only
+there:
+
+1. Stop Atoll, and make sure that the old installation no longer runs.
+2. Delete `node/dev/cursor.json` in the restored folder.
+3. Start `atoll up` with that folder.
+
+If the message comes back, restore an older generation with `--generation` and
+repeat the steps. If an earlier version ends with `Lobby startup failed`
+instead, start `atoll up` once more. Never delete this file in a folder that
+was not restored: it keeps the node from following an outdated control plane.
 
 ## Services
 

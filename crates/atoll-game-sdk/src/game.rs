@@ -99,6 +99,22 @@ impl Ctx {
         teleport::teleport(player, to)
     }
 
+    /// Where a player is at the start of this tick (capability `positions`).
+    pub fn position(&self, player: PlayerId) -> Result<Vec3, HostError> {
+        crate::bindings::atoll::game::positions::position(player)
+    }
+
+    /// Show an NPC or hologram of the release, by content ID, at its places on
+    /// this match's map (capability `figures`).
+    pub fn show_figure(&self, entry: &str) -> Result<(), HostError> {
+        crate::bindings::atoll::game::figures::show(entry)
+    }
+
+    /// Remove an NPC or hologram from this match (capability `figures`).
+    pub fn remove_figure(&self, entry: &str) -> Result<(), HostError> {
+        crate::bindings::atoll::game::figures::remove(entry)
+    }
+
     /// Deliver [`Game::timer`] with `tag` after `ticks` match ticks
     /// (capability `timers`). Returns the timer ID for [`Ctx::cancel`].
     pub fn after(&self, ticks: u32, tag: u32) -> Result<u32, HostError> {

@@ -144,9 +144,6 @@ fn start(
     if world.trim().is_empty() || world.len() > 256 || world.contains(char::is_control) {
         return Err(invalid("Invalid world identifier"));
     }
-    if let Some(previous) = previous {
-        archive(tx, subject, previous, now)?;
-    }
     let session = Session {
         epoch: SessionEpoch::generate(),
         destination,
@@ -156,6 +153,10 @@ fn start(
         started_at: now,
         ended_at: None,
     };
+    super::insights::transition(tx, subject, previous.as_ref(), Some(&session), now)?;
+    if let Some(previous) = previous {
+        archive(tx, subject, previous, now)?;
+    }
     tx.put(LIVE, &subject, &session, None)?;
     social(
         tx,
@@ -197,7 +198,9 @@ impl Authenticator {
                 let now = Timestamp::now();
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value);
+                let server = destination.backend;
                 let session = start(tx, subject, previous, destination, now)?;
+                super::console::arrived(tx, subject, server, true)?;
                 record(tx, subject, "player.login")?;
                 Ok(session)
             })
@@ -238,7 +241,9 @@ impl Authenticator {
                 if let Some(request) = follow {
                     super::game::check_follow(tx, previous, request, destination.backend)?;
                 }
+                let server = destination.backend;
                 let session = start(tx, subject, Some(active), destination, Timestamp::now())?;
+                super::console::arrived(tx, subject, server, false)?;
                 record(tx, subject, "player.transfer")?;
                 Ok(session)
             })
@@ -252,9 +257,11 @@ impl Authenticator {
             .write(|tx| {
                 let active = current(tx, subject, epoch)?;
                 let now = Timestamp::now();
+                super::insights::transition(tx, subject, Some(&active), None, now)?;
                 archive(tx, subject, active, now)?;
                 tx.delete(LIVE, &subject, None)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
+                super::console::disconnected(tx, subject)?;
                 record(tx, subject, "player.disconnect")?;
                 Ok(())
             })
@@ -371,6 +378,48 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn insights_replay_does_not_count_a_move_or_reconnect_as_another_player() {
+        use crate::players::privacy::PrivacyRegistry;
+        use atoll_store::insights::activity;
+        use atoll_types::insights::Range;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = login(&auth, subject);
+        let mut next = first.session().destination.clone();
+        next.backend = InstanceId::generate();
+        let moved = auth.player_transfer(&first, next).unwrap();
+        let current = login(&auth, subject);
+        assert!(
+            auth.player_disconnect(subject, moved.session().epoch)
+                .is_err()
+        );
+        let now = current.session().started_at;
+        let report = || {
+            auth.store
+                .read(|tx| activity(tx, subject.network, None, Range::Hours24, now))
+                .unwrap()
+        };
+        let before = report();
+        assert_eq!(
+            (before.online, before.peak, before.unique[0].estimated),
+            (1, 1, 1)
+        );
+        auth.store
+            .write(|tx| {
+                PrivacyRegistry::default().erase(tx, subject)?;
+                Ok(())
+            })
+            .unwrap();
+        let after = auth
+            .store
+            .read(|tx| activity(tx, subject.network, None, Range::Hours24, Timestamp::now()))
+            .unwrap();
+        assert_eq!((after.online, after.peak), (0, 1));
     }
 
     #[test]

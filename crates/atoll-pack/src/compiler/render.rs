@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
-    AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key, Sound,
-    SoundSource,
+    AssetHash, AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key, Npc,
+    Recording, Sound, SoundSource,
 };
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use super::{
     AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
     allocation::Plan,
+    archive::RigMotion,
     canonical_json, carriers,
     fonts::{Bitmap, vanilla_font},
     layers, overlay,
 };
-use crate::assets::{self, DeclaredKind, Limits, TexturePurpose};
+use crate::assets::{self, AssetMetadata, DeclaredKind, Limits, TexturePurpose};
 
 pub(super) struct Renderer<'a> {
     pub(super) content: &'a ContentSet,
@@ -27,8 +28,15 @@ pub(super) struct Renderer<'a> {
     blobs: &'a dyn AssetSource,
     pub(super) plan: Plan,
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
+    /// Authored bone names of each rig, repeats included.
+    pub(super) bones: BTreeMap<ContentId, Vec<String>>,
+    /// Clips and named bones of each animated rig, for the servers.
+    pub(super) motions: BTreeMap<ContentId, RigMotion>,
     pub(super) glyph_advances: GlyphAdvances,
     pub(super) font_textures: BTreeMap<String, Bitmap>,
+    pub(super) recordings: BTreeMap<AssetHash, Recording>,
+    /// Recordings already in [`Self::files`], by file name.
+    recorded: BTreeMap<String, AssetHash>,
     pub(super) warnings: Vec<Diagnostic>,
     size: u64,
 }
@@ -71,8 +79,12 @@ impl<'a> Renderer<'a> {
             profile,
             plan,
             rigs: BTreeMap::new(),
+            bones: BTreeMap::new(),
+            motions: BTreeMap::new(),
             glyph_advances: BTreeMap::new(),
             font_textures: BTreeMap::new(),
+            recordings: BTreeMap::new(),
+            recorded: BTreeMap::new(),
             warnings: Vec::new(),
             files: BTreeMap::new(),
             limits: Limits::default(),
@@ -189,7 +201,9 @@ impl<'a> Renderer<'a> {
             let key = &entry.key;
             let empty = BTreeMap::new();
             let appearance = match &entry.definition {
-                Definition::Item(item) => Some((&item.model, &empty, "item")),
+                // An item without a model keeps its base material's look and
+                // gets no selector, model or item definition in the pack.
+                Definition::Item(item) => item.model.as_ref().map(|model| (model, &empty, "item")),
                 Definition::Furniture(furniture) => Some((&furniture.model, &empty, "furniture")),
                 Definition::Rig(rig) => Some((&rig.model, &rig.textures, "rig")),
                 _ => None,
@@ -271,9 +285,14 @@ impl<'a> Renderer<'a> {
                         models.insert((*id, when.clone()), carriers::application(&model, rotation));
                     }
                 }
+                Definition::Npc(npc) => {
+                    if let Some(skin) = &npc.skin {
+                        self.skin(skin, &format!("{path}/skin"))?;
+                    }
+                }
                 Definition::Font(font) => self.font(*id, key, font, &path)?,
                 Definition::Sound(sound) => {
-                    let event = self.sound(sound, &path, |id| &entries[&id].1.key)?;
+                    let event = self.sound(sound, key, &path, |id| &entries[&id].1.key)?;
                     let catalog = events.entry(key.namespace()).or_insert_with(|| json!({}));
                     catalog[key.path()] = event;
                 }
@@ -309,9 +328,32 @@ impl<'a> Renderer<'a> {
         )
     }
 
+    // The client maps a skin onto the player model by fixed pixel positions.
+    fn skin(&mut self, skin: &AssetRef, path: &str) -> Result<(), Diagnostic> {
+        let bytes = self.read(skin, path, DiagnosticCode::MissingAsset)?;
+        let kind = DeclaredKind::Texture {
+            purpose: TexturePurpose::General,
+            mcmeta: None,
+        };
+        let (_, metadata) =
+            assets::image::validate(&bytes, kind, &self.limits).map_err(|e| invalid(path, e))?;
+        if !matches!(&metadata, AssetMetadata::Texture { image, .. }
+            if (image.width, image.height) == (64, 64))
+        {
+            return Err(Diagnostic::error(
+                DiagnosticCode::InvalidAsset,
+                path,
+                "An NPC skin must be 64 by 64 pixels",
+            ));
+        }
+        let name = file(&Npc::texture(skin), "textures", ".png");
+        self.put(name, bytes, path)
+    }
+
     fn sound(
         &mut self,
         sound: &Sound,
+        event: &Key,
         path: &str,
         key: impl Fn(ContentId) -> &'a Key,
     ) -> Result<Value, Diagnostic> {
@@ -328,10 +370,29 @@ impl<'a> Renderer<'a> {
                 } => {
                     let pointer = format!("{path}/variants/{i}/source/asset");
                     let name = location(&asset.path, "sounds/", ".ogg");
-                    let bytes = self.read(asset, &pointer, DiagnosticCode::MissingAsset)?;
-                    assets::sound::validate(&bytes, &self.limits)
-                        .map_err(|e| invalid(&pointer, e))?;
-                    self.put(file(&name, "sounds", ".ogg"), bytes, &pointer)?;
+                    // A release with many sounds needs the name, not only an index.
+                    let named = |mut finding: Diagnostic| {
+                        finding.message = format!("{event}, {}: {}", asset.path, finding.message);
+                        finding
+                    };
+                    let target = file(&name, "sounds", ".ogg");
+                    // Thousands of variants can share one large recording.
+                    if self.recorded.get(&target) != Some(&asset.hash) {
+                        let bytes = self
+                            .read(asset, &pointer, DiagnosticCode::MissingAsset)
+                            .map_err(named)?;
+                        let audio = assets::sound::validate(&bytes, &self.limits)
+                            .map_err(|e| named(invalid(&pointer, e)))?;
+                        self.recordings.insert(
+                            asset.hash.clone(),
+                            Recording {
+                                duration_ms: audio.duration_ms,
+                                channels: audio.channels,
+                            },
+                        );
+                        self.put(target.clone(), bytes, &pointer).map_err(named)?;
+                        self.recorded.insert(target, asset.hash.clone());
+                    }
                     value["name"] = json!(name);
                     value["stream"] = json!(stream);
                     value["preload"] = json!(preload);

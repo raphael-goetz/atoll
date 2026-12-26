@@ -3,7 +3,9 @@
 use std::{error::Error, time::Duration};
 
 use atoll_pumpkin::{Engine, EngineConfig, EngineError, OnlinePlayer, RunningEngine};
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION, run_scenario};
+use atoll_testkit::{
+    Bot, BotError, BotEvent, BotOptions, ChatMode, PROTOCOL_VERSION, run_scenario,
+};
 use tokio::time::{sleep, timeout};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -460,6 +462,95 @@ async fn standalone_chat_filters_and_limits_public_messages() -> Result {
     sender.disconnect().await?;
     viewer.disconnect().await?;
     server.shutdown().await?;
+    Ok(())
+}
+
+// Many accounts ask for filtered text. On a server that delivers chat itself
+// only its own rules mask words, and they do so for everybody alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_chat_reads_the_same_for_a_client_that_asks_for_filtered_text() -> Result {
+    use atoll_pumpkin::ChatConfig;
+    use atoll_types::{
+        Timestamp,
+        chat::{
+            Outcome,
+            filter::{Action, Matcher, Rule},
+        },
+    };
+
+    let data = tempfile::tempdir()?;
+    let server = Engine::start(EngineConfig {
+        data_dir: data.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        chat: Some(ChatConfig {
+            rules: vec![Rule {
+                matcher: Matcher::Pattern("spoiler".into()),
+                action: Action::Mask,
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    let options = BotOptions {
+        text_filtering: true,
+        ..BotOptions::named("Asking")
+    };
+    let mut asking = Bot::connect_embedded(&server, options).await?;
+    let mut plain = Bot::connect_embedded(&server, BotOptions::named("Plain")).await?;
+    // Never counted as a recipient below.
+    let mut unseen = Vec::new();
+    for (name, chat_mode) in [
+        ("NoChat", ChatMode::Hidden),
+        ("CommandsOnly", ChatMode::Commands),
+    ] {
+        let options = BotOptions {
+            chat_mode,
+            ..BotOptions::named(name)
+        };
+        unseen.push(Bot::connect_embedded(&server, options).await?);
+    }
+    wait_for_roster(&server, |players| players.len() == 4).await?;
+
+    asking.chat("hello from one").await?;
+    both_read(&mut asking, &mut plain, "<Asking> hello from one").await?;
+    plain.chat("hello from two").await?;
+    both_read(&mut asking, &mut plain, "<Plain> hello from two").await?;
+    asking.command("/me waves").await?;
+    both_read(&mut asking, &mut plain, "* Asking waves").await?;
+    plain.chat("a spoiler").await?;
+    both_read(&mut asking, &mut plain, "<Plain> ***").await?;
+
+    let (network, history) = server.chat_history().ok_or("no standalone chat history")?;
+    let records = history.records(network, 10, Timestamp::now())?;
+    assert_eq!(records.len(), 4);
+    assert!(records.iter().all(|record| record.delivered == 2));
+    // Newest first: only the rule changed a message.
+    let changed = records
+        .iter()
+        .map(|record| record.outcomes.contains(&Outcome::Transformed));
+    assert!(changed.eq([true, false, false, false]));
+    for bot in unseen {
+        bot.disconnect().await?;
+    }
+    asking.disconnect().await?;
+    plain.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
+// The next chat line of each bot is exactly this one.
+async fn both_read(one: &mut Bot, two: &mut Bot, expected: &str) -> Result {
+    for bot in [one, two] {
+        let event = bot
+            .wait_for(|event| matches!(event, BotEvent::Chat { .. }), WAIT)
+            .await?;
+        assert!(
+            matches!(&event, BotEvent::Chat { text, .. } if text == expected),
+            "{expected}: {event:?}"
+        );
+    }
     Ok(())
 }
 

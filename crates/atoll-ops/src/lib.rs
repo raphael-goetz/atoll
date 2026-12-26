@@ -14,14 +14,21 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 mod blocks;
+pub mod build;
 mod cases;
-mod chat;
+pub mod chat;
 mod context;
 pub mod control;
-pub mod discord;
+mod decode;
+mod discord;
+pub mod environments;
+pub mod follow;
+pub mod furniture_live;
+pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
+pub mod insights;
 pub mod instances;
 pub mod item_delivery;
 mod items;
@@ -29,17 +36,21 @@ pub mod jobs;
 mod kraken;
 mod maps;
 pub mod menu_live;
+pub mod mob_live;
 pub mod moderation_staff;
 mod mutation;
 mod octopus;
 mod packs;
 pub(crate) mod plans;
+mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod scene_live;
 mod sealing;
 pub mod secrets;
 pub mod social;
+pub mod support;
 mod system;
 pub mod uploads;
 
@@ -52,7 +63,7 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices};
-pub use plans::ReviewerAuthority;
+pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
@@ -61,7 +72,7 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -171,10 +182,28 @@ type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
 
+/// What decides who may start a registered change.
+#[derive(Clone, Copy, Debug)]
+pub struct Change {
+    /// Exact grant it requires.
+    pub capability: &'static str,
+    /// The strongest effect it can have.
+    pub risk: Risk,
+    /// Every plan needs a member of staff to confirm it.
+    pub confirmed: bool,
+}
+
+/// Every registered change by name. The registry hands it to the operation
+/// that approves changes for menu clicks.
+#[derive(Clone, Debug)]
+pub struct Changes(pub BTreeMap<&'static str, Change>);
+
 struct Entry {
     descriptor: Descriptor,
     handler: Handler,
     mcp_allowed: bool,
+    /// Every plan needs a member of staff to confirm it.
+    confirmed: bool,
     /// Longer time budget than the caller's default deadline, if any.
     budget: Option<std::time::Duration>,
 }
@@ -189,12 +218,18 @@ pub struct Registry {
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
     uploads: uploads::Uploads,
+    turns: assistant::Turns,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Assistant turns in flight, shared by every transport.
+    pub(crate) fn turns(&self) -> &assistant::Turns {
+        &self.turns
     }
 
     /// Upload policy and in-flight accounting shared by every transport and
@@ -226,14 +261,17 @@ impl Registry {
         moderation_staff::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
+        insights::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        support::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
-        discord::register(&mut registry)?;
+        build::register(&mut registry)?;
         assist::register(&mut registry)?;
+        games::register(&mut registry)?;
         Ok(registry)
     }
 
@@ -277,7 +315,18 @@ impl Registry {
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
             })
-        })
+        })?;
+        if let Some(entry) = self.entries.get_mut(O::NAME) {
+            entry.confirmed = mutation::always_confirmed::<O>();
+        }
+        Ok(())
+    }
+
+    /// Keep an already registered operation away from model-facing surfaces.
+    pub(crate) fn hide_from_models(&mut self, name: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.mcp_allowed = false;
+        }
     }
 
     /// Extend the request deadline of an already registered operation whose
@@ -314,7 +363,7 @@ impl Registry {
         }
         let operation = Arc::new(operation);
         let handler: Handler = Box::new(move |descriptor, ctx, call| {
-            let input = decode(&descriptor.input_schema, &call.input)?;
+            let input = decode::decode(&descriptor.input_schema, &call.input)?;
             Ok(run(operation.clone(), ctx, call, input))
         });
         self.tools.insert(tool, name);
@@ -324,6 +373,7 @@ impl Registry {
                 descriptor,
                 handler,
                 mcp_allowed,
+                confirmed: false,
                 budget: None,
             },
         );
@@ -334,6 +384,23 @@ impl Registry {
     /// for discovery on any authenticated surface.
     pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
         self.entries.values().map(|e| &e.descriptor)
+    }
+
+    /// The facts about each change that decide who may start it.
+    fn changes(&self) -> Changes {
+        let changes = self.entries.values().filter(|e| e.descriptor.supports_plan);
+        Changes(
+            changes
+                .map(|e| {
+                    let fact = Change {
+                        capability: e.descriptor.capability,
+                        risk: e.descriptor.risk,
+                        confirmed: e.confirmed,
+                    };
+                    (e.descriptor.name, fact)
+                })
+                .collect(),
+        )
     }
 
     /// Look up the contract for dispatch or subscription authorization.
@@ -402,7 +469,9 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| appeals::audit_target(name, &call.input))
-            .or_else(|| instances::audit_target(name, &call.input));
+            .or_else(|| support::audit_target(name, &call.input))
+            .or_else(|| instances::audit_target(name, &call.input))
+            .or_else(|| mutation::observation_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
         // Agent surfaces audit every call with redacted arguments. Redact the
@@ -427,7 +496,9 @@ impl Registry {
                 .entries
                 .get(name)
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
-            ctx.principal.authorize(entry.descriptor.capability, None)?;
+            ctx.principal
+                .authorize(entry.descriptor.capability, None)
+                .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
             let mut request = ctx.clone();
@@ -436,6 +507,9 @@ impl Registry {
             }
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();
+            }
+            if name == control::MENU_ACTIONS_APPROVE {
+                request = request.with_service(self.changes());
             }
             let deadline = request.deadline;
             let handler = (entry.handler)(&entry.descriptor, request, call)?;
@@ -457,7 +531,13 @@ impl Registry {
         }
         // A node polls for relayed work every tick. Only exchanges that carry
         // a response, a request or a console line belong in the audit trail.
-        if idle_exchange && result.as_ref().is_ok_and(instances::idle_work) {
+        // Current values and handed-over clicks are no access to protected
+        // data either. What a click runs has an audit row of its own.
+        // Studio asks for the step of a running turn every second. The turn
+        // itself is recorded when it ends, unless its connection broke before.
+        if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
+            || ([control::NODE_LIVE, assistant::PROGRESS].contains(&name) && result.is_ok())
+        {
             return result.map_err(|error| ctx.annotate(error));
         }
         // Successful changes are audited inside apply. Denials and privileged
@@ -501,42 +581,27 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-fn decode<T: DeserializeOwned>(schema: &Value, input: &Value) -> Result<T, ApiError> {
-    let invalid = |path: String| {
-        let mut error = ApiError::new(
-            ErrorCode::InvalidInput,
-            "Check input against the operation schema",
-        );
-        error.details = json!({ "path": path });
+/// Some grants only exist without a selected scope, others only inside a
+/// network. Say so, instead of leaving the caller to look for a missing role.
+fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiError {
+    if error.code != ErrorCode::Forbidden || principal.kind() != PrincipalKind::Staff {
+        return error;
+    }
+    let grant = |prefixes: &[&str]| prefixes.iter().any(|p| op.capability.starts_with(p));
+    // Content history reads the audit trail of one network, so leaving the
+    // scope would not help there.
+    if principal.scope != "local" && grant(&["auth.", "audit."]) && !op.name.starts_with("kraken.")
+    {
+        error.with_guidance(
+            "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
+        )
+    } else if !principal.scope.starts_with("network:")
+        && grant(&["players.", "privacy.", "insights."])
+    {
+        error.with_guidance(context::NETWORK_ADVICE)
+    } else {
         error
-    };
-    // Serde accepts positional arrays for structs, even when the advertised
-    // schema is an object. Enforce the wire shape before deserializing.
-    if schema["type"] == "object" && !input.is_object() {
-        return Err(invalid(".".into()));
     }
-    serde_path_to_error::deserialize(input).map_err(|e| invalid(field_path(schema, e.path())))
-}
-
-// Unknown keys and free-form map entries are caller data. Only echo paths
-// made of published property names and array offsets.
-fn field_path(root: &Value, path: &serde_path_to_error::Path) -> String {
-    use serde_path_to_error::Segment;
-
-    let mut schema = root;
-    for segment in path {
-        if let Some(reference) = schema["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
-            schema = root.pointer(reference).unwrap_or(&Value::Null);
-        }
-        schema = match segment {
-            Segment::Map { key } if schema["properties"].get(key).is_some() => {
-                &schema["properties"][key]
-            }
-            Segment::Seq { .. } => &schema["items"],
-            _ => return ".".into(),
-        };
-    }
-    path.to_string()
 }
 
 fn encode(value: impl Serialize) -> Response {

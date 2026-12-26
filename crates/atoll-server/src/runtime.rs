@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
+    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -55,10 +55,7 @@ fn capabilities(
         required.connection_limit == 0 || config.max_players == required.connection_limit,
         "runtime connection limit differs from assignment"
     );
-    ensure!(
-        !required.game && !required.pack,
-        "game or pack activation is unavailable"
-    );
+    ensure!(!required.pack, "pack activation is unavailable");
     let names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
@@ -163,6 +160,11 @@ async fn serve(
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required, items.is_some())?;
     crate::console::announce(&mut report.capabilities);
+    if let Some(distro) = server.distro {
+        // The applied runtime profile, visible in the instance status.
+        let name = format!("{distro:?}").to_ascii_lowercase();
+        report.capabilities.insert(format!("distro.{name}"));
+    }
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }
@@ -180,7 +182,6 @@ async fn serve(
     let pinned = active
         .as_ref()
         .map(|active| (active.view.clone(), active.release));
-    let mut actors = actors::Commands::new(pinned.clone());
     let revision = required.map;
     let writable = required.writable;
     let prepared = preparing(
@@ -193,6 +194,7 @@ async fn serve(
         ),
     )
     .await?;
+    let map_id = link.map();
     let map = if let Some(revision) = revision {
         ensure!(
             server.arena.is_some() && !writable,
@@ -200,7 +202,7 @@ async fn serve(
         );
         Some(
             preparing(link, report, async move {
-                tokio::task::spawn_blocking(move || ArenaMap::restore(revision))
+                tokio::task::spawn_blocking(move || ArenaMap::restore(revision, map_id))
                     .await?
                     .context("restoring assigned arena")
             })
@@ -216,27 +218,31 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    // Game builds staged next to the instance data. Delivery of a template's
-    // pinned component by the node agent is not wired yet. Only an arena with
+    // Game builds and manifests the node agent staged from the template's pins.
+    // Only an arena with
     // at least one valid staged build starts the game host and its driver:
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let activated = games.load_dir(&staged)?;
+        let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {
         None
     };
+    let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
+    let network = crate::network::Network::open(&server.data_dir, link.assignment())?;
     let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
+        let staff = staff.clone();
         Engine::start_managed(
             server,
             Arc::new(move |socket, key| {
+                let staff = staff.clone();
                 Box::pin(async move {
-                    let pending = handoff::accept(socket, key, assignment).await?;
+                    let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
                         slot: pending
                             .claim()
@@ -255,10 +261,46 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    let staged = prepared.as_ref().map(items::Prepared::source);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
-    crate::blocks::install(&engine, pinned.as_ref())?;
-    actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
-    actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
+    staff.serve(&engine);
+    // Before custom blocks, so furniture sees the use of its item first.
+    let furniture =
+        crate::furniture::install(&engine, pinned.as_ref(), staged.as_deref(), map.as_ref())?;
+    crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    let content = crate::mobs::load(pinned.as_ref(), staged.as_deref())?;
+    crate::mobs::install(&engine, content.as_deref())?;
+    let mut actors = actors::Commands::new(content);
+    actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    actors.menu = crate::menus::install(
+        &engine,
+        pinned.as_ref(),
+        staged.as_deref(),
+        games.clone(),
+        network,
+        crate::menus::Site {
+            template: link.template(),
+            map: map.as_ref(),
+            furniture,
+        },
+    )?;
+    // Placed sounds play while this handle lives, which includes the drain.
+    let sounds = crate::sounds::install(
+        &engine,
+        pinned.as_ref(),
+        staged.as_deref(),
+        link.template(),
+        map.as_ref(),
+    )?;
+    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+        crate::scenes::install(
+            &engine,
+            content,
+            &actors.hud,
+            sounds.clone(),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
+        )?;
+    }
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -280,6 +322,14 @@ async fn serve(
         driver.abort();
     }
     engine.close_admission();
+    if let Some(sounds) = &sounds {
+        let work = sounds.work();
+        info!(
+            started = work.started,
+            stopped = work.stopped,
+            "sounds played until the drain"
+        );
+    }
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
         // final flush immediately and preserve the original engine diagnosis.
@@ -377,6 +427,7 @@ async fn supervise(
     }
     crate::ready(engine)?;
     tokio::pin!(signal);
+    let mut checkpoints = crate::checkpoints::Checkpoints::new(engine);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     while !link.draining() {
@@ -388,6 +439,7 @@ async fn supervise(
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
                 sample(engine, link, report, console, actors).await?;
+                checkpoints.poll(engine).await;
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -403,6 +455,9 @@ async fn supervise(
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
+                    if let Err(error) = &result {
+                        warn!("arena command refused: {error:#}");
+                    }
                     if let Some(arena) = &mut report.arena {
                         arena.last_command = Some(ArenaAck {
                             sequence: command.sequence,
@@ -422,6 +477,9 @@ fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
             || "empty".to_owned(),
             |snapshot| snapshot.revision.to_string(),
         ),
+        map_id: map
+            .and_then(|snapshot| snapshot.id)
+            .map(|id| id.to_string()),
         revision,
         snapshot: map.map(ArenaMap::snapshot),
     }
@@ -482,6 +540,7 @@ async fn sample(
         arena.last_command = completed;
         arena
     });
+    report.mobs = crate::mobs::tally(engine);
     report.connections = Some(report.metrics.players);
     report.participants = Some(report.metrics.participants);
     report.phase = match report.phase {
@@ -494,6 +553,7 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
+    console.list_furniture(engine, link.assignment()).await;
     let lines = link.take_commands();
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands
@@ -546,6 +606,7 @@ mod tests {
         let created = engine
             .create_match(atoll_pumpkin::MatchTemplate {
                 map: "duel".into(),
+                map_id: None,
                 revision: 2,
                 snapshot: None,
             })
@@ -580,6 +641,60 @@ mod tests {
         let engine = Engine::start(lobby).await?;
         assert_eq!(arena_report(&engine), None);
         engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_match_carries_the_id_and_revision_of_the_assigned_map() -> Result<()> {
+        use atoll_store::{Storage, Store};
+        use atoll_world::{Generator, MapId, MapStore, Position, Spawn};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path().join("store"))?;
+        let maps = MapStore::new(store.clone());
+        let mut manifest = maps.manifest(maps.stage_new(Generator::Void)?.id())?;
+        let mut metadata = maps.metadata(maps.stage_new(Generator::Void)?.id())?;
+        metadata.spawns.insert(
+            "start".into(),
+            Spawn {
+                position: Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [3.5, 64.0, 3.5],
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "player".into(),
+                team: None,
+            },
+        );
+        let metadata = serde_json::to_vec(&metadata)?;
+        // Restoring copies this file without reading it.
+        let level = b"level".to_vec();
+        manifest.metadata = store.blobs().put(&metadata)?;
+        manifest
+            .files
+            .insert("level.dat".into(), store.blobs().put(&level)?);
+        let manifest = serde_json::to_vec(&manifest)?;
+        let revision = store.blobs().put(&manifest)?;
+        // The format that the node stages beside the launch record.
+        let objects = [manifest, metadata, level].map(|bytes| STANDARD.encode(bytes));
+        std::fs::write(
+            root.path().join("arena-map.json"),
+            serde_json::to_vec(&objects)?,
+        )?;
+
+        let id = MapId::generate();
+        for id in [Some(id), None] {
+            let map = ArenaMap::load(root.path(), revision, id)?;
+            let template = match_template(Some(&map), 3);
+            assert_eq!(template.map_id, id.map(|id| id.to_string()));
+            assert_eq!(template.map, revision.to_string());
+            assert_eq!(template.revision, 3);
+            assert_eq!(template.snapshot, Some(map.snapshot()));
+        }
+        let empty = match_template(None, 3);
+        assert_eq!((empty.map.as_str(), empty.map_id), ("empty", None));
         Ok(())
     }
 
@@ -678,8 +793,9 @@ mod tests {
         required.connection_limit += 1;
         assert!(capabilities(&config, &required, false).is_err());
         required.connection_limit = config.max_players;
+        // Staged game builds are validated when the arena loads them.
         required.game = true;
-        assert!(capabilities(&config, &required, false).is_err());
+        assert!(capabilities(&config, &required, false).is_ok());
         required.game = false;
         required.pack = true;
         assert!(capabilities(&config, &required, true).is_err());

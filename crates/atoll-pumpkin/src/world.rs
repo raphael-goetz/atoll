@@ -68,7 +68,20 @@ pub(crate) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_world::world_info::WorldInfoReader;
+    use pumpkin_world::world_info::{FlatLevelGeneratorPreset, WorldInfoReader, WorldPreset};
+
+    // The engine embeds these files from the vanilla datapack that its build
+    // script extracts once. Damaged files still compile, and the engine then
+    // falls back to another preset without an error.
+    #[test]
+    fn embedded_vanilla_presets_are_readable() {
+        const HINT: &str = "is unreadable: the extracted files in vendor/pumpkin/assets/datapack are empty or damaged";
+        for name in ["normal", "flat"] {
+            assert!(WorldPreset::from_name(name).is_some(), "{name} {HINT}");
+        }
+        let void = FlatLevelGeneratorPreset::from_name("the_void");
+        assert!(void.is_some(), "the_void {HINT}");
+    }
 
     #[test]
     fn normal_terrain_cannot_replace_world_data_missing_its_metadata()

@@ -1203,9 +1203,19 @@ impl JavaClient {
         Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
     }
 
+    /// Like `try_send_packet`, but report cancellation by outgoing packet
+    /// handlers. A host pairing a private entity must wait for this result
+    /// before sending packets that depend on the spawn.
+    pub fn try_send_packet_tracked<P: ClientPacket>(&self, packet: &P) -> Enqueued {
+        match self.serialize_packet(packet) {
+            Ok(data) => self.try_enqueue_packet_data_tracked(data, None),
+            Err(_) => Enqueued::Dropped,
+        }
+    }
+
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
     /// `PacketSentEvent` cancel happens later, on the writer. See
-    /// [`Self::try_enqueue_packet_data_tracked`] for the writer's result.
+    /// [`Self::try_send_packet_tracked`] for the writer's result.
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
@@ -1659,8 +1669,10 @@ impl JavaClient {
                 self.handle_cookie_response(&SPCookieResponse::read(&mut payload, &version)?);
             }
             id if id == SCloseContainer::to_id(version) => {
-                let _ = SCloseContainer::read(&mut payload, &version)?;
-                self.handle_close_container(player);
+                self.handle_close_container(
+                    player,
+                    &SCloseContainer::read(&mut payload, &version)?,
+                );
             }
             id if id == SChunkBatch::to_id(version) => {
                 self.handle_chunk_batch(player, &SChunkBatch::read(&mut payload, &version)?);
