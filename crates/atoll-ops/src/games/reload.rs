@@ -92,7 +92,7 @@ impl ReloadInput {
                 {
                     return Err(conflict("Select this game's development server"));
                 }
-                let now = deploy::now(ctx, tx, key, &known)?;
+                let now = deploy::for_release(ctx, tx, key, &known)?;
                 if now.candidate.component != known.component {
                     return Err(conflict(
                         "Push the selected component with game.build.push first",
@@ -212,7 +212,11 @@ impl Mutation for Reload {
         _: &impl ReadTransaction,
     ) -> Result<Vec<String>, ApiError> {
         Ok(if input.key.is_some() {
-            vec![kraken::READ.into(), "maps.read".into()]
+            vec![
+                kraken::READ.into(),
+                "maps.read".into(),
+                "maps.release".into(),
+            ]
         } else {
             Vec::new()
         })

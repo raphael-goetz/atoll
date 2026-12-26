@@ -1115,6 +1115,22 @@ async fn a_reload_pins_only_the_reviewed_build_for_this_running_generation() {
         "network_id": network, "instance_id": server["id"], "generation": server["generation"],
         "group_id": server["group_id"], "key": "hill",
     });
+    let mut limited = f.agent();
+    limited.ctx.principal = Principal::new(
+        &f.ctx.principal.id,
+        ["network.write", "network.read", "maps.read", "content.read"],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    limited.ctx.principal.scope = f.ctx.principal.scope.clone();
+    for mode in [Mode::DryRun, Mode::Plan] {
+        for (operation, input) in [
+            ("game.deploy", json!({"key": "hill"})),
+            ("game.reload", target.clone()),
+        ] {
+            let error = limited.call(operation, mode, &input).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Forbidden);
+        }
+    }
     for phase in ["preparing", "starting", "ready"] {
         host.change(
             "node.report",

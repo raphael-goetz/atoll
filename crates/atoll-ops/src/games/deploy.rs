@@ -69,7 +69,7 @@ fn settings() -> RolloutSettings {
     }
 }
 
-pub(super) fn now(
+fn now(
     ctx: &Context,
     tx: &impl ReadTransaction,
     key: &str,
@@ -80,6 +80,29 @@ pub(super) fn now(
     let store = &ctx.service::<WriteServices>()?.store;
     resolve(tx, store, &cms, known, key, &rows, lab(ctx)?.runtime())?
         .map_err(|issues| refuse(&issues))
+}
+
+fn source(definition: &Definition) -> Result<MapSource, ApiError> {
+    Ok(MapSource {
+        map: parse(&definition.map.0)?,
+        selector: MapSelector::Release(parse(&definition.map.1)?),
+    })
+}
+
+// Publishing a game template is a map release action, including when a
+// reload retains the pushed guest as a new immutable template revision.
+pub(super) fn for_release(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    key: &str,
+    known: &Record,
+) -> Result<Definition, ApiError> {
+    let p = &ctx.principal;
+    p.authorize("maps.release", None)?;
+    let definition = now(ctx, tx, key, known)?;
+    let maps = atoll_world::MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+    source(&definition)?.authorize(&maps, tx, &p.scope, &p.id, atoll_world::MapAction::Release)?;
+    Ok(definition)
 }
 
 /// Whether a test started the build that the game has. A component from
@@ -115,7 +138,7 @@ impl Mutation for Deploy {
     }
 
     fn related_grants(_: &GameRef, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        Ok(vec![READ.into(), "maps.read".into()])
+        Ok(vec![READ.into(), "maps.read".into(), "maps.release".into()])
     }
 
     fn preview(
@@ -126,7 +149,7 @@ impl Mutation for Deploy {
     ) -> Result<Preview, ApiError> {
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
-        let now = now(ctx, tx, &input.key, &known)?;
+        let now = for_release(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
         let group = dev_group(ctx, tx, &known)?;
         let mut warnings = Vec::new();
@@ -173,7 +196,7 @@ impl Mutation for Deploy {
         crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
-        let now = now(ctx, tx, &input.key, &known)?;
+        let now = for_release(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = boundary(ctx)?;
@@ -295,10 +318,7 @@ pub(super) fn publication(
             template_id,
             manifest,
         },
-        sources: vec![MapSource {
-            map: parse(&now.map.0)?,
-            selector: MapSelector::Release(parse(&now.map.1)?),
-        }],
+        sources: vec![source(now)?],
         roster: Roster {
             players: now.players.max,
             teams: now
