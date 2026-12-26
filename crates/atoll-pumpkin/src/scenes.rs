@@ -703,7 +703,7 @@ impl Playback {
         }
         let content = &self.catalog.content;
         if let Some(sounds) = &content.sounds {
-            sounds.end_scene_audio(&self.player, self.sounds);
+            sounds.end_owned_audio(&self.player, self.sounds);
         }
         self.title.release(&self.player, self.owner, content);
         tracing::debug!(?reason, "Scene ended");
