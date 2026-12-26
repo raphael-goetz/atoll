@@ -721,6 +721,9 @@ pub struct Player {
     // P140: a host-paired camera exists on this connection only. Never
     // move the character to it or look it up in the world's entity table.
     private_camera: AtomicCell<Option<i32>>,
+    /// P144: an embedding host may temporarily own the title surface.
+    /// Serialize its compare-and-clear with writes from vanilla commands.
+    pub title_owner: Mutex<Option<Uuid>>,
     /// What a save writes for place and mode while staff observe on this server (P073).
     kept_state: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's spawnpoint
@@ -1135,6 +1138,7 @@ impl Player {
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
             private_camera: AtomicCell::new(None),
+            title_owner: Mutex::new(None),
             kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
@@ -3201,6 +3205,7 @@ impl Player {
     }
 
     pub fn show_title(&self, text: &TextComponent, mode: &TitleMode) {
+        let _owner = (!matches!(mode, TitleMode::ActionBar)).then(|| self.take_title());
         match mode {
             TitleMode::Title => {
                 self.client.try_enqueue_packet_editioned(
@@ -3241,7 +3246,15 @@ impl Player {
         }
     }
 
+    /// Keep this guard until the title update is queued.
+    pub fn take_title(&self) -> std::sync::MutexGuard<'_, Option<Uuid>> {
+        let mut owner = self.title_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *owner = None;
+        owner
+    }
+
     pub fn send_title_animation(&self, fade_in: i32, stay: i32, fade_out: i32) {
+        let _owner = self.take_title();
         self.try_enqueue_packet_editioned(
             &CTitleAnimation::new(fade_in, stay, fade_out),
             &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
