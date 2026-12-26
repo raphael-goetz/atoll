@@ -54,6 +54,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Export sections, ZIP, job binding and access deadline | `privacy.files`, `blobs/private-exports/` | Resume and download an authenticated bundle | Job staging deadline, then `export_hours` or revocation. Collect unreachable bytes at sweep | `exports` |
 | Hold, reason, opaque record digest, review time and finite deadline | `privacy.holds` | Preserve required exceptions and remember deferred erasure | Through release or expiry and the owning handler's cleanup | Retention coordinator and named source |
 | Deferred erasure selectors and acknowledgements | `privacy.world_erasure`, `.atoll-privacy/` under managed instances | Survive an interrupted handoff | Until writer acknowledgement. Consumed markers lose their selector before collection | `world` |
+| Enrolled nodes on separate hosts | Original node volumes mounted at `privacy-nodes/<node-id>/` | Include offline servers in the same request | Mount through completion. Same deadlines as integrated instances. Excluded from control backups | `world` |
 | Historical copies and erasure deadlines | Backup repository, `privacy.backup_expiry` and expiry event | Recovery and removal of older generations | Configured backup schedule bounded by `backups` after erasure, excluding private export blobs | `exports`, backup scheduler, repository custodian |
 | Proxy routes, authentication, rate limiting, node caches and server profiles | Process memory, node content cache and generation status | Authenticate and route connections, provision instances | Session, bounded cache or process lifetime. Node content cache holds release bytes. Restart and reconciliation invalidate live projections | Connection teardown, `players`, `admission`, `sanctions` and `world` |
 | Resource pack replies with a random connection ID | Proxy memory, `PackObservations` | Check delivery by release | Last 512 pushes per network in this process. A reconnect gets a fresh ID without an account lookup | Proxy observation window |
@@ -166,8 +167,26 @@ removed. End the ban on the server to clear its hold. The next review must
 be within 30 days or by its earlier end. An IP ban alone does not establish
 account ownership. The collector expires bans at their own deadlines.
 
-The control host cannot enumerate separate node filesystems, unmanaged
-standalone servers, offline world copies or third-party destinations. Their
+### Nodes on separate hosts
+
+For each enrolled node in the request's network that uses separate storage,
+drain the servers and stop the node agent. This includes cordoned nodes.
+An unused enrollment code needs no mount. On a Unix control host, mount the
+original node state directory at `privacy-nodes/<node-id>/`. The directory
+must contain the original `identity.json`, `agent.lock` and
+`<environment>/instances/`. Use a filesystem with shared advisory locks
+and stable device and inode numbers. Keep the volumes mounted and stopped
+from planning through completion. Unmount them before resuming the agents.
+
+The plan shows the number of detached nodes. Missing, busy, duplicate or
+misidentified volumes prevent a complete request. The job checks volume
+identities again during export and at publication. If a volume disappears
+after revocation, restore the original mount to finish cleanup. A copy made
+before the plan cannot be distinguished reliably from an original. Changing
+only the copy would leave the server's data untouched.
+
+The control host cannot enumerate unmanaged standalone servers, offline
+world copies or third-party destinations. Their
 custodians must remove corresponding copies. Operators must also review
 arbitrary authored text in signs, books, imported worlds and published content.
 An account reference cannot reliably identify everyone mentioned in prose.
@@ -270,6 +289,12 @@ player reference to `chat.erasures`. Listeners discard that player's buffered
 it exists, a player who returns under the same enforcement reference can
 export the notice and expiry dates.
 
+Set `private_messages` to zero to switch off private capture in every
+network. The policy transaction publishes a new configuration revision
+where needed. Private reads require a listener on the current revision.
+Listeners clear the old buffers on refresh. Raising the ceiling leaves
+capture disabled until an authorized channel change enables it again.
+
 ## Appeals
 
 The `appeals` source owns appeal records and their per-sanction index.
@@ -348,7 +373,7 @@ Times are UTC. Ordinary records expire at the exact cutoff.
 | Policy field | Default | Owner |
 | --- | ---: | --- |
 | `messages` | 30 days | Routine messages and support posts |
-| `private_messages` | 7 days | Private-channel ceiling. Live capture has a stricter 24-hour maximum |
+| `private_messages` | 7 days | Zero disables private capture. Positive limits still respect each channel's shorter window of at most 24 hours |
 | `support` | 180 days | Ended or inactive conversations |
 | `game_results` | 90 days | Round results, stats and delayed reports |
 | `webhooks` | 30 days | Terminal deliveries and abandoned inactive retries |

@@ -85,7 +85,9 @@ events requires `audit.read` and exporting them requires `audit.export`.
 Grant each permission separately.
 
 1. Check the counts due for cleanup under the saved policy. Set each
-   period in days, except export access, which uses hours.
+   period in days, except export access, which uses hours. Set private
+   messages to zero to disable private capture everywhere. Raising this
+   value leaves capture off until staff enable it for a channel.
 2. Select **Review changes** and compare the old and new periods. Confirm
    only when ready. Shorter export access applies immediately. Cleanup
    can permanently remove eligible records on its next pass.
@@ -96,7 +98,9 @@ Grant each permission separately.
 
 The same controls use `privacy.retention.preview` and the planned
 `privacy.retention.change` operation. For a verified request in a network,
-use `privacy.export` or `privacy.erase` and follow `job.get`. A job at
+use `privacy.export` or `privacy.erase` and follow `job.get`. For
+[nodes on separate hosts](../architecture/privacy.md#nodes-on-separate-hosts),
+mount their stopped state volumes before planning the request. A job at
 99% can be waiting for a running server to save and stop. Drain that
 server before restarting it. Only the original requester can use
 `privacy.download` during its access period. See the
