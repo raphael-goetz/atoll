@@ -253,6 +253,14 @@ impl MatchState {
         Ok(player)
     }
 
+    // Reserve room for the entire change before charging any of its packets.
+    fn prop_work(&mut self, effects: usize, packets: usize) -> Checked {
+        if self.effects.saturating_add(effects) > self.budget.effects_per_callback {
+            return Err(HostError::LimitExceeded);
+        }
+        self.spend_viewers(packets, 1)
+    }
+
     fn present(&mut self, cue: Cue) -> Checked {
         let display = !matches!(cue, Cue::Restrict(_) | Cue::Sky { .. } | Cue::Dust { .. });
         self.effect(Effect::Present(cue))?;
@@ -667,13 +675,13 @@ impl props::Host for MatchState {
         let old = self.data.play.props.get(&slot).copied();
         let everyone = self.data.roster.len().max(1);
         let count = |viewer: Option<Uuid>| viewer.map_or(everyone, |_| 1);
-        self.spend_viewers(2 * count(viewer) + old.map_or(0, count), 1)?;
+        self.prop_work(
+            1 + usize::from(old.is_some()),
+            2 * count(viewer) + old.map_or(0, count),
+        )?;
         if old.is_some() {
-            // Reserve both effects. The old display must disappear even if the
+            // The old display must disappear even if the
             // new private viewer disconnects before the batch is delivered.
-            if self.effects.saturating_add(2) > self.budget.effects_per_callback {
-                return Err(HostError::LimitExceeded);
-            }
             self.present(Cue::Prop {
                 slot,
                 viewer: None,
@@ -700,7 +708,7 @@ impl props::Host for MatchState {
             .props
             .get(&slot)
             .ok_or(HostError::InvalidHandle)?;
-        self.spend_viewers(viewer.map_or(self.data.roster.len().max(1), |_| 1), 1)?;
+        self.prop_work(1, viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
         self.present(Cue::Prop {
             slot,
             viewer,
@@ -719,7 +727,7 @@ impl props::Host for MatchState {
         let Some(&viewer) = self.data.play.props.get(&slot) else {
             return Ok(());
         };
-        self.spend_viewers(viewer.map_or(self.data.roster.len().max(1), |_| 1), 1)?;
+        self.prop_work(1, viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
         self.present(Cue::Prop {
             slot,
             viewer: None,
@@ -1033,6 +1041,16 @@ mod tests {
     fn replacing_a_prop_is_atomic_at_the_packet_limit() {
         let g = &mut interactive();
         props::Host::show(g, 0, None, lantern()).unwrap();
+        g.budget.effects_per_callback = 2;
+        // Only one effect fits. Keep the public display and all the remaining
+        // delivery budget for a glide or removal.
+        assert!(matches!(
+            props::Host::show(g, 0, Some(1), lantern()),
+            Err(LimitExceeded)
+        ));
+        assert_eq!(g.data.effects.len(), 1);
+        assert_eq!(g.data.play.recipients, 4);
+        g.budget.effects_per_callback = 64;
         g.data.play.recipients = 1021;
         assert!(matches!(
             props::Host::show(g, 0, Some(1), lantern()),
