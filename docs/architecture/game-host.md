@@ -459,12 +459,15 @@ round. Then an arena on a loopback port loads the map and bots play the
 objective. Results go to the temporary directory.
 
 Scripts can also use a held item, click a block or hit another bot.
-Virtual checks model inventory, watching, sides, health, cooldowns and
-block writes. Empty terrain starts as air, a permitted hit deals one point
-and a push moves once. These checks exercise the same input export and
-record the intended recipients. The live timeline records cues received
-by the individual Java clients. Terrain, reach, status effects and the
-actual damage calculation depend on the engine.
+Virtual checks model inventory, watching, hiding, sides, health, cooldowns
+and block writes. Empty terrain starts as air, a permitted hit deals one
+point and a push moves once. On a real death the input callbacks see zero
+health. The bot then respawns before the next tick. An intercepted bot
+stays at one health point until the game or the host decides what to do.
+These checks exercise the same input export and record the intended
+recipients. The live timeline records cues received by the individual Java
+clients. Terrain, reach, status effects and the actual damage calculation
+depend on the engine.
 
 What ends differs. A callback over its budget ends its match, or gets a refusal
 from the call it made. A round ends at its tick limit. The host ends the child
