@@ -7,6 +7,7 @@ mod social;
 use std::{
     future::{Future, pending},
     net::IpAddr,
+    pin::Pin,
     time::Duration,
 };
 
@@ -57,6 +58,9 @@ pub(super) struct Session<'a> {
     // may start on a different worker as soon as the registration drops.
     play: Play<'a>,
     registration: Registration,
+    // It goes on from the first join to the end. A kick or a warning is claimed
+    // once, so a second watch could not repeat what the first one had taken.
+    watch: Option<Watch>,
     // Fence a series of immediate failures, including "join then crash".
     recent: Vec<(String, u64)>,
     since: Instant,
@@ -83,6 +87,9 @@ struct Play<'a> {
     since: Instant,
     started: Instant,
 }
+
+/// Ends with the text of a sanction and the time of the decision.
+type Watch = Pin<Box<dyn Future<Output = Result<(String, Option<Timestamp>), ProxyError>> + Send>>;
 
 /// The part of a session that runs beside the watch on its player.
 #[derive(Clone, Copy)]
@@ -194,6 +201,7 @@ impl<'a> Session<'a> {
             host,
             ip,
             registration,
+            watch: None,
             recent: Vec::new(),
             since: Instant::now(),
         };
@@ -285,19 +293,23 @@ impl<'a> Session<'a> {
         let Some(identity) = &self.registration.identity else {
             return self.work(work).await;
         };
-        let (sender, receiver) = mpsc::channel(32);
-        // A warning is claimed once. Keep those that found no time to be shown.
-        while let Some(warning) = self.play.warnings.as_mut().and_then(|w| w.try_recv().ok()) {
-            let _ = sender.try_send(warning);
-        }
-        self.play.warnings = Some(receiver);
-        let monitor = identity.monitor(sender);
+        let mut watch = match self.watch.take() {
+            Some(watch) => watch,
+            None => {
+                let (sender, receiver) = mpsc::channel(32);
+                self.play.warnings = Some(receiver);
+                Box::pin(identity.monitor(sender))
+            }
+        };
         let mut stale = self.registration.stale.clone();
         let (reason, issued) = tokio::select! {
             biased;
-            result = monitor => result?,
+            result = &mut watch => result?,
             _=stale.wait_for(|fenced|*fenced)=>("Session ownership changed".into(),None),
-            result = self.work(work) => return result,
+            result = self.work(work) => {
+                self.watch = Some(watch);
+                return result;
+            }
         };
         if let Some(waiting) = &mut self.play.waiting {
             waiting.denied();
