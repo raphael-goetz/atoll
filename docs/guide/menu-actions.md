@@ -13,7 +13,8 @@ works inside is described in [HUD and menu runtime](../architecture/hud-menu-run
    schemas.
 2. Create a network settings entry. Its `routes` give each destination a
    name: `{"routes": {"arcade": "grp_…"}}`. The group ID is in the group
-   list.
+   list. A draft can name a group that does not exist yet, but the review
+   request refuses it.
 3. Create an item for the icons and, if you want one, a kit that contains it.
    Set `cooldown_seconds` in the kit, up to one hour, to make players wait
    between two kits. The time starts again when the server restarts and does

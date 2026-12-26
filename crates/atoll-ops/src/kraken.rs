@@ -4,7 +4,8 @@
 use std::{collections::BTreeSet, marker::PhantomData, sync::OnceLock};
 
 use atoll_kraken::{
-    Kraken,
+    Kraken, ProposedRelease,
+    builtin::{NETWORK_SETTINGS, NetworkSettings},
     distribution::Grant,
     history::{Attribution, Reason},
     operations::{self as cms, Actor, Change, Prepared, Query},
@@ -69,14 +70,74 @@ pub(super) fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let network = network(ctx)?;
     let store = ctx.service::<WriteServices>()?.store.clone();
-    Ok(Kraken::new(store.clone(), network)
+    let cms = Kraken::new(store.clone(), network)
         // Validation is a read, so it cannot assume the author's editing right.
         .with_binding_permissions(
             [EDIT]
                 .into_iter()
                 .filter(|grant| ctx.principal.allows(grant)),
-        )
-        .with_release_check(move |proposed| crate::packs::review(&store, network, proposed)))
+        );
+    Ok(cms.with_release_check(move |proposed| {
+        check_routes(&store, network, proposed)?;
+        crate::packs::review(&store, network, proposed)
+    }))
+}
+
+/// Refuse network settings that send players to a group that does not exist.
+/// Only for entries that the draft changes: a group can disappear after the
+/// release, and that must not stop an unrelated draft or a restore.
+fn check_routes(
+    store: &atoll_store::Store,
+    network: atoll_types::NetworkId,
+    proposed: &ProposedRelease<'_>,
+) -> Result<(), ApiError> {
+    if proposed.restores.is_some() {
+        return Ok(());
+    }
+    let settings: Vec<_> = proposed
+        .content
+        .values()
+        .filter(|row| row.schema == NETWORK_SETTINGS)
+        .collect();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let before = proposed
+        .parent
+        .map(|id| Kraken::new(store.clone(), network).release(id))
+        .transpose()?;
+    let groups = store.read(|tx| Ok(atoll_control::route_targets(tx, network)?))?;
+    for row in settings {
+        if before
+            .as_ref()
+            .is_some_and(|release| release.content.get(&row.id) == Some(row))
+        {
+            continue;
+        }
+        let payload = store
+            .blobs()
+            .get(row.digest)
+            .map_err(atoll_store::Error::from)?;
+        // The schema check reports a payload that does not decode.
+        let Ok(settings) = serde_json::from_slice::<NetworkSettings>(&payload) else {
+            continue;
+        };
+        for (route, group) in &settings.routes {
+            if !groups.contains_key(group) {
+                let mut error = ApiError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "{}: Route {route} names a group that does not exist in this network",
+                        row.key
+                    ),
+                );
+                error.details =
+                    serde_json::json!({"id": row.id, "path": format!("/routes/{route}")});
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn actor(ctx: &Context) -> Result<Actor, ApiError> {

@@ -79,12 +79,12 @@ entry then needs no setup step. In another network a staff member plans and
 applies `kraken.schema.install_builtins` with `{}` once.
 
 Two types need more than an entry. A map comes from a published world through
-`Kraken::import_map`, never from a draft, and a game needs such a map. The
-routes and events of the network settings need the trusted server groups of a
-catalog. The built-in catalog has none, so there only flags and maintenance
-can be used. A Rust host sets these groups, more bindings and more actions in
-its own [catalog](kraken-gameplay.md) and calls `Kraken::register_builtins`
-instead of the operation.
+`Kraken::import_map`, never from a draft, and a game needs such a map. A
+route in the network settings can name any group in a draft. The review
+request refuses one that does not exist, if the draft changed that entry. A
+Rust host can allow only certain groups and set more bindings and more
+actions in its own [catalog](kraken-gameplay.md), and it then calls
+`Kraken::register_builtins` instead of the operation.
 
 ## Environments
 

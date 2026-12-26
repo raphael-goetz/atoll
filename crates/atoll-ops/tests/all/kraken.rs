@@ -614,6 +614,42 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
     assert_eq!(json!(live.digest), before["digest"]);
 }
 
+#[tokio::test]
+async fn a_route_to_an_unknown_group_cannot_enter_review() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    let draft = staff
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev", "name":"Routes"}),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let entry = staff
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id":id, "expected":0, "key":"hub:network",
+                "schema":builtin::NETWORK_SETTINGS, "version":1,
+                "payload":{"routes":{"duel":atoll_types::GroupId::generate()}}}),
+        )
+        .await;
+    let input = json!({"draft_id":id, "expected":1});
+    for operation in ["kraken.review.request", "kraken.draft.validate"] {
+        let error = staff.inspect(operation, input.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.details["id"], entry["entry_id"]);
+        assert_eq!(error.details["path"], "/routes/duel");
+    }
+    let draft = f
+        .cms
+        .draft(serde_json::from_value(id.clone()).unwrap())
+        .unwrap();
+    assert!(draft.candidate.is_none());
+}
+
 // A fresh installation: built-in schemas, and an author with only the grants
 // of the developer role.
 #[tokio::test]
@@ -738,7 +774,11 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
         );
         author.change("kraken.draft.add", input).await;
     }
-    author.submit(id, 8).await;
+    // Every action binds. This host has no groups, so the operation refuses
+    // the route, and the check of the actions runs without it.
+    let draft = serde_json::from_value(id.clone()).unwrap();
+    let cms = Kraken::new(f.store.clone(), f.network).with_binding_permissions(["cms.write"]);
+    cms.submit_draft(draft, 8).unwrap();
 }
 
 // The state of every host that installed the menu schema before this build.

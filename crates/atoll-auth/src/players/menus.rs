@@ -2046,8 +2046,32 @@ mod tests {
                 "arcade":arcade,"build":build,"gone":GroupId::generate()}}});
         let saved = plan("kraken.draft.add", input.clone()).await;
         host.change("kraken.draft.add", input).await.unwrap();
-        let review = json!({"draft_id":draft["draft_id"],"expected":1});
-        let released = plan("kraken.review.request", review).await;
+        assert!(
+            saved
+                .warnings
+                .iter()
+                .any(|line| line.contains("hub:network gone names a group that does not exist"))
+        );
+        // A draft can wait for its group, a release cannot.
+        let review = |expected: u64| json!({"draft_id":draft["draft_id"],"expected":expected});
+        let call = Call {
+            input: review(1),
+            ..Call::default()
+        };
+        let refused = host
+            .registry
+            .dispatch(&host.owner.fresh(), "kraken.review.request", call)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.details["path"], "/routes/gone", "{refused:?}");
+        host.change(
+            "kraken.draft.patch",
+            json!({"draft_id":draft["draft_id"],"expected":1,"id":refused.details["id"],
+                "edits":[{"remove":"/routes/gone"}]}),
+        )
+        .await
+        .unwrap();
+        let released = plan("kraken.review.request", review(2)).await;
         for impact in [saved, released] {
             let routes = &impact.changes["routes"];
             assert_eq!(routes[0]["group"]["kind"], "lobby", "{routes}");
@@ -2056,7 +2080,6 @@ mod tests {
             let warned = |text: &str| impact.warnings.iter().any(|line| line.contains(text));
             assert!(warned("workshop, a Build group"), "{:?}", impact.warnings);
             assert!(warned("arcade, a Lobby group"));
-            assert!(warned("hub:network gone names a group that does not exist"));
         }
     }
 
