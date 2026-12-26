@@ -1,7 +1,7 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 
 use atoll_store::{BlobError, BlobId, ReadTransaction, Storage, Store};
-use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -521,7 +521,14 @@ impl FetchArtifact {
         })?;
         atoll_world::MapStore::new(store.clone())
             .arena_objects(self.instance_id, self.generation, self.digest)
-            .map_err(|_| crate::missing("Assigned arena must be a verified small native snapshot"))
+            .map_err(|error| {
+                tracing::warn!(instance = %self.instance_id, map = %self.digest, %error, "the map of a match cannot be sent");
+                let reason = ApiError::from(error).message;
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("The map of this match cannot be sent: {reason}"),
+                )
+            })
     }
 
     /// The running lifetime's manifest, for callers that authorize further
