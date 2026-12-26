@@ -21,7 +21,7 @@ use std::{
 
 use anyhow::Context as _;
 use atoll_ops::games::{Finding, GameLab, GuestManifest, Lab, Progress, Runtime, Template, Trial};
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{Storage, Store};
 use atoll_types::{ApiError, ErrorCode, OperationId};
 use atoll_world::MapStore;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -322,6 +322,7 @@ fn watch(
     mut wanted: impl FnMut(Option<u8>) -> bool,
 ) -> anyhow::Result<Finding> {
     let deadline = Instant::now() + limit;
+    let mut system = System::new().context("reading the memory of processes")?;
     let mut child = Command::new(exe)
         .arg(probe::COMMAND)
         .arg(dir)
@@ -349,7 +350,7 @@ fn watch(
         }
         output.into_inner().limit() == 0
     });
-    let (mut system, pid) = (System::new(), Pid::from_u32(child.id()));
+    let pid = Pid::from_u32(child.id());
     let mut looked = Instant::now();
     // `None` if the output ended without an answer.
     let finding = loop {
