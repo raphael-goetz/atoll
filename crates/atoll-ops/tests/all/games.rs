@@ -690,6 +690,46 @@ async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
     assert!(error.message.contains("no earlier build"), "{error}");
 }
 
+/// The manifest of the game's first server, and its map selectors.
+async fn deployed(f: &Fixture) -> Value {
+    f.servers(false).await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.deploy", json!({"key": "hill"})).await;
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    f.read(
+        "map.template.get",
+        json!({"network_id": f.network(), "template_id": templates[0]["id"], "revision": 1}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_token_needs_a_person_to_put_a_component_into_a_template() {
+    let f = Fixture::new().await;
+    let known = deployed(&f).await;
+    let agent = f.agent();
+    let template = |manifest: Value| json!({"network_id": f.network(), "template_id": known["template"]["template_id"], "manifest": manifest});
+    let mut manifest = known["template"]["manifest"].clone();
+    let raw = template(manifest.clone());
+    let mapped = json!({"template": raw, "sources": known["sources"], "roster": known["roster"]});
+    agent.confirmed(&f, "template.publish", raw.clone()).await;
+    agent
+        .confirmed(&f, "map.template.publish", mapped.clone())
+        .await;
+    // Staff decides by applying its own plan.
+    f.change("template.publish", raw).await;
+    f.change("map.template.publish", mapped).await;
+
+    // A template that starts no component stays a matter of the grant.
+    for field in ["game", "game_manifest"] {
+        manifest[field] = Value::Null;
+    }
+    agent.change("template.publish", template(manifest)).await;
+}
+
 fn ring() -> Value {
     json!({"template": "ring", "key": "arena", "name": "Arena"})
 }

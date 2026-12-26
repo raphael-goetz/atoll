@@ -186,6 +186,17 @@ pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     }
 }
 
+/// A template revision with a component lets it run on every server of its
+/// groups, so a person decides about it. The installation's own process, which
+/// has no credential, only repeats what a person decided: it publishes the
+/// component of a serving revision again with a newer content release.
+pub(crate) fn component_consent(ctx: &Context) -> Option<String> {
+    let installation = ctx.principal.kind() == PrincipalKind::Local
+        && ctx.principal.credential().is_none()
+        && ctx.agent_surface().is_none();
+    (!installation && !crate::support::person(ctx)).then(|| "Human confirmation".into())
+}
+
 struct Read<I>(PhantomData<fn() -> I>);
 struct Write<I>(PhantomData<fn() -> I>);
 
@@ -253,10 +264,13 @@ where
             boundary(ctx)?,
             Timestamp::now(),
         )?;
-        let preview = Preview {
+        let mut preview = Preview {
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
+        if input.component() {
+            preview.impact.approvals.extend(component_consent(ctx));
+        }
         if let Ok(decision) = ctx.service::<Decision<I::Output>>() {
             decision
                 .0
