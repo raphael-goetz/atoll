@@ -41,6 +41,66 @@ pub(crate) fn resolve_target(
     Ok((subject, account))
 }
 
+// Never infer consent to erase an account from a link in an old snapshot.
+// The same verified game identity can have an earlier reference, for example
+// after returning between two erasures.
+pub(crate) fn restored_player(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    matches_player: impl Fn(PlayerId) -> bool,
+    matches_reference: impl Fn(PlayerRef) -> bool,
+) -> Result<Option<(Subject, PlayerRef)>, ApiError> {
+    let mut matched = None;
+    tx.visit_group(REFERENCES, &network, |reference, row| {
+        let player = row.value;
+        if matches_player(player) {
+            let subject = Subject { network, player };
+            if matched.replace((subject, reference)).is_some()
+                || tx
+                    .get(PROFILES, &subject)?
+                    .is_none_or(|p| p.value.reference != reference)
+            {
+                return Err(conflict("Inconsistent restored player directory").into());
+            }
+        } else if matches_reference(reference) {
+            return Err(conflict("Inconsistent restored player reference").into());
+        }
+        Ok(())
+    })?;
+    if matched.is_none() {
+        // A missing index must not turn a subject with a live profile into
+        // a successful no-op. An older copy can legitimately predate login.
+        tx.visit(PROFILES, |subject, row| {
+            if subject.network == network
+                && (matches_player(subject.player) || matches_reference(row.value.reference))
+            {
+                return Err(conflict("Incomplete restored player directory").into());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(matched)
+}
+
+// Older owner APIs require two player selectors even for staff attribution.
+// Supply fresh, unassigned selectors for the account-only pass. Never borrow
+// another profile, including the account's previous linked character.
+pub(crate) fn absent_player(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<(Subject, PlayerRef), ApiError> {
+    let subject = Subject {
+        network,
+        player: PlayerId(uuid::Uuid::from_bytes(super::random()?)),
+    };
+    let reference = PlayerRef::generate();
+    if tx.get(PROFILES, &subject)?.is_some() || tx.get(REFERENCES, &(network, reference))?.is_some()
+    {
+        return Err(conflict("Restored player selector already in use"));
+    }
+    Ok((subject, reference))
+}
+
 /// Select eligible data with an optional history cutoff and the current time.
 pub type Export =
     fn(&Snapshot, Subject, Option<Timestamp>, Timestamp) -> Result<Option<Value>, ApiError>;
@@ -120,7 +180,6 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
-            .chain(&[observe::TABLE, STAFF_CODES.name])
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -272,12 +331,25 @@ fn forgettable(observation: &Observation, cutoff: Timestamp) -> bool {
     observation.closed() && observation.since <= cutoff
 }
 
+// Staff codes can expire before a player has made an offer. Their only
+// lookup key is the account, so a walk of player subjects cannot reach them.
+fn expired_codes(tx: &impl ReadTransaction, now: Timestamp) -> Result<Vec<AccountId>, ApiError> {
+    let mut keys = Vec::new();
+    tx.visit(STAFF_CODES, |account, row| {
+        if row.value.expires_at <= now {
+            keys.push(account);
+        }
+        Ok(())
+    })?;
+    Ok(keys)
+}
+
 pub(crate) fn preview(
     tx: &impl ReadTransaction,
     cutoff: Timestamp,
     now: Timestamp,
 ) -> Result<usize, ApiError> {
-    Ok(expired(tx, cutoff, now)?.0)
+    Ok(expired(tx, cutoff, now)?.0 + expired_codes(tx, now)?.len())
 }
 
 pub(crate) fn retain(
@@ -290,10 +362,31 @@ pub(crate) fn retain(
     for subject in subjects {
         registry.retain(tx, subject, cutoff, now)?;
     }
-    Ok(count)
+    let codes = expired_codes(tx, now)?;
+    for account in &codes {
+        tx.delete(STAFF_CODES, account, None)?;
+    }
+    Ok(count + codes.len())
 }
 
 pub(crate) fn erase_account_challenges(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    tx.delete(STAFF_CODES, &id, None)?;
+    // The restored account might still be bound to a different character.
+    // Unlink that one credential without deleting the character or its data.
+    if let Some(link) = tx.get(STAFF_LINKS, &id)? {
+        let (subject, generation) = link.value;
+        let links = super::links::accounts(tx, subject)?;
+        let verified = links.iter().find(|l| l.generation == generation);
+        if verified
+            .map(|l| super::links::verified_account(tx, subject, l))
+            .transpose()?
+            .flatten()
+            != Some(id)
+        {
+            return Err(conflict("Inconsistent restored account link"));
+        }
+        super::links::unlink(tx, subject, super::links::LOCAL_PROVIDER)?;
+    }
     let mut matches = Vec::new();
     tx.visit(PENDING, |subject, row| {
         if super::links::refers_to(&row.value, id) {
@@ -338,7 +431,15 @@ fn observations() -> PrivacySource {
     PrivacySource {
         table: observe::TABLE,
         related: &[],
-        discover: |tx, subject| Ok(own(tx, subject)?.is_some()),
+        discover: |tx, subject| {
+            let Some(row) = tx.get(PROFILES, &subject)? else {
+                return Ok(false);
+            };
+            let player = row.value.reference;
+            Ok(observe::all(tx)?.iter().any(|(network, staff, found)| {
+                *network == subject.network && (*staff == player || found.player == player)
+            }))
+        },
         export: |tx, subject, cutoff, _| {
             Ok(own(tx, subject)?
                 .filter(|(_, found)| cutoff.is_none_or(|at| !forgettable(found, at)))
@@ -354,8 +455,10 @@ fn observations() -> PrivacySource {
             }))
         },
         erase: |tx, subject| {
-            if let Some((staff, _)) = own(tx, subject)? {
-                observe::erase(tx, subject.network, staff)?;
+            if let Some(row) = tx.get(PROFILES, &subject)? {
+                let player = row.value.reference;
+                observe::erase(tx, subject.network, player)?;
+                super::console::forget_target(tx, subject.network, player)?;
             }
             Ok(())
         },
@@ -485,7 +588,15 @@ fn links() -> PrivacySource {
             STAFF_CODES.name,
         ],
         discover: |tx, subject| {
-            Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
+            if tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some() {
+                return Ok(true);
+            }
+            let mut offered = false;
+            tx.visit(STAFF_CODES, |_, row| {
+                offered |= row.value.offer == Some(subject);
+                Ok(())
+            })?;
+            Ok(offered)
         },
         export: |tx, subject, _, now| {
             let grants = tx
@@ -662,6 +773,86 @@ mod tests {
             name: name.into(),
             skin: Some(format!("synthetic-{name}")),
         }
+    }
+
+    #[test]
+    fn erasing_an_observed_player_preserves_the_observers_restore_without_the_target() {
+        use atoll_types::players::SessionEpoch;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let subject = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let observer = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+        };
+        let now = Timestamp::now();
+        let epoch = SessionEpoch::generate();
+        let origin = InstanceId::generate();
+        let snapshot = observe::Snapshot {
+            server: origin,
+            world: "synthetic".into(),
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0],
+            game_mode: observe::GameMode::Creative,
+            own_camera: true,
+            visible: true,
+        };
+        let (staff, target) = store
+            .write(|tx| {
+                upsert(tx, subject, profile("First"), now)?;
+                upsert(tx, observer, profile("Second"), now)?;
+                let staff = tx.get(PROFILES, &observer)?.unwrap().value.reference;
+                let target = tx.get(PROFILES, &subject)?.unwrap().value.reference;
+                let (mut current, _) =
+                    Observation::start(observe::Mode::Spectate, target, origin, epoch, origin, now);
+                current.step(observe::Signal::Snapshot(snapshot.clone()), now);
+                current.step(
+                    observe::Signal::Ready {
+                        server: origin,
+                        target: epoch,
+                    },
+                    now,
+                );
+                assert!(current.applied());
+                observe::save(tx, network, staff, &current)?;
+                Ok((staff, target))
+            })
+            .unwrap();
+        let registry = PrivacyRegistry::default();
+        store
+            .read(|tx| {
+                assert!(registry.discover(tx, subject)?.contains(&observe::TABLE));
+                assert!(
+                    !registry
+                        .export(tx, subject, now)?
+                        .contains_key(observe::TABLE)
+                );
+                Ok(())
+            })
+            .unwrap();
+        store
+            .write(|tx| {
+                registry.erase(tx, subject)?;
+                registry.erase(tx, subject)?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        Store::open(dir.path())
+            .unwrap()
+            .read(|tx| {
+                let current = observe::load(tx, network, staff)?.unwrap();
+                assert_ne!(current.player, target);
+                assert_ne!(current.target, epoch);
+                assert_eq!(current.pending(), Some(observe::Effect::Restore(snapshot)));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

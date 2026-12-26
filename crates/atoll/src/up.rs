@@ -167,10 +167,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         ..Default::default()
     })
     .map_err(|_| unavailable("Cannot initialize logging"))?;
+    let store = bootstrap::open_store(args)?;
     let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
     let (java, public) = listen(public, "Cannot bind Java proxy. Check --listen-public").await?;
     let mut status = Status::new(args, api, public)?;
-    let store = bootstrap::open_store(args)?;
     let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
@@ -259,6 +259,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
     };
+    proxy.export_stats();
 
     #[cfg(unix)]
     let signal = {

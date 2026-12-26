@@ -7,6 +7,8 @@
 //! nothing. Library hashes of a scope are the only blobs, besides a release's
 //! own artifacts, that the pack build may read for that scope.
 
+pub mod privacy;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -954,10 +956,14 @@ impl ReadOperation for Get {
     async fn execute(&self, ctx: &Context, input: GetInput) -> Result<AssetDetail, ApiError> {
         let store = store(ctx)?;
         let scope = ctx.principal.scope.clone();
+        let reader = ctx.principal.id.clone();
         let cms = crate::kraken::service(ctx).ok();
         tokio::task::spawn_blocking(move || {
             store.read(|tx| {
-                let asset = find(tx, &scope, input.path.as_deref(), input.hash)?;
+                let asset = privacy::for_reader(
+                    find(tx, &scope, input.path.as_deref(), input.hash)?,
+                    &reader,
+                );
                 let mut used_by = Vec::new();
                 if let Some(cms) = &cms
                     && let Ok(search) = serde_json::from_value::<atoll_kraken::operations::Search>(

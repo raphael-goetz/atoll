@@ -28,6 +28,8 @@ use crate::{
     Registry, Risk, WriteServices, assets::Finding,
 };
 
+pub mod privacy;
+
 atoll_types::define_id!(FileUploadId, "fup");
 
 /// Budgets shared by the upload route and the chunked operations.
@@ -541,6 +543,9 @@ impl Uploads {
         };
         let id = FileUploadId::generate();
         store.write(|tx| {
+            // The body can outlive its credential. Do not recreate an
+            // erased account's staging row after the erasure committed.
+            principal.authorize(kind.capability(), Some(tx))?;
             tx.put(FILES, &id, &pending, Some(0))?;
             Ok(())
         })?;
@@ -618,8 +623,10 @@ impl Uploads {
             _ => unavailable(),
         })?;
         let len = body.count;
-        let state =
-            store.write(|tx| Ok(append(tx, principal, upload, offset, blob, len, self)?))?;
+        let state = store.write(|tx| {
+            principal.authorize(row.kind.capability(), Some(tx))?;
+            Ok(append(tx, principal, upload, offset, blob, len, self)?)
+        })?;
         drop(slot);
         Ok(state)
     }

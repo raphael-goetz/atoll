@@ -161,19 +161,20 @@ The [case privacy owner](../../crates/atoll-moderation/src/cases/privacy.rs)
 is registered with the installation's
 [privacy registry](../../crates/atoll-auth/src/privacy/cases.rs) as the
 `cases` source, covering the case store, the open-case index and report
-quotas. Periods come from the retention policy (`privacy.retention.change`)
-and are counted from the resolution time.
+quotas. The [retention policy](privacy.md#configure-and-enforce-retention)
+sets the following periods.
 
 | Record | Kept | Then |
 | --- | --- | --- |
-| Open or claimed case and its evidence | Until resolved | Never expires while active |
-| Preserved snapshots of a resolved case | `evidence` days (default 180) | Snapshots are erased. Each `evidence_attached` entry keeps its message ID and digest and the timeline gains one `evidence_erased` entry with the count |
-| Rest of a resolved case (timeline, reasons, notes) | `audit` days (default 365), never shorter than `evidence` | The case is deleted |
+| Staff comments and closing notes | `staff_notes` days from writing (default 90), or until the case is deleted | The text is cleared. The event and revision stay on the timeline |
+| Open or claimed case and its evidence | Until resolved | The case remains active even when old note text expires |
+| Preserved snapshots of a resolved case | `evidence` days after resolution (default 180) | Snapshots are erased. Each `evidence_attached` entry keeps its message ID and digest and the timeline gains one `evidence_erased` entry with the count |
+| Rest of a resolved case (timeline, reasons) | `audit` days after resolution (default 365), never shorter than `evidence` | The case is deleted |
 | Report quota rows | Ten-minute window | Pruned once no filing is recent |
 
 A deadline equal to the sweep instant has expired. A privacy hold on a case
-defers both steps. Once the hold is released, the resolved case is deleted
-on the next sweep.
+defers all three steps. Releasing a hold schedules deletion on the first
+sweep after the case is resolved, even when it is still open at release.
 
 An erasure request for a player or staff account:
 
@@ -200,12 +201,14 @@ names no person by itself and does not lead to anything the erased player
 wrote in the chat history. Another case that preserved the same message still
 shows it for as long as that case keeps its evidence.
 
-An export lists only the player's own role, dates, case status and own
-reasons, never other reporters, recipients, evidence or staff notes.
+An export lists the player's own role, dates, case status and own reasons.
+It omits other reporters, recipients, evidence and staff notes. Once the
+audit period ends, the case is omitted even if a hold or evidence period
+keeps it in storage.
 
-Staff-note retention (`staff_notes`) is not applied separately yet. Notes go
-with the case record. This belongs to the retention review of step 90
-(MD-050).
+Claim, comment and resolution receipts store only the case ID and revision.
+A retry reads the current case with the caller's current permissions. If
+the case has since changed revision or disappeared, the retry fails.
 
 ## Notifications and AI moderation assist
 

@@ -6,6 +6,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use atoll_types::instances::console_command;
@@ -15,11 +16,16 @@ use crate::runtime::CONSOLE_BATCH;
 /// Up to one batch of valid lines after `after`, oldest first. Files with an
 /// invalid line are removed without delivery.
 pub(super) fn pending(directory: &Path, after: Option<&Path>) -> Vec<(PathBuf, String)> {
-    let mut files = crate::access::console_files(directory, false);
-    files.retain(|path| after.is_none_or(|last| path.as_path() > last));
-    files.sort();
+    let Ok(files) =
+        atoll_control::server_privacy::pending_commands(directory, SystemTime::now(), false)
+    else {
+        return Vec::new();
+    };
     let mut lines = Vec::new();
     for path in files {
+        if after.is_some_and(|last| path.as_path() <= last) {
+            continue;
+        }
         if lines.len() == CONSOLE_BATCH {
             break;
         }
@@ -54,7 +60,8 @@ mod tests {
 
     #[test]
     fn expired_console_files_are_removed_without_delivery() -> std::io::Result<()> {
-        use crate::access::{console_after, console_files, spool};
+        use crate::access::{console_after, spool};
+        use atoll_control::server_privacy::pending_commands;
         use atoll_types::Timestamp;
         let dir = tempfile::tempdir()?;
         let now = Timestamp::now();
@@ -71,7 +78,7 @@ mod tests {
         assert_eq!(console_after(dir.path()), 2);
         spool(dir.path(), 3, "list", now)?;
         assert_eq!(pending(dir.path(), None).len(), 1);
-        assert!(console_files(dir.path(), true).is_empty());
+        assert!(pending_commands(dir.path(), SystemTime::now(), true)?.is_empty());
         assert!(pending(dir.path(), None).is_empty());
         assert_eq!(console_after(dir.path()), 3);
         Ok(())

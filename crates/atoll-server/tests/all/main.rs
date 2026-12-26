@@ -2,4 +2,6 @@
 
 mod boot;
 mod checkpoints;
+#[cfg(feature = "dev")]
+mod dev;
 mod games;

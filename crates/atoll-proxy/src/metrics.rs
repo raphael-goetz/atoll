@@ -3,7 +3,32 @@ use std::{sync::Arc, time::Duration};
 use atoll_observe::{Counter, Gauge, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
 use atoll_routing::{RoutingMetrics, seats::SeatMetrics};
 
-use crate::ProxyError;
+use crate::{Proxy, ProxyError};
+
+impl Proxy {
+    /// With `ATOLL_STATS_FILE` set, publish the local proxy and wire counters
+    /// twice a second for a benchmark of the standalone or integrated host.
+    pub fn export_stats(&self) {
+        let Some(path) = std::env::var_os("ATOLL_STATS_FILE").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registry = self.metrics();
+        tokio::spawn(async move {
+            let staging = path.with_extension("tmp");
+            let mut every = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                every.tick().await;
+                let wire = atoll_wire::stats::snapshot().render_prometheus();
+                let snapshot = format!("{}{wire}", registry.render_prometheus());
+                let written = std::fs::write(&staging, snapshot)
+                    .and_then(|()| std::fs::rename(&staging, &path));
+                if written.is_err() {
+                    tracing::warn!("Could not write the stats file");
+                }
+            }
+        });
+    }
+}
 
 pub(crate) struct Traffic {
     pub(crate) inbound: Counter,

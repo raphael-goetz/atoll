@@ -113,7 +113,14 @@ fn build(config: ObserveConfig) -> Result<(Dispatch, Worker), InitError> {
     let subscriber = tracing_subscriber::registry()
         .with(filter)
         .with(filter_fn(|metadata| {
-            metadata
+            // These libraries can dump frames, headers, peer addresses and
+            // client-supplied metadata into free-form messages, even at info.
+            // Keep our own transport events, including refusal categories.
+            let target = metadata.target().split("::").next().unwrap_or_default();
+            !matches!(
+                target,
+                "rmcp" | "hyper" | "hyper_util" | "h2" | "reqwest" | "tungstenite" | "tower_http"
+            ) && metadata
                 .fields()
                 .iter()
                 .all(|field| !sensitive(field.name()))
@@ -131,19 +138,39 @@ fn build(config: ObserveConfig) -> Result<(Dispatch, Worker), InitError> {
 fn sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
+        "account",
+        "account_id",
+        "actor",
+        "actor_id",
+        "address",
         "authorization",
+        "body",
+        "chat",
+        "chat_message",
         "cookie",
         "credential",
         "email",
+        "input",
         "ip",
         "ip_address",
         "password",
         "payload",
+        "peer",
+        "peer_addr",
+        "player",
         "player_id",
         "player_name",
+        "player_ref",
         "secret",
+        "session",
+        "session_id",
+        "session_key",
+        "socket_addr",
         "token",
+        "user",
+        "user_id",
         "username",
+        "uuid",
     ]
     .iter()
     .any(|key| {
@@ -261,6 +288,12 @@ mod tests {
         dispatcher::with_default(&dispatch, || {
             tracing::info!("filtered");
             tracing::warn!(password = "marker", "suppressed");
+            tracing::warn!(target: "rmcp::service", "untrusted marker");
+            tracing::warn!(target: "hyper::client", "untrusted marker");
+            tracing::warn!(chat_message = "marker", "suppressed");
+            tracing::warn!(target_player_ref = "marker", "suppressed");
+            tracing::warn!(request_body = "marker", "suppressed");
+            tracing::warn!(account_id = "marker", "suppressed");
             let _span = tracing::warn_span!("suppressed", player_id = "marker").entered();
             tracing::warn!(count = 3, "retrying");
         });

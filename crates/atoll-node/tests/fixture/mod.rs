@@ -68,6 +68,10 @@ fn settings() -> io::Result<(u16, Option<i64>)> {
     let config: toml::Table = toml::from_str(&fs::read_to_string("atoll.toml")?)
         .map_err(|_| io::Error::other("invalid instance configuration"))?;
     let server = &config["server"];
+    #[cfg(target_os = "linux")]
+    if server["distro"].as_str() == Some("dev") && launch.map.is_some() {
+        probe_isolation()?;
+    }
     if server["port"].as_integer() != Some(i64::from(launch.port))
         || server["data_dir"].as_str() != Some("../data")
         || server["bind_address"]
@@ -134,6 +138,53 @@ fn credentials(link: &mut RuntimeLink, schema: Option<i64>) -> io::Result<()> {
     Ok(())
 }
 
+// Probe support in a fresh thread. Restricting the harness itself would also
+// restrict the monitor and invalidate the child process test.
+#[cfg(target_os = "linux")]
+pub(super) fn landlock_supported() -> super::Result<bool> {
+    use landlock::{AccessFs, Ruleset, RulesetAttr, RulesetStatus};
+
+    let status = std::thread::spawn(|| {
+        Ruleset::default()
+            .handle_access(AccessFs::ReadFile)?
+            .create()?
+            .restrict_self()
+    })
+    .join()
+    .map_err(|_| "Landlock probe failed")??;
+    Ok(status.ruleset == RulesetStatus::FullyEnforced)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_isolation() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let foreign = Path::new("../../../../production/instances/other/data/private");
+    assert_eq!(env::temp_dir(), env::current_dir()?);
+    assert_eq!(fs::read("../../../../forwarding.secret")?, b"fixture");
+    assert!(!fs::read("/proc/self/stat")?.is_empty());
+    let pid = Pid::from_u32(std::process::id());
+    let mut system = System::new().map_err(io::Error::other)?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_memory()
+            .with_cpu(),
+    );
+    assert!(system.process(pid).is_some_and(|p| p.memory() > 0));
+    fs::write("../data/probe", b"local")?;
+    let denied = io::ErrorKind::PermissionDenied;
+    assert!(fs::read(foreign).is_err_and(|e| e.kind() == denied));
+    assert!(fs::read("../data/alias/private").is_err_and(|e| e.kind() == denied));
+    assert!(fs::write(foreign, b"changed").is_err_and(|e| e.kind() == denied));
+    assert!(symlink(foreign, "alias").is_err_and(|e| e.kind() == denied));
+    assert!(fs::read_dir("/proc").is_err_and(|e| e.kind() == denied));
+    Ok(())
+}
+
 /// Bind the rendered endpoint, signal readiness, and respond to test controls.
 pub(super) async fn server() -> io::Result<()> {
     let (port, schema) = settings()?;
@@ -170,6 +221,12 @@ pub(super) async fn server() -> io::Result<()> {
         None
     };
     report.metrics.tick_count = 2;
+    if link.requirements().development {
+        report.dev = Some(atoll_control::DevReport::default());
+        report
+            .capabilities
+            .insert(atoll_control::DEV_CAPABILITY.into());
+    }
     // Let the harness hold either prerequisite independently.
     while Path::new("defer-bind").try_exists()? {
         link.report(&report).await?;
@@ -228,6 +285,12 @@ pub(super) async fn server() -> io::Result<()> {
                     }
                     return Err(error);
                 }
+                if let Some(command) = link.take_dev_command()
+                    && let Some(dev) = &mut report.dev
+                {
+                    dev.sequence = command.sequence;
+                    dev.accepted = true;
+                }
                 if link.draining() {
                     fs::File::create("term")?.sync_all()?;
                     report.phase = RuntimePhase::Draining;
@@ -259,7 +322,8 @@ pub(super) async fn server() -> io::Result<()> {
                     writeln!(io::stdout().lock(), "INFO console: {command}")?;
                 }
                 if !flooded && Path::new("flood").try_exists()? {
-                    let bytes = [b'x'; 16 * 1024];
+                    let mut bytes = [b'x'; 16 * 1024];
+                    bytes[bytes.len() - 1] = b'\n';
                     let mut out = io::stdout().lock();
                     out.write_all(&bytes)?;
                     out.flush()?;

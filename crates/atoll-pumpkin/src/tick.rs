@@ -1,5 +1,6 @@
 mod matches;
 mod observe;
+mod profile;
 mod runtime;
 
 use std::{

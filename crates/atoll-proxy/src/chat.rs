@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use atoll_chat::{Audience, Enforcement, Pipeline, Preference, evidence::History};
@@ -32,6 +33,7 @@ pub const GLOBAL: &str = "global";
 /// Staff channel. Members are the listener's configured staff.
 pub const STAFF: &str = "staff";
 const RECORDS: usize = 256;
+const RECORD_LIFETIME: Duration = Duration::from_secs(24 * 3600);
 const OUTBOX: usize = 64;
 
 /// Register the global and staff channels when a configuration lacks them.
@@ -69,7 +71,32 @@ struct State {
     synchronized: bool,
     members: BTreeMap<PlayerRef, Member>,
     records: VecDeque<DeliveryRecord>,
+    notices: BTreeSet<PlayerRef>,
     relay: relay::Links,
+}
+
+fn recent(record: &DeliveryRecord, now: Timestamp) -> bool {
+    record
+        .at
+        .checked_add(RECORD_LIFETIME)
+        .is_some_and(|end| now < end)
+}
+
+impl State {
+    fn forget(&mut self, erased: BTreeSet<PlayerRef>, now: Timestamp) {
+        let new: BTreeSet<_> = erased.difference(&self.notices).copied().collect();
+        self.pipeline.prune_limits(now, &new);
+        if !new.is_empty() {
+            for (sender, member) in &mut self.members {
+                if new.contains(sender) || member.reply.is_some_and(|id| new.contains(&id)) {
+                    member.reply = None;
+                }
+            }
+        }
+        self.records
+            .retain(|r| recent(r, now) && !erased.contains(&r.sender));
+        self.notices = erased;
+    }
 }
 
 pub(crate) struct Hub {
@@ -98,6 +125,7 @@ impl ChatHandle {
                 synchronized: false,
                 members: BTreeMap::new(),
                 records: VecDeque::new(),
+                notices: BTreeSet::new(),
                 relay: links,
             }),
             outbound,
@@ -112,10 +140,18 @@ impl ChatHandle {
 
     /// Newest delivery records on this listener, across all channels.
     pub fn records(&self) -> Vec<DeliveryRecord> {
+        let now = Timestamp::now();
         self.0
             .state
             .lock()
-            .map(|s| s.records.iter().rev().cloned().collect())
+            .map(|s| {
+                s.records
+                    .iter()
+                    .rev()
+                    .filter(|r| recent(r, now))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -180,7 +216,7 @@ impl Proxy {
             hub.history
                 .forget(hub.network, &erased)
                 .map_err(|_| ProxyError::Cache)?;
-            state.records.retain(|r| !erased.contains(&r.sender));
+            state.forget(erased, Timestamp::now());
             if let Some(config) = next? {
                 state
                     .pipeline
@@ -475,6 +511,7 @@ impl Hub {
             members,
             records,
             relay: links,
+            ..
         } = &mut *guard;
         if !*synchronized {
             return Some("Chat is unavailable.".into());
@@ -720,6 +757,41 @@ impl Seat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erasure_forgets_delivery_metadata_and_reply_targets_only_once() {
+        let chat = ChatHandle::new(NetworkId::generate(), Configuration::default()).unwrap();
+        let me = PlayerRef::generate();
+        let other = PlayerRef::generate();
+        let _seat = chat.0.join(me, "Example", false).unwrap();
+        let now = Timestamp::now();
+        let mut state = chat.0.state.lock().unwrap();
+        state.members.get_mut(&me).unwrap().reply = Some(other);
+        for (sender, at) in [
+            (other, now),
+            (me, now.checked_sub(RECORD_LIFETIME).unwrap()),
+            (me, now),
+        ] {
+            state.records.push_back(DeliveryRecord {
+                id: atoll_types::chat::MessageId::generate(),
+                at,
+                sender,
+                channel: "direct".into(),
+                configuration_revision: 0,
+                filter: "default".into(),
+                filter_revision: 1,
+                outcomes: vec![Outcome::Delivered],
+                delivered: 1,
+            });
+        }
+        state.forget(BTreeSet::from([other]), now);
+        assert!(state.members[&me].reply.is_none());
+        assert_eq!(state.records.len(), 1);
+        assert_eq!(state.records[0].sender, me);
+        state.members.get_mut(&me).unwrap().reply = Some(other);
+        state.forget(BTreeSet::from([other]), now);
+        assert_eq!(state.members[&me].reply, Some(other));
+    }
 
     #[test]
     fn network_channels_compile_into_a_pipeline() {

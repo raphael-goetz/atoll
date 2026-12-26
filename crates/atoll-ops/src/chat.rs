@@ -81,6 +81,22 @@ fn capture(input: &Configure) -> bool {
     matches!(&input.change, Change::Channel(c) if matches!(c.retention, Retention::Private(Some(_))))
 }
 
+fn private_allowed(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+    Ok(tx
+        .get(crate::privacy::POLICY, &())?
+        .is_none_or(|row| row.value.private_messages != 0))
+}
+
+fn check_capture(tx: &impl ReadTransaction, input: &Configure) -> Result<(), ApiError> {
+    if capture(input) && !private_allowed(tx)? {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Private capture is disabled in retention settings",
+        ));
+    }
+    Ok(())
+}
+
 impl Mutation for Update {
     const HUMAN_CONFIRMATION: bool = true;
 
@@ -109,6 +125,7 @@ impl Mutation for Update {
         if capture(input) && !ctx.principal.allows("moderation.evidence") {
             return Err(denied());
         }
+        check_capture(tx, input)?;
         let next = config::propose(tx, network(ctx)?, input)?;
         Ok(Preview {
             observed: json!(input.expected_revision),
@@ -127,6 +144,7 @@ impl Mutation for Update {
     }
 
     fn apply(&self, ctx: &Context, input: Configure, tx: &mut WriteTx) -> Result<u64, ApiError> {
+        check_capture(tx, &input)?;
         let network = network(ctx)?;
         let before = match &input.change {
             Change::Filter { name, rules } if rules.iter().any(|r| r.action == Action::Allow) => {
@@ -216,6 +234,70 @@ fn history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
     Ok(history)
 }
 
+fn private_history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
+    let history = history(ctx, network)?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    // A listener can miss both a disable and a later opt-in. Do not serve
+    // its old buffer until it has applied the newer revision.
+    let revision = history.revision(network)?;
+    if !store
+        .read(|tx| Ok(private_allowed(tx)? && config::load(tx, network)?.revision == revision))?
+    {
+        return Err(denied());
+    }
+    Ok(history)
+}
+
+// A disable, erasure or expiry can race with the first snapshot. Check the
+// current listener and message again under the audit writer before release.
+fn current_private<'a>(
+    ctx: &'a Context,
+    tx: &WriteTx,
+) -> Result<(NetworkId, &'a History), ApiError> {
+    let network = network(ctx)?;
+    let history = ctx.service::<History>()?;
+    if !private_allowed(tx)? || config::load(tx, network)?.revision != history.revision(network)? {
+        return Err(denied());
+    }
+    history.forget(network, &privacy::erased(tx, network)?)?;
+    Ok((network, history))
+}
+
+fn investigation_check(selected: &Evidence) -> crate::ReadCheck {
+    let record = selected.dispatch.record.clone();
+    let displayed = selected.dispatch.displayed.clone();
+    std::sync::Arc::new(move |ctx, tx| {
+        let (network, history) = current_private(ctx, tx)?;
+        let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
+        let live = history.investigate(
+            network,
+            staff(ctx)?,
+            grant.case_id,
+            record.id,
+            grant,
+            Timestamp::now(),
+        )?;
+        if live.dispatch.record != record || live.dispatch.displayed != displayed {
+            return Err(denied());
+        }
+        Ok(())
+    })
+}
+
+fn participant_check(selected: &ParticipantView) -> crate::ReadCheck {
+    let id = selected.id;
+    let displays = selected.displays.clone();
+    std::sync::Arc::new(move |ctx, tx| {
+        let (network, history) = current_private(ctx, tx)?;
+        let participant = ctx.principal.id.parse().map_err(|_| denied())?;
+        let live = history.participant(network, participant, id, Timestamp::now())?;
+        if live.displays != displays {
+            return Err(denied());
+        }
+        Ok(())
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -231,7 +313,7 @@ struct CaseLookup {
 
 macro_rules! query {
     ($op:ident, $name:literal, $grant:literal, $summary:literal, $input:ty, $output:ty,
-     |$ctx:ident, $network:ident, $args:ident| $body:block) => {
+     |$ctx:ident, $network:ident, $args:ident| $body:block $(, $check:ident)?) => {
         struct $op;
         impl Operation for $op {
             type Input = $input;
@@ -245,6 +327,12 @@ macro_rules! query {
         }
 
         impl ReadOperation for $op {
+            $(
+                fn read_check(output: &Self::Output) -> Option<crate::ReadCheck> {
+                    Some($check(output))
+                }
+            )?
+
             async fn execute(&self, ctx: &Context, $args: $input) -> Result<$output, ApiError> {
                 // Refuse to release any result without the registry's audit path.
                 ctx.service::<WriteServices>()?;
@@ -344,7 +432,7 @@ query!(
             return Err(denied());
         }
         let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
-        history(&ctx, network)?.investigate(
+        private_history(&ctx, network)?.investigate(
             network,
             staff(&ctx)?,
             input.case_id,
@@ -352,7 +440,8 @@ query!(
             grant,
             Timestamp::now(),
         )
-    }
+    },
+    investigation_check
 );
 
 query!(
@@ -371,8 +460,14 @@ query!(
             return Err(denied());
         }
         let participant = principal.id.parse().map_err(|_| denied())?;
-        history(&ctx, network)?.participant(network, participant, input.id, Timestamp::now())
-    }
+        private_history(&ctx, network)?.participant(
+            network,
+            participant,
+            input.id,
+            Timestamp::now(),
+        )
+    },
+    participant_check
 );
 
 /// Capability for reading the live public chat stream.

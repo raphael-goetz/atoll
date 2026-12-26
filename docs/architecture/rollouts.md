@@ -105,7 +105,9 @@ world on the serving revision first. Each world keeps a single writer.
    one independent copy under `data/rollout-checkpoint` beside the live
    world. A later irreversible upgrade replaces that copy. Ordinary
    checkpoint rotation leaves it alone. Installation backups include the
-   local node's copy. Back up remote worlds separately. The node excludes
+   local node's copy. Back up remote worlds separately. The
+   [erasure of a player](privacy.md#managed-worlds) also cleans this copy and
+   records its new digest for the rollback. The node excludes
    retained and staging directories from `instance.files`.
 4. The new generation passes the same health gates.
 

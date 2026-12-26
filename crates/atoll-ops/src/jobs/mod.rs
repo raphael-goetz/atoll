@@ -144,7 +144,7 @@ struct Record {
 }
 
 impl Record {
-    fn visible(&self, p: &Principal) -> bool {
+    fn owned_by(&self, p: &Principal) -> bool {
         self.owner.kind != PrincipalKind::Anonymous
             && self.owner.subject == p.id
             && self.owner.scope == p.scope
@@ -152,8 +152,23 @@ impl Record {
                 || (self.owner.kind == p.kind()
                     && self.owner.credential == p.credential()
                     && self.owner.generation == p.generation()))
-            && p.allows(Get::CAPABILITY)
-            && p.allows(&self.capability)
+    }
+
+    fn visible(&self, p: &Principal) -> bool {
+        self.owned_by(p) && p.allows(Get::CAPABILITY) && p.allows(&self.capability)
+    }
+
+    // Detached receipts are available only by number, in their original
+    // network. They grant no history, notification or cancellation access.
+    fn readable_by_id(&self, p: &Principal) -> bool {
+        self.visible(p)
+            || (self.owner.kind == PrincipalKind::Anonymous
+                && self.owner.scope.starts_with("network:")
+                && self.owner.scope == p.scope
+                && self.job.operation == crate::privacy::ERASE_JOB
+                && p.kind() == PrincipalKind::Staff
+                && p.allows(Get::CAPABILITY)
+                && p.allows(crate::privacy::ERASE_JOB))
     }
 
     /// Store the record. Clients hear only of a change they can see: a job
@@ -187,22 +202,79 @@ impl Record {
             // Do not restore its credentials from the worker's pre-commit copy.
             self.owner = tx.get(JOBS, &id)?.ok_or_else(internal)?.value.owner;
         }
-        self.job.state = state;
+        if state == State::Committed && self.awaiting_world(tx)? {
+            // Publication is irreversible. Retire the staging and worker lease
+            // below, but keep the job visibly unfinished until the final save.
+            self.job.state = State::Running;
+            self.job.progress = 99;
+            self.job.diagnostic = Some(ApiError::new(
+                ErrorCode::Unavailable,
+                "World cleanup is pending. Drain active worlds to finish erasure.",
+            ));
+        } else {
+            self.job.state = state;
+        }
         tx.delete(STAGING, &id, None)?;
         let mut active = queue(tx)?;
         active.retain(|s| s.id != id);
         tx.put(ACTIVE, &(), &active, None)?;
+        if self.job.state != State::Running {
+            self.remember(tx)?;
+        }
+        self.save(tx)
+    }
+
+    // Only terminal receipts compete for bounded history. A world handoff
+    // has its own durable index until the last writer acknowledges it.
+    fn remember(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let owner = &self.owner.subject;
         let mut history = history(tx, owner)?;
-        history.insert(0, id);
+        history.insert(0, self.job.job_id);
         if history.len() > HISTORY_LIMIT
             && let Some(old) = history.pop()
         {
             tx.delete(JOBS, &old, None)?;
         }
         tx.put(HISTORY, owner, &history, None)?;
-        self.save(tx)
+        Ok(())
     }
+
+    fn awaiting_world(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+        Ok(self.job.operation == crate::privacy::ERASE_JOB
+            && tx
+                .get(crate::privacy::WORLD_ERASURES, &self.job.job_id)?
+                .is_some())
+    }
+
+    fn cancel(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        if self.job.state == State::Committed || self.awaiting_world(tx)? {
+            if !self.job.cancellation_after_commit {
+                self.job.cancellation_after_commit = true;
+                self.save(tx)?;
+            }
+        } else if matches!(self.job.state, State::Running | State::Queued) {
+            self.finish(tx, State::Cancelled)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<(), ApiError> {
+    tx.delete(crate::privacy::WORLD_ERASURES, &id, Some(version))?;
+    // The operator may since have erased their own account. Never recreate
+    // their identity when the last writer acknowledges the request.
+    if let Some(mut row) = tx.get(JOBS, &id)? {
+        let job = &mut row.value.job;
+        if job.operation != crate::privacy::ERASE_JOB || job.state != State::Running {
+            return Err(internal());
+        }
+        job.state = State::Committed;
+        job.progress = 100;
+        job.diagnostic = None;
+        row.value.remember(tx)?;
+        row.value.save(tx)?;
+    }
+    Ok(())
 }
 
 /// A change notification for replay or live delivery. Resolve its current
@@ -322,12 +394,26 @@ fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiEr
         .unwrap_or_default())
 }
 
+fn recorded_jobs(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
+    let mut ids = history(tx, subject)?;
+    tx.visit(crate::privacy::WORLD_ERASURES, |id, _| {
+        if tx
+            .get(JOBS, &id)?
+            .is_some_and(|r| r.value.owner.subject == subject)
+        {
+            ids.push(id);
+        }
+        Ok(())
+    })?;
+    Ok(ids)
+}
+
 pub(crate) fn has_activity(
     tx: &impl ReadTransaction,
     ids: &crate::privacy::Identities,
 ) -> Result<bool, ApiError> {
     for actor in ids.actors() {
-        if !history(tx, actor)?.is_empty() {
+        if !recorded_jobs(tx, actor)?.is_empty() {
             return Ok(true);
         }
     }
@@ -341,7 +427,7 @@ pub(crate) fn privacy_history(
 ) -> Result<Vec<Value>, ApiError> {
     let mut selected = Vec::new();
     for actor in ids.actors() {
-        selected.extend(history(tx, actor)?);
+        selected.extend(recorded_jobs(tx, actor)?);
     }
     selected.extend(
         queue(tx)?
@@ -355,7 +441,9 @@ pub(crate) fn privacy_history(
             continue;
         };
         let job = row.value.job;
-        if ids.matches(&row.value.owner.subject) && job.updated_at > cutoff {
+        if ids.matches(&row.value.owner.subject)
+            && (job.updated_at > cutoff || matches!(job.state, State::Queued | State::Running))
+        {
             rows.push(json!({
                 "operation": job.operation,
                 "submitted_at": job.submitted_at,
@@ -367,40 +455,95 @@ pub(crate) fn privacy_history(
     Ok(rows)
 }
 
+pub(crate) fn expired_history(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+) -> Result<Vec<(String, JobId)>, ApiError> {
+    let mut expired = Vec::new();
+    tx.visit(JOBS, |id, row| {
+        let job = row.value.job;
+        if !matches!(job.state, State::Queued | State::Running) && job.updated_at <= cutoff {
+            expired.push((row.value.owner.subject, id));
+        }
+        Ok(())
+    })?;
+    Ok(expired)
+}
+
+pub(crate) fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let expired = expired_history(tx, cutoff)?;
+    let mut removed = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for (actor, id) in &expired {
+        tx.delete(JOBS, id, None)?;
+        removed.entry(actor.as_str()).or_default().insert(*id);
+    }
+    for (actor, ids) in removed {
+        let mut jobs = history(tx, actor)?;
+        jobs.retain(|id| !ids.contains(id));
+        if jobs.is_empty() {
+            tx.delete(HISTORY, actor, None)?;
+        } else {
+            tx.put(HISTORY, actor, &jobs, None)?;
+        }
+    }
+    Ok(expired.len())
+}
+
+pub(crate) fn erasure_jobs(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+    current: Option<JobId>,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    let mut removed = Vec::new();
+    for actor in ids.actors() {
+        removed.extend(recorded_jobs(tx, actor)?);
+    }
+    let mut cancelled = Vec::new();
+    for slot in queue(tx)? {
+        let id = slot.id;
+        if Some(id) == current {
+            continue;
+        }
+        if ids.matches(&slot.subject) {
+            removed.push(id);
+        } else if let Some(stage) = tx.get(STAGING, &id)?
+            && (ids.referenced(&stage.value.input) || ids.referenced(&stage.value.checkpoint))
+        {
+            cancelled.push(id);
+        }
+    }
+    removed.retain(|id| Some(*id) != current);
+    removed.sort_unstable();
+    removed.dedup();
+    cancelled.sort_unstable();
+    Ok((removed, cancelled))
+}
+
 pub(crate) fn erase_derived(
     tx: &mut WriteTx,
     ids: &crate::privacy::Identities,
     current: JobId,
 ) -> Result<(), ApiError> {
+    let (removed, cancel) = erasure_jobs(tx, ids, Some(current))?;
+    for id in removed {
+        tx.delete(STAGING, &id, None)?;
+        tx.delete(JOBS, &id, None)?;
+    }
     for actor in ids.actors() {
-        for id in history(tx, actor)? {
-            tx.delete(JOBS, &id, None)?;
-        }
         tx.delete(HISTORY, actor, None)?;
     }
-
     let mut active = queue(tx)?;
-    let mut cancel = Vec::new();
-    for slot in &active {
-        let id = slot.id;
-        if ids.matches(&slot.subject) {
-            tx.delete(STAGING, &id, None)?;
-            if id == current {
-                // Keep the terminal outcome in a bounded anonymous history.
-                // No principal may read or replay notifications for it.
-                let mut row = tx.get(JOBS, &id)?.ok_or_else(internal)?;
-                row.value.owner = JobOwner::from(&Principal::anonymous());
-                tx.put(JOBS, &id, &row.value, Some(row.version))?;
-            } else {
-                // Removing the record also fences any in-flight worker.
-                tx.delete(JOBS, &id, None)?;
-            }
-        } else if id != current
-            && let Some(stage) = tx.get(STAGING, &id)?
-            && (ids.referenced(&stage.value.input) || ids.referenced(&stage.value.checkpoint))
-        {
-            cancel.push(id);
-        }
+    if active
+        .iter()
+        .any(|slot| slot.id == current && ids.matches(&slot.subject))
+    {
+        tx.delete(STAGING, &current, None)?;
+        let mut row = tx.get(JOBS, &current)?.ok_or_else(internal)?;
+        row.value.owner = JobOwner {
+            scope: row.value.owner.scope.clone(),
+            ..JobOwner::from(&Principal::anonymous())
+        };
+        tx.put(JOBS, &current, &row.value, Some(row.version))?;
     }
     active.retain(|slot| !ids.matches(&slot.subject));
     tx.put(ACTIVE, &(), &active, None)?;
@@ -428,6 +571,25 @@ struct Get;
 struct List;
 struct Cancel;
 
+// A job can be detached or pruned, or a role can lose just the original
+// operation grant, while the result is being prepared for delivery.
+fn check_jobs(ids: Vec<JobId>) -> crate::ReadCheck {
+    std::sync::Arc::new(move |ctx, tx| {
+        let mut grants = std::collections::BTreeSet::new();
+        for id in &ids {
+            let record = tx
+                .get(JOBS, id)?
+                .filter(|row| row.value.readable_by_id(&ctx.principal))
+                .ok_or_else(|| ApiError::new(ErrorCode::Forbidden, "Job access denied"))?;
+            grants.insert(record.value.capability);
+        }
+        for grant in grants {
+            ctx.principal.authorize(&grant, Some(tx))?;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListInput {}
@@ -445,13 +607,25 @@ impl Operation for Get {
 }
 
 impl ReadOperation for Get {
+    fn read_check(job: &Job) -> Option<crate::ReadCheck> {
+        Some(check_jobs(vec![job.job_id]))
+    }
+
     async fn execute(&self, ctx: &Context, input: JobRef) -> Result<Job, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let p = ctx.principal.clone();
-        tokio::task::spawn_blocking(move || store.read(|tx| Ok(load(tx, &p, input.job_id)?.job)))
-            .await
-            .map_err(|_| internal())?
-            .map_err(Into::into)
+        tokio::task::spawn_blocking(move || {
+            store.read(|tx| {
+                let record = tx
+                    .get(JOBS, &input.job_id)?
+                    .filter(|row| row.value.readable_by_id(&p))
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown job"))?;
+                Ok(record.value.job)
+            })
+        })
+        .await
+        .map_err(|_| internal())?
+        .map_err(Into::into)
     }
 }
 
@@ -468,12 +642,16 @@ impl Operation for List {
 }
 
 impl ReadOperation for List {
+    fn read_check(jobs: &Self::Output) -> Option<crate::ReadCheck> {
+        Some(check_jobs(jobs.iter().map(|job| job.job_id).collect()))
+    }
+
     async fn execute(&self, ctx: &Context, _: ListInput) -> Result<Vec<Job>, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let p = ctx.principal.clone();
         tokio::task::spawn_blocking(move || {
             store.read(|tx| {
-                let mut ids = history(tx, &p.id)?;
+                let mut ids = recorded_jobs(tx, &p.id)?;
                 ids.extend(
                     queue(tx)?
                         .into_iter()
@@ -554,20 +732,12 @@ impl Mutation for Cancel {
         let mut record = load(tx, &ctx.principal, input.job_id)?;
         ctx.principal.authorize(Get::CAPABILITY, Some(tx))?;
         ctx.principal.authorize(&record.capability, Some(tx))?;
-        match record.job.state {
-            State::Running | State::Queued => {
-                if let Some(staged) = tx.get(STAGING, &input.job_id)? {
-                    let checkpoint = &staged.value.checkpoint;
-                    crate::games::cancelled(ctx, &record.job.operation, checkpoint);
-                }
-                record.finish(tx, State::Cancelled)?;
-            }
-            State::Committed if !record.job.cancellation_after_commit => {
-                record.job.cancellation_after_commit = true;
-                record.save(tx)?;
-            }
-            _ => {}
+        if matches!(record.job.state, State::Running | State::Queued)
+            && let Some(staged) = tx.get(STAGING, &input.job_id)?
+        {
+            crate::games::cancelled(ctx, &record.job.operation, &staged.value.checkpoint);
         }
+        record.cancel(tx)?;
         Ok(record.job)
     }
 }
@@ -577,4 +747,193 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Get)?;
     registry.register_read(List)?;
     registry.register_mutation(Cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::privacy::{ERASE_JOB, WORLD_ERASURES};
+    use atoll_control::server_privacy::Erasure;
+    use atoll_types::NetworkId;
+
+    #[tokio::test]
+    async fn job_reads_recheck_the_original_grant_before_releasing_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            AuditEvent, AuditSink, Authority, Call,
+            audit::{AuditRow, Outcome},
+        };
+
+        const READS: Table<OperationId, AuditRow> = Table::new("test.job.reads", 1);
+        struct Sink;
+        impl AuditSink for Sink {
+            fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+                unreachable!()
+            }
+
+            fn access(&self, tx: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+                tx.put(READS, &row.request_id, &row, Some(0))?;
+                Ok(())
+            }
+        }
+
+        struct RoleChanged;
+        impl Authority for RoleChanged {
+            fn check(
+                &self,
+                _: &Principal,
+                grant: &str,
+                tx: Option<&WriteTx>,
+            ) -> Result<(), ApiError> {
+                if tx.is_some() && grant == ERASE_JOB {
+                    return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+                }
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let actor = Principal::new("operator", [Get::CAPABILITY, ERASE_JOB]).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            RoleChanged,
+        );
+        let id = JobId::generate();
+        let now = Timestamp::now();
+        let mut record = Record {
+            job: Job {
+                job_id: id,
+                operation: ERASE_JOB.into(),
+                state: State::Running,
+                progress: 99,
+                submitted_at: now,
+                updated_at: now,
+                cancellation_after_commit: false,
+                result_ref: None,
+                diagnostic: None,
+            },
+            owner: JobOwner::from(&actor),
+            capability: ERASE_JOB.into(),
+            request_id: OperationId::generate(),
+        };
+        let handoff = Erasure::new(
+            NetworkId::generate(),
+            "00000000-0000-0000-0000-000000000001".parse()?,
+        );
+        store.write(|tx| {
+            record.save(tx)?;
+            tx.put(WORLD_ERASURES, &id, &handoff, Some(0))?;
+            Ok(())
+        })?;
+        let ctx = Context::new(actor).with_service(WriteServices::new(store.clone(), Sink));
+        let mut registry = Registry::new();
+        register(&mut registry)?;
+        for (name, input) in [(Get::NAME, json!({"job_id":id})), (List::NAME, json!({}))] {
+            let ctx = ctx.fresh();
+            let call = Call {
+                input,
+                ..Call::default()
+            };
+            let err = registry.dispatch(&ctx, name, call).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::Forbidden);
+            let audit = store.read(|tx| tx.get(READS, &ctx.request_id))?.unwrap();
+            assert_eq!(audit.value.outcome, Outcome::Denied);
+            assert_eq!(audit.value.metadata.reason, Some(ErrorCode::Forbidden));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn published_erasure_cannot_be_cancelled_reclaimed_or_completed_until_the_last_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let id = JobId::generate();
+        let now = Timestamp::now();
+        let request = Erasure::new(
+            NetworkId::generate(),
+            "00000000-0000-0000-0000-000000000001".parse()?,
+        );
+        let mut record = Record {
+            job: Job {
+                job_id: id,
+                operation: ERASE_JOB.into(),
+                state: State::Running,
+                progress: 96,
+                submitted_at: now,
+                updated_at: now,
+                cancellation_after_commit: false,
+                result_ref: None,
+                diagnostic: None,
+            },
+            owner: JobOwner::from(&Principal::anonymous()),
+            capability: ERASE_JOB.into(),
+            request_id: OperationId::generate(),
+        };
+        let version = store.write(|tx| {
+            let slot = Slot {
+                id,
+                subject: record.owner.subject.clone(),
+                available_at: now,
+                expires_at: now,
+                attempts: 1,
+            };
+            tx.put(ACTIVE, &(), &vec![slot], None)?;
+            record.save(tx)?;
+            let version = tx.put(WORLD_ERASURES, &id, &request, Some(0))?;
+            record.job.progress = 100;
+            record.finish(tx, State::Committed)?;
+            Ok(version)
+        })?;
+        drop(store);
+        let store = Store::open(temp.path())?;
+        store.write(|tx| {
+            assert!(queue(tx)?.is_empty());
+            assert!(tx.get(STAGING, &id)?.is_none());
+            let mut receipt = tx.get(JOBS, &id)?.unwrap().value;
+            assert_eq!(receipt.job.state, State::Running);
+            assert_eq!(receipt.job.progress, 99);
+            assert!(receipt.job.diagnostic.is_some());
+            receipt.cancel(tx)?;
+            assert!(receipt.job.cancellation_after_commit);
+            assert_eq!(receipt.job.state, State::Running);
+            assert!(tx.get(WORLD_ERASURES, &id)?.is_some());
+            assert!(expired_history(tx, Timestamp::now())?.is_empty());
+            let owner = &receipt.owner.subject;
+            assert!(history(tx, owner)?.is_empty());
+            // A busy operator can finish more work before this host drains.
+            // No amount of terminal history may evict the running receipt.
+            for _ in 0..=HISTORY_LIMIT {
+                let mut other = Record {
+                    job: Job {
+                        job_id: JobId::generate(),
+                        operation: "test.complete".into(),
+                        ..receipt.job.clone()
+                    },
+                    owner: JobOwner::from(&Principal::anonymous()),
+                    capability: "test.complete".into(),
+                    request_id: OperationId::generate(),
+                };
+                other.finish(tx, State::Committed)?;
+            }
+            assert_eq!(history(tx, owner)?.len(), HISTORY_LIMIT);
+            assert_eq!(recorded_jobs(tx, owner)?.len(), HISTORY_LIMIT + 1);
+            assert_eq!(tx.get(JOBS, &id)?.unwrap().value.job.progress, 99);
+            world_erased(tx, id, version)?;
+            let recent = recorded_jobs(tx, owner)?;
+            assert_eq!(recent.len(), HISTORY_LIMIT);
+            assert_eq!(recent[0], id);
+            Ok(())
+        })?;
+        store.read(|tx| {
+            let job = tx.get(JOBS, &id)?.unwrap().value.job;
+            assert!(tx.get(WORLD_ERASURES, &id)?.is_none());
+            assert_eq!(job.state, State::Committed);
+            assert_eq!(job.progress, 100);
+            assert!(job.diagnostic.is_none() && job.cancellation_after_commit);
+            Ok(())
+        })?;
+        Ok(())
+    }
 }

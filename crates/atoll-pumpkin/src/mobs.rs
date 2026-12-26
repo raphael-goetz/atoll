@@ -419,6 +419,15 @@ impl RunningEngine {
 }
 
 impl Mobs {
+    pub(crate) fn debug_bodies(
+        &self,
+        mut visit: impl FnMut(pumpkin_util::math::boundingbox::BoundingBox),
+    ) {
+        for mob in lock(&self.inner.state).mobs.values() {
+            visit(mob.body.entity().bounding_box.load());
+        }
+    }
+
     /// Place a mob with full health. Its home is this position. The caller
     /// chooses a place with room: nothing moves the mob out of a wall.
     pub fn spawn(&self, kind: ContentId, position: [f64; 3], yaw: f64) -> Result<MobId, MobError> {

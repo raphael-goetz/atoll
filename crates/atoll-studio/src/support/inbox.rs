@@ -603,7 +603,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
                         hint: "It starts with acc_. The account needs support.respond in this network.",
                         on_edit: move |text| assignee.set(text) }
                 } else {
-                    p { "The player can open it again for 14 days by writing, unless 30 of their messages have no answer. Then you have to reopen and answer it. It is deleted 180 days after it ended." }
+                    p { "The Support conversations period in Data retention starts when you close this conversation. The player can reopen it by writing for up to 14 days, or until deletion if earlier. After 30 unanswered messages, staff must reopen it and reply." }
                 }
             }
         }

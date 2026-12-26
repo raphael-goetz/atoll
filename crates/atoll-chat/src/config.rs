@@ -109,6 +109,26 @@ pub fn load(tx: &impl ReadTransaction, network: NetworkId) -> Result<Configurati
         .unwrap_or_default())
 }
 
+/// Turn off every private capture in the same transaction as the installation
+/// policy. Only change revisions where a listener needs to discard a buffer.
+/// Restoring a positive ceiling requires a separate channel opt-in.
+pub fn disable_private_capture(tx: &mut impl WriteTransaction) -> Result<(), ApiError> {
+    for (network, mut row) in tx.scan(CONFIG)? {
+        let mut changed = false;
+        for channel in &mut row.value.channels {
+            if matches!(channel.retention, Retention::Private(Some(_))) {
+                channel.retention = Retention::Private(None);
+                changed = true;
+            }
+        }
+        if changed {
+            row.value.revision = row.value.revision.checked_add(1).ok_or_else(invalid)?;
+            tx.put(CONFIG, &network, &row.value, Some(row.version))?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the exact immutable rules referenced by a delivery record, including
 /// after a profile has been retired and its name subsequently reused.
 pub fn version(

@@ -111,11 +111,12 @@ pub struct BlobStore {
     max_bytes: u64,
     verify_on_read: bool,
     collection: Arc<RwLock<()>>,
+    exports: Arc<RwLock<()>>,
 }
 
 impl BlobStore {
     /// Isolate short-lived private exports from the normal artifact namespace.
-    /// Both stores have independent collection roots and share a staging barrier.
+    /// Export handles share their own staging barrier, independent of uploads.
     pub fn private_exports(&self) -> Result<Self, BlobError> {
         let root = self.root.join("private-exports");
         fs::create_dir_all(&root)?;
@@ -123,6 +124,7 @@ impl BlobStore {
         sync_directory(&self.root)?;
         Ok(Self {
             root,
+            collection: self.exports.clone(),
             ..self.clone()
         })
     }
@@ -168,6 +170,7 @@ impl BlobStore {
             max_bytes: DEFAULT_BLOB_MAX_BYTES,
             verify_on_read: true,
             collection: Arc::default(),
+            exports: Arc::default(),
         })
     }
 
@@ -196,6 +199,16 @@ impl BlobStore {
 
     /// Publish bytes durably, reusing an existing verified object if possible.
     pub fn put(&self, bytes: &[u8]) -> Result<BlobId, BlobError> {
+        self.put_and_pin(bytes, |id| id)
+    }
+
+    /// Keep a new object alive until its reference commits. Enter the store
+    /// writer only in `commit`. Do not reenter this blob store in that callback.
+    pub fn put_and_pin<T>(
+        &self,
+        bytes: &[u8],
+        commit: impl FnOnce(BlobId) -> T,
+    ) -> Result<T, BlobError> {
         self.check_size(bytes.len() as u64)?;
         let id = BlobId::digest(bytes);
         let _guard = self.collection.read().map_err(lock_error)?;
@@ -204,7 +217,7 @@ impl BlobStore {
             staged.write_all(bytes)?;
             self.publish(staged, id)?;
         }
-        Ok(id)
+        Ok(commit(id))
     }
 
     /// Stage a stream with bounded memory. On error the temporary file is
@@ -250,6 +263,12 @@ impl BlobStore {
     /// This does not renew the object's collection grace period.
     pub fn verify(&self, id: BlobId) -> Result<(), BlobError> {
         let _guard = self.collection.read().map_err(lock_error)?;
+        self.verify_referenced(id)
+    }
+
+    /// Verify a committed collection root already protected by a live table
+    /// reference. Never wait for the collection barrier under the store writer.
+    pub fn verify_referenced(&self, id: BlobId) -> Result<(), BlobError> {
         self.verify_file(&self.open_file(id)?, id)
     }
 
@@ -274,6 +293,24 @@ impl BlobStore {
         grace_period: Duration,
     ) -> Result<usize, BlobError> {
         let _guard = self.collection.write().map_err(lock_error)?;
+        self.sweep(reachable, grace_period)
+    }
+
+    /// Take a fresh read snapshot only after pending publications finish.
+    /// Use with `put_and_pin` for stores whose references need no grace period.
+    pub fn collect_snapshot(
+        &self,
+        roots: impl FnOnce() -> crate::Result<HashSet<BlobId>>,
+    ) -> crate::Result<usize> {
+        let _guard = self.collection.write().map_err(lock_error)?;
+        Ok(self.sweep(&roots()?, Duration::ZERO)?)
+    }
+
+    fn sweep(
+        &self,
+        reachable: &HashSet<BlobId>,
+        grace_period: Duration,
+    ) -> Result<usize, BlobError> {
         let now = SystemTime::now();
         let expired = |entry: &fs::DirEntry| -> io::Result<bool> {
             let modified = entry.metadata()?.modified()?;
@@ -531,6 +568,20 @@ mod tests {
             store.verify(id),
             Err(BlobError::Io(error)) if error.kind() == io::ErrorKind::NotFound
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn private_collection_and_uploads_have_distinct_barriers() -> TestResult {
+        let data = tempfile::tempdir()?;
+        let store = BlobStore::open(data.path())?;
+        let private = store.private_exports()?;
+        let another = store.private_exports()?;
+        let upload = store.uploads()?;
+        let _streaming = upload.collection.read().unwrap();
+        let _collecting = private.collection.try_write().unwrap();
+        assert!(another.collection.try_read().is_err());
+        assert!(store.collection.try_read().is_ok());
         Ok(())
     }
 

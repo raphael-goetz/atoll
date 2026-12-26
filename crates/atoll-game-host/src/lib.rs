@@ -54,7 +54,7 @@ pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{
     KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement, ProgressSink, RoundRecord,
-    RoundResult,
+    RoundResult, StatSession,
 };
 
 use state::MatchState;
@@ -188,7 +188,8 @@ pub enum EndReason {
     Trap {
         /// Callback that trapped.
         callback: &'static str,
-        /// Bounded diagnostic.
+        /// Bounded diagnostic for in-process inspection only. It can contain
+        /// guest input and is omitted from the displayed reason.
         message: String,
     },
     /// The host closed the match.
@@ -204,7 +205,7 @@ impl fmt::Display for EndReason {
             Self::MemoryLimit { callback, limit } => {
                 write!(f, "memory limit of {limit} bytes exceeded in {callback}")
             }
-            Self::Trap { callback, message } => write!(f, "trap in {callback}: {message}"),
+            Self::Trap { callback, .. } => write!(f, "trap in {callback}"),
             Self::Closed => f.write_str("closed by the host"),
         }
     }
@@ -316,6 +317,28 @@ pub struct GameHost {
     retired: Mutex<BTreeMap<String, Arc<GameBuild>>>,
     progress: Option<Arc<dyn ProgressSink>>,
     secrets: Option<Arc<dyn SecretSource>>,
+}
+
+/// A compiled, trial-started component. Staging needs no lock on a running
+/// match. Dropping this value leaves the active build unchanged.
+pub struct StagedBuild<'a> {
+    host: &'a GameHost,
+    build: Arc<GameBuild>,
+}
+
+impl StagedBuild<'_> {
+    /// Activate for new matches. If requested, first restart the named match's
+    /// guest on the candidate and replay its roster. Any failure leaves both
+    /// the running guest and the default for new matches unchanged.
+    pub fn activate(
+        self,
+        running: Option<&mut GameMatch>,
+    ) -> Result<(Arc<GameBuild>, Option<Arc<GameBuild>>), BuildError> {
+        if let Some(game) = running {
+            game.restart(&self.host.builds, &self.build)?;
+        }
+        Ok(self.host.publish(self.build))
+    }
 }
 
 /// End a match that waits. A waiting callback uses no fuel, so it would hold
@@ -460,6 +483,42 @@ impl GameHost {
         let build = self.load(manifest, bytes)?;
         GameMatch::trial(&build, &self.policy.budget, self.secrets.clone())
             .map_err(BuildError::Trial)?;
+        Ok(self.publish(build))
+    }
+
+    /// Validate a development replacement with a join, a tick and a complete
+    /// round. Neither its effects nor its results reach a real match. The
+    /// probe reads the same granted credentials as a match on this server.
+    pub fn stage_reload(
+        &self,
+        mut manifest: GameManifest,
+        bytes: &[u8],
+    ) -> Result<StagedBuild<'_>, BuildError> {
+        // A development reload only changes an existing match on explicit
+        // request, regardless of the component's usual rollout policy.
+        manifest.reload = ReloadPolicy::NextMatch;
+        let build = self.load(manifest, bytes)?;
+        let mut probe = GameMatch::start(
+            0,
+            0,
+            Arc::clone(&build),
+            Arc::default(),
+            self.policy.budget,
+            None,
+            self.secrets.clone(),
+        )
+        .map_err(|error| BuildError::Trial(error.to_string()))?;
+        probe.player_joined(Uuid::from_u128(1), "Trial");
+        probe.start_round();
+        probe.tick();
+        probe.end_round(RoundOutcome::Finished);
+        if let MatchStatus::Ended(reason) = probe.status() {
+            return Err(BuildError::Trial(reason.to_string()));
+        }
+        Ok(StagedBuild { host: self, build })
+    }
+
+    fn publish(&self, build: Arc<GameBuild>) -> (Arc<GameBuild>, Option<Arc<GameBuild>>) {
         let previous = self
             .builds
             .0
@@ -482,7 +541,7 @@ impl GameHost {
             digest = %build.digest(),
             "game build activated"
         );
-        Ok((build, previous))
+        (build, previous)
     }
 
     /// The active build of a game.

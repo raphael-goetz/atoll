@@ -19,7 +19,7 @@ use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_control::{HealthSample, Instance, Phase};
 use atoll_node::{Agent, Error};
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{ErrorCode, NetworkId, OperationId, Scope, Timestamp};
 use atoll_world::MapId;
 use serde_json::{Value, json};
@@ -104,11 +104,16 @@ impl Host {
             if Instant::now() > deadline {
                 for instance in &instances {
                     let dir = self.dir(instance);
+                    let record = status(&dir).unwrap_or_default();
                     eprintln!(
-                        "phase {:?}, last reason {:?}, status present {}",
+                        "generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        instance.assignment.generation,
                         instance.phase,
+                        instance.assignment.intent,
                         instance.transitions.last().map(|t| &t.reason),
-                        dir.join("status.json").exists()
+                        record["ready"],
+                        record["exit"],
+                        record["runtime"]["phase"]
                     );
                 }
                 return Err("supervision transition timed out".into());
@@ -136,24 +141,42 @@ fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
 }
 
-/// Repeat the launch of a running lobby with a map ID, which only arenas get
-/// from the controller. The fixture server compares its environment with the
-/// record before it registers.
-async fn launch_with_a_map(running: &Path, announce: bool) -> Result {
+/// Repeat a fixture launch with an assigned map. The development run also
+/// checks the access of a real child launched without a delegated cgroup.
+/// `announce` selects whether the server warns its monitor of a slow save.
+async fn launch_with_a_map(running: &Path, development: bool, announce: bool) -> Result {
     let root = tempfile::tempdir()?;
-    let dir = root.path().join("1");
-    fs::create_dir(&dir)?;
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port();
     let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
+    let node = root.path().canonicalize()?;
+    let dir = node
+        .join("dev/instances")
+        .join(launch["instance"].as_str().ok_or("instance missing")?)
+        .join("1");
+    fs::create_dir_all(&dir)?;
+    let port = (23290..=23299)
+        .find(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .ok_or("no available probe port")?;
     assert!(launch["template"].is_string() && launch.get("map").is_none());
     launch["map"] = json!(MapId::generate());
     launch["requirements"]["writable"] = json!(true);
     launch["port"] = json!(port);
+    if development {
+        launch["requirements"]["development"] = json!(true);
+        launch["executable"] = json!(env::current_exe()?);
+        fs::write(node.join("forwarding.secret"), b"fixture")?;
+        let other = node.join("production/instances/other/data");
+        fs::create_dir_all(&other)?;
+        fs::write(other.join("private"), b"private")?;
+        fs::create_dir(dir.join("../data"))?;
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::symlink(&other, dir.join("../data/alias"))?;
+    }
     fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
     let mut config: toml::Table = toml::from_str(&fs::read_to_string(running.join("atoll.toml"))?)?;
     config["server"]["port"] = i64::from(port).into();
+    if development {
+        config["server"]["distro"] = "dev".into();
+    }
     config["server"]
         .as_table_mut()
         .ok_or("missing server configuration")?
@@ -187,6 +210,13 @@ async fn launch_with_a_map(running: &Path, announce: bool) -> Result {
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
     assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    if development {
+        assert_eq!(fs::read(dir.join("../data/probe"))?, b"local");
+        assert_eq!(
+            fs::read(node.join("production/instances/other/data/private"))?,
+            b"private"
+        );
+    }
     Ok(())
 }
 
@@ -509,8 +539,14 @@ async fn acceptance(scenario: Scenario) -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
-    launch_with_a_map(&dir, false).await?;
-    launch_with_a_map(&dir, true).await?;
+    launch_with_a_map(&dir, false, false).await?;
+    launch_with_a_map(&dir, false, true).await?;
+    #[cfg(target_os = "linux")]
+    if fixture::landlock_supported()? {
+        launch_with_a_map(&dir, true, true).await?;
+    } else {
+        println!("Landlock unavailable, skipping kernel isolation probe");
+    }
     let foreign = json!({"network_id":network, "node_id":node["id"], "instance_id":a.assignment.id,
         "generation":a.assignment.generation, "digest":BlobId::digest(b"unassigned")});
     assert!(
@@ -561,6 +597,36 @@ async fn acceptance(scenario: Scenario) -> Result {
     );
     assert!(health.total_memory_bytes > 0 && health.logical_cpus > 0);
     assert_eq!(health.cached_digests.len(), 2);
+    check_inventory_budget(health)?;
+    // A partial inventory must never withdraw a sibling's health lease.
+    let node_client = client(token)?;
+    let batch = OperationId::generate();
+    let mut updated = health.clone();
+    updated.cpu_millis += 1;
+    for offset in [0, 1] {
+        let mut sample = updated.clone();
+        sample.instances = vec![sample.instances[offset].clone()];
+        let page = json!({"batch": batch, "offset": offset, "more": offset == 0, "sample": sample});
+        if offset == 0 {
+            let mut gap = page.clone();
+            gap["offset"] = json!(1);
+            assert!(node_client.plan("node.heartbeat", &gap).await.is_err());
+        }
+        let plan = node_client.plan("node.heartbeat", &page).await?;
+        node_client
+            .apply::<Value>("node.heartbeat", &page, plan.plan_id, None)
+            .await?;
+        let rows = host
+            .owner
+            .read::<Vec<HealthSample>>("node.health", &reference)
+            .await?
+            .output;
+        let latest = rows.last().ok_or("missing assembled health")?;
+        assert_eq!(
+            &latest.heartbeat,
+            if offset == 0 { health } else { &updated }
+        );
+    }
     fs::write(dir.join("crash"), [])?;
     let crashed = Instant::now();
     let restarted = host
@@ -664,6 +730,7 @@ async fn acceptance(scenario: Scenario) -> Result {
         )
         .await?;
     }
+    dev_faults(&host, &store, &mut agent, network, runtime, configuration).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
@@ -685,6 +752,120 @@ async fn acceptance(scenario: Scenario) -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+// The lobby keeps its process and lease while another assignment cannot
+// receive a command, and while a malformed resolved template fails to start.
+async fn dev_faults(
+    lobby: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    network: NetworkId,
+    runtime: BlobId,
+    configuration: BlobId,
+) -> Result {
+    let owner = &lobby.owner;
+    let sibling = lobby
+        .instances()
+        .await?
+        .into_iter()
+        .find(|i| i.phase == Phase::Ready)
+        .ok_or("no serving lobby")?;
+    let path = lobby.dir(&sibling);
+    let pid = status(&path)?["pid"].clone();
+    let template = change(
+        owner,
+        "template.create",
+        json!({"network_id":network,"name":"workshop"}),
+    )
+    .await?;
+    change(owner, "template.publish", json!({
+        "network_id":network,"template_id":template["id"],
+        "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
+            "distro":"dev","capacity":{"players":4},
+            "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
+    })).await?;
+    let create = |name: &str| {
+        change(
+            owner,
+            "group.create",
+            json!({
+                "network_id":network,"name":name,"environment":"dev","kind":"dev","template_id":template["id"],"revision":1
+            }),
+        )
+    };
+    let group = create("workshop").await?;
+    let mut dev = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: lobby.root.clone(),
+    };
+    let ready = dev
+        .until(agent, |items| {
+            items
+                .iter()
+                .any(|i| i.phase == Phase::Ready && i.runtime.is_some())
+        })
+        .await?;
+    let a = &ready[0].assignment;
+    let command = dev.dir(&ready[0]).join("dev.json");
+    fs::create_dir(&command)?;
+    let mut target = dev.group.clone();
+    target["instance_id"] = json!(a.id);
+    target["generation"] = json!(a.generation);
+    change(owner, "dev.profile.stop", target.clone()).await?;
+    agent.tick().await?;
+    agent.heartbeat().await?;
+    assert_eq!(status(&path)?["pid"], pid);
+    assert!(command.is_dir());
+    fs::remove_dir(&command)?;
+    dev.until(agent, |items| {
+        items[0]
+            .runtime
+            .as_ref()
+            .and_then(|r| r.dev.as_ref())
+            .is_some_and(|r| r.sequence == 1)
+    })
+    .await?;
+    change(owner, "instance.drain", target).await?;
+    dev.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+
+    let next = create("bad-map").await?;
+    dev.group["group_id"] = next["id"].clone();
+    // Simulate control written by a version which validated before binding
+    // the map. A new publication with this combination is refused.
+    const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+    let id = template["id"].as_str().ok_or("missing template")?;
+    store.write(|tx| {
+        let mut state = tx
+            .get(DESIRED, &network)?
+            .ok_or_else(|| std::io::Error::other("missing network"))?
+            .value;
+        state["templates"][id]["revisions"]["1"]["map"] = json!(runtime);
+        tx.put(DESIRED, &network, &state, None)?;
+        Ok(())
+    })?;
+    let failed = dev
+        .until(agent, |items| items[0].phase == Phase::Failed)
+        .await?;
+    assert_eq!(
+        failed[0].transitions.last().map(|t| t.reason.as_str()),
+        Some("invalid_manifest")
+    );
+    agent.tick().await?;
+    agent.heartbeat().await?;
+    assert_eq!(status(&path)?["pid"], pid);
+    assert!(
+        lobby
+            .instances()
+            .await?
+            .iter()
+            .any(|i| i.assignment.id == sibling.assignment.id
+                && i.serving_runtime(Timestamp::now()).is_some())
+    );
     Ok(())
 }
 
@@ -777,6 +958,71 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
             && t.reason == atoll_node::MONITOR_LOST
     }));
     assert!(atoll_node::orphans(&host.root)?.is_empty());
+    Ok(())
+}
+
+fn check_inventory_budget(health: &atoll_control::Heartbeat) -> Result {
+    use atoll_control::{ArenaReport, DevReport, HeartbeatRequest, MatchReport, MobTally};
+    use atoll_types::{CallRequest, ContentId, Mode, PlanId};
+    let mut large = health.clone();
+    let mut sample = large.instances.remove(0);
+    let runtime = sample.runtime.as_mut().ok_or("missing runtime")?;
+    runtime.dev = Some(DevReport::default());
+    runtime.mobs = Some(
+        (0..64)
+            .map(|_| (ContentId::generate(), MobTally::default()))
+            .collect(),
+    );
+    runtime.arena = Some(ArenaReport {
+        capacity: 32,
+        last_command: None,
+        matches: (1..=32)
+            .map(|id| MatchReport {
+                id,
+                map: "m".repeat(64),
+                revision: u32::MAX.into(),
+                state: "running".into(),
+                resets: u32::MAX.into(),
+                players: 100,
+            })
+            .collect(),
+    });
+    assert!(serde_json::to_vec(runtime)?.len() > 8192);
+    large.instances = (0..96)
+        .map(|_| {
+            sample.instance_id = atoll_types::InstanceId::generate();
+            sample.clone()
+        })
+        .collect();
+    let expected = large.instances.clone();
+    let mut received = 0;
+    let pages = large.requests()?;
+    assert!(pages.len() > 1);
+    for page in pages {
+        let call = CallRequest {
+            input: serde_json::to_value(&page)?,
+            mode: Mode::Apply,
+            plan_id: Some(PlanId::generate()),
+            idempotency_key: Some(OperationId::generate()),
+            cursor: None,
+        };
+        assert!(serde_json::to_vec(&call)?.len() < 256 * 1024);
+        let HeartbeatRequest::Page { offset, sample, .. } = page else {
+            return Err("expected a paged inventory".into());
+        };
+        assert_eq!(offset, received);
+        for entry in sample.instances {
+            assert_eq!(entry.instance_id, expected[received].instance_id);
+            assert!(
+                entry.ready
+                    && entry
+                        .runtime
+                        .is_some_and(|r| r.mobs.is_none() && r.arena.is_some())
+            );
+            received += 1;
+        }
+    }
+    assert_eq!(received, expected.len());
     Ok(())
 }
 

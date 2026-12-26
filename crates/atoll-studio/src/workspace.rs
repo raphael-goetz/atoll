@@ -168,6 +168,14 @@ fn destinations(
     }
     crate::assistant::settings::navigation(network, catalog, &mut links);
     crate::integrations::navigation(network, catalog, &mut links);
+    if network.is_none() && crate::retention::available(catalog) {
+        links.push(Destination {
+            name: "Data retention".into(),
+            href: crate::retention::route().to_string(),
+            icon: Glyph::Settings,
+            count: None,
+        });
+    }
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
@@ -289,6 +297,7 @@ pub(super) fn Workspace(
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
         Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
+        Route::RetentionSettings { .. } => ("Data retention", crate::retention::route()),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
             ("Server groups", Route::groups(network))
         }
@@ -325,6 +334,7 @@ pub(super) fn Workspace(
             | Route::PlayerStats { .. }
             | Route::TernSettings { .. }
             | Route::IntegrationSettings { .. }
+            | Route::RetentionSettings { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

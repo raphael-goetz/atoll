@@ -165,8 +165,9 @@ pub struct ReleaseIndex {
 }
 
 type ProjectMap = (String, MapId);
-const INDEX: Table<ProjectMap, ReleaseIndex> = Table::new("world.release_index", 1);
-const RELEASES: Table<(String, MapId, MapReleaseId), MapRelease> = Table::new("world.releases", 1);
+pub(crate) const INDEX: Table<ProjectMap, ReleaseIndex> = Table::new("world.release_index", 1);
+pub(crate) const RELEASES: Table<(String, MapId, MapReleaseId), MapRelease> =
+    Table::new("world.releases", 1);
 
 pub(crate) fn release(
     tx: &impl ReadTransaction,

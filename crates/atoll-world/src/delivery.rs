@@ -90,6 +90,17 @@ impl MapStore {
         objects: Vec<Vec<u8>>,
         destination: &Path,
     ) -> Result<(Vec<[i32; 3]>, Placements)> {
+        let (spawns, metadata) = Self::restore_arena_metadata(revision, objects, destination)?;
+        Ok((spawns, metadata.placements))
+    }
+
+    /// Restore the same verified tree and return its gameplay metadata, including
+    /// the volumes a developer can inspect in the running match.
+    pub fn restore_arena_metadata(
+        revision: BlobId,
+        objects: Vec<Vec<u8>>,
+        destination: &Path,
+    ) -> Result<(Vec<[i32; 3]>, crate::MapMetadata)> {
         if destination.try_exists()?
             || destination.is_symlink()
             || objects.len() > ARENA_MAP_OBJECTS
@@ -122,6 +133,6 @@ impl MapStore {
             spawns.push(spawn.position.xyz.map(|value| value.floor() as i32));
         }
         maps.write_snapshot(&maps.manifest(revision)?, destination)?;
-        Ok((spawns, metadata.placements))
+        Ok((spawns, metadata))
     }
 }

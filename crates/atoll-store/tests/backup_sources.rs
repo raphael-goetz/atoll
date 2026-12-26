@@ -223,6 +223,44 @@ fn a_source_link_is_refused_even_when_an_ancestor_changes_after_listing() -> Tes
 }
 
 #[test]
+fn temporary_uploads_and_their_handles_stay_out_of_a_backup_before_collection() -> TestResult {
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
+    use serde_json::{Value, json};
+
+    const FILES: Table<str, Value> = Table::new("uploads.files", 1);
+    let root = tempfile::tempdir()?;
+    let (store, repo, options, key) = fixture(root.path())?;
+    let uploads = store.blobs().uploads()?;
+    let erased = uploads.put(b"unreferenced transfer")?;
+    let pending = uploads.put(b"shared bytes")?;
+    let published = store.blobs().put(b"shared bytes")?;
+    assert_eq!(pending, published);
+    store.write(|tx| {
+        tx.put(FILES, "erased", &json!({"done":{"blob":erased}}), Some(0))?;
+        tx.put(
+            FILES,
+            "active",
+            &json!({"parts":[{"blob":pending}]}),
+            Some(0),
+        )?;
+        tx.delete(FILES, "erased", None)
+    })?;
+    // Erasure unpins the first upload immediately. The ten-minute grace
+    // period still leaves its bytes on disk when the snapshot is taken.
+    assert!(uploads.contains(erased));
+    let generation = store.backup(&repo, &options)?;
+    let target = root.path().join("restored");
+    repo.restore(Some(&generation.id), &key, &target)?;
+    assert!(!target.join("blobs/uploads").exists());
+    let restored = Store::open(&target)?;
+    assert!(restored.read(|tx| tx.scan(FILES))?.is_empty());
+    assert_eq!(restored.blobs().get(published)?, b"shared bytes");
+    assert!(store.read(|tx| tx.get(FILES, "active"))?.is_some());
+    assert!(uploads.contains(pending));
+    Ok(())
+}
+
+#[test]
 fn delivered_commands_and_accepted_rounds_can_disappear_during_backup() -> TestResult {
     use atoll_store::{Table, WriteTransaction};
     use serde_json::{Value, json};

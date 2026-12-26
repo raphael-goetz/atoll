@@ -5,10 +5,14 @@
 
 #[path = "up/client_rollout.rs"]
 mod client_rollout;
+#[path = "up/dev.rs"]
+mod dev;
 #[path = "up/live.rs"]
 mod live;
 #[path = "up/recovery.rs"]
 mod recovery;
+#[path = "up/redaction.rs"]
+mod redaction;
 #[path = "up/scenes.rs"]
 mod scenes;
 mod support;
@@ -2027,13 +2031,20 @@ fn free_ports(range: std::ops::Range<u16>) -> Result<String> {
     Ok(format!("{first}-{}", first + 4))
 }
 
+fn template_named<'a>(templates: &'a [Value], name: &str) -> Result<&'a Value> {
+    templates
+        .iter()
+        .find(|t| t["name"] == name)
+        .with_context(|| format!("missing {name} template"))
+}
+
 /// Start a group of one flat development server with this release. It runs the
 /// lobby's bundled runtime under another distro.
 async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Ready> {
     let network = json!(ready.network_id);
     let id = json!({"network_id": network});
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let revisions = templates[0]["revisions"].as_object();
+    let revisions = template_named(&templates, "lobby")?["revisions"].as_object();
     let mut manifest = revisions
         .and_then(|all| all.values().find(|m| m["content_release"] == release))
         .context("no lobby revision with the release")?
@@ -2475,7 +2486,7 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
 
     // The arena reuses the lobby's bundled runtime under another distro.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let mut manifest = templates[0]["revisions"]["1"].clone();
+    let mut manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     manifest["distro"] = json!("arena");
     manifest["capacity"] = json!({"players": 8, "matches": 1});
     let network_id = &id["network_id"];
@@ -2668,7 +2679,7 @@ async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Resul
 async fn arcade_group(staff: &Client, ready: &Ready) -> Result<Ready> {
     let id = json!({"network_id": ready.network_id});
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let manifest = templates[0]["revisions"]["1"].clone();
+    let manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     let template = replanned(
         staff,
         "template.create",
@@ -3009,7 +3020,7 @@ async fn survival_with_stool(
 
     // The lobby's runtime also runs the survival profile. Its worlds persist.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let mut manifest = templates[0]["revisions"]["1"].clone();
+    let mut manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     manifest["distro"] = json!("survival");
     manifest["world"] = json!("writable");
     if let Some(data) = fast_checkpoints {
@@ -3451,8 +3462,9 @@ async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()
 
     // The operation that the reply names: it starts a server of this group.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let lobby = templates[0]["id"].clone();
-    let manifest = templates[0]["revisions"]["1"].clone();
+    let starter = template_named(&templates, "lobby")?;
+    let lobby = starter["id"].clone();
+    let manifest = starter["revisions"]["1"].clone();
     let network_id = json!(ready.network_id);
     let input = json!({"network_id": network_id, "name": "arcade"});
     let template = replanned(&staff, "template.create", input).await?;
@@ -3846,8 +3858,44 @@ async fn backup_status(owner: &Client) -> Result<Value> {
     .context("waiting for the scheduled backup")?
 }
 
-/// CL-039 and CL-041. Compare the bot's last saved writes with what it sees
-/// after recovery. Report both times without turning CI speed into a test.
+// Open only a stopped installation. Verification follows each release back
+// through its revisions and schemas, and checks the bytes at every address.
+struct KrakenHistory {
+    editorial: atoll_store::BlobId,
+    checksum: atoll_store::BlobId,
+    mutations: Vec<atoll_store::BlobId>,
+}
+
+fn kraken_digests(data: &Path, network: NetworkId) -> Result<KrakenHistory> {
+    let cms = atoll_kraken::Kraken::new(Store::open(data)?, network);
+    ensure!(cms.release_history("dev", 2, None)?.items.len() == 2);
+    ensure!(cms.schema("atoll.font", 1)?.is_some());
+    let archive = cms.export_history()?;
+    archive.verify(network)?;
+    let mut mutations = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = cms.mutation_history(50, cursor.as_ref())?;
+        for change in page.items {
+            mutations.push(atoll_store::BlobId::digest(&serde_json::to_vec(&change)?));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    ensure!(!mutations.is_empty());
+    mutations.reverse();
+    Ok(KrakenHistory {
+        editorial: archive.digest,
+        checksum: archive.checksum,
+        mutations,
+    })
+}
+
+/// CL-039, CL-041 and KR-045. Compare the bot's last saved writes with what
+/// it sees after recovery, and Kraken's releases, schemas and history with
+/// the source. Report both times without turning CI speed into a test.
 #[tokio::test]
 async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -3862,6 +3910,18 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let (network, ready) = Network::start_with_args(&data, true, &args).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+    // Keep an older manifest as well as the active release.
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    publish_entry(
+        &staff,
+        "hub:greeting",
+        "atoll.message",
+        json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Welcome"}, "packaged": "Welcome"},
+        }),
+    )
+    .await?;
     let survival = survival_with_stool(&ready, &staff, Some(&data)).await?;
     let staff_password = OperationId::generate().to_string();
     change(
@@ -3967,6 +4027,7 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     let lost = last_recovered_write.elapsed();
     network.hard_stop().await?;
     drop(bot);
+    let original = kraken_digests(&data, ready.network_id)?;
 
     // Destroy the installation.
     fs::remove_dir_all(&data)?;
@@ -4002,6 +4063,15 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     ensure!(
         report["generation"] == verified["generation"] && report["worlds"] == 1,
         "{report}"
+    );
+    let recovered = kraken_digests(&restored, ready.network_id)?;
+    assert_eq!(
+        recovered.editorial, original.editorial,
+        "Kraken schemas, revisions, reviews or releases changed"
+    );
+    assert_eq!(
+        recovered.checksum, original.checksum,
+        "Kraken mutation history changed during restore"
     );
     recovery::check_files(&restored.join(&world))?;
     let (network, again) = Network::start_with_args(&restored, true, &args).await?;
@@ -4044,6 +4114,14 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
         );
     }
     network.shutdown().await?;
+    // Starting the host can append mutations. Every original row must
+    // survive unchanged and in order.
+    let restarted = kraken_digests(&restored, again.network_id)?;
+    assert_eq!(restarted.editorial, original.editorial);
+    ensure!(
+        restarted.mutations.starts_with(&original.mutations),
+        "Kraken lost or rewrote history on startup"
+    );
 
     let again = atoll()
         .args(["restore", "--json", "--repository"])
@@ -4815,6 +4893,68 @@ async fn game_server(staff: &Client, network: &NetworkId, component: &Value) -> 
     .context("waiting for the game's server")?
 }
 
+// A pushed component can be tried before a rollout. The process and its
+// template pin must survive the change, and game.get must follow the runtime.
+async fn reload_game(staff: &Client, network: NetworkId, game: &Value) -> Result<()> {
+    let group = json!({"network_id": network, "group_id": game["group_id"]});
+    let source = timeout(WAIT, async {
+        loop {
+            let rows = staff
+                .read::<Vec<Value>>("instance.list", &group)
+                .await?
+                .output;
+            if let Some(server) = rows
+                .into_iter()
+                .find(|row| row["phase"] == "ready" && row["runtime"]["dev"]["build"].is_string())
+            {
+                return anyhow::Ok(server);
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the game's development server")??;
+    ensure!(source["runtime"]["dev"]["build"] != game["component"]);
+    let target = json!({
+        "network_id": network,
+        "group_id": game["group_id"],
+        "instance_id": source["id"],
+        "generation": source["generation"],
+    });
+    let mut request = target.clone();
+    request["key"] = json!("hill");
+    let command = replanned(staff, "game.reload", request).await?;
+    timeout(WAIT * 3, async {
+        loop {
+            let report = staff
+                .read::<Value>("dev.profile.get", &target)
+                .await?
+                .output;
+            if report["sequence"] == command["sequence"] {
+                ensure!(
+                    report["accepted"] == true && report["build"] == game["component"],
+                    "{report}"
+                );
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the replacement game")??;
+    let active = game_server(staff, &network, &game["component"]).await?;
+    ensure!(
+        active["servers"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| {
+                row["instance"] == source["id"]
+                    && row["revision"] == source["revision"]
+                    && row["component"] == game["component"]
+            }))
+    );
+    Ok(())
+}
+
 async fn game_report(staff: &Client) -> Result<Value> {
     let job = change(staff, "game.test", json!({"key": "hill"})).await?;
     timeout(Duration::from_secs(600), async {
@@ -4865,14 +5005,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     }
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
-    let first = (22_900_u16..23_000)
-        .step_by(5)
-        .find(|first| {
-            (*first..first + 5)
-                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
-        })
-        .context("no free block of ports")?;
-    let range = format!("{first}-{}", first + 4);
+    let range = free_ports(23_200..23_290)?;
     let (mut command, fixture) = up(dir.path(), true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
@@ -5094,6 +5227,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         "{game}"
     );
     ensure!(staff.plan("game.publish", &hill).await.is_err());
+    reload_game(&staff, ready.network_id, &game).await?;
     let report = game_report(&staff).await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     ensure!(report["report"]["suite"] == "author", "{report}");

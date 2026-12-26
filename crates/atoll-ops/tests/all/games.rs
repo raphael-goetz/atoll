@@ -1091,6 +1091,287 @@ async fn a_cancelled_test_ends_its_run() {
 }
 
 #[tokio::test]
+async fn a_reload_pins_only_the_reviewed_build_for_this_running_generation() {
+    use atoll_control::{DEV_CAPABILITY, DevReport, Manifest, RuntimePhase, RuntimeReport};
+
+    let f = Fixture::new().await;
+    let (node, credential) = f.servers(false).await;
+    let network = f.network();
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let deployed = f.change("game.deploy", json!({"key": "hill"})).await;
+    let mut host = f.agent();
+    host.ctx.principal = Principal::new("node", ["node.assignments", "node.report"]).authenticated(
+        PrincipalKind::Node,
+        credential,
+        TestHost,
+    );
+    host.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let poll = json!({"network_id": network, "node_id": node});
+    let snapshot = host.read("node.assignments", poll.clone()).await;
+    let server = &snapshot["assignments"][0];
+    let manifest: Manifest = serde_json::from_value(server["manifest"].clone()).unwrap();
+    assert_eq!(manifest.distro, "dev");
+    let target = json!({
+        "network_id": network, "instance_id": server["id"], "generation": server["generation"],
+        "group_id": server["group_id"], "key": "hill",
+    });
+    let mut limited = f.agent();
+    limited.ctx.principal = Principal::new(
+        &f.ctx.principal.id,
+        ["network.write", "network.read", "maps.read", "content.read"],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    limited.ctx.principal.scope = f.ctx.principal.scope.clone();
+    for mode in [Mode::DryRun, Mode::Plan] {
+        for (operation, input) in [
+            ("game.deploy", json!({"key": "hill"})),
+            ("game.reload", target.clone()),
+        ] {
+            let error = limited.call(operation, mode, &input).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Forbidden);
+        }
+    }
+    for phase in ["preparing", "starting", "ready"] {
+        host.change(
+            "node.report",
+            json!({
+                "network_id": network, "node_id": node, "instance_id": server["id"],
+                "generation": server["generation"], "phase": phase, "reason": "observed",
+                "map": (phase == "ready").then_some(manifest.map),
+            }),
+        )
+        .await;
+    }
+
+    let bytes = b"component after a push";
+    let digest = BlobId::digest(bytes);
+    let upload = f.upload(bytes).await;
+    f.change(
+        "game.build.push",
+        json!({"key": "hill", "upload": upload, "digest": digest}),
+    )
+    .await;
+    let mut runtime = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        capabilities: manifest.required_capabilities,
+        map: manifest.map,
+        connection_limit: manifest.capacity.players,
+        participant_limit: manifest.capacity.players,
+        connections: Some(0),
+        participants: Some(0),
+        dev: Some(DevReport {
+            build: Some(deployed["component"].as_str().unwrap().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    runtime.capabilities.insert(DEV_CAPABILITY.into());
+    runtime.metrics.tick_count = 2;
+    let mut heartbeat = json!({
+        "network_id": network, "node_id": node, "generation": snapshot["generation"],
+        "architecture": "test", "labels": [], "logical_cpus": 4,
+        "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
+        "cached_digests": [], "instances": [{
+            "instance_id": server["id"], "generation": server["generation"],
+            "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+            "attempts": 1, "limits_enforced": false, "runtime": runtime,
+        }]
+    });
+    let runtime = &mut heartbeat["instances"][0]["runtime"];
+    runtime["arena"] = json!({"capacity":1, "matches":[{
+        "id":4, "map":manifest.map, "revision":1, "state":"running", "players":2, "resets":3
+    }]});
+    runtime["dev"]["rounds"] = json!([{"match_id":4,"round":7,"build":deployed["component"]}]);
+    runtime["connections"] = json!(2);
+    runtime["metrics"]["players"] = json!(2);
+    host.change("node.heartbeat", heartbeat.clone()).await;
+    let mut live = target.clone();
+    live["match_id"] = json!(4);
+    let reviewed: Plan =
+        serde_json::from_value(f.call("game.reload", Mode::Plan, &live).await.unwrap()).unwrap();
+    assert_eq!(reviewed.impact.approvals, ["ops.production"]);
+    assert_eq!(reviewed.impact.affected_players, Some(2));
+    let restart = &reviewed.impact.changes["development"]["action"]["reload"]["restart"];
+    assert_eq!(restart["guest"]["round"], 7);
+    assert_eq!(restart["resets"], 3);
+    let apply = Call {
+        mode: Mode::Apply,
+        input: live,
+        plan_id: Some(reviewed.plan_id),
+    };
+    assert_eq!(
+        f.ops
+            .dispatch(&f.ctx.fresh(), "game.reload", apply.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    heartbeat["instances"][0]["runtime"]["dev"]["rounds"][0]["round"] = json!(8);
+    host.change("node.heartbeat", heartbeat).await;
+    let approved = f.ctx.fresh().with_approval(&reviewed, &f.ctx.principal);
+    assert_eq!(
+        f.ops
+            .dispatch(&approved, "game.reload", apply)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+
+    let fetch = json!({"network_id": network, "node_id": node, "instance_id": server["id"],
+        "generation": server["generation"], "digest": digest});
+    let denied = host
+        .call("node.artifact", Mode::DryRun, &fetch)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let mut ambiguous = target.clone();
+    ambiguous["revision"] = json!(1);
+    assert_eq!(
+        f.refused("game.reload", ambiguous).await.code,
+        ErrorCode::InvalidInput
+    );
+    let mut unknown = target.clone();
+    unknown["force"] = json!(true);
+    assert_eq!(
+        f.refused("game.reload", unknown).await.code,
+        ErrorCode::InvalidInput
+    );
+    let command = f.agent().confirmed(&f, "game.reload", target.clone()).await;
+    assert_eq!(command["action"]["reload"]["build"], json!(digest));
+    let work = host.read("node.assignments", poll).await;
+    assert_eq!(work["assignments"][0]["dev_command"], command);
+    assert_eq!(work["assignments"][0]["revision"], deployed["revision"]);
+    assert_eq!(
+        host.read("node.artifact", fetch.clone()).await,
+        STANDARD.encode(bytes)
+    );
+    let mut stale = fetch;
+    stale["generation"] = json!(0);
+    assert!(
+        host.call("node.artifact", Mode::DryRun, &stale)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.refused("game.reload", target).await.code,
+        ErrorCode::Conflict
+    );
+}
+
+#[tokio::test]
+async fn a_reload_uses_only_the_secrets_that_the_server_got_at_its_start() {
+    use atoll_control::{DEV_CAPABILITY, DevReport, Manifest, RuntimePhase, RuntimeReport};
+
+    let f = Fixture::new().await;
+    let (node, credential) = f.servers(false).await;
+    let network = f.network();
+    let mut host = f.agent();
+    host.ctx.principal = Principal::new("node", ["node.assignments", "node.report"]).authenticated(
+        PrincipalKind::Node,
+        credential,
+        TestHost,
+    );
+    host.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let poll = json!({"network_id": network, "node_id": node});
+    let snapshot = host.read("node.assignments", poll.clone()).await;
+    let mut heartbeat = json!({
+        "network_id": network, "node_id": node, "generation": snapshot["generation"],
+        "service_secrets": true, "architecture": "test", "labels": [], "logical_cpus": 4,
+        "total_memory_bytes": 4096, "available_memory_bytes": 2048, "cpu_millis": 0,
+        "cached_digests": [], "instances": [],
+    });
+    host.change("node.heartbeat", heartbeat.clone()).await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    let push = async |bytes: &'static [u8], secrets: Value| {
+        let input = json!({
+            "key": "hill", "upload": f.upload(bytes).await, "digest": BlobId::digest(bytes),
+            "capabilities": ["secrets"], "secrets": secrets,
+        });
+        f.change("game.build.push", input).await;
+    };
+    // The deployment grants one of the two names that its build asks for.
+    push(b"component one", json!(["signing", "optional"])).await;
+    f.test("hill").await;
+    let deploy = json!({"key": "hill", "secrets": ["signing"]});
+    let deployed = f.change("game.deploy", deploy).await;
+
+    let snapshot = host.read("node.assignments", poll).await;
+    let server = &snapshot["assignments"][0];
+    let manifest: Manifest = serde_json::from_value(server["manifest"].clone()).unwrap();
+    assert_eq!(manifest.secrets, ["signing"]);
+    for phase in ["preparing", "starting", "ready"] {
+        host.change(
+            "node.report",
+            json!({
+                "network_id": network, "node_id": node, "instance_id": server["id"],
+                "generation": server["generation"], "phase": phase, "reason": "observed",
+                "map": (phase == "ready").then_some(manifest.map),
+            }),
+        )
+        .await;
+    }
+    let mut runtime = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        capabilities: manifest.required_capabilities,
+        map: manifest.map,
+        connection_limit: manifest.capacity.players,
+        participant_limit: manifest.capacity.players,
+        connections: Some(0),
+        participants: Some(0),
+        dev: Some(DevReport {
+            build: Some(deployed["component"].as_str().unwrap().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    runtime.capabilities.insert(DEV_CAPABILITY.into());
+    runtime.metrics.tick_count = 2;
+    heartbeat["generation"] = snapshot["generation"].clone();
+    heartbeat["instances"] = json!([{
+        "instance_id": server["id"], "generation": server["generation"],
+        "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+        "attempts": 1, "limits_enforced": false, "runtime": runtime,
+    }]);
+    host.change("node.heartbeat", heartbeat).await;
+    let target = json!({
+        "network_id": network, "instance_id": server["id"], "generation": server["generation"],
+        "group_id": server["group_id"], "key": "hill",
+    });
+
+    push(b"component two", json!(["signing", "payments"])).await;
+    let error = f.refused("game.reload", target.clone()).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("payments"), "{error}");
+
+    // New code that reads a granted value needs the grant of a deployment.
+    push(b"component three", json!(["signing", "optional"])).await;
+    let error = f
+        .agent()
+        .call("game.reload", Mode::DryRun, &target)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let plan = f.call("game.reload", Mode::DryRun, &target).await.unwrap();
+    assert_eq!(plan["changes"]["secrets"], json!(["signing"]));
+    let published = &plan["changes"]["publish_template_revision"];
+    assert_eq!(
+        published["template"]["manifest"]["secrets"],
+        json!(["signing"])
+    );
+
+    push(b"component four", json!([])).await;
+    let plan = f
+        .agent()
+        .call("game.reload", Mode::DryRun, &target)
+        .await
+        .unwrap();
+    assert_eq!(plan["changes"]["secrets"], json!([]));
+}
+
+#[tokio::test]
 async fn a_development_server_keeps_its_results_apart() {
     let f = Fixture::new().await;
     f.servers(false).await;

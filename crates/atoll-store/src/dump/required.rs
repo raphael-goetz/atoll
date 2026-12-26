@@ -19,6 +19,8 @@ pub(crate) struct Required {
     keys: BTreeSet<&'static str>,
     /// The catalog keeps this high water mark even after deleting a row.
     pub(crate) erasure_revision: u64,
+    /// Receipts for world handoffs still outstanding at the snapshot boundary.
+    pub(crate) pending_world: BTreeMap<String, crate::backup::Erasure>,
 }
 
 // Keep in step with atoll-control's Manifest::retained_blobs, including old

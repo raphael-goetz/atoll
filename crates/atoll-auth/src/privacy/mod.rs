@@ -6,19 +6,31 @@
 //! Owners check [Retention::disposition] in erasure, preview and enforcement,
 //! including for indexes and derived data. See `docs/architecture/privacy.md`.
 
+mod admission;
 mod appeals;
+mod assets;
 mod cases;
 mod chat;
+mod console;
 mod edits;
 mod files;
 mod handlers;
 mod integrations;
+#[cfg(test)]
+mod inventory;
+mod maps;
+mod replay;
 mod results;
 mod retention;
 mod sanctions;
 mod support;
+mod uploads;
+mod webhooks;
+mod world;
 
+use atoll_control::server_privacy::Mounts;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use atoll_ops::{
     Context, Preview, PrincipalKind, RegistrationError,
@@ -32,7 +44,7 @@ use serde_json::{Value, json};
 use crate::{Service, accounts, agent, audit, forbidden, global_staff, players, preview, roles};
 
 pub(crate) use retention::audit_cutoff;
-pub use retention::{Disposition, Retention};
+pub use retention::{Disposition, Retention, restore_review_until};
 
 /// Verified identity. Only a confirmed installation link can supply an account.
 #[derive(Clone, Copy)]
@@ -86,10 +98,17 @@ impl Default for Registry {
             atoll_chat::privacy::TABLES,
             atoll_social::privacy::TABLES,
             atoll_control::privacy::TABLES,
+            atoll_control::admission_privacy::TABLES,
+            atoll_control::console_privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
+            atoll_ops::assets::privacy::TABLES,
+            privacy::webhooks::TABLES,
+            privacy::maps::TABLES,
+            atoll_ops::uploads::privacy::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
+            world::TABLES,
             atoll_store::edits::TABLES,
             atoll_store::insights::TABLES,
         ]
@@ -214,14 +233,71 @@ fn target(
             accounts::privacy::erasable(tx, id)?;
         }
     }
-    Ok(Target {
+    let who = Target {
         subject,
         reference,
         account,
-    })
+    };
+    if erase {
+        admission::erasable(tx, who)?;
+        maps::erasable(tx, who)?;
+    }
+    Ok(who)
+}
+
+fn erasure_impact(
+    tx: &impl ReadTransaction,
+    who: Target,
+    current: Option<JobId>,
+    preview: &mut Preview,
+) -> Result<(), ApiError> {
+    use crate::credentials::privacy::Class;
+
+    let (removed, cancelled) = privacy::affected_jobs(tx, who.reference, who.account, current)?;
+    let (account, sessions, tokens, drafts) = match who.account {
+        Some(id) => (
+            tx.get(accounts::ACCOUNTS, &id)?.map(|row| row.value),
+            Class::Sessions.affected(tx, id)?,
+            Class::Delegations.affected(tx, id)?,
+            atoll_kraken::privacy::discarded_drafts(tx, id)?,
+        ),
+        None => (None, vec![], vec![], vec![]),
+    };
+    preview.impact.changes["all_networks"] = json!({
+        "delete_installation_account": account.is_some(),
+        "remove_role_assignments": account.as_ref().map_or(0, |a| a.assignments.len()),
+        "delete_sessions": sessions.len(),
+        "delete_delegated_credentials": tokens.len(),
+        "discard_unfinished_drafts": drafts.len(),
+        "delete_jobs": removed.len(),
+        "cancel_other_jobs": cancelled.len(),
+    });
+    let access = account.map(|a| (a.state, a.assignments));
+    preview.observed = json!([
+        preview.observed,
+        access,
+        sessions,
+        tokens,
+        drafts,
+        removed,
+        cancelled
+    ]);
+    Ok(())
 }
 
 impl privacy::Service for Engine {
+    fn prepare(&self, ctx: &Context) -> Result<Context, ApiError> {
+        let network = ctx
+            .principal
+            .scope
+            .strip_prefix("network:")
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(forbidden)?;
+        Ok(ctx
+            .clone()
+            .with_service(world::prepare(store(ctx)?, network)?))
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -230,6 +306,19 @@ impl privacy::Service for Engine {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let target = target(tx, ctx, input, erase)?;
+        // Planning runs on a snapshot. Apply and publication bring the
+        // preflight leases in their context before they acquire the writer.
+        let network = target.subject.network;
+        let mounts = match ctx.service::<Arc<Mounts>>() {
+            Ok(mounts) => mounts.clone(),
+            Err(_) if ctx.committing_plan().is_none() && ctx.service::<JobRef>().is_err() => {
+                world::prepare(store(ctx)?, network)?
+            }
+            Err(error) => return Err(error),
+        };
+        let roots = mounts
+            .checked(tx, network)
+            .map_err(|_| crate::conflict("Node enrollment changed"))?;
         let names: Vec<_> = self.0.sources.iter().map(|s| s.name).collect();
         let (version, policy) = retention::policy(tx)?;
         let mut result = preview(
@@ -239,12 +328,21 @@ impl privacy::Service for Engine {
                 target.reference,
                 target.account,
                 version,
-                names
+                names,
+                roots
             ]),
-            json!({"erase":erase,"sources":names,"reason":input.reason,
+            json!({"erase":erase,"sources":names,"reason":input.reason,"detached_nodes":roots.detached,
                 "linked_account":target.account.is_some(),"revoke_sessions":erase,
                 "backup_days":policy.backups,"export_hours":policy.export_hours}),
         );
+        if erase {
+            erasure_impact(
+                tx,
+                target,
+                ctx.service::<JobRef>().ok().map(|job| job.job_id),
+                &mut result,
+            )?;
+        }
         result.impact.affected_players = Some(1);
         Ok(result)
     }
@@ -258,24 +356,63 @@ impl privacy::Service for Engine {
     ) -> Result<Step, ApiError> {
         let job = ctx.service::<JobRef>()?.job_id;
         let store = store(ctx)?;
-        let index = if checkpoint.is_null() {
-            0
+        let (index, cursor) = if checkpoint.is_null() {
+            (0, None)
+        } else if checkpoint.is_array() && erase {
+            serde_json::from_value(checkpoint.clone()).map_err(|_| unavailable())?
         } else {
-            serde_json::from_value(checkpoint).map_err(|_| unavailable())?
+            (
+                serde_json::from_value(checkpoint.clone()).map_err(|_| unavailable())?,
+                None,
+            )
         };
         let sources = &self.0.sources;
         if index == sources.len() {
             return if erase {
-                Ok(Step::Ready(Value::Null))
+                replay::prepare(&self.0, ctx, input, job, index)
             } else {
                 files::assemble(store, job, input.locale, sources)
             };
         }
         let source = sources.get(index).ok_or_else(unavailable)?;
         let now = Timestamp::now();
-        let (who, section) = store.read(|tx| {
+        let mut more = None;
+        let pending = store.read(|tx| {
             let who = target(tx, ctx, input, erase)?;
+            if !erase && files::staged(tx, ctx, who, job, source.name)? {
+                return Ok(None);
+            }
             let limits = Retention::load(tx, now)?;
+            if source.name == world::NAME {
+                let before = if erase {
+                    cursor
+                } else {
+                    files::resume(tx, job)?
+                };
+                let names = players::known_names(tx, who.subject)?;
+                let mounts = Mounts::open(tx, who.subject.network)?;
+                let (rows, after) = mounts.page(
+                    tx,
+                    &console::subject(who, &names),
+                    world::limits(&limits)?,
+                    !erase,
+                    before,
+                )?;
+                more = after;
+                let section = (!erase && !rows.is_empty())
+                    .then(|| (source.redact)(who, Value::Array(rows)))
+                    .transpose()?;
+                return Ok((!erase).then_some((
+                    who,
+                    files::Section {
+                        name: source.name,
+                        section,
+                        installation: Some(mounts.checked(tx, who.subject.network)?),
+                        before,
+                        after,
+                    },
+                )));
+            }
             let found = (source.discover)(tx, who)?;
             let section = if !erase && found {
                 (source.export)(tx, who, &limits)?
@@ -284,10 +421,39 @@ impl privacy::Service for Engine {
             } else {
                 None
             };
-            Ok((who, section))
-        })?;
-        if !erase {
-            files::stage(store, ctx, input, who, job, source.name, section)?;
+            Ok((!erase).then_some((
+                who,
+                files::Section {
+                    name: source.name,
+                    section,
+                    installation: None,
+                    before: None,
+                    after: None,
+                },
+            )))
+        });
+        let pending = match pending {
+            Err(atoll_store::Error::Io(_)) if source.name == world::NAME => {
+                // A temporarily missing volume must not burn the retry budget.
+                return Ok(Step::Yield {
+                    checkpoint,
+                    retry_after: std::time::Duration::from_secs(5),
+                });
+            }
+            other => other?,
+        };
+        if let Some((who, section)) = pending {
+            files::stage(store, ctx, input, who, job, section)?;
+        }
+        if let Some(next) = more {
+            return Ok(Step::Yield {
+                checkpoint: if erase {
+                    json!([index, next])
+                } else {
+                    json!(index)
+                },
+                retry_after: std::time::Duration::ZERO,
+            });
         }
         let completed = index + 1;
         Ok(Step::Progress {
@@ -306,16 +472,12 @@ impl privacy::Service for Engine {
     ) -> Result<(), ApiError> {
         let job = ctx.service::<JobRef>()?.job_id;
         let who = target(tx, ctx, input, erase)?;
-        let limits = Retention::load(tx, Timestamp::now())?;
         if erase {
-            // Discovery is resumable. All irreversible effects share this fenced
-            // transaction with the receipt, so no partial erasure can commit.
-            for source in &self.0.sources {
-                (source.erase)(tx, who, &limits, job)?;
-            }
-            files::schedule_backup_expiry(tx, who, job, &limits)?;
+            replay::record(&self.0, ctx, tx, who, job, input.reason)?;
         } else {
-            files::publish(store(ctx)?, tx, job, ready, &limits)?;
+            let mut limits = Retention::load(tx, Timestamp::now())?;
+            limits.mounts = Some(ctx.service::<Arc<Mounts>>()?.clone());
+            files::publish(store(ctx)?, ctx, tx, who, job, ready, &limits)?;
         }
         retention::outcome(tx, ctx, input, erase, job)
     }

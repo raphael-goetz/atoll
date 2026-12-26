@@ -46,6 +46,8 @@ pub struct ArenaMap {
     pub spawns: Vec<[i32; 3]>,
     /// Models placed in the map, by their permanent name.
     pub placements: BTreeMap<String, Placement>,
+    /// Protected volumes from the same verified revision as the terrain.
+    pub regions: BTreeMap<String, atoll_world::ProtectedRegion>,
 }
 
 impl ArenaMap {
@@ -75,9 +77,9 @@ impl ArenaMap {
             .map(|value| STANDARD.decode(value).map_err(|_| invalid()))
             .collect::<io::Result<Vec<_>>>()?;
         let directory = tempfile::tempdir_in(root)?;
-        let (spawns, placements) =
-            MapStore::restore_arena(revision, bytes, &directory.path().join("world")).map_err(
-                |error| {
+        let (spawns, metadata) =
+            MapStore::restore_arena_metadata(revision, bytes, &directory.path().join("world"))
+                .map_err(|error| {
                     let mut text = format!("arena map integrity check failed: {error}");
                     let mut cause = std::error::Error::source(&error);
                     while let Some(error) = cause {
@@ -85,14 +87,14 @@ impl ArenaMap {
                         cause = error.source();
                     }
                     io::Error::new(io::ErrorKind::InvalidData, text)
-                },
-            )?;
+                })?;
         Ok(Self {
             directory,
             id,
             revision,
             spawns,
-            placements,
+            placements: metadata.placements,
+            regions: metadata.regions,
         })
     }
 

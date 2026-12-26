@@ -98,11 +98,12 @@ impl Console {
                 changed = true;
                 continue;
             }
-            // The line itself stays out of the log; only its output is visible.
+            // Parser errors may repeat a command argument or embed free text
+            // from an untrusted game. Keep only the command family in logs.
             match crate::games::console(engine, &line).await {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "game command rejected");
+                Err(_) => {
+                    warn!("game command rejected");
                     continue;
                 }
                 Ok(false) => {}
@@ -112,16 +113,16 @@ impl Console {
                 .handle(&line, |player| engine.player_locale(player))
             {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "menu command rejected");
+                Err(_) => {
+                    warn!("menu command rejected");
                     continue;
                 }
                 Ok(false) => {}
             }
             match actors.hud.handle(&line) {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "HUD command rejected");
+                Err(_) => {
+                    warn!("HUD command rejected");
                     continue;
                 }
                 Ok(false) => {}
@@ -136,30 +137,30 @@ impl Console {
             }
             match crate::mobs::handle(engine, actors.content(), &line) {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "mob command rejected");
+                Err(_) => {
+                    warn!("mob command rejected");
                     continue;
                 }
                 Ok(false) => {}
             }
             match crate::furniture::handle(engine, &line) {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "furniture command rejected");
+                Err(_) => {
+                    warn!("furniture command rejected");
                     continue;
                 }
                 Ok(false) => {}
             }
             match actors.handle(&engine.actors(), &line).await {
                 Ok(true) => continue,
-                Err(error) => {
-                    warn!(%error, "actor command rejected");
+                Err(_) => {
+                    warn!("actor command rejected");
                     continue;
                 }
                 Ok(false) => {}
             }
-            if let Err(error) = engine.run_console_command(&line).await {
-                warn!(%error, "console command did not complete");
+            if engine.run_console_command(&line).await.is_err() {
+                warn!("console command did not complete");
             }
         }
         if changed && self.publish(assignment).await.is_err() {

@@ -134,8 +134,13 @@ impl ReadOperation for Artifact {
         let store = ctx.service::<WriteServices>()?.store.clone();
         tokio::task::spawn_blocking(move || {
             // A direct pin, or an output of the pinned content release.
-            let manifest = store.read(|tx| Ok(input.assigned(tx, scope)?))?;
-            if !manifest.retained_blobs().any(|pin| pin == input.digest)
+            let (manifest, pinned) = store.read(|tx| {
+                let manifest = input.assigned(tx, scope)?;
+                let pinned = manifest.retained_blobs().any(|pin| pin == input.digest)
+                    || (manifest.distro == "dev" && input.is_reload_pin(tx, scope)?);
+                Ok((manifest, pinned))
+            })?;
+            if !pinned
                 && !match manifest.content_release {
                     // A failed lookup is an error of its own, not a refusal.
                     Some(release) => {
@@ -387,6 +392,7 @@ contracts! {
         domain::GroupRef => "group.get", "network.read", Read, "Inspect a group and its scaling policy";
         domain::scaling::ScalingPlan => "group.scaling.plan", "network.read", Read, "Inspect demand, warm capacity, target reasons, actions and estimated cost without applying changes";
         domain::ListInstances => "instance.list", "network.read", Read, "Inspect placements, lifecycle history and live server reports including player counts";
+        domain::DevTarget => "dev.profile.get", "dev.debug", Read, "Read the current or last tick profile, game build and command result of a development session";
         domain::GetRoutingPolicy => "routing.policy.get", "network.read", Read, "Read the active routing rules and revision for a network";
         domain::RoutingHistory => "routing.policy.history", "network.read", Read, "List published routing revisions, newest first";
         domain::ValidateRoutingPolicy => "routing.policy.validate", "network.read", Read, "Compile proposed routing rules and report field errors without publishing";
@@ -425,6 +431,9 @@ contracts! {
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";
         domain::CreateMatch => "arena.match.create", "network.scale", Write, "Open an empty match in a managed arena";
+        domain::DevOverlay => "dev.overlay.set", "dev.debug", Write, "Show or clear debug outlines and server statistics for one connected viewer";
+        domain::StartProfile => "dev.profile.start", "dev.debug", Write, "Measure tick phases and world systems for up to 60 seconds on a development server";
+        domain::DevTarget => "dev.profile.stop", "dev.debug", Write, "Stop sampling and retain the development profile until the next capture";
         domain::UpdateMatch<false> => "arena.match.reset", "network.scale", Destructive, "Disconnect the round and reset a match to its template";
         domain::UpdateMatch<true> => "arena.match.close", "network.scale", Destructive, "Disconnect the round and free its arena slot";
         domain::AssignMatchGame => "arena.match.game", "network.scale", Write, "Run a staged game build in one arena match from its next safe point";
@@ -445,7 +454,7 @@ contracts! {
         crate::scene_live::Request<crate::scene_live::Play> => "scene.play", crate::instances::CONSOLE_GRANT, Write, "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection";
         crate::scene_live::Request<crate::scene_live::Stop> => "scene.stop", crate::instances::CONSOLE_GRANT, Write, "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
-        domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
+        domain::HeartbeatRequest => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
         domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";
     }
 }

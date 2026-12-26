@@ -7,7 +7,7 @@
 
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -270,6 +270,18 @@ impl Transfer {
     }
 
     async fn run(&self, work: &Work) -> Result<Prepared, Failure> {
+        if work.manifest.check_profile().is_err() {
+            return Err(Failure::fixed("invalid_manifest"));
+        }
+        if work.manifest.distro == "dev" {
+            prepare_dev_roots(&self.directory).await.map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    Failure::fixed("unsafe_instance_path")
+                } else {
+                    Failure::fixed("staging_failed")
+                }
+            })?;
+        }
         let fetched = match self.fetch(work).await {
             // Waiting for another transfer took none of this one's time.
             Ok(()) => {
@@ -284,6 +296,9 @@ impl Transfer {
                     reason: "artifact_unavailable",
                     retry: transient(&e),
                 }
+            }
+            Error::Control(e) if e.code == ErrorCode::InvalidInput => {
+                Failure::fixed("invalid_manifest")
             }
             Error::Control(_) => Failure::Agent(error),
             _ => Failure::fixed("artifact_corrupt"),
@@ -307,7 +322,7 @@ impl Transfer {
                 {
                     return Failure::Agent(Error::Control(e.clone()));
                 }
-                warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
+                warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), "content release not provisioned");
                 Failure::Report {
                     reason: error.reason(),
                     retry: matches!(&error, ContentError::Unavailable(e) if transient(e)),
@@ -392,7 +407,7 @@ impl Transfer {
     // A map goes to this instance's own directory, not to the cache.
     async fn map(&self, control: &Control, work: &Work) -> Result<(), Error> {
         if let Some(digest) = work.manifest.map
-            && work.manifest.distro == "arena"
+            && matches!(work.manifest.distro.as_str(), "arena" | "dev")
         {
             let objects: Vec<String> = control.list(NODE_MAP, &self.request(work, digest)).await?;
             fs::create_dir_all(&self.directory)?;
@@ -402,9 +417,88 @@ impl Transfer {
     }
 }
 
+// Inspect reused files before staging maps, games or content. Landlock
+// restricts the server later, not the agent doing the staging, and an
+// existing hard link would already be inside both trees.
+async fn prepare_dev_roots(directory: &Path) -> io::Result<()> {
+    let refused = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let instance = directory.parent().ok_or_else(refused)?;
+    let instances = instance.parent().ok_or_else(refused)?;
+    if instances.canonicalize()? != instances {
+        return Err(refused());
+    }
+    let data = instance.join("data");
+    for path in [instance, directory, &data] {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !path.symlink_metadata()?.is_dir() {
+                    return Err(refused());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut pending = vec![data, directory.to_owned()];
+    while let Some(dir) = pending.pop() {
+        tokio::task::yield_now().await;
+        for item in fs::read_dir(dir)? {
+            let entry = item?;
+            // DirEntry::metadata does not follow links.
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                if !meta.is_file() {
+                    return Err(refused());
+                }
+                #[cfg(unix)]
+                if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                    return Err(refused());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dev_staging_leaves_other_environments_untouched() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let instances = root.join("dev/instances");
+        let other = root.join("production/instances/other/data");
+        fs::create_dir_all(&instances)?;
+        fs::create_dir_all(other.join("games"))?;
+        let private = other.join("games/build");
+        fs::write(&private, b"private")?;
+        let instance = instances.join("session");
+        let directory = instance.join("1");
+        symlink(&other, &instance)?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        assert!(!other.join("1").exists());
+        fs::remove_file(&instance)?;
+        fs::create_dir(&instance)?;
+        let data = instance.join("data");
+        symlink(&other, &data)?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        fs::remove_file(&data)?;
+        prepare_dev_roots(&directory).await?;
+        symlink(&other, data.join("world"))?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        fs::remove_file(data.join("world"))?;
+        fs::hard_link(&private, directory.join("linked"))?;
+        assert!(prepare_dev_roots(&directory).await.is_err());
+        assert_eq!(fs::read(&private)?, b"private");
+        Ok(())
+    }
 
     #[test]
     fn local_world_changes_share_the_node_but_wait_for_a_backup()

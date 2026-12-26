@@ -2118,6 +2118,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -2340,6 +2365,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -2428,9 +2478,12 @@
         "description": "Run a staged game build in one match of a particular generation.",
         "properties": {
           "build": {
-            "description": "BLAKE3 digest of a game component staged in the blob store.",
+            "description": "Exact staged component digest. Omit only to select the current development default.",
             "pattern": "^[0-9a-f]{64}$",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "generation": {
             "description": "Current process generation.",
@@ -2462,8 +2515,7 @@
           "group_id",
           "instance_id",
           "generation",
-          "match_id",
-          "build"
+          "match_id"
         ],
         "title": "AssignMatchGame",
         "type": "object"
@@ -2570,6 +2622,31 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
                 ],
                 "type": "object"
               },
@@ -2799,6 +2876,31 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
                 ],
                 "type": "object"
               },
@@ -6214,7 +6316,7 @@
             "type": "object"
           },
           "AuditRequest": {
-            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\ntyped infrastructure references remain. Free text, credentials, personal references\nand keys of free-form maps are replaced before the record is staged.",
             "properties": {
               "mode": {
                 "$ref": "#/components/schemas/audit.export.Output/$defs/Mode",
@@ -6769,7 +6871,7 @@
             "type": "object"
           },
           "AuditRequest": {
-            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\nopaque Atoll references remain. Free text, credentials, player references\nand keys of free-form maps are replaced before the record is staged.",
+            "description": "Redacted shape of the arguments of one call, recorded by agent surfaces.\nPublished field names, numbers, booleans, closed-vocabulary strings and\ntyped infrastructure references remain. Free text, credentials, personal references\nand keys of free-form maps are replaced before the record is staged.",
             "properties": {
               "mode": {
                 "$ref": "#/components/schemas/audit.query.Output/$defs/Mode",
@@ -13128,6 +13230,975 @@
         "title": "StreamPage",
         "type": "object"
       },
+      "dev.overlay.set.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Show or clear one viewer's diagnostic display.",
+        "properties": {
+          "connection": {
+            "description": "Current Java connection number from dev.profile.get.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Show diagnostics until disabled or the viewer disconnects.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/dev.overlay.set.Input/$defs/GroupId",
+            "description": "Development group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.overlay.set.Input/$defs/InstanceId",
+            "description": "Instance from instance.list."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/dev.overlay.set.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "connection",
+          "enabled"
+        ],
+        "title": "DevOverlay",
+        "type": "object"
+      },
+      "dev.overlay.set.Output": {
+        "$defs": {
+          "DevAction": {
+            "description": "Typed controls. No arbitrary console input, file names or component bytes.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Change the diagnostics of one connected viewer.",
+                "properties": {
+                  "overlay": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "description": "Clear the overlay when false.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "overlay"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Capture completed ticks for at most a minute.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "seconds": {
+                        "description": "Wall-clock duration in seconds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "seconds"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "stop",
+                "description": "Finish sampling early and retain the result.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Validate a staged replacement. Only game.reload can submit this action.",
+                "properties": {
+                  "reload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "Component digest.",
+                        "type": "string"
+                      },
+                      "manifest": {
+                        "description": "Game manifest digest.",
+                        "type": "string"
+                      },
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
+                      }
+                    },
+                    "required": [
+                      "build",
+                      "manifest",
+                      "restart"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A committed operation bound to one server lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/DevAction",
+            "description": "Exact requested action."
+          },
+          "generation": {
+            "description": "Process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/InstanceId",
+            "description": "Assigned replica."
+          },
+          "sequence": {
+            "description": "One-based command number.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "DevCommand",
+        "type": "object"
+      },
+      "dev.profile.get.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A particular lifetime of a dev server.",
+        "properties": {
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/dev.profile.get.Input/$defs/GroupId",
+            "description": "Development group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.profile.get.Input/$defs/InstanceId",
+            "description": "Instance from instance.list."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/dev.profile.get.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "DevTarget",
+        "type": "object"
+      },
+      "dev.profile.get.Output": {
+        "$defs": {
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "ProfileSystem": {
+            "additionalProperties": false,
+            "description": "One timed system. World work is summed across all worlds in a tick, so\nparallel work may exceed the wall-clock duration of simulation.",
+            "properties": {
+              "max_ns": {
+                "description": "Highest time in any one tick, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Arithmetic mean per tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Fixed engine label. Content is a subset of command work.",
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "mean_ns",
+              "max_ns"
+            ],
+            "type": "object"
+          },
+          "TickProfile": {
+            "additionalProperties": false,
+            "description": "One development capture. The last summary stays available until the next start.",
+            "properties": {
+              "active": {
+                "description": "More completed ticks can still contribute.",
+                "type": "boolean"
+              },
+              "max_ns": {
+                "description": "Longest whole tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Average whole tick duration in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed": {
+                "description": "Ticks in the sample that missed their deadline.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "systems": {
+                "description": "Per-phase and per-system durations, highest average first.",
+                "items": {
+                  "$ref": "#/components/schemas/dev.profile.get.Output/$defs/ProfileSystem"
+                },
+                "maxItems": 9,
+                "type": "array"
+              },
+              "ticks": {
+                "description": "Number of completed ticks in the sample.",
+                "format": "uint32",
+                "maximum": 1200,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "active",
+              "ticks",
+              "missed",
+              "mean_ns",
+              "max_ns",
+              "systems"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Generation-local result. The observed sequence starts at zero.",
+        "properties": {
+          "accepted": {
+            "description": "Whether that command succeeded.",
+            "type": "boolean"
+          },
+          "build": {
+            "description": "Component digest in use for new matches.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/dev.profile.get.Output/$defs/TickProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current or most recently completed capture, available through dev.profile.get."
+          },
+          "rounds": {
+            "description": "Active rounds eligible for review. A busy host may omit this sample.",
+            "items": {
+              "$ref": "#/components/schemas/dev.profile.get.Output/$defs/DevRound"
+            },
+            "type": "array"
+          },
+          "sequence": {
+            "description": "Last completed command, even when validation refused it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "viewers": {
+            "description": "Connection numbers for the current Java logins, visible to debug staff.",
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sequence",
+          "accepted"
+        ],
+        "title": "DevReport",
+        "type": "object"
+      },
+      "dev.profile.start.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Start a bounded development capture.",
+        "properties": {
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/dev.profile.start.Input/$defs/GroupId",
+            "description": "Development group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.profile.start.Input/$defs/InstanceId",
+            "description": "Instance from instance.list."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/dev.profile.start.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "seconds": {
+            "description": "Requested wall-clock duration.",
+            "format": "uint32",
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "seconds"
+        ],
+        "title": "StartProfile",
+        "type": "object"
+      },
+      "dev.profile.start.Output": {
+        "$defs": {
+          "DevAction": {
+            "description": "Typed controls. No arbitrary console input, file names or component bytes.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Change the diagnostics of one connected viewer.",
+                "properties": {
+                  "overlay": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "description": "Clear the overlay when false.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "overlay"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Capture completed ticks for at most a minute.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "seconds": {
+                        "description": "Wall-clock duration in seconds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "seconds"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "stop",
+                "description": "Finish sampling early and retain the result.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Validate a staged replacement. Only game.reload can submit this action.",
+                "properties": {
+                  "reload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "Component digest.",
+                        "type": "string"
+                      },
+                      "manifest": {
+                        "description": "Game manifest digest.",
+                        "type": "string"
+                      },
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.profile.start.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
+                      }
+                    },
+                    "required": [
+                      "build",
+                      "manifest",
+                      "restart"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.profile.start.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A committed operation bound to one server lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/dev.profile.start.Output/$defs/DevAction",
+            "description": "Exact requested action."
+          },
+          "generation": {
+            "description": "Process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.profile.start.Output/$defs/InstanceId",
+            "description": "Assigned replica."
+          },
+          "sequence": {
+            "description": "One-based command number.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "DevCommand",
+        "type": "object"
+      },
+      "dev.profile.stop.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A particular lifetime of a dev server.",
+        "properties": {
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/dev.profile.stop.Input/$defs/GroupId",
+            "description": "Development group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.profile.stop.Input/$defs/InstanceId",
+            "description": "Instance from instance.list."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/dev.profile.stop.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "DevTarget",
+        "type": "object"
+      },
+      "dev.profile.stop.Output": {
+        "$defs": {
+          "DevAction": {
+            "description": "Typed controls. No arbitrary console input, file names or component bytes.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Change the diagnostics of one connected viewer.",
+                "properties": {
+                  "overlay": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "description": "Clear the overlay when false.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "overlay"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Capture completed ticks for at most a minute.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "seconds": {
+                        "description": "Wall-clock duration in seconds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "seconds"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "stop",
+                "description": "Finish sampling early and retain the result.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Validate a staged replacement. Only game.reload can submit this action.",
+                "properties": {
+                  "reload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "Component digest.",
+                        "type": "string"
+                      },
+                      "manifest": {
+                        "description": "Game manifest digest.",
+                        "type": "string"
+                      },
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
+                      }
+                    },
+                    "required": [
+                      "build",
+                      "manifest",
+                      "restart"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A committed operation bound to one server lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/DevAction",
+            "description": "Exact requested action."
+          },
+          "generation": {
+            "description": "Process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/InstanceId",
+            "description": "Assigned replica."
+          },
+          "sequence": {
+            "description": "One-based command number.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "DevCommand",
+        "type": "object"
+      },
       "discord.configure.Input": {
         "additionalProperties": false,
         "properties": {
@@ -15273,6 +16344,280 @@
         "title": "PublishOutput",
         "type": "object"
       },
+      "game.reload.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A particular lifetime of a dev server.",
+        "properties": {
+          "generation": {
+            "description": "Current process generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/game.reload.Input/$defs/GroupId",
+            "description": "Development group."
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/game.reload.Input/$defs/InstanceId",
+            "description": "Instance from instance.list."
+          },
+          "key": {
+            "default": null,
+            "description": "Use the current build pushed to this scaffolded game. Omit for a template revision.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match_id": {
+            "default": null,
+            "description": "Restart this match's guest too, aborting its current round. Omit to keep all matches pinned.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/game.reload.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "revision": {
+            "default": null,
+            "description": "Use the game pins of this revision of the server's own template. Omit for a key.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "ReloadInput",
+        "type": "object"
+      },
+      "game.reload.Output": {
+        "$defs": {
+          "DevAction": {
+            "description": "Typed controls. No arbitrary console input, file names or component bytes.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Change the diagnostics of one connected viewer.",
+                "properties": {
+                  "overlay": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "description": "Clear the overlay when false.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "overlay"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Capture completed ticks for at most a minute.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "seconds": {
+                        "description": "Wall-clock duration in seconds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "seconds"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "stop",
+                "description": "Finish sampling early and retain the result.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Validate a staged replacement. Only game.reload can submit this action.",
+                "properties": {
+                  "reload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "Component digest.",
+                        "type": "string"
+                      },
+                      "manifest": {
+                        "description": "Game manifest digest.",
+                        "type": "string"
+                      },
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/game.reload.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
+                      }
+                    },
+                    "required": [
+                      "build",
+                      "manifest",
+                      "restart"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/game.reload.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "A committed operation bound to one server lifetime.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/game.reload.Output/$defs/DevAction",
+            "description": "Exact requested action."
+          },
+          "generation": {
+            "description": "Process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/game.reload.Output/$defs/InstanceId",
+            "description": "Assigned replica."
+          },
+          "sequence": {
+            "description": "One-based command number.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "action"
+        ],
+        "title": "DevCommand",
+        "type": "object"
+      },
       "game.report.Input": {
         "$defs": {
           "OperationId": {
@@ -15851,11 +17196,33 @@
                 },
                 "type": "array"
               },
+              "result_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time the roster committed its places and winner, before sealing."
+              },
               "round": {
                 "description": "Round number within the match.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "sealed_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time of sealing on the source server. Absent on legacy reports."
               },
               "stats": {
                 "description": "Statistic changes by player.",
@@ -15878,6 +17245,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "winner_player": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/PlayerId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Host-verified roster identity for an individual winner, if known."
               }
             },
             "required": [
@@ -15908,6 +17286,17 @@
                 "description": "Player UUID, hyphenated.",
                 "type": "string"
               },
+              "since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of this roster session. Absent on legacy reports."
+              },
               "stat": {
                 "description": "Statistic name.",
                 "type": "string"
@@ -15926,6 +17315,11 @@
           },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
             "type": "string"
           },
           "RoundEnd": {
@@ -15947,6 +17341,10 @@
             "additionalProperties": false,
             "description": "A stored round result.",
             "properties": {
+              "development": {
+                "description": "Played on a development server and excluded from released game bests.",
+                "type": "boolean"
+              },
               "generation": {
                 "description": "Process generation that played the round.",
                 "format": "uint64",
@@ -18164,6 +19562,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -18463,6 +19870,15 @@
               }
             ],
             "description": "Optional assertion, required to equal the template's limits."
+          },
+          "dev_idle_seconds": {
+            "description": "Development sessions only. Drain after 1–86400 idle seconds, default 1800.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Existing deployment environment.",
@@ -19602,6 +21018,15 @@
               }
             ],
             "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -20838,6 +22263,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -22032,6 +23466,15 @@
               }
             ],
             "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -23228,6 +24671,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -24407,6 +25859,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -25011,6 +26472,15 @@
                   }
                 ],
                 "description": "Counter and schedule settings for the group ready buffer."
+              },
+              "dev_idle_seconds": {
+                "description": "Seconds without a player or reservation before a development session drains.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "environment": {
                 "description": "Deployment boundary.",
@@ -26769,6 +28239,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -27947,6 +29426,15 @@
               }
             ],
             "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -29253,6 +30741,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -30431,6 +31928,15 @@
               }
             ],
             "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -31634,6 +33140,15 @@
             ],
             "description": "Counter and schedule settings for the group ready buffer."
           },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "environment": {
             "description": "Deployment boundary.",
             "type": "string"
@@ -31916,6 +33431,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "dev_idle_seconds": {
+                "description": "Development timeout in seconds. Absent for other workloads.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "healthy": {
                 "description": "Replicas with a live runtime lease, including those currently full.",
                 "format": "uint32",
@@ -32186,6 +33710,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "dev_expirations": {
+                "default": 0,
+                "description": "Development sessions drained because nobody was connected.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "drains": {
                 "description": "Graceful withdrawals.",
                 "format": "uint64",
@@ -32202,6 +33733,7 @@
             "required": [
               "starts",
               "drains",
+              "dev_expirations",
               "cancellations"
             ],
             "type": "object"
@@ -32496,6 +34028,15 @@
               }
             ],
             "description": "Optional demand and schedule configuration."
+          },
+          "dev_idle_seconds": {
+            "description": "New development idle timeout in seconds. Omit to keep the current value.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "group_id": {
             "$ref": "#/components/schemas/group.scaling.set.Input/$defs/GroupId",
@@ -33588,6 +35129,15 @@
               }
             ],
             "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "dev_idle_seconds": {
+            "description": "Seconds without a player or reservation before a development session drains.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "environment": {
             "description": "Deployment boundary.",
@@ -35760,6 +37310,88 @@
             ],
             "type": "object"
           },
+          "DevReport": {
+            "additionalProperties": false,
+            "description": "Generation-local result. The observed sequence starts at zero.",
+            "properties": {
+              "accepted": {
+                "description": "Whether that command succeeded.",
+                "type": "boolean"
+              },
+              "build": {
+                "description": "Component digest in use for new matches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/TickProfile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or most recently completed capture, available through dev.profile.get."
+              },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/instance.list.Output/$defs/DevRound"
+                },
+                "type": "array"
+              },
+              "sequence": {
+                "description": "Last completed command, even when validation refused it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sequence",
+              "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -36112,6 +37744,35 @@
               }
             ]
           },
+          "ProfileSystem": {
+            "additionalProperties": false,
+            "description": "One timed system. World work is summed across all worlds in a tick, so\nparallel work may exceed the wall-clock duration of simulation.",
+            "properties": {
+              "max_ns": {
+                "description": "Highest time in any one tick, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Arithmetic mean per tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Fixed engine label. Content is a subset of command work.",
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "mean_ns",
+              "max_ns"
+            ],
+            "type": "object"
+          },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -36387,6 +38048,17 @@
                   "null"
                 ]
               },
+              "dev": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/DevReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Acknowledgement and diagnostic capture for a development assignment only."
+              },
               "game_phase": {
                 "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
                 "type": [
@@ -36476,6 +38148,58 @@
           "TemplateId": {
             "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "TickProfile": {
+            "additionalProperties": false,
+            "description": "One development capture. The last summary stays available until the next start.",
+            "properties": {
+              "active": {
+                "description": "More completed ticks can still contribute.",
+                "type": "boolean"
+              },
+              "max_ns": {
+                "description": "Longest whole tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Average whole tick duration in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed": {
+                "description": "Ticks in the sample that missed their deadline.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "systems": {
+                "description": "Per-phase and per-system durations, highest average first.",
+                "items": {
+                  "$ref": "#/components/schemas/instance.list.Output/$defs/ProfileSystem"
+                },
+                "maxItems": 9,
+                "type": "array"
+              },
+              "ticks": {
+                "description": "Number of completed ticks in the sample.",
+                "format": "uint32",
+                "maximum": 1200,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "active",
+              "ticks",
+              "missed",
+              "mean_ns",
+              "max_ns",
+              "systems"
+            ],
+            "type": "object"
           },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -61104,7 +62828,7 @@
                 "type": "null"
               }
             ],
-            "description": "Absent while pending."
+            "description": "Absent while pending or settled by erasure."
           },
           "response": {
             "description": "Reasoned outcome, absent while pending.",
@@ -61116,6 +62840,17 @@
           "sanction": {
             "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/SanctionId",
             "description": "Appealed sanction."
+          },
+          "settled_by_erasure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.file.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When erasure settled an undecided appeal. Only held records survive."
           },
           "statement": {
             "description": "The player's own statement.",
@@ -61302,6 +63037,17 @@
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/SanctionId",
             "description": "Appealed sanction."
           },
+          "settled_by_erasure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When erasure settled an undecided appeal. Only held records survive."
+          },
           "statement": {
             "description": "Literal statement. Render as plain text.",
             "type": "string"
@@ -61319,7 +63065,7 @@
                 "type": "null"
               }
             ],
-            "description": "Absent while pending."
+            "description": "Absent while pending or settled by erasure."
           },
           "via": {
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/Via",
@@ -61393,6 +63139,17 @@
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
               },
+              "settled_by_erasure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When erasure settled an undecided appeal. Only held records survive."
+              },
               "statement": {
                 "description": "Literal statement. Render as plain text.",
                 "type": "string"
@@ -61410,7 +63167,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Absent while pending."
+                "description": "Absent while pending or settled by erasure."
               },
               "via": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/Via",
@@ -61666,7 +63423,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Absent while pending."
+                "description": "Absent while pending or settled by erasure."
               },
               "response": {
                 "description": "Reasoned outcome, absent while pending.",
@@ -61678,6 +63435,17 @@
               "sanction": {
                 "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
+              },
+              "settled_by_erasure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.appeal.mine.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When erasure settled an undecided appeal. Only held records survive."
               },
               "statement": {
                 "description": "The player's own statement.",
@@ -63342,6 +65110,28 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "An independent reviewer decided the appeal and closed the case.",
                 "properties": {
                   "appeal_decided": {
@@ -64375,6 +66165,28 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "An independent reviewer decided the appeal and closed the case.",
                 "properties": {
                   "appeal_decided": {
@@ -65317,6 +67129,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -66319,6 +68153,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -67597,6 +69453,28 @@
                 },
                 "required": [
                   "appeal_filed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Erasure settled the appeal without a ruling on the sanction.",
+                "properties": {
+                  "appeal_settled_by_erasure": {
+                    "properties": {
+                      "appeal": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AppealId",
+                        "description": "Appeal record."
+                      }
+                    },
+                    "required": [
+                      "appeal"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "appeal_settled_by_erasure"
                 ],
                 "type": "object"
               },
@@ -69874,6 +71752,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -69999,6 +71902,199 @@
             "required": [
               "generation",
               "digest"
+            ],
+            "type": "object"
+          },
+          "DevAction": {
+            "description": "Typed controls. No arbitrary console input, file names or component bytes.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Change the diagnostics of one connected viewer.",
+                "properties": {
+                  "overlay": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "description": "Clear the overlay when false.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "overlay"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Capture completed ticks for at most a minute.",
+                "properties": {
+                  "start": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "seconds": {
+                        "description": "Wall-clock duration in seconds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "seconds"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "start"
+                ],
+                "type": "object"
+              },
+              {
+                "const": "stop",
+                "description": "Finish sampling early and retain the result.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Validate a staged replacement. Only game.reload can submit this action.",
+                "properties": {
+                  "reload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "build": {
+                        "description": "Component digest.",
+                        "type": "string"
+                      },
+                      "manifest": {
+                        "description": "Game manifest digest.",
+                        "type": "string"
+                      },
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/node.assignments.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
+                      }
+                    },
+                    "required": [
+                      "build",
+                      "manifest",
+                      "restart"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "DevCommand": {
+            "additionalProperties": false,
+            "description": "A committed operation bound to one server lifetime.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/DevAction",
+                "description": "Exact requested action."
+              },
+              "generation": {
+                "description": "Process lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/InstanceId",
+                "description": "Assigned replica."
+              },
+              "sequence": {
+                "description": "One-based command number.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "sequence",
+              "action"
+            ],
+            "type": "object"
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
             ],
             "type": "object"
           },
@@ -70381,6 +72477,17 @@
                   }
                 ],
                 "description": "Most recent operation on this generation. The runtime acknowledges its sequence."
+              },
+              "dev_command": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/DevCommand"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last operation on this development session."
               },
               "environment": {
                 "description": "Deployment boundary for local storage isolation.",
@@ -71154,6 +73261,88 @@
             ],
             "type": "object"
           },
+          "DevReport": {
+            "additionalProperties": false,
+            "description": "Generation-local result. The observed sequence starts at zero.",
+            "properties": {
+              "accepted": {
+                "description": "Whether that command succeeded.",
+                "type": "boolean"
+              },
+              "build": {
+                "description": "Component digest in use for new matches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/TickProfile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or most recently completed capture, available through dev.profile.get."
+              },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/node.health.Output/$defs/DevRound"
+                },
+                "type": "array"
+              },
+              "sequence": {
+                "description": "Last completed command, even when validation refused it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sequence",
+              "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "HealthSample": {
             "description": "One controller-timestamped observation in a ten-second bucket.",
             "properties": {
@@ -71469,6 +73658,35 @@
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "ProfileSystem": {
+            "additionalProperties": false,
+            "description": "One timed system. World work is summed across all worlds in a tick, so\nparallel work may exceed the wall-clock duration of simulation.",
+            "properties": {
+              "max_ns": {
+                "description": "Highest time in any one tick, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Arithmetic mean per tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Fixed engine label. Content is a subset of command work.",
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "mean_ns",
+              "max_ns"
+            ],
+            "type": "object"
+          },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -71744,6 +73962,17 @@
                   "null"
                 ]
               },
+              "dev": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.health.Output/$defs/DevReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Acknowledgement and diagnostic capture for a development assignment only."
+              },
               "game_phase": {
                 "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
                 "type": [
@@ -71830,6 +74059,58 @@
             ],
             "type": "object"
           },
+          "TickProfile": {
+            "additionalProperties": false,
+            "description": "One development capture. The last summary stays available until the next start.",
+            "properties": {
+              "active": {
+                "description": "More completed ticks can still contribute.",
+                "type": "boolean"
+              },
+              "max_ns": {
+                "description": "Longest whole tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Average whole tick duration in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed": {
+                "description": "Ticks in the sample that missed their deadline.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "systems": {
+                "description": "Per-phase and per-system durations, highest average first.",
+                "items": {
+                  "$ref": "#/components/schemas/node.health.Output/$defs/ProfileSystem"
+                },
+                "maxItems": 9,
+                "type": "array"
+              },
+              "ticks": {
+                "description": "Number of completed ticks in the sample.",
+                "format": "uint32",
+                "maximum": 1200,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "active",
+              "ticks",
+              "missed",
+              "mean_ns",
+              "max_ns",
+              "systems"
+            ],
+            "type": "object"
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
@@ -71902,6 +74183,216 @@
             "required": [
               "capacity",
               "matches"
+            ],
+            "type": "object"
+          },
+          "DevReport": {
+            "additionalProperties": false,
+            "description": "Generation-local result. The observed sequence starts at zero.",
+            "properties": {
+              "accepted": {
+                "description": "Whether that command succeeded.",
+                "type": "boolean"
+              },
+              "build": {
+                "description": "Component digest in use for new matches.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/TickProfile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Current or most recently completed capture, available through dev.profile.get."
+              },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/DevRound"
+                },
+                "type": "array"
+              },
+              "sequence": {
+                "description": "Last completed command, even when validation refused it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sequence",
+              "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "Heartbeat": {
+            "additionalProperties": false,
+            "description": "A bounded inventory and pressure sample from an enrolled node.",
+            "properties": {
+              "architecture": {
+                "description": "Machine architecture, without a host name.",
+                "type": "string"
+              },
+              "available_disk_bytes": {
+                "description": "Space available on the data volume when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "available_memory_bytes": {
+                "description": "Memory available to applications in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cached_digests": {
+                "description": "Up to 256 distinct cached artifact digests.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cpu_millis": {
+                "description": "Observed total CPU use in thousandths of a core.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Last assignment cursor processed by this node.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instances": {
+                "description": "Up to 1024 observations from active assignments.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceHealth"
+                },
+                "type": "array"
+              },
+              "io_pressure_millis": {
+                "description": "Fraction of wall time stalled on I/O, in thousandths.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "labels": {
+                "description": "Up to 32 short, non-sensitive placement labels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "logical_cpus": {
+                "description": "Online logical processors.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "network_id": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NetworkId",
+                "description": "Owning network."
+              },
+              "network_mbps": {
+                "description": "Operator-declared link capacity in megabits per second when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NodeId",
+                "description": "Must match the caller's registered identity."
+              },
+              "physical_cpus": {
+                "description": "Physical cores where known.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "service_secrets": {
+                "description": "This agent can fetch assigned service secrets and pass them through stdin.",
+                "type": "boolean"
+              },
+              "total_memory_bytes": {
+                "description": "Host memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "world_recovery": {
+                "default": false,
+                "description": "Can verify, retain and restore a world checkpoint before launch.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "network_id",
+              "node_id",
+              "generation",
+              "labels",
+              "architecture",
+              "logical_cpus",
+              "total_memory_bytes",
+              "available_memory_bytes",
+              "cpu_millis",
+              "cached_digests",
+              "instances"
             ],
             "type": "object"
           },
@@ -72066,6 +74557,39 @@
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ProfileSystem": {
+            "additionalProperties": false,
+            "description": "One timed system. World work is summed across all worlds in a tick, so\nparallel work may exceed the wall-clock duration of simulation.",
+            "properties": {
+              "max_ns": {
+                "description": "Highest time in any one tick, in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Arithmetic mean per tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Fixed engine label. Content is a subset of command work.",
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "mean_ns",
+              "max_ns"
+            ],
+            "type": "object"
           },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -72341,6 +74865,17 @@
                   "null"
                 ]
               },
+              "dev": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.heartbeat.Input/$defs/DevReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Acknowledgement and diagnostic capture for a development assignment only."
+              },
               "game_phase": {
                 "description": "Gameplay state, such as `waiting`. Occupancy alone cannot establish this.",
                 "type": [
@@ -72422,135 +74957,99 @@
               "participant_limit"
             ],
             "type": "object"
+          },
+          "TickProfile": {
+            "additionalProperties": false,
+            "description": "One development capture. The last summary stays available until the next start.",
+            "properties": {
+              "active": {
+                "description": "More completed ticks can still contribute.",
+                "type": "boolean"
+              },
+              "max_ns": {
+                "description": "Longest whole tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mean_ns": {
+                "description": "Average whole tick duration in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missed": {
+                "description": "Ticks in the sample that missed their deadline.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "systems": {
+                "description": "Per-phase and per-system durations, highest average first.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/ProfileSystem"
+                },
+                "maxItems": 9,
+                "type": "array"
+              },
+              "ticks": {
+                "description": "Number of completed ticks in the sample.",
+                "format": "uint32",
+                "maximum": 1200,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "active",
+              "ticks",
+              "missed",
+              "mean_ns",
+              "max_ns",
+              "systems"
+            ],
+            "type": "object"
           }
         },
-        "additionalProperties": false,
-        "description": "A bounded inventory and pressure sample from an enrolled node.",
-        "properties": {
-          "architecture": {
-            "description": "Machine architecture, without a host name.",
-            "type": "string"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/Heartbeat",
+            "description": "The original wire format for a sample that fits one request."
           },
-          "available_disk_bytes": {
-            "description": "Space available on the data volume when known.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "available_memory_bytes": {
-            "description": "Memory available to applications in bytes.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "cached_digests": {
-            "description": "Up to 256 distinct cached artifact digests.",
-            "items": {
-              "type": "string"
+          {
+            "additionalProperties": false,
+            "description": "Only the last page publishes health or renews any lease.",
+            "properties": {
+              "batch": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/OperationId",
+                "description": "A fresh ID for this collection attempt."
+              },
+              "more": {
+                "description": "Whether another page follows.",
+                "type": "boolean"
+              },
+              "offset": {
+                "description": "Number of observations already sent.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/Heartbeat",
+                "description": "Node identity, assignment cursor and consecutive observations."
+              }
             },
-            "type": "array"
-          },
-          "cpu_millis": {
-            "description": "Observed total CPU use in thousandths of a core.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "generation": {
-            "description": "Last assignment cursor processed by this node.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "instances": {
-            "description": "Up to 1024 observations from active assignments.",
-            "items": {
-              "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceHealth"
-            },
-            "type": "array"
-          },
-          "io_pressure_millis": {
-            "description": "Fraction of wall time stalled on I/O, in thousandths.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "labels": {
-            "description": "Up to 32 short, non-sensitive placement labels.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "logical_cpus": {
-            "description": "Online logical processors.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "network_id": {
-            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NetworkId",
-            "description": "Owning network."
-          },
-          "network_mbps": {
-            "description": "Operator-declared link capacity in megabits per second when known.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "node_id": {
-            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NodeId",
-            "description": "Must match the caller's registered identity."
-          },
-          "physical_cpus": {
-            "description": "Physical cores where known.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "service_secrets": {
-            "description": "This agent can fetch assigned service secrets and pass them through stdin.",
-            "type": "boolean"
-          },
-          "total_memory_bytes": {
-            "description": "Host memory in bytes.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "world_recovery": {
-            "default": false,
-            "description": "Can verify, retain and restore a world checkpoint before launch.",
-            "type": "boolean"
+            "required": [
+              "batch",
+              "offset",
+              "more",
+              "sample"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "network_id",
-          "node_id",
-          "generation",
-          "labels",
-          "architecture",
-          "logical_cpus",
-          "total_memory_bytes",
-          "available_memory_bytes",
-          "cpu_millis",
-          "cached_digests",
-          "instances"
         ],
-        "title": "Heartbeat",
-        "type": "object"
+        "description": "One complete sample, or an ordered piece of a large inventory.",
+        "title": "HeartbeatRequest"
       },
       "node.heartbeat.Output": {
         "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -73988,11 +76487,33 @@
                 },
                 "type": "array"
               },
+              "result_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time the roster committed its places and winner, before sealing."
+              },
               "round": {
                 "description": "Round number within the match.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "sealed_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Time of sealing on the source server. Absent on legacy reports."
               },
               "stats": {
                 "description": "Statistic changes by player.",
@@ -74015,6 +76536,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "winner_player": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/PlayerId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Host-verified roster identity for an individual winner, if known."
               }
             },
             "required": [
@@ -74044,6 +76576,17 @@
                 "description": "Player UUID, hyphenated.",
                 "type": "string"
               },
+              "since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.results.Input/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of this roster session. Absent on legacy reports."
+              },
               "stat": {
                 "description": "Statistic name.",
                 "type": "string"
@@ -74068,6 +76611,11 @@
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
           "RoundEnd": {
             "description": "How a round ended.",
             "oneOf": [
@@ -74082,6 +76630,11 @@
                 "type": "string"
               }
             ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
           }
         },
         "additionalProperties": false,
@@ -77663,6 +80216,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "game_results": {
+                "default": 90,
+                "description": "Player statistics, placements and winner attribution.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "history": {
                 "description": "Closed session and identity history.",
                 "format": "uint32",
@@ -77676,13 +80236,27 @@
                 "type": "integer"
               },
               "private_messages": {
-                "description": "Separately captured private messages.",
+                "description": "Separately captured private messages. Zero disables capture on all networks.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
               "staff_notes": {
                 "description": "Staff-only notes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "support": {
+                "default": 180,
+                "description": "Support conversations after closure or inactivity.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "webhooks": {
+                "default": 30,
+                "description": "Completed, cancelled and failed webhook deliveries.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -77729,13 +80303,20 @@
               "release": {
                 "additionalProperties": false,
                 "properties": {
+                  "expected_revision": {
+                    "description": "Hold revision shown on the review page.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "id": {
                     "$ref": "#/components/schemas/privacy.retention.change.Input/$defs/ExceptionId",
                     "description": "Exception under review."
                   }
                 },
                 "required": [
-                  "id"
+                  "id",
+                  "expected_revision"
                 ],
                 "type": "object"
               }
@@ -77808,6 +80389,13 @@
                 "$ref": "#/components/schemas/privacy.retention.preview.Output/$defs/Timestamp",
                 "description": "The next mandatory staff review."
               },
+              "revision": {
+                "default": 0,
+                "description": "Revision to present when releasing this hold.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "source": {
                 "description": "Registered data owner.",
                 "type": "string"
@@ -77826,6 +80414,7 @@
             },
             "required": [
               "id",
+              "revision",
               "source",
               "reason",
               "review_at",
@@ -77891,6 +80480,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "game_results": {
+                "default": 90,
+                "description": "Player statistics, placements and winner attribution.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "history": {
                 "description": "Closed session and identity history.",
                 "format": "uint32",
@@ -77904,7 +80500,7 @@
                 "type": "integer"
               },
               "private_messages": {
-                "description": "Separately captured private messages.",
+                "description": "Separately captured private messages. Zero disables capture on all networks.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -77914,10 +80510,27 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "support": {
+                "default": 180,
+                "description": "Support conversations after closure or inactivity.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "webhooks": {
+                "default": 30,
+                "description": "Completed, cancelled and failed webhook deliveries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
               "messages",
+              "support",
+              "game_results",
+              "webhooks",
               "private_messages",
               "evidence",
               "staff_notes",
@@ -86802,7 +89415,7 @@
                 "description": "Author."
               },
               "seq": {
-                "description": "Position in the conversation, without gaps.",
+                "description": "Original position in the conversation. Older messages can expire.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -98939,6 +101552,491 @@
         "x-version": 1
       }
     },
+    "/v1/operations/dev.overlay.set": {
+      "post": {
+        "description": "Show or clear debug outlines and server statistics for one connected viewer",
+        "operationId": "dev.overlay.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/dev.overlay.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/dev.overlay.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show or clear debug outlines and server statistics for one connected viewer",
+        "x-capability": "dev.debug",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/dev.profile.get": {
+      "post": {
+        "description": "Read the current or last tick profile, game build and command result of a development session",
+        "operationId": "dev.profile.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/dev.profile.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/dev.profile.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the current or last tick profile, game build and command result of a development session",
+        "x-capability": "dev.debug",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/dev.profile.start": {
+      "post": {
+        "description": "Measure tick phases and world systems for up to 60 seconds on a development server",
+        "operationId": "dev.profile.start",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/dev.profile.start.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/dev.profile.start.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Measure tick phases and world systems for up to 60 seconds on a development server",
+        "x-capability": "dev.debug",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/dev.profile.stop": {
+      "post": {
+        "description": "Stop sampling and retain the development profile until the next capture",
+        "operationId": "dev.profile.stop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/dev.profile.stop.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/dev.profile.stop.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Stop sampling and retain the development profile until the next capture",
+        "x-capability": "dev.debug",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/discord.configure": {
       "post": {
         "description": "Whoever controls this application can link any Discord account to a player who gives them a code. Use the network's own application. Null turns linking off and keeps existing links. Needs a signed-in staff session.",
@@ -100410,6 +103508,139 @@
         ],
         "summary": "Publish a tested game with its map, kits and rewards",
         "x-capability": "content.publish",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.reload": {
+      "post": {
+        "description": "Choose a scaffolded game key after game.build.push or a revision of the same template. The server validates the candidate before switching new matches. Supply match_id to restart that match's guest too. The build keeps the secrets that the server got at its start. A build that asks for another one needs game.deploy. Check the sequence, accepted flag and build in dev.profile.get. Restarting the process restores the deployment.",
+        "operationId": "game.reload",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.reload.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.reload.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Try a replacement game on one running development server",
+        "x-capability": "network.write",
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
@@ -118837,9 +122068,6 @@
                         "$ref": "#/components/schemas/node.heartbeat.Input"
                       }
                     },
-                    "required": [
-                      "input"
-                    ],
                     "then": {
                       "properties": {
                         "plan_id": {
@@ -126637,7 +129865,7 @@
     },
     "/v1/operations/support.close": {
       "post": {
-        "description": "Within 14 days the player's next message opens it again, unassigned, unless 30 of their messages have no answer: then only staff can. It is deleted 180 days after it ended.",
+        "description": "The Support conversations period in Data retention runs from closing. The player's next message reopens the conversation unassigned for up to 14 days, or until deletion if earlier. After 30 unanswered messages only staff can reopen it.",
         "operationId": "support.close",
         "parameters": [
           {
@@ -127776,7 +131004,7 @@
     },
     "/v1/operations/support.resolve": {
       "post": {
-        "description": "Within 14 days the player's next message brings it back to its owner, unless 30 of their messages have no answer. After that a new one starts.",
+        "description": "For up to 14 days, or until deletion if earlier, the player's next message brings it back to its owner unless 30 messages are unanswered. The Support conversations period in Data retention runs from resolution.",
         "operationId": "support.resolve",
         "parameters": [
           {
@@ -127909,7 +131137,7 @@
     },
     "/v1/operations/support.send": {
       "post": {
-        "description": "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts 14 days after the end.",
+        "description": "Linked players only, including while banned. Continues your conversation, reopens it for up to 14 days while it is still stored, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts after 14 days or earlier deletion.",
         "operationId": "support.send",
         "parameters": [
           {

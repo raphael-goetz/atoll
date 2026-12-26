@@ -6,10 +6,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::SystemTime,
 };
 
 use atoll_control::{Intent, Phase, ServiceSecrets, Work};
-use atoll_types::InstanceId;
+use atoll_types::{InstanceId, Timestamp};
 use serde::Serialize;
 
 use crate::{
@@ -32,6 +33,9 @@ pub(super) struct Stopping {
 pub(super) struct Processes {
     pub(super) root: PathBuf,
     active: BTreeSet<Key>,
+    // Data and sealed results survive the process and are shared across
+    // generations. Remember just the latest launch per instance.
+    result_sources: BTreeMap<InstanceId, u64>,
     helpers: BTreeMap<Key, Child>,
     retiring: bool,
     cursor: u64,
@@ -96,21 +100,31 @@ impl Processes {
         };
         fs::create_dir_all(root.join("instances"))?;
         let mut active = BTreeSet::new();
+        let mut result_sources = BTreeMap::new();
         for (key, directory) in generations(&root)? {
-            if !directory.join("launch.json").try_exists()? {
+            if directory.join("launch.json").try_exists()? {
+                let latest = result_sources.entry(key.0).or_insert(key.1);
+                *latest = (*latest).max(key.1);
+                if monitor::status(&directory)?.is_none_or(|status| status.exit.is_none()) {
+                    active.insert(key);
+                }
+            } else {
                 // A crash may have left an incomplete transfer. The agent
                 // owns the data directory exclusively and can stage it anew.
                 discard_unclaimed(&directory)?;
-            } else if monitor::status(&directory)?.is_none_or(|status| status.exit.is_none()) {
-                active.insert(key);
             }
-            crate::access::console_files(&directory, !active.contains(&key));
+            atoll_control::server_privacy::pending_commands(
+                &directory,
+                SystemTime::now(),
+                !active.contains(&key),
+            )?;
         }
         let restored = root.join(RESTORED).try_exists()?;
         Ok((
             Self {
                 root,
                 active,
+                result_sources,
                 helpers: BTreeMap::new(),
                 retiring: false,
                 cursor,
@@ -147,6 +161,17 @@ impl Processes {
         self.path((work.assignment.id, work.assignment.generation))
     }
 
+    pub(super) fn result_outboxes(&self) -> Vec<crate::outbox::Outbox> {
+        self.result_sources
+            .iter()
+            .map(|(&instance, &generation)| crate::outbox::Outbox {
+                instance,
+                generation,
+                dir: crate::artifacts::data_dir(&self.path((instance, generation))).join("results"),
+            })
+            .collect()
+    }
+
     pub(super) fn status(&self, work: &Work) -> Result<Option<Status>, Error> {
         let directory = self.directory(work);
         let a = &work.assignment;
@@ -167,7 +192,17 @@ impl Processes {
                 return Err(Error::Assignment);
             }
             if let Some(required) = launch.requirements {
-                if required != (&work.manifest).into() {
+                let mut expected = atoll_control::RuntimeRequirements::from(&work.manifest);
+                // An old monitor has no development bit. Keep supervising
+                // existing sessions without granting new debug commands.
+                // Outside dev only a withdrawal can pass this check.
+                if !required.development
+                    && work.dev_command.is_none()
+                    && (a.intent != Intent::Run || work.environment == "dev")
+                {
+                    expected.development = false;
+                }
+                if required != expected {
                     return Err(Error::Assignment);
                 }
             } else {
@@ -195,10 +230,17 @@ impl Processes {
         }
         let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
+        // A fenced erasure can arrive while a server is saving. Reconcile
+        // that final save before a replacement can load it.
+        let data = crate::artifacts::data_dir(&directory);
+        if !atoll_control::server_privacy::before_start(&data, Timestamp::now())? {
+            return Err(Error::Busy);
+        }
         self.prune(key)?;
         let launch = launch(work, executable, config);
         let record = directory.join("launch.json");
         if !record.try_exists()? {
+            crate::live::retire_reports(&data, key, true)?;
             publish(&record, &launch)?;
         } else {
             let recorded: Launch =
@@ -208,6 +250,9 @@ impl Processes {
             }
         }
         self.active.insert(key);
+        if work.manifest.game.is_some() {
+            self.result_sources.insert(key.0, key.1);
+        }
         self.ensure_monitor(key, secrets)?;
         Ok(())
     }
@@ -328,6 +373,12 @@ impl Processes {
             };
         }
         if status.as_ref().is_some_and(|s| s.exit.is_some()) {
+            atoll_control::server_privacy::pending_commands(
+                &self.path(key),
+                SystemTime::now(),
+                true,
+            )?;
+            crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
             self.active.remove(&key);
         } else {
             self.request_stop(key, status.is_some())?;
@@ -397,6 +448,14 @@ impl Processes {
             let launch = launch(work, std::env::current_exe()?, config);
             monitor::lost(&directory, Status::new(&launch))?;
         }
+        // The folders can name generations that the restored control does not
+        // know. It refuses reports for those, and a refused result is set
+        // aside for good. Rounds of earlier generations stay valid.
+        self.result_sources = assignments
+            .iter()
+            .filter(|work| work.manifest.game.is_some())
+            .map(|work| (work.assignment.id, work.assignment.generation))
+            .collect();
         Ok(settled)
     }
 
@@ -423,7 +482,12 @@ impl Processes {
         for key in stale {
             let status = monitor::status(&self.path(key))?;
             if status.as_ref().is_some_and(|s| s.exit.is_some()) {
-                crate::access::console_files(&self.path(key), true);
+                atoll_control::server_privacy::pending_commands(
+                    &self.path(key),
+                    SystemTime::now(),
+                    true,
+                )?;
+                crate::live::retire(&crate::artifacts::data_dir(&self.path(key)), key)?;
                 self.active.remove(&key);
             } else {
                 self.request_stop(key, status.is_some())?;
@@ -436,13 +500,15 @@ impl Processes {
 
 fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
     let a = &work.assignment;
+    let mut requirements = atoll_control::RuntimeRequirements::from(&work.manifest);
+    requirements.development &= work.environment == "dev" && config.environment == "dev";
     Launch {
         instance: a.id,
         template: Some(a.template_id),
         map: work.map_id,
         generation: a.generation,
         port: a.port,
-        requirements: Some((&work.manifest).into()),
+        requirements: Some(requirements),
         secret_names: work.manifest.secrets.clone(),
         executable,
         startup: work.manifest.resources.startup,
@@ -457,6 +523,13 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
 // A monitor may be between launch and its first receipt. Preserve every
 // sign of a claim, even an incomplete one. World data is a sibling.
 fn discard_unclaimed(directory: &Path) -> io::Result<()> {
+    // Staging refuses an instance folder that is a link. What it points to
+    // belongs to somebody else.
+    if let Some(instance) = directory.parent()
+        && instance.symlink_metadata().is_ok_and(|meta| !meta.is_dir())
+    {
+        return Ok(());
+    }
     for name in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
         if directory.join(name).try_exists()? {
             return Ok(());
@@ -612,6 +685,27 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_instance_folder_is_never_cleaned_up() -> Outcome {
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let other = tempfile::tempdir()?;
+        fs::create_dir(other.path().join("1"))?;
+        fs::write(other.path().join("1/world"), [])?;
+        let id = InstanceId::generate();
+        let instance = processes.root.join("instances").join(id.to_string());
+        std::os::unix::fs::symlink(other.path(), &instance)?;
+        processes.discard_staging((id, 1))?;
+        assert!(other.path().join("1/world").try_exists()?);
+
+        fs::remove_file(&instance)?;
+        fs::create_dir_all(instance.join("1"))?;
+        processes.discard_staging((id, 1))?;
+        assert!(!instance.join("1").try_exists()?);
+        Ok(())
+    }
+
     #[test]
     fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
         let (root, config) = node()?;
@@ -626,6 +720,7 @@ mod tests {
         // Control saw this one ready. Its record was replaced meanwhile.
         let mut started = work()?;
         started.phase = Phase::Ready;
+        started.manifest.game = Some(BlobId::digest(b"game"));
         let assignments = [again.clone(), started.clone()];
 
         let (processes, lease) = Processes::open(root.path(), "control", &config)?;
@@ -665,6 +760,11 @@ mod tests {
         fs::remove_dir_all(&live)?;
         drop(held);
         assert!(processes.reconcile(&assignments, &config)?);
+        // Rounds go out only under a generation that control knows.
+        assert_eq!(
+            processes.result_sources,
+            BTreeMap::from([(started.assignment.id, started.assignment.generation)])
+        );
         assert!(marker.exists() && processes.retiring());
         processes.finish_restore()?;
         assert!(!marker.exists() && !processes.retiring());
@@ -723,6 +823,28 @@ mod tests {
             exit(&processes, &stopping)?.as_deref(),
             Some("graceful_stop")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_development_launch_can_be_withdrawn_without_reassignment() -> Outcome {
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut work = work()?;
+        work.manifest.distro = "dev".into();
+        let directory = processes.directory(&work);
+        fs::create_dir_all(&directory)?;
+        let mut record = launch(&work, std::env::current_exe()?, &config);
+        record.requirements.as_mut().unwrap().development = false;
+        publish(&directory.join("launch.json"), &record)?;
+        monitor::lost(&directory, Status::new(&record))?;
+        assert!(processes.status(&work)?.is_some());
+        work.environment = "production".into();
+        assert!(matches!(processes.status(&work), Err(Error::Assignment)));
+        work.assignment.intent = Intent::Stop;
+        assert!(processes.status(&work)?.is_some());
+        work.assignment.port += 1;
+        assert!(matches!(processes.status(&work), Err(Error::Assignment)));
         Ok(())
     }
 

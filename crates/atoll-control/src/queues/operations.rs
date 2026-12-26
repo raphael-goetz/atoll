@@ -11,7 +11,7 @@ use crate::{
 };
 
 const SETTINGS: Table<NetworkId, QueueSettings> = Table::new("control.queue_settings", 1);
-const BOOK: Table<NetworkId, Book> = Table::new("control.queues", 1);
+pub(crate) const BOOK: Table<NetworkId, Book> = Table::new("control.queues", 1);
 
 pub(crate) fn load(tx: &impl ReadTransaction, network: NetworkId) -> atoll_store::Result<Book> {
     Ok(tx
@@ -178,7 +178,11 @@ impl Change for SetQueueSettings {
                 .as_ref()
                 .map_or("players", |counter| counter.unit.as_str());
             if (lobby && group.kind != GroupKind::Lobby)
-                || (!lobby && !matches!(group.kind, GroupKind::Game | GroupKind::Arena))
+                || (!lobby
+                    && !matches!(
+                        group.kind,
+                        GroupKind::Game | GroupKind::Arena | GroupKind::Dev
+                    ))
                 || (unit != "players"
                     && (mode.is_none()
                         || !matches!(
@@ -187,7 +191,8 @@ impl Change for SetQueueSettings {
                         )))
                 || mode.is_some_and(|r| {
                     r.seats() > group.capacity.players
-                        || (group.kind == GroupKind::Arena && group.capacity.matches == 0)
+                        || (matches!(group.kind, GroupKind::Arena | GroupKind::Dev)
+                            && group.capacity.matches == 0)
                 })
                 || group.capacity.players == 0
             {

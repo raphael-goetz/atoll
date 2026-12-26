@@ -2,6 +2,8 @@
 //! bounded and fenced by generation. Log and workspace reads are relayed to the
 //! owning node, located here under the caller's group boundary.
 
+pub mod console_privacy;
+
 use std::{collections::BTreeMap, time::Duration};
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
@@ -45,7 +47,7 @@ pub struct Queued {
 }
 
 // Keep the original row shape readable. Only pending lines leave the store.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct StoredLine {
     #[serde(flatten)]
     line: Queued,
@@ -163,6 +165,9 @@ impl Change for ConsoleCommand {
             .get(CONSOLE, &key)?
             .map(|row| row.value)
             .unwrap_or_default();
+        for item in &mut queue {
+            item.forget(now, false);
+        }
         let recent = queue
             .iter()
             .filter(|q| {
@@ -328,6 +333,8 @@ impl ConsoleBacklog {
                 changed |= stored.forget(now, current && stored.line.sequence <= after);
                 if current
                     && stored.outcome.is_none()
+                    // An erasure clears the text and keeps the sequence.
+                    && !stored.line.command.is_empty()
                     && a.intent == Intent::Run
                     && running(a.phase(&s.observed))
                 {

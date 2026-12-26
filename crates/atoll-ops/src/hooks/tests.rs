@@ -512,3 +512,123 @@ async fn control_host_worker_sends_signed_tests_and_protects_live_claims() {
         ));
     }
 }
+
+#[tokio::test]
+async fn erase_only_the_creator_and_expire_history_without_replaying() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    let account = host.ctx.principal.id.parse().unwrap();
+    let (receiver, url) = listen().await;
+    let (id, key) = host.subscribe(&url, &[]).await;
+    host.test_event(id).await;
+    worker::ingest(&store).await.unwrap();
+    let now = Timestamp::now();
+    store
+        .write(|tx| {
+            assert!(privacy::discover(tx, account)?);
+            assert!(privacy::export(tx, AccountId::generate())?.is_empty());
+            let rows = privacy::export(tx, account)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].as_object().unwrap().len(), 2);
+            for private in [&url, &key, &host.ctx.principal.id] {
+                assert!(!json!(rows).to_string().contains(private.as_str()));
+            }
+            privacy::erase(tx, account)?;
+            assert!(!privacy::discover(tx, account)?);
+            assert_eq!(privacy::retain(tx, now, now)?, 0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(host.read("webhook.get", id).await["owner"], "unassigned");
+    worker::deliver(&store, Arc::new(Audit), now).await.unwrap();
+    let history = host.read("webhook.history", id).await;
+    let cutoff = serde_json::from_value(history[0]["updated_at"].clone()).unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(privacy::expired(tx, cutoff, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff, cutoff)?, 0);
+            assert!(tx.scan(PENDING)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    worker::ingest(&store).await.unwrap();
+    assert_eq!(host.read("webhook.history", id).await, json!([]));
+    assert_eq!(receiver.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inactive_retries_age_out_only_after_the_window_and_the_last_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    let url = format!("http://{}/", Ipv4Addr::LOCALHOST);
+    let (id, _) = host.subscribe(&url, &[]).await;
+    let key = (id, host.test_event(id).await);
+    worker::ingest(&store).await.unwrap();
+    let start = store
+        .read(|tx| Ok(tx.get(DELIVERIES, &key)?.unwrap().value.cycle_started_at))
+        .unwrap();
+    let end = start.checked_add(Duration::from_secs(24 * 3600)).unwrap();
+    let last = end.checked_sub(Duration::from_secs(1)).unwrap();
+    host.apply("webhook.disable", json!({"id": id}), false)
+        .await
+        .unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(privacy::retain(tx, last, last)?, 0, "still retryable");
+            assert_eq!(
+                privacy::expired(tx, end, end)?,
+                1,
+                "disabled at the deadline"
+            );
+            Ok(())
+        })
+        .unwrap();
+    host.apply("webhook.resume", json!({"id": id}), false)
+        .await
+        .unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(
+                privacy::retain(tx, end, end)?,
+                0,
+                "active failures use the worker"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let claim = worker::claim(&store, &Audit, last).unwrap().unwrap();
+    let lease = last.checked_add(Duration::from_secs(30)).unwrap();
+    store
+        .write(|tx| {
+            // A different delivery for this destination can trip the pause
+            // threshold while this one is still being sent.
+            let mut dest = tx.get(DESTINATIONS, &id)?.unwrap();
+            dest.value.view.state = State::Paused;
+            tx.put(DESTINATIONS, &id, &dest.value, Some(dest.version))?;
+            assert_eq!(privacy::retain(tx, lease, lease)?, 0, "sender still live");
+            Ok(())
+        })
+        .unwrap();
+    drop(claim);
+    store
+        .write(|tx| {
+            assert_eq!(privacy::retain(tx, end, end)?, 0, "lease not expired");
+            assert_eq!(privacy::retain(tx, lease, start)?, 0, "recent attempt");
+            assert_eq!(privacy::expired(tx, lease, last)?, 1);
+            assert_eq!(privacy::retain(tx, lease, last)?, 1);
+            assert_eq!(privacy::retain(tx, lease, last)?, 0);
+            assert!(tx.get(PENDING, &key)?.is_none());
+            assert!(tx.get(DELIVERIES, &key)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    host.apply("webhook.resume", json!({"id": id}), false)
+        .await
+        .unwrap();
+    worker::ingest(&store).await.unwrap();
+    assert_eq!(host.read("webhook.history", id).await, json!([]));
+}

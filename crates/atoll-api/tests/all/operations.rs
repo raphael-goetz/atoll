@@ -126,6 +126,120 @@ fn post(path: &str, body: &'static str) -> Request<Body> {
 }
 
 #[tokio::test]
+async fn pre_dispatch_refusals_are_correlated_once_without_wire_values() {
+    use atoll_ops::audit::{AuditRow, Outcome};
+    use atoll_store::{ReadTransaction, Storage, Table};
+
+    const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
+    const EXPORT: &str = "/v1/operations/audit.export";
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let password = OperationId::generate().to_string();
+    let owner = auth
+        .bootstrap("owner", "Owner", &password)
+        .unwrap()
+        .to_string();
+    let session = auth.login("owner", &password, "test").unwrap();
+    let app = Api::new(atoll_auth::registry().unwrap(), store.clone())
+        .with_origin(SITE.into())
+        .with_mcp(([127, 0, 0, 1], 23806).into(), true)
+        .unwrap()
+        .router();
+    let cookie = format!("atoll_session={}", session.token);
+    let marker = OperationId::generate().to_string();
+    let csrf = hex::encode(blake3::derive_key(
+        "atoll session csrf v1",
+        session.token.as_bytes(),
+    ));
+    let staff = || {
+        Request::post(EXPORT)
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, SITE)
+    };
+    for (request, status, operation, actor) in [
+        (
+            Request::post(EXPORT),
+            StatusCode::UNAUTHORIZED,
+            "audit.export",
+            "anonymous",
+        ),
+        (
+            Request::post(format!("/v1/operations/{marker}")),
+            StatusCode::UNAUTHORIZED,
+            "rest.authorize",
+            "anonymous",
+        ),
+        (
+            staff(),
+            StatusCode::FORBIDDEN,
+            "audit.export",
+            owner.as_str(),
+        ),
+        (
+            staff()
+                .header("x-atoll-csrf", &csrf)
+                .header("x-atoll-confirm-plan", &marker),
+            StatusCode::FORBIDDEN,
+            "audit.export",
+            owner.as_str(),
+        ),
+        (
+            Request::post("/v1/mcp").header(ORIGIN, format!("https://{marker}.invalid")),
+            StatusCode::FORBIDDEN,
+            "mcp.authorize",
+            "anonymous",
+        ),
+        (
+            Request::post("/v1/mcp")
+                .header("x-atoll-scope", r#"{"namespace":"testing"}"#)
+                .header("authorization", format!("Bearer {marker}")),
+            StatusCode::UNAUTHORIZED,
+            "auth.authenticate",
+            "anonymous",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                request
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{operation}");
+        let trace: OperationId = response.headers()["x-trace-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        store
+            .read(|tx| {
+                let mut rows = vec![];
+                tx.visit(ROWS, |_, row| {
+                    if row.value.request_id == trace {
+                        rows.push(row.value);
+                    }
+                    Ok(())
+                })?;
+                assert_eq!(rows.len(), 1, "{operation}");
+                assert_eq!(rows[0].actor, actor);
+                assert_eq!(rows[0].operation, operation);
+                assert_eq!(rows[0].outcome, Outcome::Denied);
+                assert!(rows[0].metadata.request.is_none());
+                let text = serde_json::to_string(&rows).unwrap();
+                for value in [&marker, &session.token, &csrf] {
+                    assert!(!text.contains(value));
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn octopus_scan_does_not_refresh_credentials_or_persist_bad_input() {
     let (dir, app, session) = fixture(atoll_auth::registry().unwrap());
     let database = dir.path().join("atoll.redb");

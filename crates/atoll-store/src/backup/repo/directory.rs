@@ -63,7 +63,7 @@ pub(in crate::backup) fn open_file(parent: &File, name: &OsStr) -> io::Result<Fi
     Ok(file)
 }
 
-pub(super) fn read(parent: &File, name: &str) -> io::Result<Vec<u8>> {
+pub(in crate::backup) fn read(parent: &File, name: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open_file(parent, name.as_ref())?.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -87,7 +87,7 @@ pub(in crate::backup) fn names(parent: &File) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-pub(super) fn remove(parent: &File, name: &str) -> io::Result<()> {
+pub(in crate::backup) fn remove(parent: &File, name: &str) -> io::Result<()> {
     Ok(unlinkat(parent, name, AtFlags::empty())?)
 }
 
@@ -106,11 +106,15 @@ pub(super) fn publish_dir(parent: &File, stage: &str, name: &str) -> io::Result<
 }
 
 /// The temporary file and its final name always belong to this same directory.
-pub(super) fn publish(parent: &File, name: &str, bytes: &[u8]) -> Result<(), BackupError> {
-    publish_at(parent, name, bytes, &format!(".tmp-{}", random_id()?), true)
+pub(in crate::backup) fn publish(
+    parent: &File,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), BackupError> {
+    publish_at(parent, name, bytes, &format!(".tmp-{}", random_id()?), true).map(drop)
 }
 
-pub(super) fn publish_new(parent: &File, name: &str, bytes: &[u8]) -> Result<(), BackupError> {
+pub(super) fn publish_new(parent: &File, name: &str, bytes: &[u8]) -> Result<File, BackupError> {
     publish_at(
         parent,
         name,
@@ -126,7 +130,7 @@ pub(super) fn publish_at(
     bytes: &[u8],
     tmp: &str,
     replace: bool,
-) -> Result<(), BackupError> {
+) -> Result<File, BackupError> {
     let mut file = File::from(
         openat(
             parent,
@@ -147,7 +151,11 @@ pub(super) fn publish_at(
             remove(parent, tmp)?;
         }
         #[cfg(test)]
-        if name != super::CONFIG && name.ends_with(".json") && FAIL_MANIFEST_SYNC.replace(false) {
+        if name != super::CONFIG
+            && name != "erasures.json"
+            && name.ends_with(".json")
+            && FAIL_MANIFEST_SYNC.replace(false)
+        {
             return Err(io::Error::other("simulated directory sync failure"));
         }
         parent.sync_all()
@@ -155,7 +163,8 @@ pub(super) fn publish_at(
     if result.is_err() {
         let _ = remove(parent, tmp);
     }
-    Ok(result?)
+    result?;
+    Ok(file)
 }
 
 pub(super) fn random_id() -> Result<String, BackupError> {
