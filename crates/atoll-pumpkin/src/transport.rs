@@ -251,3 +251,57 @@ impl RunningEngine {
         Ok(client)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use pumpkin_core::net::java::JavaClient;
+
+    use super::*;
+    use crate::{Distro, Engine, EngineConfig, WorldKind};
+
+    /// The client reports its world once. A death right after it, a respawn and
+    /// the new world's load must not hide that the player has arrived.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_death_after_the_first_load_does_not_undo_the_arrival() -> Result<(), Box<dyn Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.path().into(),
+            online_mode: false,
+            port: 0,
+            view_distance: 2,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Distro::Survival.settings()
+        })
+        .await?;
+        let server = &engine.server;
+        let (player, _peer) = crate::scenes::tests::viewer(server)?;
+        let id = player.client.java().ok_or("no Java client")?.id;
+        let arrive = || {
+            let seat = ManagedArrival {
+                slot: None,
+                player: PlayerId(player.gameprofile.id),
+                spectator: false,
+                expires_at: Timestamp::now(),
+                confirm: Box::pin(async { Ok(()) }),
+            };
+            timeout(Duration::from_secs(2), confirm(server, seat, id, None))
+        };
+        player.set_client_loaded(false);
+        assert!(arrive().await.is_err(), "arrived without a loaded world");
+        JavaClient::handle_player_loaded(&player);
+        player.set_gamemode(GameMode::Survival);
+        player.kill();
+        assert!(!player.client_loaded.load(Ordering::Relaxed));
+        arrive().await??;
+        player.world().clone().respawn_player(&player, false).await;
+        assert!(!player.client_loaded.load(Ordering::Relaxed));
+        arrive().await??;
+        drop(player);
+        engine.shutdown().await?;
+        Ok(())
+    }
+}

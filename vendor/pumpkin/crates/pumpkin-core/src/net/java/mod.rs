@@ -264,6 +264,9 @@ pub struct JavaClient {
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
     pub last_vehicle_id: AtomicCell<Option<i32>>,
+    /// Whether this connection has ever reported a loaded world. Unlike
+    /// `Player::client_loaded`, a death, a respawn or a world change keeps it.
+    pub ever_loaded: AtomicBool,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
@@ -318,6 +321,7 @@ impl JavaClient {
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
+            ever_loaded: AtomicBool::new(false),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),

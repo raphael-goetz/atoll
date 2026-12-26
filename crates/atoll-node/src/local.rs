@@ -683,6 +683,7 @@ mod tests {
 
     #[test]
     fn reopening_discards_only_unclaimed_staging_and_keeps_world_data() -> Outcome {
+        let _serial = monitor::tests::serial();
         let (root, config) = node()?;
         let w = work()?;
         let (processes, lease) = Processes::open(root.path(), "test", &config)?;
@@ -727,6 +728,7 @@ mod tests {
 
     #[test]
     fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
+        let _serial = monitor::tests::serial();
         let (root, config) = node()?;
         let executable = std::env::current_exe()?;
         // Before the disaster, this instance reached generation 2 on another
