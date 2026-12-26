@@ -56,11 +56,14 @@ impl Held {
 
     /// The step that this one continues. An action in between was meant for the
     /// place where the player stood then. A change between ground and air ends a
-    /// fall, which would otherwise go on for the whole way down.
+    /// fall, which would otherwise go on for the whole way down. From half of the
+    /// room on, actions no longer keep the steps between them: whoever clicks while
+    /// walking would soon fill the queue, and emptying it would end in a kick.
     fn previous_step(&self, step: Hold) -> Option<usize> {
         let Hold::Move(_, ground) = step else {
             return None;
         };
+        let crowded = self.packets.len() >= PACKETS / 2;
         for (at, (kind, _)) in self.packets.iter().enumerate().rev() {
             match kind {
                 Hold::Latest(_) => {}
@@ -69,6 +72,7 @@ impl Held {
                         return Some(at);
                     }
                 }
+                Hold::Keep if crowded => {}
                 _ => return None,
             }
         }
@@ -165,6 +169,37 @@ mod tests {
         expected.push(step(60.0, true)?);
         let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
         assert_eq!(sent, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn clicking_while_walking_does_not_fill_the_queue_with_steps() -> Result<(), WireError> {
+        let step = |x: u8, ground| serverbound::move_player([f64::from(x), 64.0, 0.0], ground);
+        let mut held = Held::default();
+        for tick in 0..250 {
+            assert!(held.has_room());
+            held.hold(step(tick, true)?);
+            held.hold(serverbound::attack(7)?);
+        }
+        // The way through the air and the landing stay.
+        held.hold(step(251, false)?);
+        held.hold(serverbound::attack(7)?);
+        held.hold(step(252, true)?);
+        let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
+        let attack = serverbound::attack(7)?;
+        assert_eq!(sent.iter().filter(|p| **p == attack).count(), 251);
+        assert_eq!(sent.len(), PACKETS / 4 + 251 + 2);
+        assert_eq!(
+            sent[sent.len() - 5..],
+            [
+                step(249, true)?,
+                attack.clone(),
+                step(251, false)?,
+                attack,
+                step(252, true)?,
+            ]
+        );
+        assert_eq!(held.bytes, 0);
         Ok(())
     }
 
