@@ -851,6 +851,14 @@ pub(crate) struct Accepted {
 }
 
 impl ItemRuntime {
+    #[cfg(test)]
+    pub(crate) fn set_test_release(&self, release: Installed) {
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(release));
+    }
+
     pub(crate) fn current(&self) -> Option<Arc<Installed>> {
         self.registry
             .read()

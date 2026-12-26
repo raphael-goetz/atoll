@@ -360,3 +360,117 @@ async fn one_click_reports_one_use_and_a_locked_hand_cannot_drop_or_swap() -> Re
     assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn released_items_keep_identity_across_clicks_cooldowns_and_respawn() -> Result {
+    use crate::items::{Installed, game_item_name, game_stack};
+    use atoll_content::{ContentId, ItemRegistry};
+
+    let services = crate::arena::presentation::Services::default();
+    let f = Fixture::with_services(&services).await?;
+    let runtime = crate::items::install(&f.server);
+    let mask = ContentId::generate();
+    let charm = ContentId::generate();
+    let set = serde_json::from_value(serde_json::json!({
+        "entries": [
+            {"id": mask, "key": "hall:mask", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Mask"}], "material": "minecraft:paper",
+                    "components": {"max_stack_size": 1, "equippable": {"slot": "head"}}
+                }}},
+            {"id": charm, "key": "hall:charm", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Charm"}], "material": "minecraft:paper",
+                    "components": {"max_stack_size": 1, "use_cooldown": {"seconds": 0.05}}
+                }}}
+        ]
+    }))?;
+    let registry =
+        ItemRegistry::compile(&set, &BTreeMap::new()).map_err(|error| format!("{error:?}"))?;
+    runtime.set_test_release(Installed::prepare(None, Arc::new(registry), "en")?);
+    services.set_items(&runtime);
+    let release = services.items().ok_or("no items")?;
+    let stack =
+        |id: ContentId| game_stack(Some(&release), &id.to_string(), 1).ok_or("missing item");
+    let mut bot = f.bot(4.)?;
+    let player = bot.id();
+    for slot in [0, 39] {
+        bot.player
+            .inventory
+            .set_stack(usize::from(slot), stack(mask)?);
+        f.apply(PlayerAction::Lock {
+            player,
+            slot,
+            locked: true,
+        });
+    }
+    let block = |sequence| SUseItemOn {
+        hand: VarInt(0),
+        position: BlockPos::new(4, 64, 4),
+        face: VarInt(1),
+        cursor_pos: Vector3::new(0.5, 1., 0.5),
+        inside_block: false,
+        is_against_world_border: false,
+        sequence: VarInt(sequence),
+    };
+    let air = |sequence| SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(sequence),
+        yaw: 0.,
+        pitch: 0.,
+    };
+    let at = MatchInput::BlockUsed {
+        player,
+        pos: [4, 64, 4],
+    };
+    let used = |id: ContentId| MatchInput::ItemUsed {
+        player,
+        item: id.to_string(),
+        slot: 0,
+    };
+    bot.input(&f.server, server::USE_ITEM_ON, block(2))?;
+    bot.input(&f.server, server::USE_ITEM, air(3))?;
+    assert_eq!(
+        f.game.tick(&f.world, Some((1, 0))),
+        [at.clone(), used(mask)]
+    );
+
+    // Replacing a kit between packets changes the meaning of the click
+    // even if the new tool also happens to be made of paper.
+    bot.input(&f.server, server::USE_ITEM_ON, block(4))?;
+    bot.player.inventory.set_stack(0, stack(charm)?);
+    bot.input(&f.server, server::USE_ITEM, air(5))?;
+    assert_eq!(
+        f.game.tick(&f.world, Some((1, 0))),
+        [at, used(mask), used(charm)]
+    );
+    f.apply(PlayerAction::Cooldown {
+        player,
+        item: charm.to_string(),
+        ticks: 20,
+    });
+    assert!(
+        !f.game
+            .use_item(&bot.player, Hand::Right, &stack(charm)?, None, 6)
+    );
+    bot.input(&f.server, server::USE_ITEM, air(6))?;
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    bot.player.drop_held_item(true);
+    bot.player.swap_item();
+    assert_eq!(
+        game_item_name(&bot.player.inventory.held_item()),
+        Some(charm.to_string())
+    );
+    bot.player.kill();
+    assert!(bot.read().await?.killed);
+    bot.click_respawn(&f.server).await?;
+    assert_eq!(
+        game_item_name(&bot.player.inventory.held_item()),
+        Some(charm.to_string())
+    );
+    assert_eq!(
+        game_item_name(&bot.player.inventory.get_stack(39)),
+        Some(mask.to_string())
+    );
+    Ok(())
+}

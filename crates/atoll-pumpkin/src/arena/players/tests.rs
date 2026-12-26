@@ -42,6 +42,10 @@ impl Drop for Bot {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_services(&crate::arena::presentation::Services::default()).await
+    }
+
+    async fn with_services(services: &crate::arena::presentation::Services) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: dir.path().join("arena").to_string_lossy().into_owned(),
@@ -76,7 +80,7 @@ impl Fixture {
             info
         });
         let game = Arc::new(GamePlayers::default());
-        game.install(&world, Arc::default());
+        game.install(&world, Arc::new(GamePresentation::new(services)));
         assert!(game.tick(&world, Some((1, 0))).is_empty());
         Ok(Self {
             _dir: dir,

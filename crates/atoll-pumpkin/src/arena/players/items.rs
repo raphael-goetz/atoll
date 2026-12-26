@@ -83,7 +83,9 @@ pub(super) struct Inventory {
     cooldowns: BTreeMap<String, Cooldown>,
     /// A vanilla block click may be followed by the same hand's air-use
     /// packet, with the next sequence number, within the following tick.
-    block_click: Option<(u8, u16, i32, i32)>,
+    // Two released items can have the same carrier and occupy the same
+    // slot on successive clicks. Compare the identity sent to the game.
+    block_click: Option<(u8, String, i32, i32)>,
 }
 
 impl Inventory {
@@ -99,15 +101,15 @@ impl Inventory {
         self.locked
     }
 
-    fn new_click(&mut self, block: bool, slot: u8, item: u16, sequence: i32, tick: i32) -> bool {
+    fn new_click(&mut self, block: bool, slot: u8, item: &str, sequence: i32, tick: i32) -> bool {
         let prior = self.block_click.take();
         if block {
-            self.block_click = Some((slot, item, sequence, tick));
+            self.block_click = Some((slot, item.to_owned(), sequence, tick));
             return true;
         }
-        !prior.is_some_and(|(hand, material, first, when)| {
+        !prior.is_some_and(|(hand, name, first, when)| {
             hand == slot
-                && material == item
+                && name == item
                 && first.checked_add(1) == Some(sequence)
                 && (0..=1).contains(&tick.wrapping_sub(when))
         })
@@ -225,7 +227,14 @@ impl GamePlayers {
             return false;
         };
         let inventory = &mut state.actor(&connection).inventory;
-        let fresh = inventory.new_click(at.is_some(), slot, stack.item.id, sequence, now);
+        let item = game_item_name(stack);
+        let fresh = inventory.new_click(
+            at.is_some(),
+            slot,
+            item.as_deref().unwrap_or_default(),
+            sequence,
+            now,
+        );
         // A stock client retries a plain block with the other hand. Keep
         // real item uses from either hand but report the block only once.
         if hand == Hand::Right
@@ -239,7 +248,7 @@ impl GamePlayers {
         if !cooling
             && fresh
             && !stack.is_empty()
-            && let Some(item) = game_item_name(stack)
+            && let Some(item) = item
         {
             state.inputs.push(MatchInput::ItemUsed {
                 player: id,
