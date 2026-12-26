@@ -286,41 +286,66 @@ pub(super) fn publish(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct Delivery {
+    archive: BlobId,
+    binding: BlobId,
+    deadline: Timestamp,
+}
+
+fn delivery(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    job: JobId,
+    now: Timestamp,
+) -> Result<Delivery, ApiError> {
+    let file = tx
+        .get(FILES, &job)?
+        .filter(|r| r.value.owner(ctx))
+        .ok_or_else(forbidden)?
+        .value;
+    let deadline = file
+        .deadline(retention::policy(tx)?.1.export_hours)
+        .filter(|end| now < *end)
+        .ok_or_else(forbidden)?;
+    let request = Request {
+        reference: Some(file.reference),
+        locale: Locale::En,
+        reason: file.reason,
+    };
+    let current = target(tx, ctx, &request, false).map_err(|_| forbidden())?;
+    if binding(current.reference, current.account)? != file.binding {
+        return Err(forbidden());
+    }
+    Ok(Delivery {
+        archive: file.archive.ok_or_else(forbidden)?,
+        binding: file.binding,
+        deadline,
+    })
+}
+
 pub(super) fn download(
     store: &Store,
     ctx: &Context,
     job: JobId,
     now: Timestamp,
 ) -> Result<Download, ApiError> {
-    let missing = forbidden;
-    store
-        .read(|tx| {
-            let file = tx
-                .get(FILES, &job)?
-                .filter(|r| r.value.owner(ctx))
-                .ok_or_else(missing)?
-                .value;
-            let deadline = file
-                .deadline(retention::policy(tx)?.1.export_hours)
-                .filter(|end| now < *end)
-                .ok_or_else(missing)?;
-            // A change of linked installation account invalidates old exports.
-            let request = Request {
-                reference: Some(file.reference),
-                locale: Locale::En,
-                reason: file.reason,
-            };
-            let current = target(tx, ctx, &request, false).map_err(|_| missing())?;
-            if binding(current.reference, current.account)? != file.binding {
-                return Err(missing().into());
+    let selected = store.read(|tx| Ok(delivery(tx, ctx, job, now)?))?;
+    let data = blobs(store)?
+        .get(selected.archive)
+        .map_err(|_| unavailable())?;
+    Ok(Download {
+        archive_base64: STANDARD.encode(data),
+        expires_at: selected.deadline,
+        // The slow file read is outside the writer. Compare the exact archive,
+        // live account link and access window again just before release.
+        recheck: std::sync::Arc::new(move |ctx, tx| {
+            if delivery(tx, ctx, job, Timestamp::now())? != selected {
+                return Err(forbidden());
             }
-            let data = blobs(store)?.get(file.archive.ok_or_else(missing)?)?;
-            Ok(Download {
-                archive_base64: STANDARD.encode(data),
-                expires_at: deadline,
-            })
-        })
-        .map_err(Into::into)
+            Ok(())
+        }),
+    })
 }
 
 pub(super) fn collect(store: &Store) -> Result<(), ApiError> {
@@ -710,8 +735,18 @@ mod tests {
         store
             .write(|tx| {
                 tx.put(FILES, &job, &file, Some(0))?;
+                Ok(())
+            })
+            .unwrap();
+        let selected = download(&store, &ctx, job, now).unwrap();
+        store
+            .write(|tx| {
+                (selected.recheck)(&ctx, tx)?;
                 restrict_lifetime(tx, 1)?;
                 restrict_lifetime(tx, 24)?;
+                // A request already encoding the ZIP must not release the old
+                // access window after a concurrent policy change.
+                assert!((selected.recheck)(&ctx, tx).is_err());
                 Ok(())
             })
             .unwrap();
@@ -721,6 +756,17 @@ mod tests {
             deadline
         );
         assert!(download(&store, &ctx, job, deadline).is_err());
+        let current = download(&store, &ctx, job, now).unwrap();
+        store
+            .write(|tx| {
+                (current.recheck)(&ctx, tx)?;
+                let mut row = tx.get(FILES, &job)?.unwrap();
+                row.value.expires = Some(now);
+                tx.put(FILES, &job, &row.value, Some(row.version))?;
+                assert!((current.recheck)(&ctx, tx).is_err());
+                Ok(())
+            })
+            .unwrap();
         private.verify(id).unwrap();
         crate::registry()
             .unwrap()

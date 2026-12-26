@@ -180,6 +180,9 @@ pub struct Download {
     pub archive_base64: String,
     /// Exclusive deadline, checked before each delivery.
     pub expires_at: Timestamp,
+    /// Trusted final check for this exact archive. Never sent to a client.
+    #[serde(skip)]
+    pub recheck: crate::ReadCheck,
 }
 
 /// The installation retention policy shared by the coordinator and chat operations.
@@ -423,7 +426,8 @@ impl<S: Service, const ERASE: bool> JobOperation for Job<S, ERASE> {
 }
 
 macro_rules! query {
-    ($name:ident, $op:literal, $grant:literal, $summary:literal, $method:ident, $input:ty, $output:ty) => {
+    ($name:ident, $op:literal, $grant:literal, $summary:literal, $method:ident, $input:ty, $output:ty
+     $(, $check:item)?) => {
         struct $name<S>(Arc<S>);
         impl<S: Service> Operation for $name<S> {
             type Input = $input;
@@ -436,6 +440,8 @@ macro_rules! query {
             const IDEMPOTENT: bool = true;
         }
         impl<S: Service> ReadOperation for $name<S> {
+            $($check)?
+
             async fn execute(&self, ctx: &Context, input: $input) -> Result<$output, ApiError> {
                 let (service, ctx) = (self.0.clone(), ctx.clone());
                 tokio::task::spawn_blocking(move || service.$method(&ctx, input))
@@ -453,7 +459,10 @@ query!(
     "Download your unexpired export by job reference",
     download,
     JobRef,
-    Download
+    Download,
+    fn read_check(download: &Download) -> Option<crate::ReadCheck> {
+        Some(download.recheck.clone())
+    }
 );
 query!(
     Retention,
