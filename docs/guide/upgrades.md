@@ -61,9 +61,8 @@ the backup is complete.
    To switch off a missing repository, keep its recipient and retention
    unchanged and set `"enabled": false`.
 
-   Before upgrading an older repository, check that the correct disk is
-   mounted. Its first write assigns an ID under the repository lock. Do
-   not run old and new writers together. When moving, keep the old recovery
+   If a repository was written before this version, start a new one and
+   preserve the old one for recovery. When moving, keep the old recovery
    key and account for any outstanding privacy deadlines on the old disk.
    A cleanup of the new repository cannot discharge them.
 
@@ -76,9 +75,10 @@ the backup is complete.
    | The latest run failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
    | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
    | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
-   | Backup manifests cannot be read | Repair the named files in `generations/` or remove them. Until then those generations cannot be restored, are not deleted even after a privacy erasure, and no space is freed |
+   | Atoll could not check one or more generations | Preserve the manifests. Check the mount, permissions and referenced objects. Verify a separate recovery copy with its key. Cleanup and privacy erasure may be delayed |
    | The repository holds no generation that can be read | Nothing can be restored. Run `backup.create` |
    | A privacy erasure covers every usable generation | Enable backups and make space for a verified replacement before the deadline |
+   | The repository is busy | Wait for the current operation to finish and check again. The generation count and size are unknown during inspection failures |
    | The repository is unavailable or changed | Check the mount, repository ID and recipient before retrying |
    | Retention failed | Check the last error and free space. Retention retries independently of backup creation |
    | A previous repository still needs to confirm privacy erasures | Reattach the old repository and let expiry finish. Check offline copies separately |
@@ -102,7 +102,8 @@ A successful request queues work. Check `pending`, `last_success` and
 | Included | Left out |
 | --- | --- |
 | Every store record with its revision, the audit history and the outbox | `atoll.redb` itself (replaced by the snapshot) |
-| Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
+| Every published blob, including asset textures and map previews, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
+| Results already in the store and pending result files | Delivered or queued console and arena commands, live menu state and click spools |
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
@@ -126,8 +127,9 @@ With periodic checkpoints enabled, a world without a checkpoint gets its
 first attempt within a minute. A world with a checkpoint waits for the
 configured interval. Copying, saving and verification take additional time. A
 checkpoint needs free space for a full copy of the world and a tenth more, and
-the two newest ones are kept. If one fails, the previous one stays current and
-the server logs a warning.
+the two newest ones are kept. If an attempt fails, the previous one stays
+current. The server logs the first two consecutive settling budget overruns
+at info level and warns from the third onward.
 
 A periodic checkpoint pauses the game twice. The log reports both pauses
 in `flush_ms` and `stalled_ms`.
@@ -135,18 +137,21 @@ in `flush_ms` and `stalled_ms`.
 | Wait | Limit |
 | --- | --- |
 | The server writes unsaved changes to disk (`flush_ms`, and again at the start of `stalled_ms`) | None. The engine cannot stop halfway through a save |
-| It copies what changed in the last seconds (`settling_ms`, part of `stalled_ms`) | About half a second and 256 MiB. Past either, the checkpoint is given up and the previous one stays current. From the third in a row that is logged as a warning |
+| It copies what changed in the last seconds (`settling_ms`, part of `stalled_ms`) | About half a second and 256 MiB. Past either, the checkpoint is given up and the previous one stays current. |
 
 The checkpoint at shutdown has neither limit. If the flush takes long, set a
 shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
 all loaded chunks are written every time, so a smaller `view_distance` or
 a faster disk helps as well.
 
-A slow periodic save on a writable server pauses admission after two
-seconds without tick progress. With both the node and server updated, the
-node allows a reported checkpoint up to 60 seconds from the last advancing
-tick. Shutdown has a separate deadline. The settling budget includes the
-scan and comparisons but cannot interrupt a filesystem call or engine flush.
+After two seconds without tick progress the node marks the server locally
+unready. Routing can still use an earlier health observation until it expires.
+With both the node and server updated, an announced periodic checkpoint on
+a writable server gets up to 60 seconds from the last advancing tick.
+When ticks resume, the normal five-second probe window starts again.
+Readiness requires a successful connection. Shutdown has a separate deadline.
+The settling budget includes the scan and comparisons but cannot interrupt
+a filesystem call or engine flush.
 Check `backup.status` for the latest snapshot time and the oldest
 captured checkpoint publication time when available. That time is taken
 from the local checkpoint pointer and can change when files are restored.
@@ -208,7 +213,11 @@ atoll restore --repository /srv/atoll-backups --generation <id> \
   --target /var/lib/atoll/control-restored
 ```
 
-Without `--generation`, recovery looks for the newest copy with intact
+Without a generation ID, `backup.verify` and `--verify-only` check the newest
+generation. They report damage even if an older generation passes and name
+that fallback when one is found. If a manifest cannot be read, the newest
+generation cannot be established. Verify the chosen ID explicitly.
+Restore without `--generation` looks for the newest copy with intact
 objects. Check `unreadable` for skipped manifests. Restore holds a shared
 repository lease and builds a private sibling directory. It verifies the
 files, rebuilds the worlds and syncs the result before the final rename.
@@ -216,6 +225,9 @@ A failed build leaves the original target untouched. A failure syncing the
 parent after the rename can leave a complete installation in place. Inspect
 it before retrying. A later restore to the same target reclaims abandoned
 private data under an exclusive lease.
+
+Do not start an older program on a restored installation because it may
+resume writing to the original backup repository.
 
 Before starting a restored installation, reconcile any later privacy
 erasures. Keep a drill isolated from production. Start the recovered
@@ -247,11 +259,6 @@ atoll ops call group.reconcile --plan \
 ```
 
 Apply each plan.
-
-If an earlier version starts the restored folder first, it leaves the file
-`node/dev/restored` in place. The first start of a newer version then removes
-the old generations as described above, and starts no server until those that
-still run have ended.
 
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
@@ -322,8 +329,9 @@ Atoll's backups hold both; if you copy files by hand, copy both. See
 
 1. Download and verify the new archive as in the [quickstart](quickstart.md).
 2. Run `atoll ops call backup.create --plan`, apply it, and wait until
-   `backup.status` shows the new generation. `backup.verify` must report no
-   problems.
+   `backup.status` shows the new generation. Check its `last_success.id` with
+   `atoll ops call backup.verify --input '{"generation":"<id>"}'`. Proceed
+   only if that generation has no problems.
 3. Stop Atoll with Ctrl-C or `sudo systemctl stop atoll`. It drains the lobby
    first. Persistent worlds write their final checkpoint; a rollout refuses to
    upgrade a persistent world whose old writer did not report a verified
@@ -400,7 +408,7 @@ Every store migration declares how to go back:
 | Declaration | Going back to the previous version |
 | --- | --- |
 | `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
-| `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+| `requires_restore` | Recover the data from before the migration. Keep the original installation for a rollback. |
 
 This version contains one store migration:
 
@@ -411,8 +419,9 @@ This version contains one store migration:
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.
 
-To roll back, stop Atoll, restore the generation taken in step 2 into a new
-directory and start the previous executable with that directory.
+To roll back, stop Atoll and use an untouched pre-upgrade installation
+with its matching executable. If only a backup remains, follow
+[Restore](#restore) with a version that honors backup suspension.
 
 ### Changes for scripts
 
