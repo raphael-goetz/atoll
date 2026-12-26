@@ -172,7 +172,8 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     let root = tempfile::tempdir()?;
     let server = Engine::start(arena(&root.path().join("arena"))).await?;
     let games = MatchGames::new(HostPolicy::default())?;
-    let mut chase = GameManifest::new("chase", "1");
+    let mut chase =
+        GameManifest::new("chase", "1").with_setting("start_sound", "minecraft:unknown_bell");
     chase.capabilities.extend(Capability::ALL);
     games.host().activate(chase, &fs::read(guests.play)?)?;
     games
@@ -334,7 +335,11 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
         }
     })
     .await??;
-    assert_eq!(games.with(id, |g| g.log()), Some(Vec::new()));
+    let log = games.with(id, |g| g.log()).ok_or("missing match")?;
+    assert_eq!(
+        log,
+        ["Starting the chase", "Dropped sound minecraft:unknown_bell"]
+    );
     driver.abort();
     games.detach(id);
     server.shutdown().await?;
