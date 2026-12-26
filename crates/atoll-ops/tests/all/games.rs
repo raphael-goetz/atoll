@@ -732,6 +732,20 @@ async fn editing_a_kit_item_keeps_its_id_and_requires_that_release_at_deploy() {
         .unwrap_err();
     assert!(error.message.contains(id), "{error}");
     assert!(error.message.contains("dev release"));
+
+    let game = json!({"key":"hill"});
+    let release = f.change("game.publish", game.clone()).await["release_id"].clone();
+    let pack = json!({"release":release});
+    // A staged pack is private. Neither an unbuilt nor a private pack can
+    // supply the server's registry when a kit explicitly requires the ID.
+    let unbuilt = f.call("game.deploy", Mode::Plan, &game).await.unwrap_err();
+    assert!(unbuilt.message.contains("Java pack"), "{unbuilt}");
+    f.change("pack.build", pack.clone()).await;
+    let private = f.call("game.deploy", Mode::Plan, &game).await.unwrap_err();
+    assert!(private.message.contains("Java pack"), "{private}");
+    f.change("pack.publish", pack).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
 }
 
 #[tokio::test]
