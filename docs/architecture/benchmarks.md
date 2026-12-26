@@ -20,21 +20,26 @@ round to `target/atoll-bench/results.jsonl` and the tables to
 ## Results
 
 Measured on 26 December 2026 with nothing else running on the machine. Every number
-is the median of all rounds with the range in brackets. The raw records are committed,
+is the median of all rounds with the range in brackets, or the value of a single round
+without one. The raw records are committed,
 and `cargo xtask bench --results <file>` prints the full tables from them.
 
 | Target | Result | Met? |
 |---|---|---|
-| 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds. Three runs of 30 minutes are still to be done |
+| 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
 | p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
+| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 220 MiB after five minutes without a game server: `control` 130, node 90 | **Met**, in one run |
+| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | 200 bots, the most tried, with 1.17 CPU threads and 1.7 GiB. No target broke | **Not decided.** The steps last two minutes, the tick p95 is not checked, and the CPU is no rented one |
+| Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
+| Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 
 | Part | Hardware and system |
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
-| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15 |
+| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
 | Memory | 24 GB available to the system under test |
 | System | Ubuntu 24.04 under WSL 2 |
-| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged |
+| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged. The network on one host is `70c0289c` |
 
 This is a desktop processor, not a rented server. Its threads are probably faster
 than the virtual CPUs of a small VPS.
@@ -115,6 +120,44 @@ The histogram behind the percentiles has steps of 20 %. The p95 lies between 9.8
 11.8 ms. The program that recorded these files refuses the three records without
 figures, because their number of displays is empty instead of 0. That
 check is repaired, and the numbers were not affected.
+
+### The network
+
+One `atoll up` on four CPU threads, one round, [4 records](benchmarks/host.jsonl). It ran a
+lobby, two arenas with a match of 16 each and a survival server, next to the control plane,
+proxy and waiting room. The bots joined in steps, and each step was measured for two minutes.
+
+**No target broke up to 200 bots, so the limit is not known.** The run stopped there
+because 200 was its last step. It checked lost bots, the waiting room, 20 ticks per second,
+late ticks and 8 GiB of memory. It cannot check the tick p95.
+
+| Bots | Sent to arenas, queue, lobby, survival | CPU threads | Memory MiB | Late ticks | Lost bots | Joined in s | Moves between lobby and survival | First broken target |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 50 | 32, 2, 11, 5 | 0.44 | 1,277 | 0 | 0 | 1.1 | 0 | none |
+| 100 | 32, 2, 44, 22 | 0.60 | 1,423 | 0 | 0 | 1.6 | 7 | none |
+| 150 | 32, 2, 78, 38 | 0.88 | 1,578 | 0 | 0 | 1.8 | 25 | none |
+| 200 | 32, 2, 111, 55 | 1.17 | 1,741 | 0 | 0 | 2.0 | 57 | none |
+
+By process, with 50 and with 200 bots:
+
+| Process | CPU threads, 50 | CPU threads, 200 | MiB, 50 | MiB, 200 |
+|---|---:|---:|---:|---:|
+| `control`: control plane, API, proxy, waiting room | 0.19 | 0.63 | 272 | 606 |
+| Lobby | 0.02 | 0.13 | 101 | 116 |
+| Arena one | 0.09 | 0.09 | 159 | 160 |
+| Arena two | 0.09 | 0.10 | 158 | 158 |
+| Survival | 0.03 | 0.20 | 136 | 249 |
+| Node and four monitors, one per server | 0.02 | 0.02 | 452 | 452 |
+
+- **`control` grew from 272 to 606 MiB** while the steps ran one after the other. Whether players
+  or time cause it is open until a run of 30 minutes.
+- **Deaths rose** from 337 to 4,533 per window, while the attacks stayed at about 6,400. The cause
+  is not known. Each death also makes extra work, so the load per bot is not the same in every step.
+- **Every bot stayed connected** and nobody was left in the waiting room. The 32 fighters came into their
+  matches over the proxy's switch on an open connection.
+- Each bot received 29.0 KB per second at 200 bots, 46 Mbit/s for all.
+- The bots stand still in survival and wait in the queue. Real players will do more. What
+  else is missing is listed under [A network on one host](#a-network-on-one-host).
 
 ## Scenarios
 
@@ -241,7 +284,7 @@ by name, and `all processes` holds the sum.
 - No parties, no resource packs, no map rollout or rollback, and no failure of a
   replica. The load generator runs on the same machine, on other CPUs.
 - Studio has a placeholder bundle, and nobody opens it. Backups do not run.
-- Costs are not calculated.
+- Costs are in the [cost report](costs.md), not in the records.
 
 **What limits the numbers.**
 
