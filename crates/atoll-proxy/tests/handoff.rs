@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_control::admission::Authority;
 use atoll_proxy::{
     Admission, AdmissionPolicy, Backend, DirectoryPublisher, LocalCommands, MojangVerifier,
     Profile, Proxy, ProxyConfig, ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
@@ -315,6 +316,7 @@ struct Network {
     target: TcpListener,
     directory: DirectoryPublisher,
     switches: SwitchHandle,
+    seats: Authority,
     listener: AbortHandle,
 }
 
@@ -356,6 +358,7 @@ impl Network {
                 },
             ],
         )?);
+        let seats = Authority::standalone();
         let proxy = Proxy::new(
             ProxyConfig {
                 listen: address,
@@ -369,6 +372,7 @@ impl Network {
             Arc::new(MojangVerifier::new()?),
         )
         .await?
+        .with_authority(seats.clone())
         .with_local_commands(Arc::new(Builds));
         let proxy = match doors {
             Some(doors) => proxy.with_policy(doors),
@@ -405,6 +409,7 @@ impl Network {
             target,
             directory,
             switches,
+            seats,
             listener,
         })
     }
@@ -786,6 +791,38 @@ async fn a_revoked_admission_and_a_servers_own_kick_have_their_own_lines() -> Re
         assert!(text.contains("A player was kicked"), "{text}");
         assert!(text.contains("step=Playing server=\"source\""), "{text}");
         assert!(!text.contains("Goodbye") && !text.contains(NAME), "{text}");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn an_arrival_that_no_server_takes_has_its_own_line() -> Result {
+    let log = Log::default();
+    let _guard = log.collect();
+    timeout(DEADLINE, async {
+        let mut network = Network::entering(8_000, None).await?;
+        let Network {
+            client, old, seats, ..
+        } = &mut network;
+        client.send(actions::known_packs()?).await?;
+        old.receive().await?;
+        old.receive().await?;
+        // The world appears, and then nobody writes down the seat.
+        seats.suspend()?;
+        old.finish(client).await?;
+        assert_eq!(client.receive().await?, switch::start_configuration()?);
+        let text = log.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("A server did not take an arriving player"))
+            .ok_or("no line")?;
+        assert!(
+            line.contains("step=ConfirmingSeat server=\"source\""),
+            "{line}"
+        );
+        assert!(line.contains("step_ms="), "{line}");
+        assert!(!text.contains(NAME), "{text}");
         Ok(())
     })
     .await?

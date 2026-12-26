@@ -13,15 +13,20 @@ use atoll_wire::switch::ClientPacket;
 use tokio::{
     sync::{mpsc, watch},
     task::spawn_blocking,
+    time::{Instant, sleep},
 };
 
 use super::{
-    Edge, Request,
+    Edge, Failure, Request,
     authority::support::Shown,
     replica::Shared,
     support::{self, Answer, Desk},
 };
-use crate::{Backend, Profile, ProxyError, commands, control::Registration};
+use crate::{
+    Backend, Profile, ProxyError, commands,
+    control::Registration,
+    placement::{PAUSE, RECHECK},
+};
 
 pub(super) type Binding = (PlayerRef, SessionEpoch, InstanceId);
 
@@ -32,10 +37,33 @@ pub(crate) struct Identity {
     player: PlayerId,
     holding: InstanceId,
     context: CheckContext,
+    // The transfer that the authority has not answered. It may have happened.
+    unanswered: Option<CheckContext>,
+}
+
+/// What a player reads when nobody can say whether they may go on.
+pub(crate) const UNVERIFIED: &str = "Unable to verify access";
+
+/// The reason in the player's language. The text of a sanction stays as it is.
+pub(crate) fn worded(reason: &str, german: bool) -> &str {
+    if german && reason == UNVERIFIED {
+        "Dein Zugang kann gerade nicht geprüft werden"
+    } else {
+        reason
+    }
 }
 
 fn unavailable() -> ProxyError {
-    ProxyError::Restricted("Unable to verify access".into())
+    ProxyError::Restricted(UNVERIFIED.into())
+}
+
+/// Only silence is worth another question. A conflict means that this session
+/// no longer owns the player.
+fn failed(failure: Failure) -> ProxyError {
+    match failure {
+        Failure::Unavailable => ProxyError::Unverified,
+        Failure::Gap => unavailable(),
+    }
 }
 
 impl Edge {
@@ -119,6 +147,7 @@ impl Edge {
             player,
             holding,
             context,
+            unanswered: None,
         };
         identity.remember().await;
         identity.checkpoint().await?;
@@ -140,7 +169,37 @@ impl Identity {
         self.shared
             .checkpoint(self.player, epoch)
             .await
-            .map_err(|_| unavailable())
+            .map_err(failed)
+    }
+
+    /// The checkpoint for a player whose last transfer had no answer. If the
+    /// authority knows a newer epoch, ask for that answer once more.
+    pub(crate) async fn settle(&mut self) -> Result<(), ProxyError> {
+        let epoch = self.context.epoch.ok_or_else(unavailable)?;
+        let mut context = match self.shared.checkpoint(self.player, epoch).await {
+            Err(Failure::Gap) if let Some(context) = self.unanswered.clone() => context,
+            result => return result.map_err(failed),
+        };
+        let (subject, epoch, proxy) = self
+            .shared
+            .remote
+            .request::<Binding>(Request::Transfer {
+                follow: None,
+                player: self.player,
+                epoch,
+                server: context.server.ok_or_else(unavailable)?,
+                addresses: context.addresses.clone(),
+            })
+            .await
+            .map_err(failed)?;
+        if subject != context.subject || proxy != self.holding {
+            return Err(unavailable());
+        }
+        context.epoch = Some(epoch);
+        self.context = context.clone();
+        self.live.send_replace(context);
+        self.unanswered = None;
+        self.checkpoint().await
     }
 
     async fn remember(&self) {
@@ -177,6 +236,9 @@ impl Identity {
             loop {
                 let mut context = current.borrow_and_update().clone();
                 let epoch = context.epoch;
+                // Without a server yet, a rule about some server or group is
+                // not a reason. The destination's own check decides on that.
+                let placed = context.server.is_some();
                 context.check = Check::Live;
                 let local = cache.clone();
                 let (decision, issued) = spawn_blocking(move || {
@@ -198,7 +260,14 @@ impl Identity {
                 .map_err(|_| ProxyError::Cache)??;
                 // A transfer can complete while the durable claim is pending.
                 // Never let an old epoch's kick evict the replacement.
-                if current.borrow().epoch == epoch && !decision.policy.allowed {
+                let ended = if placed {
+                    !decision.policy.allowed
+                } else {
+                    decision.policy.effects.iter().any(|effect| {
+                        effect.blocks && !matches!(effect.kind, SanctionKind::Confine { .. })
+                    })
+                };
+                if current.borrow().epoch == epoch && ended {
                     return Ok((reason(&decision), issued));
                 }
                 for effect in decision.policy.effects {
@@ -287,6 +356,19 @@ impl Gate {
         Ok(())
     }
 
+    /// The same for a player who is on the way already. This proxy is behind
+    /// for a moment after every new decision of the network, which is no
+    /// reason to send anybody back.
+    pub(crate) async fn settled(&self) -> Result<(), ProxyError> {
+        let deadline = Instant::now() + PAUSE;
+        loop {
+            match self.verify().await {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => sleep(RECHECK).await,
+                result => return result,
+            }
+        }
+    }
+
     /// The backend has accepted this player. Rotate the registry epoch before
     /// exposing Join Game or an actionable destination to a staff caller.
     pub(crate) async fn arrive(
@@ -294,15 +376,18 @@ impl Gate {
         registration: &mut Registration,
         locale: &str,
     ) -> Result<(), ProxyError> {
+        if let Some(route) = &mut self.0 {
+            route.context.locale = locale.to_owned();
+        }
+        self.settled().await?;
         let Some(route) = &mut self.0 else {
             return Ok(());
         };
         let identity = registration.identity.as_mut().ok_or(ProxyError::Denied)?;
         let context = &mut route.context;
-        context.locale = locale.to_owned();
-        verify(&route.shared, context).await?;
         let server = context.server.ok_or_else(unavailable)?;
         if server != identity.holding || identity.context.server.is_some() {
+            identity.unanswered = Some(context.clone());
             let (subject, epoch, proxy) = route
                 .shared
                 .remote
@@ -314,16 +399,20 @@ impl Gate {
                     addresses: context.addresses.clone(),
                 })
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(failed)?;
             if subject != context.subject || proxy != identity.holding {
                 return Err(unavailable());
             }
             context.epoch = Some(epoch);
         }
+        identity.unanswered = None;
         identity.context = context.clone();
         identity.live.send_replace(context.clone());
         identity.remember().await;
-        verify(&route.shared, context).await?;
+        self.settled().await?;
+        let Some(Route { context, .. }) = &self.0 else {
+            return Ok(());
+        };
         registration.publish(context.subject, context.epoch.ok_or_else(unavailable)?);
         Ok(())
     }
@@ -617,11 +706,21 @@ pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<()
         .cache
         .check(context, Timestamp::now())
         .map_err(|_| ProxyError::Cache)?;
-    if !decision.policy.allowed {
+    let PolicyDecision {
+        allowed,
+        incomplete,
+        effects,
+    } = &decision.policy;
+    if !allowed {
+        // An outdated cache refuses everybody. That is no decision about this
+        // player, unless there is one besides.
+        if decision.unverified && !incomplete && effects.iter().all(|effect| !effect.blocks) {
+            return Err(ProxyError::Unverified);
+        }
         return Err(ProxyError::Restricted(reason(&decision)));
     }
     if local.catching_up() {
-        return Err(unavailable());
+        return Err(ProxyError::Unverified);
     }
     Ok(())
 }
@@ -634,7 +733,7 @@ fn reason(decision: &EdgeDecision) -> String {
         .map(|e| e.message.as_str())
         .collect();
     if messages.is_empty() {
-        "Unable to verify access".into()
+        UNVERIFIED.into()
     } else {
         messages.join("\n")
     }

@@ -817,6 +817,125 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
     Ok(())
 }
 
+/// The queue of a mode can refuse a player, for example for a match that has
+/// just lost its server. The refusal leads to a lobby and not out of the network.
+#[tokio::test]
+async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        rooms: vec![RoomPolicy {
+            matchmaking: None,
+            host: "arena.example".into(),
+            group: atoll_types::GroupId::generate(),
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
+            countdown_seconds: 10,
+            short_seconds: 5,
+        }],
+        ..Default::default()
+    })?;
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby"));
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Returning")).await?;
+    bot.wait_for(placed, WAIT).await?;
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while authority.inspect_queues()?.retained != 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Result::<_>::Ok(())
+    })
+    .await??;
+    // The place in the other queue makes the mode refuse this player.
+    let options = BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named("Returning")
+    };
+    let mut bot = Bot::connect(edge.addr, options).await?;
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(authority.inspect_queues()?.queued, 1);
+    // One player fills the mode's queue, and the next one finds it full.
+    let to_mode = |name: &str| BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named(name)
+    };
+    let mut first = Bot::connect(edge.addr, to_mode("First")).await?;
+    first
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for players")),
+            WAIT,
+        )
+        .await?;
+    let mut second = Bot::connect(edge.addr, to_mode("Second")).await?;
+    second.wait_for(placed, WAIT).await?;
+    first.disconnect().await?;
+    second.disconnect().await?;
+    bot.disconnect().await?;
+    Ok(())
+}
+
+/// An expired ticket costs at most the place in the queue.
+#[tokio::test]
+async fn a_player_whose_ticket_expired_stays_and_gets_a_new_one() -> Result {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use atoll_control::admission::Authority;
+    use atoll_routing::seats::Limits;
+    use atoll_types::Timestamp;
+
+    let offset = Arc::new(AtomicU64::default());
+    let clock = offset.clone();
+    let authority = Authority::local(Limits::default(), move || {
+        Timestamp::now()
+            .checked_add(Duration::from_secs(clock.load(Ordering::SeqCst)))
+            .unwrap()
+    });
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Patient")).await?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 1."));
+    bot.wait_for(placed, WAIT).await?;
+    let ticket = || -> Result<_> {
+        let view = authority.inspect_queues()?;
+        Ok(view.tickets.first().ok_or("no ticket")?.ticket)
+    };
+    let original = ticket()?;
+    // The lease is over and the grace period is not.
+    offset.store(35, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(ticket()?, original);
+    offset.store(1000, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_ne!(ticket()?, original);
+    bot.disconnect().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Result {
     use atoll_control::{admission::Authority, queues::QueuePolicy};

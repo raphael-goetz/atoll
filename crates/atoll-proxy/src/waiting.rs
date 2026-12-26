@@ -91,12 +91,59 @@ impl Waiters {
     }
 }
 
+/// Ask the authority for a place in the queue of this host, or in the one for
+/// a lobby.
+pub(super) async fn enqueue(
+    proxy: &Proxy,
+    id: Uuid,
+    member: Member,
+    host: &str,
+    lobby: bool,
+) -> Result<(Attachment, Position), SeatError> {
+    let route = proxy.route_request(id, host, Purpose::Join);
+    // No room has an empty host.
+    let host = if lobby { "" } else { host };
+    let owned_host = host.to_owned();
+    let permissions = route.permissions.clone();
+    let facts = proxy
+        .match_context
+        .as_ref()
+        .map(|read| read(id))
+        .unwrap_or_default();
+    proxy
+        .seats
+        .request(
+            || Operation::Enqueue {
+                member,
+                host: host.to_owned(),
+                permissions,
+                facts,
+            },
+            move |authority| {
+                authority.enqueue_for_match(member, &owned_host, &route.permissions, facts)
+            },
+        )
+        .await
+}
+
+/// What the last reply about a ticket asks for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Pulse {
+    Wait,
+    /// It is this player's turn to look for a server.
+    Try,
+    /// The ticket has expired, or the authority has lost it.
+    Lost,
+}
+
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
     ticket: Option<Attachment>,
     position: Option<Position>,
     last_message: Option<String>,
     challenge: Option<i64>,
+    // The client has echoed a keep-alive, perhaps before it had a ticket.
+    answered: bool,
     pub(super) pulse: Instant,
     pub(super) retry: Option<Instant>,
     next_attempt: Instant,
@@ -109,76 +156,51 @@ impl<'a> Waiting<'a> {
         self.ticket
     }
 
-    pub(super) async fn new(
-        proxy: &'a Proxy,
-        id: Uuid,
-        member: Member,
-        host: &str,
-        pack_hold: bool,
-    ) -> Result<Self, ProxyError> {
-        let ticket = if pack_hold {
-            None
-        } else {
-            let route = proxy.route_request(id, host, Purpose::Join);
-            let owned_host = host.to_owned();
-            let permissions = route.permissions.clone();
-            let facts = proxy
-                .match_context
-                .as_ref()
-                .map(|read| read(id))
-                .unwrap_or_default();
-            Some(
-                proxy
-                    .seats
-                    .request(
-                        || Operation::Enqueue {
-                            member,
-                            host: host.to_owned(),
-                            permissions,
-                            facts,
-                        },
-                        move |authority| {
-                            authority.enqueue_for_match(
-                                member,
-                                &owned_host,
-                                &route.permissions,
-                                facts,
-                            )
-                        },
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        SeatError::Full => ProxyError::Full,
-                        SeatError::Ineligible => ProxyError::Denied,
-                        _ => ProxyError::Backend,
-                    })?,
-            )
-        };
-        let ticket = ticket.map(|(key, position)| {
-            proxy.waiters.lock().insert(
-                key,
-                Entry {
-                    position: Some(Ok(position)),
-                    ready: false,
-                },
-            );
-            key
-        });
+    /// Without a ticket yet: the player gets keep-alives while the authority
+    /// takes its time.
+    pub(super) fn new(proxy: &'a Proxy) -> Self {
         let count = proxy.waiting.fetch_add(1, Relaxed) + 1;
         proxy.metrics.limbo.set(f64::from(count));
         let now = Instant::now();
-        Ok(Self {
+        Self {
             proxy,
-            ticket,
+            ticket: None,
             position: None,
             last_message: None,
             challenge: None,
-            pulse: now,
-            retry: ticket.map(|_| now + Duration::from_secs(1)),
+            answered: false,
+            pulse: now + HEARTBEAT,
+            retry: None,
             next_attempt: now,
             delay: Duration::from_secs(1),
             retain: true,
-        })
+        }
+    }
+
+    /// Attach the place that the authority gave.
+    pub(super) fn attach(&mut self, (key, position): (Attachment, Position)) {
+        self.proxy.waiters.lock().insert(
+            key,
+            Entry {
+                position: Some(Ok(position)),
+                ready: self.answered,
+            },
+        );
+        self.ticket = Some(key);
+        self.retry = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Tell the player the place, and start the keep-alives unless one is
+    /// already on its way.
+    pub(super) async fn begin(
+        &mut self,
+        client: &mut Peer,
+        locale: &str,
+    ) -> Result<(), ProxyError> {
+        if self.challenge.is_none() {
+            return self.tick(client, locale).await;
+        }
+        self.update(client, locale).await.map(drop)
     }
 
     pub(super) fn later(&mut self) {
@@ -190,6 +212,7 @@ impl<'a> Waiting<'a> {
         if self.challenge.take() != Some(id) {
             return Err(WireError::Invalid("unexpected limbo keepalive").into());
         }
+        self.answered = true;
         if let Some(key) = self.ticket
             && let Some(entry) = self.proxy.waiters.lock().get_mut(&key)
         {
@@ -240,9 +263,9 @@ impl<'a> Waiting<'a> {
         &mut self,
         client: &mut Peer,
         locale: &str,
-    ) -> Result<bool, ProxyError> {
+    ) -> Result<Pulse, ProxyError> {
         let Some(key) = self.ticket else {
-            return Ok(false);
+            return Ok(Pulse::Wait);
         };
         self.retry = Some(Instant::now() + Duration::from_secs(1));
         let result = self
@@ -253,16 +276,8 @@ impl<'a> Waiting<'a> {
             .and_then(|e| e.position.clone());
         let position = match result {
             Some(Ok(value)) => value,
-            None => return Ok(false),
-            Some(Err(_)) => {
-                let reason = if locale.starts_with("de_") {
-                    "Warteschlange abgelaufen"
-                } else {
-                    "Queue ticket expired"
-                };
-                client.dismiss(limbo::disconnect(reason)?).await?;
-                return Err(ProxyError::Denied);
-            }
+            None => return Ok(Pulse::Wait),
+            Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
         if let Some(rank) = position.rank {
@@ -273,7 +288,18 @@ impl<'a> Waiting<'a> {
             }
         }
         self.position = Some(position);
-        Ok(release)
+        Ok(if release { Pulse::Try } else { Pulse::Wait })
+    }
+
+    /// The authority no longer knows the ticket. Leave its entry behind and
+    /// wait for the next one.
+    pub(super) fn lost(&mut self) {
+        if let Some(key) = self.ticket.take() {
+            self.proxy.waiters.lock().remove(&key);
+        }
+        self.position = None;
+        self.last_message = None;
+        self.retry = None;
     }
 
     pub(super) fn denied(&mut self) {

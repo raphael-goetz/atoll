@@ -13,6 +13,7 @@ pub mod content;
 mod control;
 mod directory;
 mod forwarding;
+mod held;
 mod metrics;
 pub mod packs;
 mod placement;
@@ -104,6 +105,10 @@ pub enum ProxyError {
     /// Literal player-facing policy response. Never include it in diagnostics.
     #[error("sanction policy denied access")]
     Restricted(String),
+    /// The authority did not answer, so nobody knows whether this player may
+    /// go on. It is not a refusal: ask again.
+    #[error("access could not be verified")]
+    Unverified,
     /// Local enforcement storage unavailable.
     #[error("sanction cache unavailable")]
     Cache,
@@ -506,6 +511,7 @@ impl Proxy {
                 let reason = match &error {
                     ProxyError::Denied => "Access denied",
                     ProxyError::Refused(reason) | ProxyError::Restricted(reason) => reason,
+                    ProxyError::Unverified => sanctions::UNVERIFIED,
                     _ => "Backend unavailable",
                 };
                 client.send(edge::login_disconnect(reason)?).await?;

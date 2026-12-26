@@ -5,15 +5,15 @@ mod chat;
 mod social;
 
 use std::{
-    collections::VecDeque,
     future::{Future, pending},
     net::IpAddr,
+    pin::Pin,
     time::Duration,
 };
 
 use atoll_routing::{
     Purpose,
-    seats::{RequestId, SeatError},
+    seats::{Member, RequestId, SeatError},
 };
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
@@ -30,18 +30,24 @@ use crate::{
     Profile, Proxy, ProxyError, SwitchError,
     configuration::Client,
     control::{Registration, Request},
+    held::Held,
     packs::{self, Viewer},
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
     routing::{Attempt, Standing},
+    sanctions::{UNVERIFIED, worded},
     transport::Peer,
-    waiting::Waiting,
+    waiting::{Pulse, Waiting, enqueue},
 };
 
+/// How long a player without a server waits until the authority confirms that
+/// they may go on. A client gives up after 30 seconds without a keep-alive, and
+/// nobody sends one before the waiting room.
+pub(super) const VERIFY_PATIENCE: Duration = Duration::from_secs(20);
+
 /// How long a player in the waiting room waits for a place in the queue while
-/// the authority does not answer. A client gives up after 30 seconds without a
-/// keep-alive, and the first one goes out with that place.
-const AUTHORITY_PATIENCE: Duration = Duration::from_secs(20);
+/// the authority does not answer.
+const AUTHORITY_PATIENCE: Duration = Duration::from_secs(60);
 
 pub(super) struct Session<'a> {
     migrating: bool,
@@ -52,18 +58,17 @@ pub(super) struct Session<'a> {
     // may start on a different worker as soon as the registration drops.
     play: Play<'a>,
     registration: Registration,
+    // It goes on from the first join to the end. A kick or a warning is claimed
+    // once, so a second watch could not repeat what the first one had taken.
+    watch: Option<Watch>,
     // Fence a series of immediate failures, including "join then crash".
     recent: Vec<(String, u64)>,
     since: Instant,
 }
 
-/// Packets held back for a player whose arrival is not confirmed yet. A full
-/// queue leaves the rest in the socket.
-const HELD: usize = 2048;
-
 struct Play<'a> {
-    // What the client sent after its world loaded, in order.
-    held: VecDeque<Vec<u8>>,
+    // What the client sent after its world loaded.
+    held: Held,
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
@@ -81,6 +86,16 @@ struct Play<'a> {
     step: Step,
     since: Instant,
     started: Instant,
+}
+
+/// Ends with the text of a sanction and the time of the decision.
+type Watch = Pin<Box<dyn Future<Output = Result<(String, Option<Timestamp>), ProxyError>> + Send>>;
+
+/// The part of a session that runs beside the watch on its player.
+#[derive(Clone, Copy)]
+enum Work {
+    Join,
+    Play,
 }
 
 /// Where a session stands. The log names it when the proxy ends a connection.
@@ -165,7 +180,7 @@ impl<'a> Session<'a> {
         let mut session = Self {
             migrating: false,
             play: Play {
-                held: VecDeque::new(),
+                held: Held::default(),
                 chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
@@ -186,6 +201,7 @@ impl<'a> Session<'a> {
             host,
             ip,
             registration,
+            watch: None,
             recent: Vec::new(),
             since: Instant::now(),
         };
@@ -202,16 +218,7 @@ impl<'a> Session<'a> {
     pub(super) async fn begin(&mut self, deadline: Instant) -> Result<(), ProxyError> {
         let arrived = self.play.arrived.subscribe();
         let entered = {
-            let entering = async {
-                match self.play.enter(&mut self.registration, &self.host).await {
-                    Err(ProxyError::Backend) => self.recover(true).await,
-                    Ok(()) => {
-                        self.confirm();
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            };
+            let entering = self.monitored(Work::Join);
             tokio::pin!(entering);
             match timeout_at(deadline, &mut entering).await {
                 Ok(result) => result,
@@ -226,7 +233,7 @@ impl<'a> Session<'a> {
     }
 
     pub(super) async fn run(mut self) -> Result<(), ProxyError> {
-        let result = self.monitored().await;
+        let result = self.monitored(Work::Play).await;
         if let Err(error) = &result
             && !self.migrating
         {
@@ -262,19 +269,47 @@ impl<'a> Session<'a> {
         result
     }
 
-    async fn monitored(&mut self) -> Result<(), ProxyError> {
+    async fn join(&mut self) -> Result<(), ProxyError> {
+        match self.play.enter(&mut self.registration, &self.host).await {
+            Err(ProxyError::Backend) => self.recover(true).await,
+            Ok(()) => {
+                self.confirm();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn work(&mut self, work: Work) -> Result<(), ProxyError> {
+        match work {
+            Work::Join => self.join().await,
+            Work::Play => self.process().await,
+        }
+    }
+
+    /// A ban or a lost ownership ends the session at once, also while the
+    /// player is still loading.
+    async fn monitored(&mut self, work: Work) -> Result<(), ProxyError> {
         let Some(identity) = &self.registration.identity else {
-            return self.process().await;
+            return self.work(work).await;
         };
-        let (sender, receiver) = mpsc::channel(32);
-        self.play.warnings = Some(receiver);
-        let monitor = identity.monitor(sender);
+        let mut watch: Watch = match self.watch.take() {
+            Some(watch) => watch,
+            None => {
+                let (sender, receiver) = mpsc::channel(32);
+                self.play.warnings = Some(receiver);
+                Box::pin(identity.monitor(sender))
+            }
+        };
         let mut stale = self.registration.stale.clone();
         let (reason, issued) = tokio::select! {
             biased;
-            result = monitor => result?,
+            result = &mut watch => result?,
             _=stale.wait_for(|fenced|*fenced)=>("Session ownership changed".into(),None),
-            result = self.process() => return result,
+            result = self.work(work) => {
+                self.watch = Some(watch);
+                return result;
+            }
         };
         if let Some(waiting) = &mut self.play.waiting {
             waiting.denied();
@@ -363,11 +398,19 @@ impl<'a> Session<'a> {
                     }
                     if request.is_none()
                         && let Some(waiting) = &mut self.play.waiting
-                        && !waiting
-                            .update(&mut self.play.client.link, self.play.client.state.locale())
-                            .await?
                     {
-                        continue;
+                        let client = &mut self.play.client;
+                        match waiting
+                            .update(&mut client.link, client.state.locale())
+                            .await?
+                        {
+                            Pulse::Try => {}
+                            Pulse::Wait => continue,
+                            Pulse::Lost => {
+                                self.play.requeue(&self.registration, &self.host).await?;
+                                continue;
+                            }
+                        }
                     }
                     self.move_to(request).await
                 }
@@ -440,19 +483,8 @@ impl<'a> Session<'a> {
         self.registration.moving();
         self.play.departing();
         self.play.target.server = None;
-        if let Some(identity) = &self.registration.identity {
-            identity.checkpoint().await?;
-        }
-        let target = self
-            .play
-            .proxy
-            .waiting_room(
-                &self.profile,
-                self.registration.identity.as_ref(),
-                Check::Fallback,
-            )
-            .await;
-        let target = match target {
+        self.play.target.admission = None;
+        let target = match self.shelter(Instant::now() + VERIFY_PATIENCE).await {
             Ok(target) => target,
             Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
             Err(_) => {
@@ -463,6 +495,7 @@ impl<'a> Session<'a> {
                     .await;
             }
         };
+        self.play.abandon_held().await?;
         self.play
             .client
             .leave_play(None, &self.play.target.gate)
@@ -501,10 +534,11 @@ impl<'a> Session<'a> {
                 Ok(Err(error)) => {
                     if request.is_some() {
                         proxy.metrics.switch_failures.increment(1);
-                        if let ProxyError::Restricted(reason) = error
+                        if let Some(reason) = refusal(&error)
                             && !request.as_ref().is_some_and(Request::evacuates)
                         {
-                            self.play.client.link.send(limbo::status(&reason)?).await?;
+                            let line = limbo::status(worded(reason, self.play.german()))?;
+                            self.play.client.link.send(line).await?;
                         }
                     }
                     Self::report(request, Err(SwitchError::Denied));
@@ -650,6 +684,7 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
         }
+        self.play.abandon_held().await?;
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
         self.play.at(Step::Leaving);
@@ -695,10 +730,13 @@ impl<'a> Session<'a> {
         self.play.proxy.metrics.switch_failures.increment(1);
         tracing::debug!("Destination preparation failed, preserving current session");
         let failure = match error {
-            ProxyError::Restricted(reason) => {
+            ProxyError::Restricted(_) | ProxyError::Unverified => {
                 // A drain repeats every second, and the player asked for nothing.
-                if !request.as_ref().is_some_and(Request::evacuates) {
-                    self.play.client.link.send(limbo::status(&reason)?).await?;
+                if !request.as_ref().is_some_and(Request::evacuates)
+                    && let Some(reason) = refusal(&error)
+                {
+                    let line = limbo::status(worded(reason, self.play.german()))?;
+                    self.play.client.link.send(line).await?;
                 }
                 SwitchError::Denied
             }
@@ -735,10 +773,77 @@ impl<'a> Session<'a> {
         self.recent.push(key);
     }
 
-    async fn recover(&mut self, mut failed_config: bool) -> Result<(), ProxyError> {
+    /// Wait until the authority confirms that this session still owns the
+    /// player and that the proxy knows every decision about them. A player
+    /// without a server goes nowhere before that.
+    async fn verified(&mut self, deadline: Instant) -> Result<(), ProxyError> {
+        let Some(identity) = &mut self.registration.identity else {
+            return Ok(());
+        };
+        let mut told = false;
+        loop {
+            match self.play.apart(identity.settle()).await? {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => {
+                    if !told {
+                        tracing::warn!("The authority does not answer, a player waits for it");
+                        told = true;
+                    }
+                    self.play.apart(sleep(PAUSE)).await?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// The waiting room, as soon as the player may enter it.
+    async fn shelter(&mut self, deadline: Instant) -> Result<Target<'a>, ProxyError> {
+        loop {
+            self.verified(deadline).await?;
+            let room = self
+                .play
+                .proxy
+                .waiting_room(
+                    &self.profile,
+                    self.registration.identity.as_ref(),
+                    Check::Fallback,
+                )
+                .await;
+            match room {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => {
+                    self.play.apart(sleep(PAUSE)).await?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// Drop the server that failed and leave the client where it can wait.
+    async fn abandon(&mut self, failed_config: bool) -> Result<(), ProxyError> {
+        self.play.departing();
+        self.play.target.admission = None;
+        if let Some(old) = self.play.target.server.take() {
+            let b = &old.assignment.backend;
+            self.remember((b.replica.clone(), b.generation));
+        }
+        if failed_config && !self.play.entered {
+            if self.play.client.link.playing() {
+                // Finish was acknowledged but Join Game never arrived.
+                // Establish a play listener before asking for another ACK.
+                self.play.client.spawn().await?;
+                // The player stands in a world, if only in an empty one.
+                self.play.arrived.send_replace(true);
+            } else {
+                self.play.client.fence().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover(&mut self, failed_config: bool) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
+        self.play.abandon_held().await?;
         if matches!(self.play.step, Step::AwaitingServer | Step::ConfirmingSeat) {
             let server = self.play.target.server.as_ref();
             tracing::warn!(
@@ -751,38 +856,22 @@ impl<'a> Session<'a> {
         } else {
             tracing::debug!(failed_config, "Starting lobby fallback");
         }
-        if let Some(identity) = &self.registration.identity {
-            match identity.checkpoint().await {
-                Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
-                result => result?,
-            }
-        }
         if self.since.elapsed() >= Duration::from_secs(10) {
             self.recent.clear();
         }
+        self.abandon(failed_config).await?;
+        let deadline = Instant::now() + VERIFY_PATIENCE;
+        match self.verified(deadline).await {
+            Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+            result => result?,
+        }
         for attempt in 0..=ATTEMPTS {
-            self.play.departing();
-            if let Some(old) = self.play.target.server.take() {
-                let b = &old.assignment.backend;
-                self.remember((b.replica.clone(), b.generation));
-            }
-            if failed_config && !self.play.entered {
-                if self.play.client.link.playing() {
-                    // Finish was acknowledged but Join Game never arrived.
-                    // Establish a play listener before asking for another ACK.
-                    self.play.client.spawn().await?;
-                    // The player stands in a world, if only in an empty one.
-                    self.play.arrived.send_replace(true);
-                } else {
-                    self.play.client.fence().await?;
-                }
-            }
-            failed_config = false;
             let target = if self.play.waiting.is_none()
                 && attempt < ATTEMPTS
                 && self.recent.len() <= ATTEMPTS
-                && let Ok(assignment) = proxy
-                    .assign(
+                && let Ok(assignment) = self
+                    .play
+                    .apart(proxy.assign(
                         proxy.route_request(self.profile.id, &self.host, Purpose::Fallback),
                         Attempt {
                             id: RequestId::generate(),
@@ -793,14 +882,15 @@ impl<'a> Session<'a> {
                             grant: None,
                             evacuates: false,
                         },
-                    )
-                    .await
+                    ))
+                    .await?
             {
                 let key = (
                     assignment.backend.replica.clone(),
                     assignment.backend.generation,
                 );
-                match proxy.prepare(assignment, &self.profile, self.ip).await {
+                let prepare = proxy.prepare(assignment, &self.profile, self.ip);
+                match self.play.apart(prepare).await? {
                     Ok((target, _)) => target,
                     Err(ProxyError::Refused(reason)) => {
                         let kick = if self.play.client.link.playing() {
@@ -816,14 +906,7 @@ impl<'a> Session<'a> {
                     }
                 }
             } else {
-                match proxy
-                    .waiting_room(
-                        &self.profile,
-                        self.registration.identity.as_ref(),
-                        Check::Fallback,
-                    )
-                    .await
-                {
+                match self.shelter(deadline).await {
                     Ok(target) => target,
                     Err(ProxyError::Restricted(reason)) => {
                         return self.play.disconnect(&reason).await;
@@ -840,7 +923,7 @@ impl<'a> Session<'a> {
             }
             self.play.target = target;
             match self.play.enter(&mut self.registration, &self.host).await {
-                Err(ProxyError::Backend) => failed_config = true,
+                Err(ProxyError::Backend) => self.abandon(true).await?,
                 Ok(()) => {
                     self.confirm();
                     self.since = Instant::now();
@@ -850,6 +933,15 @@ impl<'a> Session<'a> {
             }
         }
         Err(ProxyError::Backend)
+    }
+}
+
+/// What the player reads about a move that the network's rules stopped.
+fn refusal(error: &ProxyError) -> Option<&str> {
+    match error {
+        ProxyError::Restricted(reason) => Some(reason),
+        ProxyError::Unverified => Some(UNVERIFIED),
+        _ => None,
     }
 }
 
@@ -938,7 +1030,9 @@ impl Play<'_> {
         }
         let german = self.client.state.locale().starts_with("de_");
         let reason = match error {
-            ProxyError::Restricted(reason) => reason.as_str(),
+            ProxyError::Restricted(_) | ProxyError::Unverified => {
+                refusal(error).unwrap_or(UNVERIFIED)
+            }
             _ if german => "Die Verbindung zum Server ist abgebrochen. Bitte verbinde dich erneut.",
             _ => "The connection to the server was interrupted. Reconnect to continue.",
         };
@@ -949,6 +1043,19 @@ impl Play<'_> {
         .await;
     }
 
+    /// The server that these packets were for never took the player. Call this
+    /// before the client's next packet is read, so that newer settings win.
+    async fn abandon_held(&mut self) -> Result<(), ProxyError> {
+        let unsent = self.held.abandon(&mut self.client.state)?;
+        for (uuid, status) in unsent.packs {
+            self.client.pack_response(uuid, status, None, true).await?;
+        }
+        if unsent.message {
+            self.client.pending_notice = Some("Message not delivered. Send it again.".into());
+        }
+        Ok(())
+    }
+
     fn departing(&mut self) {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.departing();
@@ -956,6 +1063,7 @@ impl Play<'_> {
     }
 
     async fn disconnect(&mut self, reason: &str) -> Result<(), ProxyError> {
+        let reason = worded(reason, self.german());
         let packet = if self.client.link.playing() {
             limbo::disconnect(reason)?
         } else {
@@ -984,31 +1092,89 @@ impl Play<'_> {
         registration: &Registration,
         host: &str,
     ) -> Result<(), ProxyError> {
-        let member = registration.member()?;
+        self.waiting = Some(Waiting::new(self.proxy));
+        if !pack_hold {
+            self.enqueue(registration.member()?, host).await?;
+        }
+        if let Some(waiting) = &mut self.waiting {
+            waiting
+                .begin(&mut self.client.link, self.client.state.locale())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The ticket is gone, the player is not. Within the grace period the
+    /// authority gives back the old place, afterwards a new one at the end.
+    async fn requeue(&mut self, registration: &Registration, host: &str) -> Result<(), ProxyError> {
+        tracing::warn!(
+            connected_ms = self.started.elapsed().as_millis(),
+            "A waiting player's queue ticket expired, asking for a new one"
+        );
+        if let Some(waiting) = &mut self.waiting {
+            waiting.lost();
+        }
+        self.enqueue(registration.member()?, host).await
+    }
+
+    /// Get a place in the queue. The player already stands in the waiting
+    /// room, so an authority that is away for a moment is no reason to end
+    /// that. Keep-alives go on in the meantime, and a client that leaves is
+    /// noticed.
+    async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
+        let (proxy, id) = (self.proxy, self.id);
         let patience = Instant::now() + AUTHORITY_PATIENCE;
-        let mut waiting = loop {
-            match Waiting::new(self.proxy, self.id, member, host, pack_hold).await {
-                Ok(waiting) => break waiting,
-                Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
-                // The player already stands in the waiting room. An authority
-                // that is away for a moment is no reason to end that.
-                Err(ProxyError::Backend) if Instant::now() < patience => {
+        let (mut lobby, mut told) = (false, false);
+        loop {
+            match self.relay(enqueue(proxy, id, member, host, lobby)).await? {
+                Ok(place) => {
+                    if let Some(waiting) = &mut self.waiting {
+                        waiting.attach(place);
+                    }
+                    return Ok(());
+                }
+                // The mode of this address does not take the player, for example
+                // because its queue is full or because the authority still has
+                // them in a match whose server has just ended. A lobby may.
+                Err(SeatError::Ineligible | SeatError::Full) if !lobby => {
+                    tracing::warn!("A queue refused a player, who now waits for a lobby");
+                    lobby = true;
+                }
+                Err(SeatError::Full) => {
+                    let reason = if self.german() {
+                        "Die Warteschlange ist voll oder geschlossen."
+                    } else {
+                        "Queue full or locked"
+                    };
+                    return self.disconnect(reason).await;
+                }
+                Err(SeatError::Ineligible) => {
+                    let reason = if self.german() {
+                        "Du kannst hier gerade nicht warten. Bitte verbinde dich erneut."
+                    } else {
+                        "You cannot wait here at the moment. Reconnect to try again."
+                    };
+                    return self.disconnect(reason).await;
+                }
+                Err(_) if Instant::now() < patience => {
+                    if !told {
+                        told = true;
+                        let line = if self.german() {
+                            "Das Netzwerk antwortet gerade nicht. Du bleibst verbunden."
+                        } else {
+                            "The network does not answer at the moment. You stay connected."
+                        };
+                        self.client.link.send(limbo::status(line)?).await?;
+                    }
                     self.relay(sleep(PAUSE)).await?;
                 }
-                Err(error) => return Err(error),
+                Err(_) => return Err(ProxyError::Backend),
             }
-        };
-        waiting
-            .tick(&mut self.client.link, self.client.state.locale())
-            .await?;
-        self.waiting = Some(waiting);
-        Ok(())
+        }
     }
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
-        // They belong to the world being left.
-        self.held.clear();
         self.at(Step::Configuring);
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
@@ -1020,6 +1186,10 @@ impl Play<'_> {
                     .client
                     .kick(atoll_wire::packs::disconnect(false, false)?, false)
                     .await;
+            }
+            // The new server waits for nobody. The waiting room does.
+            Err(ProxyError::Unverified) if self.target.server.is_some() => {
+                return Err(ProxyError::Backend);
             }
             result => result?,
         }
@@ -1042,8 +1212,20 @@ impl Play<'_> {
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
-                self.target.check().await?;
+                let checked = self.target.check().await;
                 let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
+                match checked {
+                    // The player keeps the world as long as the server keeps
+                    // the seat, and does nothing there before the answer.
+                    Err(ProxyError::Unverified) => {
+                        if server.assignment.seat.claim.expires_at <= Timestamp::now() {
+                            return Err(ProxyError::Backend);
+                        }
+                        self.relay_until(sleep(PAUSE), Relay::AwaitingProof).await?;
+                        continue;
+                    }
+                    checked => checked?,
+                }
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.
                 // The world keeps running for the player in the meantime.
@@ -1085,6 +1267,16 @@ impl Play<'_> {
     /// login is pending. A write is never cancelled in favor of a switch.
     async fn relay<T>(&mut self, until: impl Future<Output = T>) -> Result<T, ProxyError> {
         self.relay_until(until, Relay::Playing).await
+    }
+
+    /// Do the same for a player who has no server at the moment. During
+    /// configuration the next step reads the client.
+    async fn apart<T>(&mut self, work: impl Future<Output = T>) -> Result<T, ProxyError> {
+        if self.client.link.playing() {
+            self.relay(work).await
+        } else {
+            Ok(work.await)
+        }
     }
 
     async fn relay_until<T>(
@@ -1136,19 +1328,20 @@ impl Play<'_> {
                 // After PlayerLoaded, hold subsequent actions until the runtime
                 // verifies the role and the seat commits.
                 packet = async {
-                    match self.held.pop_front() {
-                        Some(packet) if mode != Relay::AwaitingProof => Ok(packet),
-                        Some(packet) => {
-                            self.held.push_front(packet);
-                            self.client.link.receive().await
-                        }
-                        None => self.client.link.receive().await,
+                    if mode != Relay::AwaitingProof
+                        && let Some(packet) = self.held.next()
+                    {
+                        return Ok(packet);
                     }
-                }, if mode != Relay::AwaitingProof || self.held.len() < HELD => {
+                    self.client.link.receive().await
+                }, if mode != Relay::AwaitingProof || self.held.has_room() => {
                     let packet = packet?;
-                    if mode == Relay::AwaitingProof && !ClientState::cannot_wait(&packet) {
-                        self.held.push_back(packet);
+                    let packet = if mode == Relay::AwaitingProof {
+                        self.held.hold(packet)
                     } else {
+                        Some(packet)
+                    };
+                    if let Some(packet) = packet {
                         self.handle_player(packet, &mut mode).await?;
                     }
                 }
@@ -1355,6 +1548,11 @@ impl Play<'_> {
                 _ => packet,
             };
             server.send(packet).await?;
+        } else if self.waiting.is_none()
+            && matches!(kind, ClientPacket::Chat | ClientPacket::ChatCommand(_))
+        {
+            // Between two servers. The next world shows the answer.
+            self.client.pending_notice = Some("Message not delivered. Send it again.".into());
         }
         Ok(())
     }
@@ -1363,6 +1561,13 @@ impl Play<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_proxys_own_reason_is_translated() {
+        assert_eq!(worded(UNVERIFIED, false), UNVERIFIED);
+        assert_ne!(worded(UNVERIFIED, true), UNVERIFIED);
+        assert_eq!(worded("Access suspended", true), "Access suspended");
+    }
 
     #[test]
     fn managed_loading_never_relays_actions_before_confirmation() {
