@@ -2118,6 +2118,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -2340,6 +2365,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -2428,9 +2478,12 @@
         "description": "Run a staged game build in one match of a particular generation.",
         "properties": {
           "build": {
-            "description": "BLAKE3 digest of a game component staged in the blob store.",
+            "description": "Exact staged component digest. Omit only to select the current development default.",
             "pattern": "^[0-9a-f]{64}$",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "generation": {
             "description": "Current process generation.",
@@ -2462,8 +2515,7 @@
           "group_id",
           "instance_id",
           "generation",
-          "match_id",
-          "build"
+          "match_id"
         ],
         "title": "AssignMatchGame",
         "type": "object"
@@ -2570,6 +2622,31 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
                 ],
                 "type": "object"
               },
@@ -2799,6 +2876,31 @@
                 },
                 "required": [
                   "close"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
                 ],
                 "type": "object"
               },
@@ -13078,16 +13180,16 @@
           "NetworkId": {
             "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
-            "type": "string"
           }
         },
         "additionalProperties": false,
         "description": "Show or clear one viewer's diagnostic display.",
         "properties": {
+          "connection": {
+            "description": "Current Java connection number from dev.profile.get.",
+            "format": "int32",
+            "type": "integer"
+          },
           "enabled": {
             "description": "Show diagnostics until disabled or the viewer disconnects.",
             "type": "boolean"
@@ -13109,10 +13211,6 @@
           "network_id": {
             "$ref": "#/components/schemas/dev.overlay.set.Input/$defs/NetworkId",
             "description": "Network containing the deployment."
-          },
-          "player": {
-            "$ref": "#/components/schemas/dev.overlay.set.Input/$defs/PlayerId",
-            "description": "Connected Minecraft player."
           }
         },
         "required": [
@@ -13120,7 +13218,7 @@
           "group_id",
           "instance_id",
           "generation",
-          "player",
+          "connection",
           "enabled"
         ],
         "title": "DevOverlay",
@@ -13138,17 +13236,18 @@
                   "overlay": {
                     "additionalProperties": false,
                     "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
                       "enabled": {
                         "description": "Clear the overlay when false.",
                         "type": "boolean"
-                      },
-                      "player": {
-                        "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/PlayerId",
-                        "description": "Minecraft UUID."
                       }
                     },
                     "required": [
-                      "player",
+                      "connection",
                       "enabled"
                     ],
                     "type": "object"
@@ -13204,20 +13303,22 @@
                         "description": "Game manifest digest.",
                         "type": "string"
                       },
-                      "match_id": {
-                        "description": "Explicitly restart this match as well as changing the default.",
-                        "format": "uint32",
-                        "minimum": 0,
-                        "type": [
-                          "integer",
-                          "null"
-                        ]
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
                       }
                     },
                     "required": [
                       "build",
                       "manifest",
-                      "match_id"
+                      "restart"
                     ],
                     "type": "object"
                   }
@@ -13229,13 +13330,64 @@
               }
             ]
           },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.overlay.set.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
             "type": "string"
           }
         },
@@ -13320,6 +13472,34 @@
       },
       "dev.profile.get.Output": {
         "$defs": {
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "ProfileSystem": {
             "additionalProperties": false,
             "description": "One timed system. World work is summed across all worlds in a tick, so\nparallel work may exceed the wall-clock duration of simulation.",
@@ -13427,11 +13607,26 @@
             ],
             "description": "Current or most recently completed capture, available through dev.profile.get."
           },
+          "rounds": {
+            "description": "Active rounds eligible for review. A busy host may omit this sample.",
+            "items": {
+              "$ref": "#/components/schemas/dev.profile.get.Output/$defs/DevRound"
+            },
+            "type": "array"
+          },
           "sequence": {
             "description": "Last completed command, even when validation refused it.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "viewers": {
+            "description": "Connection numbers for the current Java logins, visible to debug staff.",
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -13507,17 +13702,18 @@
                   "overlay": {
                     "additionalProperties": false,
                     "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
                       "enabled": {
                         "description": "Clear the overlay when false.",
                         "type": "boolean"
-                      },
-                      "player": {
-                        "$ref": "#/components/schemas/dev.profile.start.Output/$defs/PlayerId",
-                        "description": "Minecraft UUID."
                       }
                     },
                     "required": [
-                      "player",
+                      "connection",
                       "enabled"
                     ],
                     "type": "object"
@@ -13573,20 +13769,22 @@
                         "description": "Game manifest digest.",
                         "type": "string"
                       },
-                      "match_id": {
-                        "description": "Explicitly restart this match as well as changing the default.",
-                        "format": "uint32",
-                        "minimum": 0,
-                        "type": [
-                          "integer",
-                          "null"
-                        ]
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.profile.start.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
                       }
                     },
                     "required": [
                       "build",
                       "manifest",
-                      "match_id"
+                      "restart"
                     ],
                     "type": "object"
                   }
@@ -13598,13 +13796,64 @@
               }
             ]
           },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.profile.start.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
             "type": "string"
           }
         },
@@ -13699,17 +13948,18 @@
                   "overlay": {
                     "additionalProperties": false,
                     "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
                       "enabled": {
                         "description": "Clear the overlay when false.",
                         "type": "boolean"
-                      },
-                      "player": {
-                        "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/PlayerId",
-                        "description": "Minecraft UUID."
                       }
                     },
                     "required": [
-                      "player",
+                      "connection",
                       "enabled"
                     ],
                     "type": "object"
@@ -13765,20 +14015,22 @@
                         "description": "Game manifest digest.",
                         "type": "string"
                       },
-                      "match_id": {
-                        "description": "Explicitly restart this match as well as changing the default.",
-                        "format": "uint32",
-                        "minimum": 0,
-                        "type": [
-                          "integer",
-                          "null"
-                        ]
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
                       }
                     },
                     "required": [
                       "build",
                       "manifest",
-                      "match_id"
+                      "restart"
                     ],
                     "type": "object"
                   }
@@ -13790,13 +14042,64 @@
               }
             ]
           },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/dev.profile.stop.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
             "type": "string"
           }
         },
@@ -16037,17 +16340,18 @@
                   "overlay": {
                     "additionalProperties": false,
                     "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
                       "enabled": {
                         "description": "Clear the overlay when false.",
                         "type": "boolean"
-                      },
-                      "player": {
-                        "$ref": "#/components/schemas/game.reload.Output/$defs/PlayerId",
-                        "description": "Minecraft UUID."
                       }
                     },
                     "required": [
-                      "player",
+                      "connection",
                       "enabled"
                     ],
                     "type": "object"
@@ -16103,20 +16407,22 @@
                         "description": "Game manifest digest.",
                         "type": "string"
                       },
-                      "match_id": {
-                        "description": "Explicitly restart this match as well as changing the default.",
-                        "format": "uint32",
-                        "minimum": 0,
-                        "type": [
-                          "integer",
-                          "null"
-                        ]
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/game.reload.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
                       }
                     },
                     "required": [
                       "build",
                       "manifest",
-                      "match_id"
+                      "restart"
                     ],
                     "type": "object"
                   }
@@ -16128,13 +16434,64 @@
               }
             ]
           },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/game.reload.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
             "type": "string"
           }
         },
@@ -16845,6 +17202,10 @@
             "additionalProperties": false,
             "description": "A stored round result.",
             "properties": {
+              "development": {
+                "description": "Played on a development server and excluded from released game bests.",
+                "type": "boolean"
+              },
               "generation": {
                 "description": "Process generation that played the round.",
                 "format": "uint64",
@@ -35138,16 +35499,59 @@
                 ],
                 "description": "Current or most recently completed capture, available through dev.profile.get."
               },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/instance.list.Output/$defs/DevRound"
+                },
+                "type": "array"
+              },
               "sequence": {
                 "description": "Last completed command, even when validation refused it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
               }
             },
             "required": [
               "sequence",
               "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
             ],
             "type": "object"
           },
@@ -69331,6 +69735,31 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Resolve the development server's current default at assignment.",
+                "properties": {
+                  "default_game": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "match_id": {
+                        "description": "Instance-local match number.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "match_id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "default_game"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "Run a game build in the match from its next safe point: at once\nbetween rounds, otherwise when the current round ends.",
                 "properties": {
                   "game": {
@@ -69449,17 +69878,18 @@
                   "overlay": {
                     "additionalProperties": false,
                     "properties": {
+                      "connection": {
+                        "description": "Entity number of this login on the assigned process.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
                       "enabled": {
                         "description": "Clear the overlay when false.",
                         "type": "boolean"
-                      },
-                      "player": {
-                        "$ref": "#/components/schemas/node.assignments.Output/$defs/PlayerId",
-                        "description": "Minecraft UUID."
                       }
                     },
                     "required": [
-                      "player",
+                      "connection",
                       "enabled"
                     ],
                     "type": "object"
@@ -69515,20 +69945,22 @@
                         "description": "Game manifest digest.",
                         "type": "string"
                       },
-                      "match_id": {
-                        "description": "Explicitly restart this match as well as changing the default.",
-                        "format": "uint32",
-                        "minimum": 0,
-                        "type": [
-                          "integer",
-                          "null"
-                        ]
+                      "restart": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/node.assignments.Output/$defs/DevRestart"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Explicitly restart only this reviewed round."
                       }
                     },
                     "required": [
                       "build",
                       "manifest",
-                      "match_id"
+                      "restart"
                     ],
                     "type": "object"
                   }
@@ -69570,6 +70002,62 @@
               "generation",
               "sequence",
               "action"
+            ],
+            "type": "object"
+          },
+          "DevRestart": {
+            "additionalProperties": false,
+            "description": "State approved for a destructive restart.",
+            "properties": {
+              "guest": {
+                "$ref": "#/components/schemas/node.assignments.Output/$defs/DevRound",
+                "description": "Live guest reviewed by staff."
+              },
+              "players": {
+                "description": "Occupancy shown in the plan.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resets": {
+                "description": "Completed resets of the arena slot.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "guest",
+              "resets",
+              "players"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
             ],
             "type": "object"
           },
@@ -69847,11 +70335,6 @@
                 "type": "string"
               }
             ]
-          },
-          "PlayerId": {
-            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
-            "format": "uuid",
-            "type": "string"
           },
           "PortRange": {
             "additionalProperties": false,
@@ -70700,16 +71183,59 @@
                 ],
                 "description": "Current or most recently completed capture, available through dev.profile.get."
               },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/node.health.Output/$defs/DevRound"
+                },
+                "type": "array"
+              },
               "sequence": {
                 "description": "Last completed command, even when validation refused it.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
               }
             },
             "required": [
               "sequence",
               "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
             ],
             "type": "object"
           },
@@ -71572,16 +72098,178 @@
                 ],
                 "description": "Current or most recently completed capture, available through dev.profile.get."
               },
+              "rounds": {
+                "description": "Active rounds eligible for review. A busy host may omit this sample.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/DevRound"
+                },
+                "type": "array"
+              },
               "sequence": {
                 "description": "Last completed command, even when validation refused it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "viewers": {
+                "description": "Connection numbers for the current Java logins, visible to debug staff.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sequence",
+              "accepted"
+            ],
+            "type": "object"
+          },
+          "DevRound": {
+            "additionalProperties": false,
+            "description": "A live guest round. A match number alone survives a reset or restart.",
+            "properties": {
+              "build": {
+                "description": "Component currently playing the round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena slot on this process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "round": {
+                "description": "Monotonic round number within this match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "match_id",
+              "round",
+              "build"
+            ],
+            "type": "object"
+          },
+          "Heartbeat": {
+            "additionalProperties": false,
+            "description": "A bounded inventory and pressure sample from an enrolled node.",
+            "properties": {
+              "architecture": {
+                "description": "Machine architecture, without a host name.",
+                "type": "string"
+              },
+              "available_disk_bytes": {
+                "description": "Space available on the data volume when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "available_memory_bytes": {
+                "description": "Memory available to applications in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cached_digests": {
+                "description": "Up to 256 distinct cached artifact digests.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cpu_millis": {
+                "description": "Observed total CPU use in thousandths of a core.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "generation": {
+                "description": "Last assignment cursor processed by this node.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instances": {
+                "description": "Up to 1024 observations from active assignments.",
+                "items": {
+                  "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceHealth"
+                },
+                "type": "array"
+              },
+              "io_pressure_millis": {
+                "description": "Fraction of wall time stalled on I/O, in thousandths.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "labels": {
+                "description": "Up to 32 short, non-sensitive placement labels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "logical_cpus": {
+                "description": "Online logical processors.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "network_id": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NetworkId",
+                "description": "Owning network."
+              },
+              "network_mbps": {
+                "description": "Operator-declared link capacity in megabits per second when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "node_id": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NodeId",
+                "description": "Must match the caller's registered identity."
+              },
+              "physical_cpus": {
+                "description": "Physical cores where known.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_memory_bytes": {
+                "description": "Host memory in bytes.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
               }
             },
             "required": [
-              "sequence",
-              "accepted"
+              "network_id",
+              "node_id",
+              "generation",
+              "labels",
+              "architecture",
+              "logical_cpus",
+              "total_memory_bytes",
+              "available_memory_bytes",
+              "cpu_millis",
+              "cached_digests",
+              "instances"
             ],
             "type": "object"
           },
@@ -71745,6 +72433,10 @@
           },
           "NodeId": {
             "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
           "ProfileSystem": {
@@ -72196,124 +72888,45 @@
             "type": "object"
           }
         },
-        "additionalProperties": false,
-        "description": "A bounded inventory and pressure sample from an enrolled node.",
-        "properties": {
-          "architecture": {
-            "description": "Machine architecture, without a host name.",
-            "type": "string"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/Heartbeat",
+            "description": "The original wire format for a sample that fits one request."
           },
-          "available_disk_bytes": {
-            "description": "Space available on the data volume when known.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "available_memory_bytes": {
-            "description": "Memory available to applications in bytes.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "cached_digests": {
-            "description": "Up to 256 distinct cached artifact digests.",
-            "items": {
-              "type": "string"
+          {
+            "additionalProperties": false,
+            "description": "Only the last page publishes health or renews any lease.",
+            "properties": {
+              "batch": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/OperationId",
+                "description": "A fresh ID for this collection attempt."
+              },
+              "more": {
+                "description": "Whether another page follows.",
+                "type": "boolean"
+              },
+              "offset": {
+                "description": "Number of observations already sent.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample": {
+                "$ref": "#/components/schemas/node.heartbeat.Input/$defs/Heartbeat",
+                "description": "Node identity, assignment cursor and consecutive observations."
+              }
             },
-            "type": "array"
-          },
-          "cpu_millis": {
-            "description": "Observed total CPU use in thousandths of a core.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "generation": {
-            "description": "Last assignment cursor processed by this node.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "instances": {
-            "description": "Up to 1024 observations from active assignments.",
-            "items": {
-              "$ref": "#/components/schemas/node.heartbeat.Input/$defs/InstanceHealth"
-            },
-            "type": "array"
-          },
-          "io_pressure_millis": {
-            "description": "Fraction of wall time stalled on I/O, in thousandths.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "labels": {
-            "description": "Up to 32 short, non-sensitive placement labels.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "logical_cpus": {
-            "description": "Online logical processors.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "network_id": {
-            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NetworkId",
-            "description": "Owning network."
-          },
-          "network_mbps": {
-            "description": "Operator-declared link capacity in megabits per second when known.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "node_id": {
-            "$ref": "#/components/schemas/node.heartbeat.Input/$defs/NodeId",
-            "description": "Must match the caller's registered identity."
-          },
-          "physical_cpus": {
-            "description": "Physical cores where known.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "total_memory_bytes": {
-            "description": "Host memory in bytes.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
+            "required": [
+              "batch",
+              "offset",
+              "more",
+              "sample"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "network_id",
-          "node_id",
-          "generation",
-          "labels",
-          "architecture",
-          "logical_cpus",
-          "total_memory_bytes",
-          "available_memory_bytes",
-          "cpu_millis",
-          "cached_digests",
-          "instances"
         ],
-        "title": "Heartbeat",
-        "type": "object"
+        "description": "One complete sample, or an ordered piece of a large inventory.",
+        "title": "HeartbeatRequest"
       },
       "node.heartbeat.Output": {
         "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -118420,9 +119033,6 @@
                         "$ref": "#/components/schemas/node.heartbeat.Input"
                       }
                     },
-                    "required": [
-                      "input"
-                    ],
                     "then": {
                       "properties": {
                         "plan_id": {
