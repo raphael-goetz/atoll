@@ -276,7 +276,9 @@ impl Project {
             Ok(principal)
         })
         .await??;
-        if seen != self.failed_loads() {
+        // Who waited for a load that failed shares its failure, unless a later
+        // request has opened the world meanwhile.
+        if seen != self.failed_loads() && !matches!(*state, State::Live(_)) {
             return Err(Error::Unavailable);
         }
         if matches!(*state, State::Failed(_)) && self.config.hosting.sole {
