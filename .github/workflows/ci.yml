@@ -138,6 +138,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
+      # The output of these packages has outgrown the free space of the runner. The job uses none of
+      # this software. The numbers before and after show in the log when space gets short again.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
