@@ -34,7 +34,9 @@ use crate::{
     Risk, WriteServices, assistant, cases,
     jobs::{self, JobId},
 };
-pub use history::{append, discover, erase, erase_case, expired, export, retain};
+pub use history::{
+    append, discover, erase, erase_case, erase_staff, expired, export, retain, staff_activity,
+};
 pub use triage::AssistDeadline;
 
 /// Grant to turn AI moderation assist on or off. The provider itself is
