@@ -56,8 +56,9 @@ players online on average:
   With 1 GB per server and the same memory beside it, the sum would be about 7.0 GiB. If Paper runs well with that, both
   networks may fit on the same server at the same price.
 - It does not show how many players a rented server carries. The measured CPU is a
-  desktop processor, and no run was longer than two minutes per step. No target broke in the steps
-  up to 400 bots. The next one ended at a connection limit of the proxy, so the limit of the machine is not known.
+  desktop processor. The longest runs had 100 bots for [30 minutes](benchmarks.md#thirty-minutes): one lost two of them,
+  the one after the repairs none. No target broke in the steps of two minutes up to 400 bots. The next one ended at a connection limit of the proxy, so the limit of the machine is not known.
+  Whoever rents such a server should try it with their own players and maps before signing a long contract.
 - The bots saw 4 chunks far in the comparison. Real players see more, move more and stay longer.
 - Paper runs Bukkit plugins and is closer to vanilla, which Atoll does not offer. Atoll's shape
   contains a control plane, a match queue and Studio, which the Paper shape lacks.
