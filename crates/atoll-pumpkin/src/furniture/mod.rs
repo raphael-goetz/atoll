@@ -61,6 +61,7 @@ use pumpkin_world::{
     world::BlockAccessor,
 };
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::{
@@ -194,6 +195,26 @@ pub struct FurnitureUse {
 
 /// Runs beside the tick, one use after the other. Keep it short.
 pub type FurnitureListener = Arc<dyn Fn(&FurnitureUse) + Send + Sync>;
+
+/// Which pieces staff remove without a click.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FurnitureTarget {
+    /// One piece.
+    Piece(Uuid),
+    /// Every piece of one kind.
+    Kind(ContentId),
+}
+
+/// What a removal by staff did.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FurnitureRemoval {
+    /// Pieces that are gone.
+    pub removed: usize,
+    /// How many of them went back to their owner as an item.
+    pub returned: usize,
+    /// Pieces that stay, because a change of theirs is not complete.
+    pub kept: usize,
+}
 
 /// Why nothing happened. Players see the text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -363,6 +384,8 @@ pub(crate) struct FurnitureRuntime {
     changes: Mutex<bool>,
     state: Mutex<State>,
     turns: Mutex<Turns>,
+    /// Counts the writes of the records.
+    writes: AtomicU64,
     ticks: AtomicU64,
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
@@ -457,6 +480,7 @@ impl FurnitureRuntime {
             let state = lock(&self.state);
             (state.pieces.clone(), state.freed.keys().copied().collect())
         };
+        self.writes.fetch_add(1, Ordering::Release);
         store::save(&self.path, &pieces, freed)
     }
 
@@ -710,6 +734,12 @@ impl FurnitureRuntime {
         Ok(changes)
     }
 
+    fn place_of_change(&self) -> Result<(Arc<World>, Arc<Server>), Refusal> {
+        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        Ok((world, server))
+    }
+
     /// Filled blocks and clickable boxes of a piece.
     fn boxes(&self, definition: ContentId, cells: &BTreeSet<Cell>) -> usize {
         let clickable = self
@@ -754,8 +784,7 @@ impl FurnitureRuntime {
 
     fn place(&self, order: Order) -> Result<Uuid, Refusal> {
         let _changes = self.begin()?;
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
-        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        let (world, server) = self.place_of_change()?;
         let player = &order.player;
         self.may_pay(&server, player)?;
         // The click before this one may have taken the last item.
@@ -921,15 +950,14 @@ impl FurnitureRuntime {
 
     fn remove(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
         let _changes = self.begin()?;
-        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
-        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        let (world, server) = self.place_of_change()?;
         self.may_pay(&server, player)?;
-        let mut record = self.piece(actor)?;
+        let record = self.piece(actor)?;
         if !Self::may_change(&world, player, &record) {
             return Err(Refusal::Owner);
         }
         // Like a broken block, a piece gives nothing to a creative player.
-        let mut stack = if player.gamemode.load() == GameMode::Creative {
+        let stack = if player.gamemode.load() == GameMode::Creative {
             None
         } else {
             let stack = self.stack(&record);
@@ -941,7 +969,18 @@ impl FurnitureRuntime {
                 _ => stack,
             }
         };
+        self.give_back(&world, &server, player, record, stack)
+    }
 
+    /// Remove a piece and give the player its item, if there is one.
+    fn give_back(
+        &self,
+        world: &Arc<World>,
+        server: &Server,
+        player: &Arc<Player>,
+        mut record: FurnitureRecord,
+        mut stack: Option<ItemStack>,
+    ) -> Result<(), Refusal> {
         let id = record.id;
         record.stage = FurnitureStage::Removing {
             player: player.gameprofile.id,
@@ -955,13 +994,13 @@ impl FurnitureRuntime {
         #[cfg(test)]
         self.stops(Step::Begun)?;
 
-        self.stand_up(&world, id);
+        self.stand_up(world, id);
         self.hide(id);
         #[cfg(test)]
         self.stops(Step::World)?;
 
         let mut given = true;
-        let paid = match Self::pay(&server, player, removed(id), || {
+        let paid = match Self::pay(server, player, removed(id), || {
             if let Some(stack) = &mut stack {
                 given = player.inventory().insert_stack_anywhere(stack) && stack.is_empty();
             }
@@ -986,10 +1025,86 @@ impl FurnitureRuntime {
         }
         player.sync_inventory_to_client();
         if paid {
-            self.erase(&world, &record);
+            self.erase(world, &record);
             self.persist()?;
         }
         Ok(())
+    }
+
+    /// Give a piece back to its owner. False if nobody can get an item for it:
+    /// the owner is not online or creative, or the item is gone.
+    fn return_to_owner(&self, id: Uuid) -> Result<bool, Refusal> {
+        let _changes = self.begin()?;
+        let (world, server) = self.place_of_change()?;
+        let record = self.settled(id)?;
+        let Some(owner) = server.get_player_by_uuid(record.owner) else {
+            return Ok(false);
+        };
+        let Some(stack) = self
+            .stack(&record)
+            .filter(|_| owner.gamemode.load() != GameMode::Creative)
+        else {
+            return Ok(false);
+        };
+        self.may_pay(&server, &owner)?;
+        self.give_back(&world, &server, &owner, record, Some(stack))?;
+        Ok(true)
+    }
+
+    /// A piece without a change in progress.
+    fn settled(&self, id: Uuid) -> Result<FurnitureRecord, Refusal> {
+        let state = lock(&self.state);
+        let piece = state.pieces.get(&id).ok_or(Refusal::Gone)?;
+        if piece.stage != FurnitureStage::Ready {
+            return Err(Refusal::Gone);
+        }
+        Ok(piece.clone())
+    }
+
+    /// Remove pieces for good, with one write of the records.
+    fn discard(&self, ids: &[Uuid]) -> Result<usize, Refusal> {
+        let _changes = self.begin()?;
+        let (world, _) = self.place_of_change()?;
+        let mut removed = 0;
+        for piece in ids.iter().filter_map(|id| self.settled(*id).ok()) {
+            self.erase(&world, &piece);
+            removed += 1;
+        }
+        if removed > 0 {
+            self.persist()?;
+        }
+        Ok(removed)
+    }
+
+    /// Remove pieces without a click. An owner who is online gets the item.
+    fn clear(&self, target: FurnitureTarget) -> FurnitureRemoval {
+        let ids: Vec<Uuid> = lock(&self.state)
+            .pieces
+            .values()
+            .filter(|piece| match target {
+                FurnitureTarget::Piece(id) => piece.id == id,
+                FurnitureTarget::Kind(kind) => piece.definition == kind,
+            })
+            .map(|piece| piece.id)
+            .collect();
+        let mut removal = FurnitureRemoval::default();
+        let mut rest = Vec::new();
+        for &id in &ids {
+            match self.return_to_owner(id) {
+                Ok(true) => removal.returned += 1,
+                Ok(false) => rest.push(id),
+                Err(refusal) => {
+                    tracing::warn!(piece = %id, %refusal, "cannot remove furniture");
+                }
+            }
+        }
+        let discarded = self.discard(&rest).unwrap_or_else(|refusal| {
+            tracing::warn!(%refusal, "cannot remove furniture");
+            0
+        });
+        removal.removed = removal.returned + discarded;
+        removal.kept = ids.len() - removal.removed;
+        removal
     }
 
     fn turn(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
@@ -1461,6 +1576,7 @@ impl RunningEngine {
                 ..State::default()
             }),
             turns: Mutex::default(),
+            writes: AtomicU64::new(0),
             ticks: AtomicU64::new(0),
             clicks: OnceLock::new(),
             #[cfg(test)]
@@ -1493,6 +1609,34 @@ impl RunningEngine {
                 furniture: Arc::clone(&self.furniture),
             })
         });
+    }
+
+    /// Remove pieces of the overworld without a click, off the tick. An owner
+    /// who is online gets the item back. `None` without furniture.
+    pub fn remove_furniture(
+        &self,
+        target: FurnitureTarget,
+    ) -> Option<JoinHandle<FurnitureRemoval>> {
+        let runtime = Arc::clone(self.furniture.0.get()?);
+        Some(
+            self.server
+                .runtime
+                .spawn_blocking(move || runtime.clear(target)),
+        )
+    }
+
+    /// Grows with every change of the placed pieces. `None` without furniture.
+    pub fn furniture_changes(&self) -> Option<u64> {
+        let runtime = self.furniture.0.get()?;
+        Some(runtime.writes.load(Ordering::Acquire))
+    }
+
+    /// Whether the running release has a kind of furniture.
+    pub fn has_furniture_kind(&self, kind: ContentId) -> bool {
+        self.furniture
+            .0
+            .get()
+            .is_some_and(|runtime| runtime.content.kinds.contains_key(&kind))
     }
 
     /// Every placed piece in ID order, including changes in progress.

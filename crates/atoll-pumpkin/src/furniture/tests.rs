@@ -637,6 +637,51 @@ async fn a_piece_without_a_model_an_item_or_an_actor_can_still_be_removed() -> R
     Ok(())
 }
 
+/// Staff remove by ID or by kind. The owner has the item back if they are here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn staff_remove_pieces_without_a_click() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 2)?;
+    let mut before = engine.furniture_changes().ok_or("no furniture")?;
+    let one = world.place().await??;
+    place(engine, world.owner.player(), BlockPos::new(8, FLOOR, 8)).await??;
+    let clear = async |target| -> Result<FurnitureRemoval> {
+        Ok(engine
+            .remove_furniture(target)
+            .ok_or("no furniture")?
+            .await?)
+    };
+    let removal = |removed, returned| FurnitureRemoval {
+        removed,
+        returned,
+        kept: 0,
+    };
+    let mut changed = |engine: &RunningEngine| {
+        let last = std::mem::replace(&mut before, engine.furniture_changes().unwrap_or(0));
+        before > last
+    };
+    assert!(changed(engine));
+    let nobody = FurnitureTarget::Piece(Uuid::new_v4());
+    assert_eq!(clear(nobody).await?, removal(0, 0));
+    assert!(!changed(engine));
+    assert_eq!(clear(FurnitureTarget::Piece(one)).await?, removal(1, 1));
+    assert!(changed(engine));
+    assert_eq!((world.benches(), world.solid().await?.len()), (1, 2));
+
+    world.owner.disconnect().await?;
+    let kind = id(2)?;
+    assert!(engine.has_furniture_kind(kind) && !engine.has_furniture_kind(id(1)?));
+    assert_eq!(clear(FurnitureTarget::Kind(kind)).await?, removal(1, 0));
+    assert!(engine.placed_furniture().is_empty());
+    assert!(world.solid().await?.is_empty());
+    let owner = join(engine, "Owner").await?;
+    assert_eq!(count(&owner), 1, "nobody was here to take the item");
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// The protected spawn ends beside the piece. Its owner is no operator, so the
 /// turn would fill a cell in which they may not place a block.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

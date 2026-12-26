@@ -2,18 +2,24 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use atoll_kraken::{builtin::Furniture, client::View};
 use atoll_node::ArenaMap;
-use atoll_ops::actors::REGISTRY_ARTIFACT;
+use atoll_ops::{
+    actors::REGISTRY_ARTIFACT,
+    furniture_live::{FurniturePage, FurniturePiece, PAGE, PREFIX, Target},
+};
 use atoll_pack::compiler::release_furniture;
 use atoll_pumpkin::{
     EngineError, RunningEngine,
-    furniture::{FurnitureContent, FurnitureDefinition, FurnitureRecord, FurnitureUse},
+    furniture::{
+        FurnitureContent, FurnitureDefinition, FurnitureRecord, FurnitureRemoval, FurnitureStage,
+        FurnitureTarget, FurnitureUse,
+    },
 };
-use atoll_types::{ContentId, ReleaseId};
+use atoll_types::{ContentId, InstanceId, PlayerId, ReleaseId};
 use tokio::sync::mpsc;
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 /// Uses that wait for the menu runtime. More are dropped.
@@ -115,9 +121,76 @@ fn pieces(
     pieces
 }
 
+/// Run a removal of `furniture.remove`. False for any other line.
+pub(crate) fn handle(engine: &RunningEngine, line: &str) -> Result<bool> {
+    let Some(payload) = line.strip_prefix(PREFIX) else {
+        ensure!(line != PREFIX.trim_end(), "missing furniture command");
+        return Ok(false);
+    };
+    let target = serde_json::from_str::<Target>(payload).context("invalid furniture command")?;
+    let removal = engine
+        .remove_furniture(match target {
+            Target::Piece(id) => FurnitureTarget::Piece(id),
+            Target::Kind(kind) => FurnitureTarget::Kind(kind),
+        })
+        .context("this server has no furniture")?;
+    // Every piece waits for the disk. Do not hold up the next report.
+    tokio::spawn(async move {
+        match removal.await {
+            Ok(FurnitureRemoval {
+                removed,
+                returned,
+                kept,
+            }) => info!(removed, returned, kept, "furniture removed by operator"),
+            Err(error) => warn!(%error, "furniture removal did not complete"),
+        }
+    });
+    Ok(true)
+}
+
+/// Every placed piece, in the pages that `furniture.list` reads.
+pub(crate) fn pages(
+    engine: &RunningEngine,
+    (instance_id, generation): (InstanceId, u64),
+) -> Vec<FurniturePage> {
+    let pieces: Vec<_> = engine
+        .placed_furniture()
+        .into_iter()
+        .map(|piece| FurniturePiece {
+            id: piece.id,
+            kind: piece.definition,
+            known: engine.has_furniture_kind(piece.definition),
+            cell: piece.cell,
+            owner: (!piece.owner.is_nil()).then_some(PlayerId(piece.owner)),
+            state: match piece.stage {
+                FurnitureStage::Ready => "ready",
+                FurnitureStage::Placing { .. } => "placing",
+                FurnitureStage::Turning { .. } => "turning",
+                FurnitureStage::Removing { .. } => "removing",
+            }
+            .into(),
+        })
+        .collect();
+    let (total, pages) = (pieces.len(), pieces.len().div_ceil(PAGE).max(1));
+    (0..pages)
+        .map(|page| FurniturePage {
+            instance_id,
+            generation,
+            total,
+            pages,
+            pieces: pieces
+                .iter()
+                .skip(page * PAGE)
+                .take(PAGE)
+                .cloned()
+                .collect(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, time::Duration};
+    use std::{collections::BTreeSet, path::Path, time::Duration};
 
     use atoll_kraken::{
         DraftEdit, Kraken,
@@ -127,8 +200,9 @@ mod tests {
         client::{Cache, Client, Compiler},
         distribution::{ConsumerKind, Grant, ServerMessage},
     };
+    use atoll_ops::furniture_live::page_file;
     use atoll_pack::compiler::{CompileOptions, Target, compile, release_registries};
-    use atoll_pumpkin::{Engine, EngineConfig, WorldKind, furniture::FurnitureStage};
+    use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
     use atoll_store::{Storage, Store};
     use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange};
     use atoll_types::{AccountId, NetworkId};
@@ -320,12 +394,15 @@ mod tests {
         let engine = start(root.path(), &pinned).await?;
         let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
         engine.run_console_command("op Staff").await?;
-        engine.give_item(staff.uuid(), pinned.item, 1).await?;
+        engine.give_item(staff.uuid(), pinned.item, 2).await?;
         let [x, y, z] = staff.position().map(|v| v.floor() as i32);
         let cell = [x + 2, y, z];
         aim(&mut staff, [x + 2, y - 1, z]).await?;
         staff.use_item_on([x + 2, y - 1, z], 1).await?;
         placed(&engine, 1).await?;
+        aim(&mut staff, [x - 2, y - 1, z]).await?;
+        staff.use_item_on([x - 2, y - 1, z], 1).await?;
+        placed(&engine, 2).await?;
         staff.disconnect().await?;
         engine.shutdown().await?;
 
@@ -333,10 +410,48 @@ mod tests {
         engine.install_furniture(FurnitureContent::default(), Arc::new(|_| {}))?;
         let mut staff = Bot::connect(engine.local_addr(), BotOptions::named("Staff")).await?;
         engine.run_console_command("op Staff").await?;
-        let shown = appeared(&mut staff).await?;
+        let mut shown = BTreeSet::new();
+        while shown.len() < 2 {
+            let event = staff
+                .wait_for(
+                    |e| matches!(e, BotEvent::Interaction(InteractionChange::Sized(..))),
+                    WAIT,
+                )
+                .await?;
+            if let BotEvent::Interaction(InteractionChange::Sized(id, ..)) = event {
+                shown.insert(id);
+            }
+        }
+
+        // What furniture.list reads, and one removal of furniture.remove.
+        let mut console = crate::console::Console::new(root.path().into());
+        let assignment = (InstanceId::generate(), 7);
+        let list = async |console: &mut crate::console::Console| -> Result<FurniturePage> {
+            console.list_furniture(&engine, assignment).await;
+            let file = std::fs::read(root.path().join(page_file(0)))?;
+            Ok(serde_json::from_slice(&file)?)
+        };
+        let page = list(&mut console).await?;
+        assert_eq!((page.instance_id, page.generation), assignment);
+        assert_eq!((page.total, page.pages, page.pieces.len()), (2, 1, 2));
+        for piece in &page.pieces {
+            assert_eq!((piece.kind, piece.known), (pinned.kind, false));
+            assert_eq!(piece.owner, Some(PlayerId(staff.uuid())));
+            assert_eq!(piece.state, "ready");
+        }
+        let other = page.pieces.iter().find(|piece| piece.cell != cell);
+        let other = super::Target::Piece(other.context("one piece")?.id);
+        let line = format!("{PREFIX}{}", serde_json::to_string(&other)?);
+        assert!(handle(&engine, &line)?);
+        assert!(!handle(&engine, "list")? && handle(&engine, "atoll:furniture {}").is_err());
+        placed(&engine, 1).await?;
+        assert_eq!(list(&mut console).await?.pieces[0].cell, cell);
         assert_ne!(engine.loaded_block_state(cell), Some(0));
         aim(&mut staff, cell).await?;
-        staff.attack(shown).await?;
+        // Only the one in view is hit.
+        for box_id in shown {
+            staff.attack(box_id).await?;
+        }
         placed(&engine, 0).await?;
         assert_eq!(engine.loaded_block_state(cell), Some(0));
         staff.disconnect().await?;

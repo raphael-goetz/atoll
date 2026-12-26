@@ -7,6 +7,8 @@ mod actors;
 mod content;
 #[path = "control/deploy.rs"]
 mod deploy;
+#[path = "control/furniture.rs"]
+mod furniture;
 #[path = "control/items.rs"]
 mod items;
 #[path = "control/matchmaking.rs"]

@@ -542,6 +542,7 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
+    console.list_furniture(engine, link.assignment()).await;
     let lines = link.take_commands();
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands

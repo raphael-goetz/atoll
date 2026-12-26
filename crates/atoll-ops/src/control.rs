@@ -232,16 +232,24 @@ where
         let value = crate::encode(input)?;
         // The runtime shares this queue with typed grants. Reserve their
         // prefix after the same slash and whitespace normalization as the
-        // queue, so only item.deliver can submit an item instruction.
+        // queue, so only the operations with their own checks can submit one.
         if Self::NAME == crate::instances::CONSOLE
             && let Some(line) = value["command"].as_str()
             && let Ok(command) = atoll_types::instances::console_command(line)
-            && command.split_whitespace().next() == Some(crate::item_delivery::PREFIX)
         {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "Use item.deliver to queue a custom item grant",
-            ));
+            let first = command.split_whitespace().next();
+            if first == Some(crate::item_delivery::PREFIX) {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Use item.deliver to queue a custom item grant",
+                ));
+            }
+            if first == Some(crate::furniture_live::PREFIX.trim_end()) {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Use furniture.remove to remove furniture",
+                ));
+            }
         }
         Ok(value)
     }
@@ -271,6 +279,12 @@ where
         if input.component() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
+        if I::PERSON {
+            preview
+                .impact
+                .approvals
+                .extend(crate::support::person_consent(ctx));
+        }
         if let Ok(decision) = ctx.service::<Decision<I::Output>>() {
             decision
                 .0
@@ -281,7 +295,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if input.component() {
+        if I::PERSON || input.component() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx
@@ -387,6 +401,7 @@ contracts! {
         Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
         crate::mob_live::Request<crate::mob_live::Spawn> => "mob.spawn", crate::instances::CONSOLE_GRANT, Write, "Queue a released mob with its health, goals and hitboxes at a position on a running instance";
         crate::mob_live::Request<crate::mob_live::Clear> => "mob.clear", crate::instances::CONSOLE_GRANT, Destructive, "Queue the final removal of all mobs, or of one kind, without drops on this generation";
+        crate::furniture_live::Remove => "furniture.remove", crate::furniture_live::GRANT, Write, "Queue the removal of one placed piece of furniture, or of every piece of one kind, on this generation. A person has to confirm it. An owner who is online gets the item back";
         crate::hud_live::Request<crate::hud_live::Show> => "hud.show", crate::instances::CONSOLE_GRANT, Write, "Queue a released HUD for an online player on a running instance under a caller-selected slot. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";

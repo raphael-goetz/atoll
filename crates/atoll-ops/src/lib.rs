@@ -23,6 +23,7 @@ mod decode;
 mod discord;
 pub mod environments;
 pub mod follow;
+pub mod furniture_live;
 pub mod games;
 mod hooks;
 mod hud;
