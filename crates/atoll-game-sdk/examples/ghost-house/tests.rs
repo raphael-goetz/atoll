@@ -3,7 +3,8 @@
 
 use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
 use atoll_game_sdk::{
-    DownInfo, HitInfo, InputEvent, ItemUse, MatchInfo, Player, Setting, Vec3,
+    BlockPos, BlockUse, DownInfo, HitInfo, HostError, InputEvent, ItemUse, MatchInfo, Player,
+    Setting, Vec3,
     play::{Action, MockGame},
 };
 
@@ -369,6 +370,47 @@ fn a_stranger_cannot_pick_up_or_turn_another_players_key() {
     g.tick(902);
     use_item(&mut g, 2, assets::KEY[1], KEY_SLOT);
     assert!(state(&g).seats[2].opening.is_none());
+}
+
+#[test]
+fn a_refused_key_can_be_picked_up_from_the_floor_during_a_cooldown() {
+    let mut g = hunt(2);
+    let seat = state(&g).seats[1].clone();
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::ItemCooldown(..)))
+    );
+    move_to(&mut g, 1, seat.key_at);
+    let click = || {
+        InputEvent::BlockUsed(BlockUse {
+            player: seat.id,
+            pos: BlockPos {
+                x: seat.key_at.x.floor() as i32,
+                y: seat.key_at.y.floor() as i32 - 1,
+                z: seat.key_at.z.floor() as i32,
+            },
+        })
+    };
+    g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+    g.on_input(click());
+    assert!(!state(&g).seats[1].found);
+    g.tick(901);
+    g.on_input(click());
+    g.on_input(click());
+    assert!(state(&g).seats[1].has_key());
+    let calls = g.mock().take();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a,
+                Action::Message(Some(id), text) if *id == seat.id && text.starts_with("Key found")
+            ))
+            .count(),
+        1
+    );
 }
 
 #[test]
