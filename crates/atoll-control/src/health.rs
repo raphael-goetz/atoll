@@ -64,6 +64,9 @@ pub struct Heartbeat {
     pub node_id: NodeId,
     /// Last assignment cursor processed by this node.
     pub generation: u64,
+    /// This agent can fetch assigned service secrets and pass them through stdin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub service_secrets: bool,
     /// Up to 32 short, non-sensitive placement labels.
     pub labels: Vec<String>,
     /// Machine architecture, without a host name.
@@ -492,6 +495,7 @@ mod tests {
                 network_id,
                 node_id,
                 generation: 1,
+                service_secrets: false,
                 labels: vec![],
                 architecture: "test".into(),
                 physical_cpus: None,

@@ -128,10 +128,14 @@ impl Inventory {
     fn assess(
         sample: Option<HealthSample>,
         single: bool,
+        needs_secrets: bool,
         policy: Option<&PlacementPolicy>,
         pins: &BTreeSet<String>,
         now: Timestamp,
     ) -> Result<Self, &'static str> {
+        if needs_secrets && !sample.as_ref().is_some_and(|s| s.heartbeat.service_secrets) {
+            return Err("node lacks service secret support");
+        }
         let Some(sample) = sample else {
             // Bootstrap the default installation before its first poll.
             return if single && policy.is_none() {
@@ -252,6 +256,7 @@ impl<'a> Reservations<'a> {
             let inventory = Inventory::assess(
                 sample(id)?,
                 desired.nodes.len() == 1,
+                !manifest.secrets.is_empty(),
                 group.placement.as_ref(),
                 &pins,
                 now,

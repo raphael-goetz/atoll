@@ -723,6 +723,9 @@ async fn launch_with_grants(
     grants: &[&str],
 ) -> Result<(Host, Assignment)> {
     let (mut host, runtime) = install(1).await?;
+    if !grants.is_empty() {
+        host.tick().await?;
+    }
     let (store, owner, network) = (&host.store, &host.owner, host.network);
     for name in grants {
         apply(

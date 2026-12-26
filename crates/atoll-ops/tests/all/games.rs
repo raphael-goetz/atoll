@@ -1139,6 +1139,25 @@ async fn a_development_server_keeps_its_results_apart() {
 async fn a_game_requests_names_but_only_the_deployer_grants_them() {
     let f = Fixture::new().await;
     let node = f.servers(false).await;
+    let mut host = f.agent();
+    host.ctx.principal = Principal::new("node", ["node.assignments", "node.report"]).authenticated(
+        PrincipalKind::Node,
+        node.1,
+        TestHost,
+    );
+    host.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let reference = json!({"network_id": f.network(), "node_id": node.0});
+    let snapshot = host.read("node.assignments", reference).await;
+    host.change(
+        "node.heartbeat",
+        json!({
+            "network_id": f.network(), "node_id": node.0, "generation": snapshot["generation"],
+            "service_secrets":true, "architecture":"test", "labels":[], "logical_cpus":4,
+            "total_memory_bytes":4096, "available_memory_bytes":2048, "cpu_millis":0,
+            "cached_digests":[], "instances":[]
+        }),
+    )
+    .await;
     f.change("game.scaffold", capture(json!({}))).await;
     let bytes = b"component with an optional credential";
     let mut push = json!({

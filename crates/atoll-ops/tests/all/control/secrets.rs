@@ -57,6 +57,28 @@ async fn preparing(host: &Host, f: &Fixture) -> (Value, Value, Vec<Plan>) {
         "template_id":f.template["template_id"], "revision":2, "policy":{"fixed":{"replicas":1}}
     });
     host.operator().denied("group.create", group.clone()).await;
+    for heartbeat in [false, true] {
+        if heartbeat {
+            f.node.inventory(host, json!({})).await;
+        }
+        let blocked = admin.plan("group.create", &group).await;
+        assert!(
+            blocked
+                .impact
+                .warnings
+                .iter()
+                .any(|w| w.contains("service secret support"))
+        );
+        assert!(
+            admin
+                .apply("group.create", group.clone(), &blocked)
+                .await
+                .is_err()
+        );
+    }
+    f.node
+        .inventory(host, json!({"service_secrets":true}))
+        .await;
     let start = admin.plan("group.create", &group).await;
     assert_eq!(start.impact.changes["secrets"], json!(["database"]));
     admin.apply("group.create", group, &start).await.unwrap();
@@ -74,6 +96,18 @@ async fn preparing(host: &Host, f: &Fixture) -> (Value, Value, Vec<Plan>) {
         .await;
     f.node.report(host, &a, "preparing").await;
     (a, request, vec![publish, start])
+}
+
+#[tokio::test]
+async fn plain_assignments_omit_empty_secret_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let snapshot = f.node.poll(&host).await;
+    let work = &snapshot["assignments"][0];
+    assert!(work["manifest"].is_object());
+    assert!(work.get("secrets").is_none());
+    assert!(work["manifest"].get("secrets").is_none());
 }
 
 #[tokio::test]
