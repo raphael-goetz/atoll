@@ -18,7 +18,7 @@ use atoll_kraken::{DraftId, Kraken, ReviewDecision};
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
-    jobs::{Job, JobRef, State},
+    jobs::{Job, JobId, JobRef, State},
     moderation_staff::StaffAccounts,
     social::PlayerReferences,
 };
@@ -643,6 +643,9 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
 
 #[tokio::test]
 async fn every_handler_checkpoint_survives_restart_before_publication() {
+    const JOBS: Table<JobId, Value> = Table::new("ops.jobs", 1);
+    const STAGING: Table<JobId, Value> = Table::new("ops.jobs.staging", 1);
+    const FILES: Table<JobId, Value> = Table::new("privacy.files", 1);
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::seed(&Host::open(&dir)).await;
     let network = f.game.subject().network;
@@ -681,6 +684,15 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
                 progress,
                 "{source}"
             );
+            let (before, cursor) = host
+                .store
+                .read(|tx| {
+                    Ok((
+                        tx.get(JOBS, &job.job_id)?.unwrap().value,
+                        tx.get(STAGING, &job.job_id)?.unwrap().value,
+                    ))
+                })
+                .unwrap();
             assert!(host.step(), "{source}");
             let after = host.status(&staff, job).await;
             assert!(
@@ -688,6 +700,31 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
                 "{source}"
             );
             progress = after.progress;
+            // Model a crash after a source committed but before the generic
+            // job runner committed its cursor. Keep every domain write.
+            let staged = host
+                .store
+                .write(|tx| {
+                    tx.put(JOBS, &job.job_id, &before, None)?;
+                    tx.put(STAGING, &job.job_id, &cursor, None)?;
+                    Ok(tx.get(FILES, &job.job_id)?.map(|row| row.version))
+                })
+                .unwrap();
+            assert_eq!(staged.is_some(), operation == "privacy.export");
+            drop(staff);
+            drop(host);
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert!(host.step(), "{source}");
+            assert_eq!(host.status(&staff, job).await.progress, progress);
+            let replayed = host
+                .store
+                .read(|tx| Ok(tx.get(FILES, &job.job_id)?.map(|row| row.version)))
+                .unwrap();
+            assert_eq!(
+                staged, replayed,
+                "a completed section was replaced for {source}"
+            );
             // No partial result may escape, even to the authorized requester.
             assert!(
                 host.read(&staff, "privacy.download", json!(job))

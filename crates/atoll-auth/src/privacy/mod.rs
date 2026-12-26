@@ -291,8 +291,11 @@ impl privacy::Service for Engine {
         }
         let source = sources.get(index).ok_or_else(unavailable)?;
         let now = Timestamp::now();
-        let (who, section) = store.read(|tx| {
+        let pending = store.read(|tx| {
             let who = target(tx, ctx, input, erase)?;
+            if !erase && files::staged(tx, ctx, who, job, source.name)? {
+                return Ok(None);
+            }
             let limits = Retention::load(tx, now)?;
             let found = (source.discover)(tx, who)?;
             let section = if !erase && found {
@@ -302,9 +305,9 @@ impl privacy::Service for Engine {
             } else {
                 None
             };
-            Ok((who, section))
+            Ok((!erase).then_some((who, section)))
         })?;
-        if !erase {
+        if let Some((who, section)) = pending {
             files::stage(store, ctx, input, who, job, source.name, section)?;
         }
         let completed = index + 1;

@@ -86,6 +86,28 @@ fn blobs(store: &Store) -> Result<BlobStore, ApiError> {
     store.blobs().private_exports().map_err(|_| unavailable())
 }
 
+/// A lost worker can have committed a section, including an empty one,
+/// without advancing the job cursor. Recheck its owner before resuming.
+pub(super) fn staged(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    who: Target,
+    job: JobId,
+    name: &str,
+) -> Result<bool, ApiError> {
+    let Some(row) = tx.get(FILES, &job)? else {
+        return Ok(false);
+    };
+    let files = row.value;
+    if !files.owner(ctx)
+        || files.binding != binding(who.reference, who.account)?
+        || files.published.is_some()
+    {
+        return Err(forbidden());
+    }
+    Ok(files.sections.contains_key(name))
+}
+
 pub(super) fn stage(
     store: &Store,
     ctx: &Context,
