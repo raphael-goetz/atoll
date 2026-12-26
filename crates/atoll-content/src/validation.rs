@@ -517,7 +517,7 @@ impl Inspect<'_> {
                 DiagnosticCode::AssetMismatch,
                 &format!("{suffix}/hash"),
                 format!(
-                    "The file {} now has other contents. Select it again",
+                    "This entry still uses earlier contents of the file {}. Select the file again",
                     asset.path
                 ),
             ),

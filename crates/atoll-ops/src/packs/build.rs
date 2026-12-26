@@ -738,14 +738,32 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
         Err(e) => return Err(e),
     };
     // An entry names its own files with their digests. One that somebody
-    // replaced in the library stays what it was in an unchanged entry.
+    // replaced in the library stays what it was in an unchanged entry. A pack
+    // holds only one file per path, so entries that share it must agree. If
+    // they do not, the compiler reports those without the current contents.
     let direct: Vec<_> = content
         .analyze()
         .0
         .nodes
-        .into_values()
-        .flat_map(|node| node.assets)
+        .into_iter()
+        .flat_map(|(id, node)| node.assets.into_iter().map(move |asset| (id, asset)))
         .collect();
+    let mut selected: BTreeMap<&Key, BTreeMap<&AssetHash, ContentId>> = BTreeMap::new();
+    for (id, asset) in &direct {
+        let users = selected.entry(&asset.path).or_default();
+        users.entry(&asset.hash).or_insert(*id);
+    }
+    // An outdated entry, with one that has the current contents.
+    let mut outdated = BTreeMap::new();
+    for (id, asset) in &direct {
+        let current = content.assets.get(&asset.path);
+        if current != Some(&asset.hash)
+            && let Some(user) = current.and_then(|hash| selected.get(&asset.path)?.get(hash))
+            && let Some(user) = snapshot.entries.get(user)
+        {
+            outdated.insert(*id, user.key.to_string());
+        }
+    }
     if !snapshot.frozen {
         let earlier = [Some(&snapshot.artifacts), snapshot.restores.as_ref()];
         let earlier: BTreeSet<_> = earlier
@@ -754,8 +772,12 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
             .flatten()
             .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), digest.to_string())))
             .collect();
-        for asset in &direct {
-            if content.assets.get(&asset.path) != Some(&asset.hash)
+        for (_, asset) in &direct {
+            let agreed = selected
+                .get(&asset.path)
+                .is_some_and(|users| users.len() == 1);
+            if agreed
+                && content.assets.get(&asset.path) != Some(&asset.hash)
                 && earlier.contains(&(asset.path.to_string(), asset.hash.to_string()))
                 && let Ok(digest) = asset.hash.to_string().parse::<BlobId>()
             {
@@ -791,14 +813,26 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
                 .and_then(|s| s.parse::<usize>().ok())
                 .and_then(|i| content.entries.get(i))
                 .map(|e| e.id);
-            issue(snapshot, entry, finding.path, finding.message)
+            let mut message = finding.message;
+            // The other entries of a partial restore cannot be edited in it.
+            if finding.path.ends_with("/hash")
+                && let Some(user) = entry.and_then(|id| outdated.get(&id))
+            {
+                message = match snapshot.restores {
+                    Some(_) => format!(
+                        "This entry and {user} use the same file with different contents. Restore both"
+                    ),
+                    None => format!("{message}, because {user} already uses its current contents"),
+                };
+            }
+            issue(snapshot, entry, finding.path, message)
         })
         .collect();
     let mut used = assets.used.into_inner();
     used.extend(
         direct
             .iter()
-            .filter_map(|asset| asset.hash.to_string().parse::<BlobId>().ok()),
+            .filter_map(|(_, asset)| asset.hash.to_string().parse::<BlobId>().ok()),
     );
     let files = files
         .into_iter()
@@ -1232,6 +1266,47 @@ mod tests {
         let model = |id| f.cms.release(id).unwrap().artifacts["file:demo:coin.json"];
         assert_eq!(model(next), model(first));
         f.follow(next);
+    }
+
+    #[test]
+    fn a_shared_file_with_two_contents_names_the_entry_with_the_earlier_ones() {
+        let f = Fixture::new();
+        let texture = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &texture);
+        let coin = f.item("coin");
+        let key = "demo:token".parse().unwrap();
+        let token = f.cms.create(key, ITEM, 1, coin.payload.clone()).unwrap();
+        f.release(&[&coin, &token].map(|row| DraftEdit::Pin(row.reference())));
+
+        // Somebody replaces the file and selects it in one of the entries.
+        let other = br#"{"parent":"minecraft:block/stone"}"#;
+        let hash = crate::assets::bind(&f.store, &f.scope(), "demo:coin.json", other);
+        let mut payload = token.payload.clone();
+        payload["model"]["hash"] = json!(hash);
+        let token = f.cms.update(token.id, 1, 1, payload.clone()).unwrap();
+        let author = AccountId::generate();
+        let draft = f.cms.create_draft("dev", "Token", author).unwrap();
+        let edits = [DraftEdit::Pin(token.reference())];
+        let draft = f
+            .cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let error = f
+            .cms
+            .submit_draft(draft.id, draft.edit_version)
+            .unwrap_err();
+        assert_eq!(error.details["id"], json!(coin.id), "{error:?}");
+        for part in [
+            "demo:coin: ",
+            "demo:coin.json",
+            "Select the file again",
+            "demo:token",
+        ] {
+            assert!(error.message.contains(part), "{error:?}");
+        }
+
+        let coin = f.cms.update(coin.id, 1, 1, payload).unwrap();
+        f.release(&[&coin, &token].map(|row| DraftEdit::Pin(row.reference())));
     }
 
     #[test]
