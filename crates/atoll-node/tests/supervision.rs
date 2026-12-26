@@ -121,23 +121,40 @@ fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
 }
 
-/// Repeat the launch of a running lobby with a map ID, which only arenas get
-/// from the controller. The fixture server compares its environment with the
-/// record before it registers.
-async fn launch_with_a_map(running: &Path) -> Result {
+/// Repeat a fixture launch with an assigned map. The development run also
+/// checks the access of a real child launched without a delegated cgroup.
+async fn launch_with_a_map(running: &Path, development: bool) -> Result {
     let root = tempfile::tempdir()?;
-    let dir = root.path().join("1");
-    fs::create_dir(&dir)?;
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port();
     let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
+    let node = root.path().canonicalize()?;
+    let dir = node
+        .join("dev/instances")
+        .join(launch["instance"].as_str().ok_or("instance missing")?)
+        .join("1");
+    fs::create_dir_all(&dir)?;
+    let port = (23290..=23299)
+        .find(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .ok_or("no available probe port")?;
     assert!(launch["template"].is_string() && launch.get("map").is_none());
     launch["map"] = json!(MapId::generate());
     launch["port"] = json!(port);
+    if development {
+        launch["requirements"]["development"] = json!(true);
+        launch["executable"] = json!(env::current_exe()?);
+        fs::write(node.join("forwarding.secret"), b"fixture")?;
+        let other = node.join("production/instances/other/data");
+        fs::create_dir_all(&other)?;
+        fs::write(other.join("private"), b"private")?;
+        fs::create_dir(dir.join("../data"))?;
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::symlink(&other, dir.join("../data/alias"))?;
+    }
     fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
     let mut config: toml::Table = toml::from_str(&fs::read_to_string(running.join("atoll.toml"))?)?;
     config["server"]["port"] = i64::from(port).into();
+    if development {
+        config["server"]["distro"] = "dev".into();
+    }
     fs::write(dir.join("atoll.toml"), toml::to_string(&config)?)?;
     let attempt = dir.clone();
     let monitor = tokio::task::spawn_blocking(move || atoll_node::supervise(&attempt));
@@ -157,6 +174,13 @@ async fn launch_with_a_map(running: &Path) -> Result {
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
     assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    if development {
+        assert_eq!(fs::read(dir.join("../data/probe"))?, b"local");
+        assert_eq!(
+            fs::read(node.join("production/instances/other/data/private"))?,
+            b"private"
+        );
+    }
     Ok(())
 }
 
@@ -394,7 +418,13 @@ async fn acceptance() -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
-    launch_with_a_map(&dir).await?;
+    launch_with_a_map(&dir, false).await?;
+    #[cfg(target_os = "linux")]
+    if fixture::landlock_supported()? {
+        launch_with_a_map(&dir, true).await?;
+    } else {
+        println!("Landlock unavailable, skipping kernel isolation probe");
+    }
     let foreign = json!({"network_id":network, "node_id":node["id"], "instance_id":a.assignment.id,
         "generation":a.assignment.generation, "digest":BlobId::digest(b"unassigned")});
     assert!(
