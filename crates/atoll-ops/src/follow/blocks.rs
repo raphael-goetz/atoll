@@ -7,9 +7,19 @@ use serde::Deserialize;
 use super::*;
 
 /// Keep the public rollout contract while supplying the pack host to control.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct BeginRollout(domain::BeginRollout);
+
+impl JsonSchema for BeginRollout {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        domain::BeginRollout::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        domain::BeginRollout::json_schema(generator)
+    }
+}
 
 impl domain::Change for BeginRollout {
     type Output = domain::Group;
@@ -61,6 +71,14 @@ mod tests {
     use atoll_content::{AllocationManifest, CarrierAssignment, CarrierFamily, Key};
 
     use super::*;
+
+    #[test]
+    fn the_pack_check_does_not_change_the_rollout_input_schema() {
+        assert_eq!(
+            schemars::schema_for!(BeginRollout),
+            schemars::schema_for!(domain::BeginRollout)
+        );
+    }
 
     #[test]
     fn a_different_build_order_can_move_an_unchanged_block_to_another_state() {
