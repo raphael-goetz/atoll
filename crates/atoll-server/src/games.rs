@@ -94,7 +94,13 @@ impl ResultFiles {
             },
             winner: result.and_then(|r| r.winner.clone()),
             winner_player: result.and_then(|r| r.winner_player).map(PlayerId),
-            sealed_at: Some(Timestamp::now()),
+            sealed_at: round.sealed_at.and_then(|time| {
+                let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>().ok()?;
+                match time.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(delta) => epoch.checked_add(delta),
+                    Err(delta) => epoch.checked_sub(delta.duration()),
+                }
+            }),
             summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
             placements: result
                 .map(|r| {
@@ -155,11 +161,13 @@ impl ProgressSink for ResultFiles {
                 };
             }
             let bytes = serde_json::to_vec(&record)?;
-            let partial = dir.join(format!("{name}.partial"));
-            let mut file = fs::File::create(&partial)?;
+            // Restricted permissions and automatic cleanup on write failure.
+            // Backups omit the temporary file, including after a crash.
+            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&partial, &target)?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&target)
+                .map_err(|error| error.error)?;
             fs::File::open(&dir)?.sync_all()
         };
         write().map_err(|error| error.to_string())
@@ -565,6 +573,7 @@ mod tests {
 
     fn round(winner: &str) -> RoundRecord {
         RoundRecord {
+            sealed_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(60)),
             match_id: 1,
             game: "ring".into(),
             version: "1".into(),
@@ -579,6 +588,27 @@ mod tests {
             }),
             stats: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_failed_write_cannot_make_an_old_round_look_new() {
+        let root = tempfile::tempdir().unwrap();
+        let files = ResultFiles::default();
+        let key = (InstanceId::generate(), 1);
+        let record = round("red");
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, []).unwrap();
+        files.set_dir(blocked, key);
+        assert!(files.commit(&record).is_err());
+        let dir = root.path().join("available");
+        files.set_dir(dir.clone(), key);
+        files.commit(&record).unwrap();
+        let file = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+        let stored: GameRecord = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            stored.sealed_at,
+            Some("1970-01-01T00:01:00Z".parse().unwrap())
+        );
     }
 
     #[test]
