@@ -5,7 +5,7 @@ use std::{env, fs, io, path::Path};
 use atoll_control::{Phase, RuntimeOutcome};
 use atoll_node::Agent;
 use atoll_store::{
-    Store,
+    Storage, Store,
     backup::{checkpoint_digest, live_world_digest},
 };
 use atoll_types::{ErrorCode, NetworkId, Timestamp};
