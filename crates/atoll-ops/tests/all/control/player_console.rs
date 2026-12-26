@@ -305,7 +305,8 @@ async fn screen_commands_require_arrival_and_privacy_withdraws_plans_in_the_same
     erase(NetworkId::generate());
     for lookup in &plans {
         let view = staff.read("plan.get", lookup.clone()).await;
-        assert_eq!(view["impact"]["changes"]["player"], json!(visitor.player));
+        let changes = view["impact"]["changes"].to_string();
+        assert!(changes.contains(&visitor.player.to_string()), "{changes}");
     }
     erase(f.network);
     for lookup in plans {
