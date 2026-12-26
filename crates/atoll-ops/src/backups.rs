@@ -214,8 +214,8 @@ pub struct PruneSummary {
     pub bytes_held: u64,
     /// Whether retained generations alone exceed the storage limit.
     pub over_limit: bool,
-    /// File names of the manifests that cannot be read. Retention leaves them
-    /// alone and frees no space until they are repaired or removed by hand.
+    /// Manifests whose generations could not be checked. Retention preserves
+    /// them and skips object collection. Check access to the files and objects.
     #[serde(default)]
     pub unreadable: Vec<String>,
 }
@@ -356,7 +356,8 @@ struct StatusOutput {
     repository_id: Option<String>,
     /// Revision of the settings bound to this repository.
     settings_revision: Option<u64>,
-    generations: usize,
+    /// Readable generations, unknown while the repository cannot be inspected.
+    generations: Option<usize>,
     bytes_held: Option<u64>,
     last_success: Option<GenerationSummary>,
     last_failure: Option<Failure>,
@@ -438,7 +439,7 @@ fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expir
     let unreadable = inventory.unreadable();
     if !unreadable.is_empty() {
         problems.push(format!(
-            "Backup manifests cannot be read: {}. Their generations cannot be restored. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
+            "Atoll could not check the generations listed in {}. Keep the manifests and check access to the repository and its objects. Object cleanup and privacy erasure may be delayed",
             unreadable.join(", ")
         ));
     }
@@ -485,6 +486,7 @@ impl ReadOperation for Status {
                         inventory = Some(list);
                         bytes_held = Some(usage);
                     }
+                    Err(BackupError::Busy) => unsatisfied.push("The backup repository is busy. Check again when the current operation finishes".into()),
                     Err(_) => unsatisfied.push("The configured backup repository is unavailable or has changed. Check its mount and recipient".into()),
                 }
             }
@@ -498,7 +500,7 @@ impl ReadOperation for Status {
                 config,
                 repository_id: target.as_ref().map(|t| t.id.clone()),
                 settings_revision: target.as_ref().map(|t| t.revision),
-                generations: inventory.map_or(0, |i| i.len()),
+                generations: inventory.as_ref().map(Inventory::len),
                 bytes_held,
                 last_success: state.last_success,
                 last_failure: state.last_failure,
@@ -842,11 +844,11 @@ impl Mutation for Configure {
             .filter(|_| moved)
         {
             let mut note = format!(
-                "Atoll no longer looks after {old}. Its generations stay until you delete them by hand"
+                "Atoll no longer looks after {old}. Manage retention there by hand and preserve any unreadable manifests"
             );
             if open_erasures(state)? {
                 note.push_str(
-                    ". Some may hold data of erased players, so delete those before the erasure deadlines pass",
+                    ". Some generations may hold data of erased players. Check the erasure deadlines there too",
                 );
             }
             warnings.push(note);
@@ -1113,7 +1115,7 @@ impl Mutation for Prune {
         }
         if !plan.unreadable.is_empty() {
             warnings.push(format!(
-                "The manifests {} cannot be read. They stay, and no space is freed while they are there",
+                "Atoll could not check the generations listed in {}. Their manifests stay and object collection is paused",
                 plan.unreadable.join(", ")
             ));
         }

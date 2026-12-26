@@ -380,9 +380,19 @@ async fn an_unavailable_repository_is_visible_before_the_next_tick() {
     .await
     .unwrap();
     atoll_ops::backups::tick(&host.store, unix_now()).unwrap();
+    let writer = fs::File::open(&path).unwrap();
+    writer.try_lock().unwrap();
+    let busy = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(busy["unsatisfied"].to_string().contains("busy"), "{busy}");
+    assert!(busy["generations"].is_null());
+    drop(writer);
     fs::rename(&path, path.with_file_name("away")).unwrap();
     let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
-    assert!(status["unsatisfied"].to_string().contains("repository"));
+    assert!(
+        status["unsatisfied"].to_string().contains("unavailable"),
+        "{status}"
+    );
+    assert!(status["generations"].is_null());
 }
 
 #[tokio::test]
