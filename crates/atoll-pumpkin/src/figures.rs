@@ -185,13 +185,13 @@ struct Inner {
     server: Weak<Server>,
     arena: Option<Weak<Arena>>,
     own: Option<SoundPlacement>,
-    release: Option<ReleaseId>,
     events: mpsc::UnboundedSender<FigureEvent>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
+    release: Option<ReleaseId>,
     tick: u64,
     next: u64,
     figures: BTreeMap<FigureId, Arc<FigureSpec>>,
@@ -403,7 +403,7 @@ fn able(player: &Player) -> bool {
 }
 
 impl Inner {
-    fn sessions(&self, server: &Server) -> BTreeMap<ViewerId, Session> {
+    fn sessions(server: &Server, release: Option<ReleaseId>) -> BTreeMap<ViewerId, Session> {
         let mut sessions = BTreeMap::new();
         for world in server.worlds.load().iter() {
             for player in world.players.load().iter() {
@@ -417,7 +417,7 @@ impl Inner {
                 // As for menu icons: a server without a proxy that delivers
                 // packs cannot know and assumes that players have the pack.
                 let pack = server.pack_channel.get().is_none()
-                    || self.release.is_some_and(|release| {
+                    || release.is_some_and(|release| {
                         let gate = java.pack_state.load();
                         gate.as_deref()
                             .and_then(|state| state.downcast_ref::<crate::PackGate>())
@@ -571,7 +571,7 @@ impl Inner {
             return;
         }
         state.tick += 1;
-        let sessions = self.sessions(server);
+        let sessions = Self::sessions(server, state.release);
         let mut worlds: HashMap<Uuid, Vec<ViewerId>> = HashMap::new();
         for (viewer, session) in &sessions {
             worlds.entry(session.world).or_default().push(*viewer);
@@ -680,6 +680,12 @@ fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
 }
 
 impl Figures {
+    /// Keep the existing figures and wait for each viewer's new pack before
+    /// showing their skins. Call at the content boundary.
+    pub fn repin(&self, release: ReleaseId) {
+        lock(&self.inner.state).release = Some(release);
+    }
+
     fn server(&self) -> Result<Arc<Server>, FigureError> {
         self.inner
             .server
@@ -869,9 +875,11 @@ impl RunningEngine {
             own: content
                 .template
                 .map(|template| SoundPlacement::Template { template }),
-            release: content.release,
             events,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                release: content.release,
+                ..State::default()
+            }),
         });
         let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));
         let manager = &self.server.plugin_manager;

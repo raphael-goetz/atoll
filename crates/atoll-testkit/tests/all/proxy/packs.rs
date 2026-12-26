@@ -825,7 +825,7 @@ async fn actors_require_the_optional_base_on_each_connection() -> Result {
         let root = tempfile::tempdir()?;
         let store = Store::open(root.path())?;
         let release = publish_base(&store, false)?;
-        let (edge, _directory, _events) = serve(
+        let (edge, mut directory, _events) = serve(
             key,
             &store,
             vec![backend("lobby", server, release)],
@@ -896,6 +896,33 @@ async fn actors_require_the_optional_base_on_each_connection() -> Result {
             declined.wait_for(display, WAIT).await?,
             BotEvent::DisplayData { entity_id, .. } if entity_id == public_id
         ));
+        // The same actor follows a new pin without losing its logical or
+        // entity identity. It vanishes until this connection has the pack.
+        let next = publish(&store, false, "updated", None)?;
+        let held = actors.clone();
+        server
+            .commands()
+            .try_enqueue(move |_| held.repin(release, next))?
+            .wait()
+            .await?;
+        applied
+            .wait_for(
+                |event| matches!(event, BotEvent::EntitiesRemoved(ids) if ids.contains(&gated_id)),
+                WAIT,
+            )
+            .await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, next)])?)?;
+        let offered = push(&mut applied, true).await?;
+        applied.respond_pack(offered.uuid, Status::Loaded).await?;
+        gate(server, &applied, |g| g.base_usable(next)).await?;
+        applied
+            .wait_for(
+                |event| matches!(event, BotEvent::DisplaySpawned { entity_id, .. } if *entity_id == gated_id),
+                WAIT,
+            )
+            .await?;
+        assert_eq!(actors.display_entities(gated)?[0], gated_id);
+        assert_eq!(actors.display_entities(public)?[0], public_id);
         applied.disconnect().await?;
         declined.disconnect().await?;
         Ok(())
