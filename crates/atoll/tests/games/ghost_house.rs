@@ -135,3 +135,144 @@ fn check_exit_lights(game: &mut GameMatch, lamps: usize) {
     }
     assert_eq!(switched.len(), lamps);
 }
+
+// Use the catalog shipped beside the component. The Java socket tests cover
+// the actual stack encoding. Here every lookup has to cross the WIT boundary.
+struct Catalog(std::collections::BTreeMap<String, String>);
+
+impl atoll_game_host::WorldView for Catalog {
+    fn kit_item(&self, name: &str) -> bool {
+        atoll_pumpkin::game_kit_item(name) || self.0.values().any(|id| id == name)
+    }
+
+    fn released_item(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn state(&self, name: &str) -> Option<u16> {
+        atoll_pumpkin::game_block_state(name)
+    }
+
+    fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
+        Some((0, true))
+    }
+}
+
+#[test]
+fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
+    use atoll_game_host::{PlayerAction, play::Status};
+    use std::sync::Arc;
+
+    let entries: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../atoll-game-sdk/examples/ghost-house/look/entries.json"
+    ))
+    .unwrap();
+    let catalog = Arc::new(Catalog(
+        entries
+            .iter()
+            .filter(|row| row["schema"] == "atoll.item")
+            .enumerate()
+            .map(|(i, row)| {
+                (
+                    row["key"].as_str().unwrap().to_owned(),
+                    format!("cnt_{i:026}"),
+                )
+            })
+            .collect(),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let start = starter(&store, Template::GhostHouse).unwrap();
+    let mut guest: GameManifest =
+        serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap();
+    guest
+        .settings
+        .insert("timing".into(), "20 3 60 4 15 1 30 20".into());
+    let host = GameHost::new(HostPolicy::default())
+        .unwrap()
+        .with_block_states(atoll_pumpkin::game_block_state);
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, start.seed, &name).unwrap();
+    let players = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    for (i, player) in players.into_iter().enumerate() {
+        game.player_joined(player, &format!("Guest{i}")).unwrap();
+        game.set_position(player, [0.5, 64.0, 0.5]);
+        game.set_condition(player, [0.0, 0.0, 1.0], 20.0, 20.0);
+    }
+    game.start_round();
+    frame(&mut game);
+    game.set_world(catalog.clone());
+    game.tick();
+    let equipped = frame(&mut game);
+    let ghost = players
+        .into_iter()
+        .find(|&id| game.loadout(id).unwrap().kit == "ghost")
+        .unwrap();
+    let haunted = players.into_iter().find(|&id| id != ghost).unwrap();
+    assert!(equipped.contains(&Effect::Player(PlayerAction::Effect {
+        player: ghost,
+        kind: Status::Invisibility,
+        ticks: 72_000,
+        level: 1,
+    })));
+    assert!(
+        game.loadout(ghost)
+            .unwrap()
+            .slots
+            .iter()
+            .any(|s| s.slot == 39 && s.item == catalog.0["ghost_house:ghost"])
+    );
+    assert!(
+        game.loadout(haunted)
+            .unwrap()
+            .slots
+            .iter()
+            .any(|s| s.slot == 8 && s.item == catalog.0["ghost_house:key_red"])
+    );
+    assert!(game.input(MatchInput::ItemUsed {
+        player: haunted,
+        slot: 0,
+        item: catalog.0["ghost_house:runner"].clone(),
+    }));
+    assert_eq!(game.loadout(haunted).unwrap().kit, "haunted");
+    frame(&mut game);
+    let mut heard = false;
+    for _ in 2..=400 {
+        game.tick();
+        heard |= frame(&mut game).iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Present(Presentation::Play { viewer: Some(id), name, .. })
+                    if *id == haunted && name == "ghost_house:sound/whisper"
+            )
+        });
+    }
+    assert!(heard);
+    assert!(game.input(MatchInput::Down {
+        player: haunted,
+        attacker: Some(ghost)
+    }));
+    let pictures: Vec<_> = frame(&mut game)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Present(Presentation::Picture {
+                viewer,
+                hud,
+                fallback,
+                ticks,
+            }) => Some((viewer, hud, fallback, ticks)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pictures,
+        [(
+            Some(haunted),
+            "ghost_house:caught".to_owned(),
+            "Caught".to_owned(),
+            16
+        )]
+    );
+}
