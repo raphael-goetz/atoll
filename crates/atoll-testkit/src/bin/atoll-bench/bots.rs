@@ -917,6 +917,42 @@ mod tests {
         assert!(!motion.airborne);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bot_lands_before_it_leaves_a_server() -> anyhow::Result<()> {
+        atoll_testkit::run_scenario(async |server| {
+            let mut bot = Bot::connect_embedded(server, BotOptions::named("Jumper")).await?;
+            let mut motion = motion();
+            motion.position = bot.position();
+            motion.ground = motion.position[1];
+            motion.airborne = true;
+            motion.vertical = JUMP_SPEED;
+            assert!(!motion.fall());
+            let height = async |wanted: f64| {
+                timeout(Duration::from_secs(20), async {
+                    while !server
+                        .online_players()
+                        .iter()
+                        .any(|player| (player.y - wanted).abs() < 1e-6)
+                    {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+            };
+            bot.step(motion.position, 0.0, 0.0, false).await?;
+            height(motion.position[1]).await?;
+            let mut ticker = interval(TICK);
+            land(&mut bot, &mut motion, &mut ticker).await;
+            assert!(!motion.airborne);
+            assert_eq!(motion.position[1], motion.ground);
+            // The server saves this height.
+            height(motion.ground).await?;
+            bot.disconnect().await?;
+            anyhow::Ok(())
+        })
+        .await
+    }
+
     #[test]
     fn only_a_reported_change_completes_an_edit() {
         let at = [7, -60, 0];
