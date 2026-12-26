@@ -45,31 +45,29 @@ pub fn update_position(player: &Arc<Player>) {
     if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
         return;
     }
-    let entity = &player.get_entity();
-    let body = entity.chunk_pos.load();
-    let new_chunk_center = player.view_center.load().unwrap_or(body);
-    let old_cylindrical = player.watched_section.load();
-
     // Vanilla `ChunkMap.move` -> re-pair on every move, not only on a view change.
     let world = player.world();
     world.entity_tracker.update_player_position(player, &world);
 
-    // This does break when a new player spawns
-    // if old_cylindrical.center == new_chunk_center {
-    //     return;
-    // }
-
+    // Serialize the previous view, its ticket changes and watcher deltas.
+    // A skip may follow a remote camera visit in the very same tick.
+    let mut held_tickets = player
+        .held_chunk_tickets
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if player.client.closed() || !Arc::ptr_eq(&world, &player.world()) {
+        return;
+    }
+    let body = player.get_entity().chunk_pos.load();
+    let new_chunk_center = player.view_center.load().unwrap_or(body);
+    let old_cylindrical = player.watched_section.load();
     let view_distance = get_view_distance(player);
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
     if old_cylindrical == new_cylindrical {
         // Clearing the override can leave the view unchanged if a teleport
         // put the body at the camera before its acknowledgement arrived.
-        let mut held = player
-            .held_chunk_tickets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, _, previous, Some(level))) = held.as_mut()
+        if let Some((_, _, previous, Some(level))) = held_tickets.as_mut()
             && *previous != body
         {
             let mut loading = world
@@ -108,10 +106,6 @@ pub fn update_position(player: &Arc<Player>) {
     let unloading_chunks: Vec<_> = unloading_iter.collect();
 
     let level = &world.level;
-    let mut held_tickets = player
-        .held_chunk_tickets
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let is_spectator = player.is_spectator();
     let spectators_generate_chunks = world
@@ -159,7 +153,6 @@ pub fn update_position(player: &Arc<Player>) {
         }
         lock.send_change();
     };
-    drop(held_tickets);
 
     {
         let mut sender = player
@@ -173,30 +166,23 @@ pub fn update_position(player: &Arc<Player>) {
             sender.enqueue_chunk(*pos);
         }
     }
+    level.mark_chunks_as_newly_watched(&loading_chunks);
+    let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks);
     player.watched_section.store(new_cylindrical);
+    drop(held_tickets);
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
-    if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
-            server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
-            });
-        }
+    // Cleanup can run later. Both removal paths recheck retention.
+    if !chunks_to_clean.is_empty()
+        && let Some(server) = world.server.upgrade()
+    {
+        let world = world.clone();
+        server.spawn_task(async move {
+            world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
+            if !chunks_to_clean.is_empty() {
+                world.remove_entities_in_chunks(&chunks_to_clean).await;
+                world.level.clean_entity_chunks(&chunks_to_clean);
+            }
+        });
     }
 
     if !loading_chunks.is_empty() {

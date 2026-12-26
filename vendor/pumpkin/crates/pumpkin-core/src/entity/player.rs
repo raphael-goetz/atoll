@@ -1752,6 +1752,8 @@ impl Player {
             return;
         }
 
+        // Wait for any in-flight view change before reading its watcher set.
+        self.clean_up_chunk_tickets(&world.level);
         let cylindrical = self.watched_section.load();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
@@ -1768,10 +1770,6 @@ impl Player {
         );
 
         let level = &world.level;
-
-        // Release tickets before retention checks so the last departing player's
-        // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
-        self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
         let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
