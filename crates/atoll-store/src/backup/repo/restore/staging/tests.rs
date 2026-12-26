@@ -124,3 +124,21 @@ fn a_target_link_added_during_recovery_stays_untouched() -> TestResult {
     assert_eq!(fs::read_dir(root.path())?.count(), 2);
     Ok(())
 }
+
+#[test]
+fn retry_reclaims_plaintext_even_when_the_next_stage_cannot_be_allocated() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let parent = File::open(root.path())?;
+    let target = root.path().join("restore");
+    let abandoned = Stage::create(&parent, root.path(), &prefix(OsStr::new("restore")))?;
+    let old = root.path().join(&abandoned.name);
+    fs::write(abandoned.data().join("secret"), b"unpublished")?;
+    drop(abandoned);
+
+    NO_SPACE.set(true);
+    let result = install(&target, |_| Ok(()));
+    assert!(matches!(result, Err(BackupError::Io(e)) if e.kind() == ErrorKind::StorageFull));
+    assert!(!old.try_exists()?);
+    assert!(!target.try_exists()?);
+    Ok(())
+}
