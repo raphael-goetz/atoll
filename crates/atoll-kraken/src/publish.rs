@@ -641,7 +641,7 @@ impl<S: Storage> Kraken<S> {
         let mut schemas = BTreeMap::new();
         crate::builtin::validation::check_graph(&manifest.content, |row| {
             let payload = self.payload(row.digest)?;
-            if crate::builtin::validation::supported(&row.schema) {
+            if crate::builtin::validation::supported(&row.schema, row.schema_version) {
                 let key = (row.schema.clone(), row.schema_version);
                 let schema = match schemas.entry(key) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),

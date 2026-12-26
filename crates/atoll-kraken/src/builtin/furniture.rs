@@ -14,6 +14,11 @@ pub const FURNITURE: &str = "atoll.furniture";
 /// hand that had a shape only, which no server could place.
 pub const FURNITURE_VERSION: u32 = 2;
 
+/// An entry from before [`FURNITURE_VERSION`]. A release that holds one can
+/// still be published and run, but nobody can place it.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeOnlyFurniture;
+
 /// A placeable piece of furniture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -306,7 +306,8 @@ fn prune_dangling(entries: &mut BTreeMap<ContentId, ContentRevision>, mut partia
         if !seen.insert(id) {
             continue;
         }
-        if crate::builtin::validation::supported(&entries[&id].schema) {
+        let row = &entries[&id];
+        if crate::builtin::validation::supported(&row.schema, row.schema_version) {
             remove.push(id);
         } else if let Some(more) = parents.get(&id) {
             partial.extend(more);

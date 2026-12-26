@@ -594,7 +594,7 @@ pub(crate) fn validate(
     payload: &Json,
     allows: &dyn Fn(&str) -> bool,
 ) -> crate::Result<Vec<crate::Dependency>> {
-    if validation::supported(&schema.id) {
+    if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
     if schema.version == atoll_content::SCHEMA_VERSION {

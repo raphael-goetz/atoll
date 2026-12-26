@@ -144,6 +144,26 @@ fn the_pack_gets_the_shape_and_the_item_but_not_what_a_click_opens() -> TestResu
             && matches!(&entry.definition, Definition::Furniture(shape) if shape.item == Some(item.id))
     }));
 
+    // An entry that Studio made before the type was built in stays in its
+    // releases, and the pack leaves it out.
+    cms.register_schema(Schema::new(FURNITURE, 1, json!({"type": "object"})))?;
+    let shape = bench(item.id)["shape"].clone();
+    let old = cms.create("harbor:crate".parse()?, FURNITURE, 1, shape)?;
+    let draft = cms.create_draft("dev", "Old and new", author)?;
+    let pins = [
+        DraftEdit::Pin(row.reference()),
+        DraftEdit::Pin(old.reference()),
+    ];
+    let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+    let mut packed = Vec::new();
+    cms.submit_with(draft.id, draft.edit_version, |graph| {
+        assert!(graph.contains_key(&old.id));
+        packed.extend(cms.hud_content(graph, assets.clone())?.entries);
+        Ok(BuildOutput::default())
+    })?;
+    assert_eq!(packed.len(), 2);
+    assert!(packed.iter().all(|entry| entry.id != old.id));
+
     // Two kinds of furniture cannot share the item that places them.
     let twin = cms.create(
         "harbor:stool".parse()?,

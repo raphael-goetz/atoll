@@ -3,7 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use atoll_kraken::{builtin::Furniture, client::View};
+use atoll_kraken::{
+    builtin::{Furniture, ShapeOnlyFurniture},
+    client::View,
+};
 use atoll_node::ArenaMap;
 use atoll_ops::{
     actors::REGISTRY_ARTIFACT,
@@ -49,6 +52,13 @@ pub(crate) fn install(
         .transpose()
         .map_err(|error| anyhow!("invalid furniture registry: {}", error.message))?
         .unwrap_or_default();
+    let ignored = view.iter::<ShapeOnlyFurniture>().count();
+    if ignored > 0 {
+        warn!(
+            ignored,
+            "furniture entries of version 1 have no item, so nobody can place them. Create them again to use them"
+        );
+    }
     let mut kinds = BTreeMap::new();
     for (id, piece) in view.iter::<Furniture>() {
         let Some(model) = models.remove(&id) else {
@@ -193,7 +203,7 @@ mod tests {
     use std::{collections::BTreeSet, path::Path, time::Duration};
 
     use atoll_kraken::{
-        DraftEdit, Kraken,
+        DraftEdit, Kraken, Schema,
         builtin::{
             BindingCatalog, FURNITURE, FURNITURE_VERSION, INTERACTION_VERSION, ITEM, MENU, VERSION,
         },
@@ -255,9 +265,13 @@ mod tests {
                 "model": {"path": "demo:stool.json", "hash": model}, "rotation": "cardinal",
                 "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}}),
         )?;
+        // Studio could make such an entry before the type was built in.
+        cms.register_schema(Schema::new(FURNITURE, 1, json!({"type": "object"})))?;
+        let old = json!({"model": {"path": "demo:stool.json", "hash": model}, "rotation": "fixed"});
+        let old = cms.create("demo:crate".parse()?, FURNITURE, 1, old)?;
         let author = AccountId::generate();
         let draft = cms.create_draft("dev", "Stool", author)?;
-        let pins = [&item, &menu, &stool].map(|row| DraftEdit::Pin(row.reference()));
+        let pins = [&item, &menu, &stool, &old].map(|row| DraftEdit::Pin(row.reference()));
         let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
         let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
         let release = cms.publish(draft.id, candidate.digest, author)?;
@@ -290,6 +304,8 @@ mod tests {
         let active = content::load(Some(settings), &data, &Default::default(), required)
             .await?
             .context("no verified release")?;
+        assert_eq!(active.view.iter::<ShapeOnlyFurniture>().count(), 1);
+        assert_eq!(active.view.iter::<Furniture>().count(), 1);
         Ok(Pinned {
             active: (active.view.clone(), active.release),
             registry: pack.registry,

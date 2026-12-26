@@ -58,11 +58,14 @@ pub(super) fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn supported(id: &str) -> bool {
-    matches!(
-        id,
-        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM | FURNITURE
-    )
+pub(crate) fn supported(id: &str, version: u32) -> bool {
+    match id {
+        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM => true,
+        // An earlier entry is a shape alone. Releases may keep it, and
+        // servers leave it out.
+        FURNITURE => version >= FURNITURE_VERSION,
+        _ => false,
+    }
 }
 
 /// Validate a complete editor payload and its direct references. Run for each
@@ -225,7 +228,10 @@ mod native {
         mut load: impl FnMut(&ContentRevision<P>) -> crate::Result<Json>,
     ) -> crate::Result<()> {
         let mut targets = Targets::new();
-        let checked = || rows.values().filter(|row| supported(&row.schema));
+        let checked = || {
+            rows.values()
+                .filter(|row| supported(&row.schema, row.schema_version))
+        };
         for row in checked() {
             for id in std::iter::once(row.id).chain(row.dependencies.iter().map(|edge| edge.id)) {
                 if let std::collections::btree_map::Entry::Vacant(slot) = targets.entry(id)

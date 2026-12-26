@@ -9,8 +9,8 @@ use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
 use super::{
-    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, NPC_VERSION, Npc, RIG, SOUND,
-    SOUND_EMITTER, in_pack,
+    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, Npc, RIG, SOUND, SOUND_EMITTER,
+    in_pack,
 };
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
@@ -103,7 +103,8 @@ impl<S: Storage> Kraken<S> {
             .values()
             .filter(|row| {
                 roots.contains(&row.schema.as_str())
-                    && (row.schema != NPC || row.schema_version >= NPC_VERSION)
+                    && (!matches!(row.schema.as_str(), NPC | FURNITURE)
+                        || in_pack(&row.schema, row.schema_version))
             })
             .map(|row| row.id)
             .collect();
