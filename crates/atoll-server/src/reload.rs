@@ -13,7 +13,7 @@ use atoll_pumpkin::{
     items::PreparedItems,
 };
 use atoll_store::BlobId;
-use atoll_types::{ReleaseId, TemplateId};
+use atoll_types::TemplateId;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
