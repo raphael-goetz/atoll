@@ -71,7 +71,7 @@ pub enum Error {
     /// This UUID already has a visit or is still disconnecting.
     #[error("visit already active")]
     Busy,
-    /// A previous open failed. A trusted host must start a fresh session.
+    /// The shared open failed. A sole host can retry on a new request.
     #[error("build session unavailable")]
     Unavailable,
     /// This host has its fixed number of worlds open.

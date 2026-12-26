@@ -483,11 +483,12 @@ impl BuildNetwork {
             return Err(api_error(Error::Forbidden));
         }
         let handle = Handle::current();
+        let seen = world.failed_loads();
         let opens = !handle.block_on(world.is_open());
         if opens {
             self.plan(caller, &key)?;
         }
-        let edit = handle.block_on(world.edit(caller.clone()));
+        let edit = handle.block_on(world.edit_after(caller.clone(), seen));
         if opens && !handle.block_on(world.is_open()) {
             self.in_use(&key);
         }
