@@ -58,6 +58,11 @@ impl EntityBase for Seat {
         false
     }
 
+    /// Chairs are for players. A mob that sat down would block the seat.
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        passenger.get_player().is_some() && !self.get_entity().has_passengers()
+    }
+
     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
         self.ground(passenger)
     }

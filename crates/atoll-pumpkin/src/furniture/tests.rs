@@ -867,6 +867,7 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     let seated = world.owner.player().position();
     assert!((seated.x - 4.5).abs() < 0.01 && (seated.z - 8.5).abs() < 0.01);
     assert_eq!(sit(&guest).await?, Err(Refusal::Taken));
+    let seat = Arc::clone(&lock(&shared.state).seats[&piece.id][0]);
     assert!(!rides(&guest));
 
     // A stop while somebody sits leaves no vehicle in the saved world.
@@ -880,6 +881,9 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
         .apply_client_input(&engine.server, SNEAK);
     assert!(!rides(&world.owner));
     assert_eq!(world.owner.player().position(), ground);
+    // Any other entity, here the seat, may not sit on it.
+    assert!(seat.can_add_passenger(guest.player().as_ref()));
+    assert!(!seat.can_add_passenger(seat.as_ref()));
     sit(&guest).await??;
     assert!(rides(&guest));
     until(engine, "one seat", &[], |world| vehicles(world) == 1).await?;
