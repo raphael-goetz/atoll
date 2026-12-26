@@ -382,7 +382,9 @@ impl Query for Poll {
             for a in s.desired.assignments.values() {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     let group = s.desired.group(a.group_id)?;
-                    s.desired.check_dev_environment(group)?;
+                    if a.intent == crate::Intent::Run {
+                        s.desired.check_dev_environment(group)?;
+                    }
                     assignments.push(Work {
                         arena_command: s.desired.arena_command(a),
                         dev_command: s.desired.dev_command(a),

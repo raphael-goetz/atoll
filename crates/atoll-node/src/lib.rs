@@ -634,7 +634,9 @@ impl Agent {
         for w in &snapshot.assignments {
             let a = &w.assignment;
             if a.node_id != node.id
-                || (w.manifest.distro == "dev" && w.environment != "dev")
+                || (w.manifest.distro == "dev"
+                    && w.environment != "dev"
+                    && (a.intent == Intent::Run || w.dev_command.is_some()))
                 || w.dev_command.is_some_and(|command| {
                     w.manifest.distro != "dev"
                         || command.instance_id != a.id

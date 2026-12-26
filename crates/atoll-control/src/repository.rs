@@ -257,9 +257,11 @@ impl Snapshot {
             .get(OBSERVED, &id)?
             .map(|r| (r.version, r.value))
             .unwrap_or_default();
+        let mut desired = row.value;
+        desired.restore_dev_policy(&observed);
         Ok(Self {
             maps: Default::default(),
-            desired: row.value,
+            desired,
             observed,
             dirty: false,
             blocked: false,

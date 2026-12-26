@@ -162,7 +162,17 @@ impl Processes {
                 return Err(Error::Assignment);
             }
             if let Some(required) = launch.requirements {
-                if required != (&work.manifest).into() {
+                let mut expected = atoll_control::RuntimeRequirements::from(&work.manifest);
+                // An old monitor has no development bit. Keep supervising
+                // existing sessions without granting new debug commands.
+                // Outside dev only a withdrawal can pass this check.
+                if !required.development
+                    && work.dev_command.is_none()
+                    && (a.intent != Intent::Run || work.environment == "dev")
+                {
+                    expected.development = false;
+                }
+                if required != expected {
                     return Err(Error::Assignment);
                 }
             } else {
@@ -641,6 +651,28 @@ mod tests {
             exit(&processes, &stopping)?.as_deref(),
             Some("graceful_stop")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_development_launch_can_be_withdrawn_without_reassignment() -> Outcome {
+        let (root, config) = node()?;
+        let (processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut work = work()?;
+        work.manifest.distro = "dev".into();
+        let directory = processes.directory(&work);
+        fs::create_dir_all(&directory)?;
+        let mut record = launch(&work, std::env::current_exe()?, &config);
+        record.requirements.as_mut().unwrap().development = false;
+        publish(&directory.join("launch.json"), &record)?;
+        monitor::lost(&directory, Status::new(&record))?;
+        assert!(processes.status(&work)?.is_some());
+        work.environment = "production".into();
+        assert!(matches!(processes.status(&work), Err(Error::Assignment)));
+        work.assignment.intent = Intent::Stop;
+        assert!(processes.status(&work)?.is_some());
+        work.assignment.port += 1;
+        assert!(matches!(processes.status(&work), Err(Error::Assignment)));
         Ok(())
     }
 

@@ -84,6 +84,57 @@ fn idle_default() -> u32 {
 
 const DEV_IDLE_SECONDS: u32 = 1800;
 
+impl crate::Desired {
+    // Older stores allowed dev in any environment and had no expiry field.
+    // Project the same withdrawal on reads and writes so a poll, a route
+    // lookup and a subsequent stop receipt agree even before the next write.
+    pub(crate) fn restore_dev_policy(&mut self, observed: &crate::Observed) {
+        let allowed = self
+            .environments
+            .get("dev")
+            .is_some_and(|env| !env.production);
+        for group in self
+            .groups
+            .values_mut()
+            .filter(|g| g.kind == GroupKind::Dev)
+        {
+            let legacy = group.dev_idle_seconds.is_none();
+            group.dev_idle_seconds.get_or_insert(DEV_IDLE_SECONDS);
+            if group.environment != "dev" || !allowed {
+                group.counter = None;
+                group.manual = None;
+                group.policy = Policy::Fixed { replicas: 0 };
+                for a in self
+                    .assignments
+                    .values_mut()
+                    .filter(|a| a.group_id == group.id)
+                {
+                    if !a.phase(observed).terminal() {
+                        a.intent = crate::Intent::Stop;
+                    }
+                }
+            } else if legacy
+                && (group.counter.is_some()
+                    || matches!(group.policy, Policy::ReadyBuffer { ready: 1.., .. }))
+            {
+                // Preserve active sessions, but a former minimum must not
+                // immediately recreate them when the idle timeout elapses.
+                let replicas = self
+                    .assignments
+                    .values()
+                    .filter(|a| {
+                        a.group_id == group.id
+                            && a.intent == crate::Intent::Run
+                            && !a.phase(observed).terminal()
+                    })
+                    .count() as u32;
+                group.counter = None;
+                group.policy = Policy::Fixed { replicas };
+            }
+        }
+    }
+}
+
 impl Group {
     pub(crate) fn configure_idle(&mut self) -> Result<(), ApiError> {
         if self.kind == GroupKind::Dev {

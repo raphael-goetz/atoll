@@ -46,6 +46,49 @@ async fn cold(host: &Host, f: &Fixture) {
 }
 
 #[tokio::test]
+async fn an_old_development_group_cannot_restart_or_stall_a_production_node() {
+    const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players": 4}), "dev").await;
+    let op = host.operator();
+    let id = f.group["group_id"].as_str().unwrap();
+    // Older releases allowed a permanent ready buffer on a dev group.
+    let restore = |production| {
+        host.store
+            .write(|tx| {
+                let mut state = tx.get(DESIRED, &f.network)?.unwrap().value;
+                let group = &mut state["groups"][id];
+                group.as_object_mut().unwrap().remove("dev_idle_seconds");
+                group["policy"] = json!({"ready_buffer":{"ready":2,"max":2}});
+                state["environments"]["dev"]["production"] = json!(production);
+                tx.put(DESIRED, &f.network, &state, None)?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    restore(false);
+    let group = op.read("group.get", f.group.clone()).await;
+    assert_eq!(group["dev_idle_seconds"], 1800);
+    assert_eq!(group["policy"]["fixed"]["replicas"], 1);
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+
+    // A formerly legal session in an environment marked as production
+    // can still report a clean exit and free its original reservation.
+    restore(true);
+    let snapshot = f.node.poll(&host).await;
+    let retired = &snapshot["assignments"][0];
+    assert_eq!(retired["intent"], "stop");
+    f.node.report(&host, retired, "stopped").await;
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+    assert!(op.preview("group.scale", f.scale(1)).await.is_err());
+    assert_eq!(
+        op.read("group.get", f.group.clone()).await["policy"]["fixed"]["replicas"],
+        0
+    );
+}
+
+#[tokio::test]
 async fn dev_expiry_releases_capacity_and_survives_reconciliation_and_restart() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
