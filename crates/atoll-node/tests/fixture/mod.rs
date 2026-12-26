@@ -1,5 +1,7 @@
 //! Test server run by the supervision harness in a separate process.
 
+pub(super) mod world;
+
 use std::{
     env, fs,
     io::{self, Write},
@@ -23,7 +25,7 @@ struct Launch {
     steady: atoll_control::Resources,
 }
 
-fn settings() -> io::Result<u16> {
+fn settings() -> io::Result<(u16, Option<i64>)> {
     let launch: Launch = serde_json::from_slice(&fs::read("launch.json")?)?;
     let args: Vec<_> = env::args().skip(1).collect();
     if args
@@ -82,12 +84,17 @@ fn settings() -> io::Result<u16> {
             return Err(io::Error::other("worker limit exceeded"));
         }
     }
-    Ok(launch.port)
+    Ok((
+        launch.port,
+        server
+            .get("fixture_schema")
+            .and_then(toml::Value::as_integer),
+    ))
 }
 
 /// Bind the rendered endpoint, signal readiness, and respond to test controls.
 pub(super) async fn server() -> io::Result<()> {
-    let port = settings()?;
+    let (port, schema) = settings()?;
     let mut link = RuntimeLink::register(port)
         .await?
         .ok_or_else(|| io::Error::other("no monitor"))?;
@@ -102,6 +109,22 @@ pub(super) async fn server() -> io::Result<()> {
         participants: Some(0),
         capabilities: [atoll_node::CONSOLE_CAPABILITY.to_owned()].into(),
         ..Default::default()
+    };
+    let _writer = if link.requirements().writable {
+        report
+            .capabilities
+            .extend(["java".to_owned(), "velocity".to_owned()]);
+        match world::open(schema, link.assignment().1) {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                report.phase = RuntimePhase::Failed;
+                report.outcome = Some(RuntimeOutcome::StartupFailed);
+                link.report(&report).await?;
+                return Err(error);
+            }
+        }
+    } else {
+        None
     };
     report.metrics.tick_count = 2;
     // Let the harness hold either prerequisite independently.
@@ -154,7 +177,11 @@ pub(super) async fn server() -> io::Result<()> {
                     report.phase = RuntimePhase::Saving;
                     link.report(&report).await?;
                     report.phase = RuntimePhase::Stopped;
-                    report.outcome = Some(RuntimeOutcome::Discarded);
+                    report.outcome = Some(if link.requirements().writable {
+                        world::save()?
+                    } else {
+                        RuntimeOutcome::Discarded
+                    });
                     link.report(&report).await?;
                     return Ok(());
                 }

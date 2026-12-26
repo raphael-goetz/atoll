@@ -545,6 +545,7 @@ async fn acceptance() -> Result {
         items.iter().all(|i| i.phase == Phase::Stopped)
     })
     .await?;
+    fixture::world::irreversible(&host, &store, &mut agent, network).await?;
     agent.shutdown().await?;
     drop(agent);
     local_recovery(&host, &store, &origin, token, network).await?;
