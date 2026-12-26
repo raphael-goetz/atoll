@@ -312,7 +312,9 @@ A refused record names its reason; repeat only that round with `--rounds`.
     refused edit too;
   - the server corrected more than 2 % of the reported positions, or more than
     2 % of the switches of the session failed;
-  - more than 0.1 % of the play packets did not decode;
+  - one packet that a bot answers or acts on did not decode since the session
+    began, such as a keep-alive, a death or a changed block. Others, such as the
+    movement of other players, are reported with their share and kinds;
   - a server ran fewer than 19.5 ticks per second. Atoll counts its ticks in the
     window. Paper is asked for `tps` over RCON at the end of the window, and its
     average over the last minute counts. The driver therefore refuses a window
