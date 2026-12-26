@@ -1,7 +1,7 @@
 //! Concrete allocation pins and the trusted runtime boundary. A channel is
 //! consulted once per lifetime. Neither polling nor recovery follows it again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::InstanceId;
@@ -366,7 +366,7 @@ impl MapStore {
         choices.sort_by_key(|(max, _, choice)| {
             (*max, choice.map, choice.release, choice.channel.clone())
         });
-        let mut tried = BTreeSet::new();
+        let mut tried = HashSet::new();
         for (_, source, choice) in choices {
             if !tried.insert(choice.revision) {
                 continue;

@@ -3,9 +3,9 @@
 //! No editor history, credentials, content packages or local paths cross hosts.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
 use atoll_store::{BlobError, BlobId, Storage, Store};
@@ -23,10 +23,10 @@ pub const ARENA_MAP_OBJECTS: usize = 4096;
 /// in the only database write, which must not read a whole world each time. A
 /// revision never changes, but its files can be damaged later. The delivery
 /// itself reads them all again and forgets a revision that fails.
-static DELIVERABLE: Mutex<BTreeSet<(PathBuf, BlobId)>> = Mutex::new(BTreeSet::new());
+static DELIVERABLE: LazyLock<Mutex<HashSet<(PathBuf, BlobId)>>> = LazyLock::new(Mutex::default);
 const REMEMBERED: usize = 1024;
 
-fn deliverable() -> MutexGuard<'static, BTreeSet<(PathBuf, BlobId)>> {
+fn deliverable() -> MutexGuard<'static, HashSet<(PathBuf, BlobId)>> {
     DELIVERABLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
