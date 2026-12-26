@@ -9,13 +9,38 @@ use atoll_types::{AccountId, ApiError, ContentId, NetworkId, ReleaseId};
 use serde_json::json;
 
 use crate::{
-    Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
+    Draft, Kraken, ReleaseKind, ReleaseManifest, Result, RevisionMetadata, draft, graph,
     history::{self, Attribution},
     publish::{self, GuardRecovery},
     release::{conflict, environment, release},
     schema::{field_error, invalid},
     storage,
 };
+
+fn other_schema(pin: &RevisionMetadata, now: &RevisionMetadata, message: &'static str) -> ApiError {
+    let mut error = field_error(pin.id, "/schema_version", message);
+    error.details["current"] = json!(now.schema_version);
+    error.details["retained"] = json!(pin.schema_version);
+    error.details["schema"] = json!(pin.schema);
+    error
+}
+
+/// A promotion may bring a later schema version into an environment, but not
+/// take an entry back to an earlier one.
+pub(crate) fn keeps_migrations(source: &ReleaseManifest, current: &ReleaseManifest) -> Result<()> {
+    for pin in source.content.values() {
+        if let Some(now) = current.content.get(&pin.id)
+            && (pin.schema != now.schema || pin.schema_version < now.schema_version)
+        {
+            return Err(other_schema(
+                pin,
+                now,
+                "the destination already has a later schema version of this entry, promote a release that has it too",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The server has no guarantee that a reader for a superseded schema version
 /// remains installed. Never treat a forward migration as a runtime downgrade.
@@ -30,15 +55,11 @@ pub(crate) fn compatible(
         if let Some(now) = current.content.get(&id)
             && (pin.schema != now.schema || pin.schema_version != now.schema_version)
         {
-            let mut error = field_error(
-                id,
-                "/schema_version",
+            return Err(other_schema(
+                pin,
+                now,
                 "restore would change the deployed schema version, migrate the payload in a draft",
-            );
-            error.details["current"] = json!(now.schema_version);
-            error.details["retained"] = json!(pin.schema_version);
-            error.details["schema"] = json!(pin.schema);
-            return Err(error);
+            ));
         }
         if pin.tombstone
             || pin.id != id

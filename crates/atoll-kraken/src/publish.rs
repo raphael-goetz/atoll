@@ -227,7 +227,11 @@ fn inputs(
             if env.active == Some(source) {
                 return Err(conflict("source is already active"));
             }
-            Inputs::Retained(Box::new(release(tx, network, source)?))
+            let source = release(tx, network, source)?;
+            if let Some(head) = env.active {
+                crate::restore::keeps_migrations(&source, &release(tx, network, head)?)?;
+            }
+            Inputs::Retained(Box::new(source))
         }
     };
     Ok((env, inputs))

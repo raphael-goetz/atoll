@@ -240,7 +240,9 @@ against the current schema. History advances by one revision.
 
 To transfer the same snapshot use `release.promote` with `release_id` and
 `environment`. Applying it opens a submitted promotion draft. Review and
-publish it under the destination policy. Both a production promotion and
+publish it under the destination policy. A promotion that would take an entry
+back to an earlier schema version than the destination has is refused, like a
+restore. Both a production promotion and
 production publication require a human with `ops.production` to confirm
 the exact plan digest in a trusted session. The default production review
 policy additionally requires an independent content reviewer.
