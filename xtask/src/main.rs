@@ -68,19 +68,16 @@ fn main() -> Result<()> {
 /// Build the shipped release binaries and the bot driver, then run the CPU
 /// benchmark with the remaining arguments. See docs/architecture/benchmarks.md.
 fn bench(root: &Path, args: &[&str]) -> Result<()> {
+    let mut programs = vec!["atoll-server", "atoll-proxy", "atoll-testkit"];
+    // The network on one host also needs `atoll` and the game templates.
+    let named = |arg: &&str| arg.split(',').any(|name| name == "host");
+    if args.iter().any(named) {
+        programs.push("atoll");
+        games::build(root)?;
+    }
     let status = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "atoll-server",
-            "-p",
-            "atoll-proxy",
-            "-p",
-            "atoll-testkit",
-            "--bins",
-        ])
+        .args(["build", "--release", "--locked", "--bins"])
+        .args(programs.iter().flat_map(|program| ["-p", program]))
         .current_dir(root)
         .status()
         .context("building release binaries")?;
