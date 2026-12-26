@@ -87,6 +87,7 @@ network and be steered from a file.
 
 Next steps:
 
+- [Try a development server](dev-server.md) with a private overlay and tick profiler.
 - Point an agent at the printed MCP address as described in
   [Connect an agent](../architecture/ai.md).
 - Install Atoll as a service with the [systemd units](installation.md#install-as-a-systemd-service).

@@ -54,7 +54,8 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Seasonal chat randomization | Always | Allowed | Allowed | Allowed | Allowed | Allowed | Restart |
 | Velocity forwarding | Always | Off | Off | Off | Off | Off | Restart |
 | Native plugin loading and file watching | Never enabled by Atoll | Absent | Absent | Absent | Absent | Absent | Rebuild |
-| Guest imports and ambient host access | No guest linker | Absent | Absent | Absent | Absent | Absent | Rebuild |
+| Game components with explicit host imports | Managed match host | Absent | Supported | Absent | Absent | Supported | Dev can reload |
+| Private outlines and tick profiling | Managed Dev | Absent | Absent | Absent | Absent | On request | Live |
 
 Lobby reads baked light from the published map. Arena retains uniform
 full brightness and hosts several matches, see [Hosting arena matches](#hosting-arena-matches). Automatic spawning controls natural,
@@ -127,13 +128,13 @@ excluded from the settings report.
   keep uniform full-bright values out of persisted maps. A profile can enable
   only the capabilities compiled into the artifact. Game rules may further
   pause enabled systems.
-- Managed deployments should include `server.distro` in the pinned TOML. The
-  [node launcher](../../crates/atoll-node/src/monitor.rs) passes the configuration
-  and listener overrides. The [runtime contract](../../crates/atoll-control/src/runtime.rs)
-  supplies required capabilities and writability, without the manifest's profile
-  name. The [server](../../crates/atoll-server/src/runtime.rs) checks those
-  requirements before loading content or accepting players. It reports the
-  enabled names to the node. Guest and pack activation requests fail closed.
+- The [node renderer](../../crates/atoll-node/src/artifacts.rs) applies the
+  managed manifest's distro and rejects conflicting TOML. The
+  [runtime contract](../../crates/atoll-control/src/runtime.rs) supplies required
+  capabilities, writability and the development flag. The
+  [server](../../crates/atoll-server/src/runtime.rs) checks those requirements
+  before loading content or accepting players. It reports enabled names to
+  the node. A requested game must load before readiness.
   The control plane's [manifest allowlist](../../crates/atoll-control/src/manifest.rs)
   is still a separate pre-scheduling check.
 - For mapless non-writable managed lobbies and arenas, omit `workers.generation`
@@ -142,6 +143,55 @@ excluded from the settings report.
   its private `world` directory. The server translates this combination for
   empty terrain to disposable read-only storage and a zero generation budget.
   An explicit count rendered as one is indistinguishable from that default.
+
+## Development sessions
+
+Dev is a full-featured creative sandbox for testing. It has no throughput
+target. Standalone use requires an explicit environment, for example
+`atoll-server --distro dev --environment dev --data-dir workshop`. That
+starts a writable flat world. Managed launches require the environment
+named `dev` with production disabled. Control checks the group, the node
+checks the assignment and the server checks its authenticated startup
+requirements. A standalone process has no management link for diagnostics.
+
+`atoll up` publishes a [starter template](../../crates/atoll/src/up/seed.rs)
+named `dev` without starting another process. It uses the bundled runtime,
+local forwarding, a disposable flat world, eight seats, view distance three
+and simulation distance two. Each start reserves one port and the template's
+startup budget. A local lobby and a session can occupy both default ports.
+Stop the session before a lobby rollout if there is no replacement capacity.
+An empty session [expires automatically](autoscaling.md#development-sessions).
+
+Publish a revision with `world` set to `writable` for persistent terrain and
+player saves. For matches choose a disposable world and set
+`capacity.matches` to 1–32. This enables the [arena interfaces](#hosting-arena-matches)
+on Dev. A game needs both a component and its manifest. Each match opens a
+private world from the assigned map or empty terrain. The
+[game host](game-host.md) validates replacements before switching new matches.
+Only a deliberate request to restart a particular round changes that round's
+guest. Active build overrides end with this process generation.
+
+Dev accepts Kraken releases targeted at other distros. Pin and capability
+checks still apply, including map, game and resource pack requirements.
+Follow an environment or pin a release in the template. The action bar reads
+the release the server reports as active. The managed `dev_debug` and
+`hot_reload` capabilities identify diagnostics and support for trying a new
+game build. No profiler listener, file watcher or native plugin is required.
+
+The [development guide](../guide/dev-server.md) explains the controls.
+Viewer state belongs to one Java connection. Private block displays outline
+nearby objects and regions without placing blocks or changing collisions.
+Each refresh considers up to three nearby objects of each kind within 12
+blocks and the first 128 regions of the assigned map. Region lines are
+clipped to 24 blocks on each axis. A frame has at most 180 object and 36
+region lines. A congested connection skips refreshes.
+
+The [tick sampler](../../crates/atoll-pumpkin/src/tick/profile.rs) folds
+completed ticks into one summary. [P150](../../vendor/PATCHES.md) forwards
+the engine's existing measurements. Content work is part of command time.
+World systems can run in parallel, so their summed work can exceed wall time.
+No per-allocation counter is available. See the [node isolation limits](../../crates/atoll-node/README.md)
+before running different environments on the same host.
 
 ## Serving a lobby
 
@@ -158,7 +208,7 @@ Without a source, or with one that stores no overworld chunk, players find a
 blocks directly under the spawn and nothing else. The bundled lobby of
 `atoll up` starts like this, and so does every deployed lobby: the
 [node](../../crates/atoll-node/src/artifacts.rs) accepts a map in a template
-only for the arena distro. The server writes the platform into a temporary
+only for Arena and Dev matches. The server writes the platform into a temporary
 world in its data directory before the engine starts, reads it like any other
 map and deletes it at shutdown, so it still generates nothing. After a process
 was killed, its `.atoll-platform-*` folder stays in the data directory and can be
