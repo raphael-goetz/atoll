@@ -111,6 +111,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ),
     ("atoll-testkit/src/bin/atoll-bench/host.rs", 3, "benchmark"),
     ("atoll-testkit/src/bin/atoll-bench/main.rs", 3, "benchmark"),
+    (
+        "atoll-testkit/src/bin/atoll-bench/prepared.rs",
+        2,
+        "benchmark",
+    ),
     ("atoll-testkit/src/bin/atoll-bench/procs.rs", 1, "benchmark"),
     ("atoll-world/src/archive.rs", 1, "map import"),
     ("atoll-world/src/player_files.rs", 4, "world"),
