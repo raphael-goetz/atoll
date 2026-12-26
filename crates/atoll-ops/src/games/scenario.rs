@@ -113,6 +113,18 @@ pub enum Act {
         #[schemars(range(min = 1, max = 8))]
         target: u8,
     },
+    /// Wait for a prop or an empty slot.
+    SeeProp {
+        /// Match display slot.
+        #[schemars(range(min = 0, max = 31))]
+        slot: u8,
+        /// Vanilla item or content ID. Omit for an empty slot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        /// Optional destination, including the target of an unfinished glide.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Place>,
+    },
 }
 
 /// One step of a scenario. The next step starts when all chosen bots are done.
@@ -155,6 +167,15 @@ pub struct Scenario {
     /// What the bots do instead when the objective must not be reached.
     #[serde(default)]
     pub failure: Vec<Step>,
+}
+
+fn valid_prop_item(item: &str) -> bool {
+    item.len() <= 128
+        && (item.parse::<atoll_types::ContentId>().is_ok()
+            || (item != "minecraft:air"
+                && item
+                    .parse::<atoll_content::Key>()
+                    .is_ok_and(|key| key.namespace() == "minecraft")))
 }
 
 impl Scenario {
@@ -214,6 +235,30 @@ impl Scenario {
                             format!("{path}/act/at/setting"),
                             "name a point or box inside the match world",
                         ));
+                    }
+                    Act::SeeProp { slot, item, at } => {
+                        if *slot >= 32 {
+                            issues.push(Issue::new(
+                                format!("{path}/act/slot"),
+                                "use a prop slot from 0 to 31",
+                            ));
+                        }
+                        if let Some(item) = item
+                            && !valid_prop_item(item)
+                        {
+                            issues.push(Issue::new(
+                                format!("{path}/act/item"),
+                                "name a vanilla item or a content ID",
+                            ));
+                        }
+                        if let Some(at) = at
+                            && (item.is_none() || at.block(settings).is_none())
+                        {
+                            issues.push(Issue::new(
+                                format!("{path}/act/at"),
+                                "give an item and a destination in the match world",
+                            ));
+                        }
                     }
                     Act::Hit { target }
                         if self.players < 2 || !(1..=self.players).contains(target) =>
@@ -374,6 +419,31 @@ impl Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prop_checks_accept_an_empty_slot_or_an_item_at_a_destination() {
+        let settings = BTreeMap::from([("gate".to_owned(), "0 65 1".to_owned())]);
+        let mut suite: Scenario = serde_json::from_value(serde_json::json!({
+            "players": 1,
+            "steps": [
+                {"act": {"do": "see_prop", "slot": 31, "item": "minecraft:lantern", "at": {"setting": "gate"}}},
+                {"act": {"do": "see_prop", "slot": 31}}
+            ],
+            "expect": {"end": "winner"}
+        })).unwrap();
+        assert!(suite.check(&settings).is_ok());
+        suite.steps[1].act = Act::SeeProp {
+            slot: 32,
+            item: Some("lamp".into()),
+            at: None,
+        };
+        assert_eq!(suite.check(&settings).unwrap_err().len(), 2);
+        let Act::SeeProp { item, .. } = &mut suite.steps[0].act else {
+            panic!("expected a prop")
+        };
+        *item = None;
+        assert_eq!(suite.check(&settings).unwrap_err().len(), 3);
+    }
 
     #[test]
     fn interactions_validate_hands_blocks_and_target_membership() {

@@ -668,6 +668,7 @@ impl Player {
         let (arrived, observed) = watch::channel(());
         let listener = tokio::spawn(async move {
             let mut glowing = BTreeSet::new();
+            let mut displays = BTreeMap::new();
             loop {
                 match events.recv().await {
                     Ok(BotEvent::Heard(SoundPacket::Stop { name: sound, .. })) => log.note(
@@ -681,9 +682,55 @@ impl Player {
                         log.note(MomentKind::Screen, &format!("{name} loses a boss bar"))
                     }
                     Ok(BotEvent::Effect(effect)) => log.effect(&name, effect, &mut glowing),
+                    Ok(BotEvent::DisplaySpawned {
+                        entity_id,
+                        uuid,
+                        position,
+                    }) => {
+                        if let Some(slot) = atoll_pumpkin::game_prop_slot(uuid) {
+                            displays.insert(entity_id, (slot, position));
+                        }
+                    }
+                    Ok(BotEvent::DisplayData { entity_id, data }) => {
+                        let Some(&(slot, anchor)) = displays.get(&entity_id) else {
+                            continue;
+                        };
+                        let Some(offset) = data.translation else {
+                            continue;
+                        };
+                        let target = std::array::from_fn(|i| anchor[i] + f64::from(offset[i]));
+                        let mut ears = heard.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(item) = data.item {
+                            log.note(
+                                MomentKind::Figure,
+                                &format!("prop {slot} to {name}: {item} at {target:?}"),
+                            );
+                            ears.props.insert(slot, (item, target));
+                        } else if let Some((_, at)) = ears.props.get_mut(&slot) {
+                            *at = target;
+                            let ticks = data.duration.unwrap_or_default();
+                            log.note(
+                                MomentKind::Figure,
+                                &format!(
+                                    "prop {slot} for {name} moves to {target:?} in {ticks} ticks"
+                                ),
+                            );
+                        }
+                    }
                     Ok(BotEvent::EntitiesRemoved(ids)) => {
                         for id in ids {
                             glowing.remove(&id);
+                            if let Some((slot, _)) = displays.remove(&id) {
+                                heard
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .props
+                                    .remove(&slot);
+                                log.note(
+                                    MomentKind::Figure,
+                                    &format!("remove prop {slot} for {name}"),
+                                );
+                            }
                         }
                     }
                     Ok(BotEvent::Item(ItemPacket::Cooldown { group, ticks })) => log.note(
@@ -770,6 +817,23 @@ impl Player {
                 }
                 sleep(POLL).await;
             },
+            Act::SeeProp { slot, item, at } => {
+                let destination = at.as_ref().and_then(|p| p.position(&manifest.settings));
+                loop {
+                    if self.observed.has_changed().is_err() {
+                        return Err(BotError::Closed);
+                    }
+                    if self
+                        .ears
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .sees_prop(*slot, item.as_deref(), destination)
+                    {
+                        return Ok(());
+                    }
+                    sleep(POLL).await;
+                }
+            }
             Act::Wait { ticks } => {
                 sleep(Duration::from_millis(u64::from(*ticks) * 50)).await;
                 Ok(())
