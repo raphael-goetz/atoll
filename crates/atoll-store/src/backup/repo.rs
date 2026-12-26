@@ -16,7 +16,7 @@ use super::{
     keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
     source,
 };
-use super::{Erasure, ErasureKey, REPLAY};
+use super::{Erasure, ErasureKey, FILE_ERASURES, FileEdit, FileFilter, REPLAY};
 use crate::{DumpSummary, ReadTransaction, Storage, Store, WriteTransaction};
 
 const CONFIG: &str = "atoll-backup.json";
@@ -1270,6 +1270,10 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 
 struct Writer<'a> {
     repo: &'a Repository,
+    data: &'a Path,
+    filter: Option<&'a dyn FileFilter>,
+    erasure_key: &'a ErasureKey,
+    active: Vec<Erasure>,
     dedup: &'a [u8; KEY_LEN],
     created: Vec<PathBuf>,
     referenced: BTreeMap<String, u64>,
@@ -1356,8 +1360,13 @@ impl Writer<'_> {
         })
     }
 
-    /// Store one listed item. `None` means it no longer exists.
-    fn item(&mut self, item: source::Item) -> Result<Option<Entry>, BackupError> {
+    /// When a file changes, return its original hash as well. A missing file
+    /// with no original hash disappeared during the copy.
+    fn item(
+        &mut self,
+        item: source::Item,
+        original: &mut Option<blake3::Hash>,
+    ) -> Result<Option<Entry>, BackupError> {
         if item.directory {
             return Ok(Some(Entry {
                 path: item.relative,
@@ -1369,16 +1378,37 @@ impl Writer<'_> {
             }));
         }
         (self.observe)(&item.relative);
-        if let Some(content) = item.content {
-            return self
-                .entry(item.relative, Kind::File, item.mode, content.as_bytes())
-                .map(Some);
-        }
         let file = match File::open(&item.path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        if let Some(filter) = self.filter.filter(|f| f.includes(&item.path)) {
+            const MAX: u64 = 64 * 1024 * 1024;
+            let mut bytes = Zeroizing::new(Vec::new());
+            file.take(MAX + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX {
+                return Err(BackupError::DamagedSource(
+                    "A file needing privacy review exceeds 64 MiB".into(),
+                ));
+            }
+            *original = Some(blake3::hash(&bytes));
+            let edit = filter.edit(
+                self.data,
+                &item.path,
+                &bytes,
+                self.erasure_key,
+                &self.active,
+            )?;
+            let content = match &edit {
+                FileEdit::Keep => bytes.as_slice(),
+                FileEdit::Replace(data) => data.as_slice(),
+                FileEdit::Remove => return Ok(None),
+            };
+            return self
+                .entry(item.relative, Kind::File, item.mode, content)
+                .map(Some);
+        }
         self.entry(item.relative, Kind::File, item.mode, BufReader::new(file))
             .map(Some)
     }
@@ -1410,29 +1440,79 @@ impl Writer<'_> {
         let Some(source::Held { items, hold: _hold }) = source::world(world)? else {
             return Ok(Vec::new());
         };
-        let mut manifest = None;
+        // Verify the original tree even for files that are redacted or
+        // omitted. Never write the original private chunks to the repository.
+        let current = items
+            .iter()
+            .find(|item| item.content.is_some())
+            .ok_or_else(|| BackupError::DamagedSource("Missing checkpoint manifest".into()))?;
+        let manifest = current.content.clone().unwrap_or_default();
+        let current_path = current.relative.clone();
+        let current_mode = current.mode;
+        let world = current_path
+            .strip_suffix("/.atoll/CURRENT")
+            .ok_or_else(|| BackupError::DamagedSource("Invalid checkpoint path".into()))?;
+        let digest = source::current_checkpoint(&manifest)
+            .ok_or_else(|| BackupError::DamagedSource("Invalid checkpoint manifest".into()))?;
+        let base = format!("{world}/.atoll/checkpoints/{digest}");
+        let prefix = format!("{base}/");
+        let mut before = source::TreeHash::default();
+        let mut after = source::TreeHash::default();
         let mut entries = Vec::new();
         for item in items {
             let path = item.relative.clone();
             if item.content.is_some() {
-                manifest.clone_from(&item.content);
+                (self.observe)(&path);
+                continue;
             }
-            entries.push(self.item(item)?.ok_or_else(|| {
-                BackupError::DamagedSource(format!("{path} disappeared while it was read"))
-            })?);
+            let mut original = None;
+            let copied = self.item(item, &mut original)?;
+            if copied.is_none() && original.is_none() {
+                return Err(BackupError::DamagedSource(format!(
+                    "{path} disappeared while it was read"
+                )));
+            }
+            if let Some(inner) = path.strip_prefix(&prefix) {
+                let hash = copied
+                    .as_ref()
+                    .filter(|e| e.kind == Kind::File)
+                    .map(|e| blake3::Hash::from_hex(&e.digest))
+                    .transpose()
+                    .map_err(|_| BackupError::Crypto)?;
+                before.add(inner, original.or(hash));
+                if copied.is_some() {
+                    after.add(inner, hash);
+                }
+            }
+            entries.extend(copied);
         }
-        // Never write a generation whose world could not be restored.
-        for entry in &entries {
-            if let Some(world) = world_of(entry) {
-                check_world(&entries, world, manifest.as_deref().unwrap_or_default())
-                    .map_err(BackupError::DamagedSource)?;
+        if before.finish() != digest {
+            return Err(BackupError::DamagedSource(format!(
+                "{world}: the files do not match checkpoint {digest}"
+            )));
+        }
+        let next = after.finish();
+        if next != digest {
+            for entry in &mut entries {
+                if let Some(rest) = entry.path.strip_prefix(&base) {
+                    entry.path = format!("{world}/.atoll/checkpoints/{next}{rest}");
+                }
             }
         }
+        let updated = manifest.replace(digest, &next);
+        check_world(&entries, world, &updated).map_err(BackupError::DamagedSource)?;
+        entries.push(self.entry(current_path, Kind::File, current_mode, updated.as_bytes())?);
         Ok(entries)
     }
 }
 
 impl Store {
+    /// Install the local node's file owner on this handle and its clones.
+    pub fn with_backup_filter(mut self, filter: impl FileFilter + 'static) -> Self {
+        self.file_filter = Some(std::sync::Arc::new(filter));
+        self
+    }
+
     /// Refuse a data directory left halfway through an offline restore.
     pub fn check_restore(&self) -> crate::Result<()> {
         if self.data_dir().join(INCOMPLETE).try_exists()? {
@@ -1470,6 +1550,20 @@ impl Store {
             return Err(BackupError::ErasureList);
         }
         let erasure_key = self.erasure_key()?;
+        let active: Vec<_> = self
+            .read(|tx| tx.scan(FILE_ERASURES))?
+            .into_iter()
+            .map(|(_, row)| row.value)
+            .collect();
+        let filter = if active.is_empty() {
+            None
+        } else {
+            Some(
+                self.file_filter
+                    .as_deref()
+                    .ok_or(BackupError::ErasureList)?,
+            )
+        };
         self.sync_erasures_locked(repo, &erasure_key, &recipient)?;
         let created_at = options.created_at.unwrap_or_else(now);
         let mut suffix = [0u8; 4];
@@ -1477,6 +1571,10 @@ impl Store {
         let id = format!("{created_at:011}-{}", encode_hex(&suffix));
         let mut writer = Writer {
             repo,
+            data: self.data_dir(),
+            filter,
+            erasure_key: &erasure_key,
+            active,
             dedup: &options.dedup_key,
             created: Vec::new(),
             referenced: BTreeMap::new(),
@@ -1536,7 +1634,7 @@ impl Store {
                 }
             };
             // Removed between listing and reading, such as a stopped instance.
-            let Some(entry) = writer.item(item)? else {
+            let Some(entry) = writer.item(item, &mut None)? else {
                 continue;
             };
             if let Some(name) = blob_name(&entry.path)
@@ -1551,7 +1649,7 @@ impl Store {
         let body = Body {
             entries,
             store,
-            erasure_key: Some(self.erasure_key()?.encode()),
+            erasure_key: Some(writer.erasure_key.encode()),
         };
         let data_key = keys::random_key()?;
         let mut manifest = Manifest {

@@ -36,6 +36,7 @@ pub struct Store {
     data: Arc<Path>,
     blobs: BlobStore,
     pub(crate) commits: watch::Sender<()>,
+    pub(crate) file_filter: Option<Arc<dyn crate::backup::FileFilter>>,
 }
 
 impl Store {
@@ -82,6 +83,7 @@ impl Store {
             blobs: BlobStore::open(&data)?.for_runtime_artifacts(),
             data,
             commits: watch::channel(()).0,
+            file_filter: None,
         })
     }
 }

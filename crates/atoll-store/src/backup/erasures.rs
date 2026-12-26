@@ -86,6 +86,17 @@ impl Store {
         let root = self.data_dir();
         let path = root.join(KEY);
         if !path.try_exists()? {
+            let required = self.read(|tx| {
+                Ok(!tx.scan(REPLAY)?.is_empty()
+                    || !tx.scan(FILE_ERASURES)?.is_empty()
+                    || tx
+                        .scan(EXPIRY)?
+                        .iter()
+                        .any(|(_, row)| row.value.replay.is_some()))
+            })?;
+            if required {
+                return Err(crate::Error::Corrupt("missing erasure key"));
+            }
             let key =
                 keys::random_key().map_err(|_| crate::Error::Corrupt("no secure randomness"))?;
             let mut tmp = tempfile::NamedTempFile::new_in(root)?;

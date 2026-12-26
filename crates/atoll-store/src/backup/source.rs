@@ -117,8 +117,8 @@ impl TreeHash {
     }
 }
 
-/// Name a directory as a server would name it as a checkpoint. For tests that
-/// build world fixtures without a server.
+/// Name a directory as a server would name it as a checkpoint. Also used
+/// offline when erasure replay has to publish a sanitized checkpoint.
 #[doc(hidden)]
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
     let mut items = Vec::new();
@@ -128,7 +128,9 @@ pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
         let content = if item.directory {
             None
         } else {
-            Some(blake3::hash(&fs::read(&item.path)?))
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(File::open(&item.path)?)?;
+            Some(hasher.finalize())
         };
         tree.add(&item.relative, content);
     }

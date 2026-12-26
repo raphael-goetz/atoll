@@ -664,3 +664,77 @@ fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() ->
     }
     Ok(())
 }
+
+#[test]
+fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() -> TestResult {
+    use atoll_store::backup::{Erasure, ErasureKey, FILE_ERASURES, FileEdit, FileFilter};
+    struct Filter;
+    impl FileFilter for Filter {
+        fn includes(&self, path: &Path) -> bool {
+            path.ends_with("level.dat") || path.ends_with("r.0.0.mca")
+        }
+
+        fn edit(
+            &self,
+            _: &Path,
+            path: &Path,
+            _: &[u8],
+            _: &ErasureKey,
+            active: &[Erasure],
+        ) -> Result<FileEdit, BackupError> {
+            assert_eq!(active.len(), 1);
+            Ok(if path.ends_with("level.dat") {
+                FileEdit::Replace(b"sanitized".to_vec())
+            } else {
+                FileEdit::Remove
+            })
+        }
+    }
+
+    let source = tempfile::tempdir()?;
+    let store = installation(source.path())?;
+    store.erasure_key()?;
+    store.write(|tx| {
+        tx.put(
+            FILE_ERASURES,
+            "fixture",
+            &Erasure {
+                generations: None,
+                erased_at: atoll_types::Timestamp::now(),
+                expire_at: atoll_types::Timestamp::now(),
+                replay: Some(json!({})),
+            },
+            Some(0),
+        )
+        .map(drop)
+    })?;
+    let directory = tempfile::tempdir()?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(directory.path(), &key.recipient())?;
+    assert!(matches!(
+        store.backup(&repo, &options(10)),
+        Err(BackupError::ErasureList)
+    ));
+    let store = store.with_backup_filter(Filter);
+    let generation = store.backup(&repo, &options(10))?;
+    assert!(repo.verify(&generation.id, Some(&key))?.problems.is_empty());
+    let target = tempfile::tempdir()?;
+    repo.restore(None, &key, target.path())?;
+    let relative = "node/dev/instances/ins_survival/world";
+    let original = source.path().join(relative);
+    let copy = target.path().join(relative);
+    assert_ne!(checkpoint_name(&original)?, checkpoint_name(&copy)?);
+    assert_eq!(fs::read(copy.join("level.dat"))?, b"sanitized");
+    assert!(!copy.join("region/r.0.0.mca").exists());
+    let checkpoint = original
+        .join(".atoll/checkpoints")
+        .join(checkpoint_name(&original)?);
+    assert_eq!(fs::read(checkpoint.join("level.dat"))?, b"saved level");
+    fs::write(checkpoint.join("level.dat"), b"untrusted")?;
+    assert!(matches!(
+        store.backup(&repo, &options(11)),
+        Err(BackupError::DamagedSource(_))
+    ));
+    assert_eq!(repo.generations()?, [generation]);
+    Ok(())
+}

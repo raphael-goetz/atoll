@@ -45,6 +45,33 @@ pub use retention::Retention;
 #[doc(hidden)]
 pub use source::checkpoint_digest;
 
+/// Redaction of one local file in the backup copy only.
+pub enum FileEdit {
+    /// Keep the original bytes.
+    Keep,
+    /// Omit the file.
+    Remove,
+    /// Use the sanitized bytes.
+    Replace(Vec<u8>),
+}
+
+/// Host adapter for files outside the database, such as a persistent world's
+/// ownership records. Only selected files are buffered, at most 64 MiB each.
+pub trait FileFilter: Send + Sync {
+    /// Whether this path holds a record that may need erasure.
+    fn includes(&self, path: &std::path::Path) -> bool;
+
+    /// Redact the very bytes read for the original checkpoint digest.
+    fn edit(
+        &self,
+        data: &std::path::Path,
+        path: &std::path::Path,
+        bytes: &[u8],
+        key: &ErasureKey,
+        active: &[Erasure],
+    ) -> Result<FileEdit, BackupError>;
+}
+
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
