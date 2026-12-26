@@ -13,8 +13,8 @@ const POLL: Duration = Duration::from_millis(100);
 const ORIGINAL: &str = "You are on team";
 const REPLACEMENT: &str = "Replacement team";
 
-/// Publish the launch build, a distinguishable second component and an
-/// intact blob whose contents the game host must reject.
+/// Publish two playable builds, corrupt bytes and a guest that spends its
+/// entire fuel allowance on the first tick of its trial round.
 async fn publish(host: &Host, runtime: BlobId) -> Result<(Value, BlobId, BlobId)> {
     let network = host.network;
     let template = apply(
@@ -41,12 +41,19 @@ async fn publish(host: &Host, runtime: BlobId) -> Result<(Value, BlobId, BlobId)
     component.extend(b"\0\x04\x03dev");
     let second = host.store.blobs().put(&component)?;
     let invalid = host.store.blobs().put(b"not a game component")?;
+    let spinner = host.store.blobs().put(&fs::read(fixtures()?.first)?)?;
+    let over_budget = manifest(
+        "ring",
+        &[Capability::Messages, Capability::Timers, Capability::Scores],
+        &[("mode", "spin")],
+    );
     let original = ring_manifest("3");
     let replacement = ring_manifest("3").with_setting("text.team", "Replacement team {team}");
     for (game, manifest) in [
         (first, &original),
         (second, &replacement),
         (invalid, &replacement),
+        (spinner, &over_budget),
     ] {
         let pin = host.store.blobs().put(&serde_json::to_vec(manifest)?)?;
         apply(&host.owner, "template.publish", json!({
@@ -331,19 +338,51 @@ pub(super) async fn session() -> Result<()> {
     for bot in &mut players {
         host.message(bot, REPLACEMENT).await?;
     }
-    let refused = command(
-        &mut host,
-        &target,
-        "game.reload",
-        json!({"revision":3, "match_id":id}),
-        false,
-    )
-    .await?;
-    ensure!(refused.build.as_ref() == Some(&digest));
+    let templates = host
+        .owner
+        .read::<Vec<atoll_control::Template>>("template.list", &json!({"network_id":host.network}))
+        .await?
+        .output;
+    let template = templates
+        .iter()
+        .find(|t| t.id == assignment.template_id)
+        .context("missing development template")?;
+    let directory = host
+        .instance_root(&assignment)
+        .join(assignment.generation.to_string())
+        .canonicalize()?;
+    for revision in [3, 4] {
+        let refused = command(
+            &mut host,
+            &target,
+            "game.reload",
+            json!({"revision":revision, "match_id":id}),
+            false,
+        )
+        .await?;
+        ensure!(refused.build.as_ref() == Some(&digest));
+        // A transfer error also produces a refusal. Require proof the exact
+        // candidate reached the generation before crediting validation.
+        let pin = &template.revisions[&revision];
+        atoll_node::read_game_reload(
+            &directory,
+            pin.game.context("missing game")?,
+            pin.game_manifest.context("missing manifest")?,
+        )?;
+    }
     // A real new match on this generation remains joinable after the refusal.
     let names = ["NextOne", "NextTwo"];
     let id = allocate(&mut host, &target, &mut other, names).await?;
     players.extend(play(&mut host, &assignment, id, names, REPLACEMENT).await?);
+    let full = host
+        .owner
+        .plan("arena.match.create", &target)
+        .await
+        .unwrap_err();
+    ensure!(
+        full.code == ErrorCode::Conflict && full.message.contains("slots"),
+        "{full:?}"
+    );
     players.extend([viewer, other]);
     host.finish(players, &assignment).await
 }

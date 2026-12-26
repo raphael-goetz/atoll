@@ -380,6 +380,10 @@ fn dev_reload_keeps_live_matches_and_new_joins_on_valid_builds() -> Result {
         ),
         Err(BuildError::Trial(_))
     ));
+    assert!(matches!(
+        host.stage_reload(manifest("fixture", "4").with_setting("mode", "spin"), &first),
+        Err(BuildError::Trial(ref why)) if why.contains("fuel budget exhausted in tick")
+    ));
     let wrong = host.stage_reload(manifest("other", "1"), &first)?;
     assert!(wrong.activate(Some(&mut matches[1])).is_err());
     assert!(host.active("other").is_none());
