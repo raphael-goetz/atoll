@@ -1304,12 +1304,19 @@ impl World {
         if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return Ok(());
         }
+        self.closing.store(true, Ordering::Release);
         let forced = self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        forced.and(self.write_dimension_data(true).await)
+        let result = forced.and(self.write_dimension_data(true).await);
+        if result.is_err() {
+            // An unload that fails leaves the world in use.
+            self.closing.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub(crate) async fn close_storage(&self) -> Result<(), String> {
+        self.closing.store(true, Ordering::Release);
         if !cfg!(feature = "world-write") || !self.level.capabilities.chunk_saving {
             return self.level.shutdown_result().await;
         }
@@ -6275,7 +6282,7 @@ impl World {
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if chunk.live.load(Ordering::Acquire) {
+        if chunk.live.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire) {
             return None;
         }
 
