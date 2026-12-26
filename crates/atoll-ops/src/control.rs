@@ -254,7 +254,8 @@ where
         Ok(value)
     }
 
-    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
+        input.prepare_apply(&ctx.service::<WriteServices>()?.store, boundary(ctx)?);
         Ok(ctx
             .clone()
             .with_service(Decision::<I::Output>(OnceLock::new())))

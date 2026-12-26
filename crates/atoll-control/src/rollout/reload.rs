@@ -17,6 +17,36 @@ use crate::{Desired, RELOAD_CAPABILITY};
 mod item;
 mod presentations;
 
+pub(super) struct Comparison {
+    required: BTreeSet<String>,
+    reason: Option<String>,
+}
+
+pub(super) fn compare(
+    store: &Store,
+    network: NetworkId,
+    source: ReleaseId,
+    target: ReleaseId,
+    same_blocks: impl FnOnce(ReleaseId, ReleaseId) -> Result<bool, ApiError>,
+) -> Result<Comparison, ApiError> {
+    let cms = Kraken::new(store.clone(), network);
+    let (old, next) = (cms.release(source)?, cms.release(target)?);
+    let mut reason = incompatible(&cms, &old, &next)?;
+    // Identical definitions may have different predecessor reservations.
+    if reason.is_none()
+        && next.content.values().any(|entry| entry.schema == BLOCK)
+        && !same_blocks(source, target)?
+    {
+        reason = Some(
+            "The Java pack's block state allocation changed. Clients need to join again.".into(),
+        );
+    }
+    Ok(Comparison {
+        required: next.compatibility.required_capabilities,
+        reason,
+    })
+}
+
 /// Decide once, against both complete, retained inputs. Unknown schema
 /// changes are deliberately conservative. A failed read is an error, never
 /// permission to retire a working server.
@@ -27,7 +57,7 @@ pub(super) fn replacement_reason(
     before: &Manifest,
     after: &Manifest,
     instances: &BTreeMap<InstanceId, Instance>,
-    same_blocks: impl FnOnce(ReleaseId, ReleaseId) -> Result<bool, ApiError>,
+    comparison: Option<&Result<Comparison, ApiError>>,
 ) -> Result<Option<String>, ApiError> {
     let (Some(source), Some(target)) = (before.content_release, after.content_release) else {
         return Ok(Some(
@@ -64,33 +94,18 @@ pub(super) fn replacement_reason(
             "Server settings, launch files or map bindings need a new server.".into(),
         ));
     }
-    let cms = Kraken::new(env.store.clone(), request.network_id);
-    if let Some(environment) = &request.following
-        && cms.followed_release(environment)? != Some(target)
-    {
-        return Err(conflict(
-            "The followed release changed while preparing this update",
-        ));
-    }
-    let (old, next) = (cms.release(source)?, cms.release(target)?);
-    if let Some(reason) = incompatible(&cms, &old, &next)? {
-        return Ok(Some(reason));
-    }
-    // Two builds of identical definitions can have different predecessors
-    // and therefore reserve different vanilla carrier states.
-    if next.content.values().any(|entry| entry.schema == BLOCK) && !same_blocks(source, target)? {
-        return Ok(Some(
-            "The Java pack's block state allocation changed. Clients need to join again.".into(),
-        ));
+    let comparison = comparison
+        .ok_or_else(|| conflict("Prepare both releases again"))?
+        .as_ref()
+        .map_err(Clone::clone)?;
+    if comparison.reason.is_some() {
+        return Ok(comparison.reason.clone());
     }
     for instance in instances.values().filter(|i| !i.phase.terminal()) {
         if !instance.serving_runtime(env.now).is_some_and(|runtime| {
             runtime.release == Some(source)
                 && runtime.capabilities.contains(RELOAD_CAPABILITY)
-                && next
-                    .compatibility
-                    .required_capabilities
-                    .is_subset(&runtime.capabilities)
+                && comparison.required.is_subset(&runtime.capabilities)
         }) {
             return Ok(Some(
                 "A running server does not support live updates for this release.".into(),

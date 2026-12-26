@@ -743,6 +743,58 @@ async fn a_registry_change_waits_for_a_heartbeat_and_reuses_the_applied_pack() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_live_catalog_lookup_keeps_forwarding_and_cannot_offer_a_superseded_pin() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let initial = publish_base(&store, true)?;
+        let slow = ReleaseId::generate();
+        let latest = publish(&store, true, "latest", None)?;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let reading = Arc::clone(&started);
+        let (resume, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let (edge, mut directory, events) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, initial)],
+            Default::default(),
+            WAIT * 2,
+            |proxy, config| {
+                config.packless = Some(Arc::new(move |release| {
+                    if release != slow {
+                        return false;
+                    }
+                    reading.notify_one();
+                    wait.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recv_timeout(WAIT * 3)
+                        .is_ok()
+                }));
+                proxy
+            },
+        )
+        .await?;
+        let mut bot = Bot::connect(edge.addr, script("Relay", vec![vec![Status::Loaded]])).await?;
+        let first = push(&mut bot, false).await?;
+        gate(server, &bot, |g| g.base_usable(initial)).await?;
+        directory.replace(Snapshot::new(2, vec![backend("lobby", server, slow)])?)?;
+        tokio::time::timeout(WAIT, started.notified()).await?;
+        chat_echo(&mut bot, "during lookup").await?;
+        directory.replace(Snapshot::new(3, vec![backend("lobby", server, latest)])?)?;
+        pop(&mut bot, true, first.uuid).await?;
+        let next = push(&mut bot, true).await?;
+        resume.send(())?;
+        bot.respond_pack(next.uuid, Status::Loaded).await?;
+        gate(server, &bot, |g| g.base_usable(latest)).await?;
+        assert!(!events.all().iter().any(|e| e.offer.release == slow));
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_packless_release_can_gain_lose_and_reoffer_the_first_pack_in_play() -> Result {
     forwarded(async |server, key| {
         let root = tempfile::tempdir()?;

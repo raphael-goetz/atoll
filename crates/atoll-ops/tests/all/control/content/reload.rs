@@ -86,6 +86,46 @@ async fn consumers(host: &Host, f: &Fixture, environment: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_prepared_comparison_cannot_roll_out_a_superseded_environment_pin() {
+    use atoll_control::{BeginRollout, Boundary};
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, initial) = ready(&host).await;
+    let first = publish(&host, &f, "planned");
+    let mut template = f.template.clone();
+    template["manifest"]["content_release"] = json!(first);
+    let revision = host.operator().change("template.publish", template).await;
+    let mut request = f.group.clone();
+    request["expected_revision"] = json!(1);
+    request["revision"] = revision["revision"].clone();
+    request["following"] = json!("dev");
+    request["settings"] = json!({
+        "canary": 1, "batch": 1,
+        "limits": {"max_startup_seconds": 120, "max_tick_ns": 50_000_000,
+            "max_rss_bytes": 1_048_576, "min_tps_milli": 18_000}
+    });
+    let request: BeginRollout = serde_json::from_value(request).unwrap();
+    let scope = Boundary::Installation;
+    let inputs = host
+        .store
+        .read(|tx| Ok(request.verify_inputs(tx, &host.store, scope, |_, _| unreachable!())?))
+        .unwrap();
+    let check = || {
+        host.store
+            .write(|tx| {
+                Ok(request
+                    .preview_verified(tx, &host.store, scope, Timestamp::now(), &inputs)
+                    .map(|p| p.impact.changes["rollout"]["strategy"].clone()))
+            })
+            .unwrap()
+    };
+    assert_eq!(check().unwrap(), "live");
+    publish(&host, &f, "superseded");
+    assert_eq!(check().unwrap_err().code, ErrorCode::Conflict);
+    assert_pin(&host, &f, initial).await;
+}
+
+#[tokio::test]
 async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

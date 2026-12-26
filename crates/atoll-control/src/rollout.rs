@@ -959,24 +959,62 @@ impl Change for BeginRollout {
     ) -> Result<Prepared<Group>, ApiError> {
         // A caller without a pack host cannot prove that the active block
         // mappings survived the build. Take the normal replacement path.
-        self.preview_with_block_check(tx, store, scope, now, |_, _| Ok(false))
+        let inputs = self.verify_inputs(tx, store, scope, |_, _| Ok(false))?;
+        self.preview_verified(tx, store, scope, now, &inputs)
     }
 }
 
+/// Immutable template inputs and content comparison verified before apply.
+/// The caller must also recheck any external Java build pins it supplied.
+pub struct VerifiedRollout {
+    network: NetworkId,
+    before: Manifest,
+    after: Manifest,
+    comparison: Option<Result<reload::Comparison, ApiError>>,
+}
+
 impl BeginRollout {
-    /// Also compare the deployed Java builds when a live candidate contains
-    /// custom blocks. The host reads both builds in the planning transaction
-    /// and repeats the check under the writer before applying the plan.
-    pub fn preview_with_block_check(
+    /// Verify the two immutable templates, content and Java builds in a reader.
+    pub fn verify_inputs(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        same_blocks: impl FnOnce(
+            atoll_types::ReleaseId,
+            atoll_types::ReleaseId,
+        ) -> Result<bool, ApiError>,
+    ) -> Result<VerifiedRollout, ApiError> {
+        scope.network(self.network_id)?;
+        self.settings.validate()?;
+        let s = Snapshot::load(tx, self.network_id)?;
+        let template = s.desired.group(self.group_id)?.template_id;
+        let before = s.desired.manifest(template, self.expected_revision)?;
+        let after = s.desired.manifest(template, self.revision)?;
+        before.validate_runtime(store, self.network_id)?;
+        after.validate_runtime(store, self.network_id)?;
+        let comparison = match (before.content_release, after.content_release) {
+            (Some(old), Some(new)) if old != new && self.following.is_some() => Some(
+                reload::compare(store, self.network_id, old, new, same_blocks),
+            ),
+            _ => None,
+        };
+        Ok(VerifiedRollout {
+            network: self.network_id,
+            before: before.clone(),
+            after: after.clone(),
+            comparison,
+        })
+    }
+
+    /// Recheck pins and current admission, health and placement under the writer.
+    pub fn preview_verified(
         &self,
         tx: &impl ReadTransaction,
         store: &Store,
         scope: Boundary,
         now: Timestamp,
-        same_blocks: impl FnOnce(
-            atoll_types::ReleaseId,
-            atoll_types::ReleaseId,
-        ) -> Result<bool, ApiError>,
+        verified: &VerifiedRollout,
     ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         self.settings.validate()?;
@@ -1010,9 +1048,23 @@ impl BeginRollout {
         let after = s.desired.manifest(group.template_id, self.revision)?;
         let mut strategy = compatible(&group, before, after, self.settings)?;
         let repinned = before.content_release != after.content_release;
-        // Both the rollback and the upgrade inputs must stay verifiable.
-        before.validate_runtime(store, self.network_id)?;
-        after.validate_runtime(store, self.network_id)?;
+        if self.network_id != verified.network
+            || before != &verified.before
+            || after != &verified.after
+        {
+            return Err(conflict(
+                "The rollout inputs changed. Prepare the update again",
+            ));
+        }
+        if let Some(environment) = &self.following
+            && atoll_kraken::Kraken::new(store.clone(), self.network_id)
+                .followed_release(environment)?
+                != after.content_release
+        {
+            return Err(conflict(
+                "The followed release changed while preparing this update",
+            ));
+        }
         let mut observed = instances(tx, &s, self.group_id, now)?;
         // A timed-out restoration relinquishes admission, never ownership.
         // Following may proceed on the remaining servers. The planner still
@@ -1051,7 +1103,7 @@ impl BeginRollout {
                 before,
                 after,
                 &observed,
-                same_blocks,
+                verified.comparison.as_ref(),
             )?;
             if reason.is_none() {
                 strategy = Strategy::Live;
