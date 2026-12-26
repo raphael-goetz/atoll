@@ -863,18 +863,25 @@ impl Repository {
         policy: &Retention,
         expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
-        self.delete(policy, |manifests| {
-            let pairs = manifests
-                .iter()
-                .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
-            kept(pairs, policy, expiry, None)
-        })
+        let _lock = self.lock()?;
+        self.delete_locked(policy, expiry, None, &BTreeMap::new(), None)
     }
 
     /// Read what is in the repository once, to plan retention from it.
     pub fn inventory(&self) -> Result<Inventory, BackupError> {
         let _lease = self.read_lock()?;
         self.inventory_locked()
+    }
+
+    /// Evaluate possible replacements for scheduled cleanup. Read object
+    /// contents only if the policy would actually evict a generation.
+    pub fn retention_inventory(
+        &self,
+        policy: &Retention,
+        expiry: Option<Expiry>,
+    ) -> Result<Inventory, BackupError> {
+        let _lease = self.read_lock()?;
+        self.listed(self.candidates(policy, expiry, None, None)?)
     }
 
     /// A quick listing for display, without hashing the entire repository.
@@ -927,43 +934,35 @@ impl Repository {
         policy: &Retention,
         expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
-        self.delete(policy, |manifests| {
-            let mut keep: BTreeSet<_> = manifests
-                .iter()
-                .map(|m| m.id.as_str())
-                .filter(|id| !ids.contains(*id))
-                .collect();
-            // An empty selection must still trigger the last-copy refusal.
-            if !keep.is_empty() {
-                let pairs = manifests
-                    .iter()
-                    .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision));
-                keep.extend(kept(pairs, policy, expiry, None));
-            }
-            keep
-        })
-    }
-
-    /// Delete every generation `select` does not keep.
-    fn delete(
-        &self,
-        policy: &Retention,
-        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
-    ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
-        self.delete_locked(policy, &BTreeMap::new(), select)
+        self.delete_locked(policy, expiry, None, &BTreeMap::new(), Some(ids))
     }
 
     fn delete_locked(
         &self,
         policy: &Retention,
+        expiry: Option<Expiry>,
+        incoming: Option<u64>,
         pinned: &BTreeMap<String, u64>,
-        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
+        approved: Option<&BTreeSet<String>>,
     ) -> Result<PruneReport, BackupError> {
-        let (manifests, unreadable) = self.verified()?;
-        let keep = select(&manifests);
-        if !manifests.is_empty() && keep.is_empty() {
+        let (manifests, unreadable) = self.candidates(policy, expiry, incoming, approved)?;
+        let mut keep = slots(&manifests, policy, expiry, incoming);
+        if !manifests.is_empty()
+            && (keep.is_empty()
+                || approved.is_some_and(|ids| manifests.iter().all(|m| ids.contains(&m.id))))
+        {
             return Err(BackupError::NoReplacement);
+        }
+        // An approval is an upper bound on deletion. Other generations
+        // stay even when they did not win a retention slot.
+        if let Some(ids) = approved {
+            keep.extend(
+                manifests
+                    .iter()
+                    .filter(|m| !ids.contains(&m.id))
+                    .map(|m| m.id.as_str()),
+            );
         }
         let mut report = PruneReport {
             unreadable,
@@ -995,6 +994,22 @@ impl Repository {
         report.over_limit = policy.max_bytes.is_some_and(|max| report.bytes_held > max);
         Ok(report)
     }
+}
+
+fn slots<'a>(
+    manifests: &'a [Manifest],
+    policy: &Retention,
+    expiry: Option<Expiry>,
+    incoming: Option<u64>,
+) -> BTreeSet<&'a str> {
+    kept(
+        manifests
+            .iter()
+            .map(|m| (m.id.as_str(), m.created_at, m.erasure_revision)),
+        policy,
+        expiry,
+        incoming,
+    )
 }
 
 /// The generations a policy keeps, given one more created at `incoming`.
@@ -1063,9 +1078,10 @@ impl Writer<'_> {
         let sealed = keys::seal(&key, NONCE, CHUNK_AAD, plain)?;
         let id = blake3::hash(&sealed).to_hex().to_string();
         if !self.referenced.contains_key(&id) {
-            let intact = match self.repo.read_object(&id) {
-                Ok(bytes) if bytes == sealed => true,
-                Ok(_) => {
+            let size = sealed.len() as u64;
+            let intact = match self.repo.intact_object(&id, size) {
+                Ok(true) => true,
+                Ok(false) => {
                     return Err(BackupError::Damaged(vec![format!(
                         "object {id} is damaged"
                     )]));
@@ -1073,7 +1089,6 @@ impl Writer<'_> {
                 Err(error) if error.kind() == ErrorKind::NotFound => false,
                 Err(error) => return Err(error.into()),
             };
-            let size = sealed.len() as u64;
             if !intact {
                 self.write_or_count(&id, &sealed)?;
             }
@@ -1399,6 +1414,58 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn cleanup_reads_no_objects_without_a_deletion_and_reuses_daily_checks() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("control"))?;
+        let key = RecoveryKey::generate()?;
+        let path = dir.path().join("repo");
+        let repo = Repository::init(&path, &key.recipient())?;
+        let options = BackupOptions {
+            dedup_key: [7; KEY_LEN].into(),
+            max_bytes: None,
+            created_at: Some(1_000),
+        };
+        let policy = Retention::default();
+        let first = store.backup(&repo, &options)?;
+        let second = store.backup(&repo, &options)?;
+        objects::READS.set(0);
+        assert_eq!(repo.prune(&policy, None)?.removed, [first.id]);
+        assert_eq!(objects::READS.get(), 0, "fresh writes are already checked");
+
+        // Force a cold cache, including on the scheduler's newly opened handle.
+        let repo = Repository::open(&path)?;
+        let manifest = repo.read_manifest(&second.id)?;
+        repo.forget_checks(&manifest)?;
+        assert_eq!(repo.retention_inventory(&policy, None)?.len(), 1);
+        assert!(repo.prune(&policy, None)?.removed.is_empty());
+        assert_eq!(objects::READS.get(), 0, "no eviction needs no object reads");
+
+        let third = store.backup(&repo, &options)?;
+        let third_manifest = repo.read_manifest(&third.id)?;
+        repo.forget_checks(&third_manifest)?;
+        objects::READS.set(0);
+        let inventory = repo.retention_inventory(&policy, None)?;
+        assert_eq!(
+            inventory.plan(&policy, None).removed.as_slice(),
+            std::slice::from_ref(&second)
+        );
+        assert_eq!(objects::READS.get(), third.objects);
+        let repo = Repository::open(&path)?;
+        assert_eq!(repo.prune(&policy, None)?.removed, [second.id]);
+        assert_eq!(
+            objects::READS.get(),
+            third.objects,
+            "reopen reuses the check"
+        );
+        assert!(repo.verify(&third.id, None)?.problems.is_empty());
+        assert!(
+            objects::READS.get() > third.objects,
+            "explicit verification always reads"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_legacy_manifest_still_opens_after_the_first_numbered_write() -> TestResult {

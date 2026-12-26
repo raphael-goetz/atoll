@@ -1451,7 +1451,8 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
         let expiry = store.read(|tx| expire_before(tx, now))?;
         repo.as_ref()
             .ok()
-            .and_then(|repo| repo.inventory().ok())
+            .filter(|_| expiry.is_some() || !planned.is_empty())
+            .and_then(|repo| repo.retention_inventory(&config.retention, expiry).ok())
             .is_some_and(|inventory| {
                 (cleanup_due && expiry.is_some_and(|e| inventory.emptied_by(e)))
                     || (state.prune_requested

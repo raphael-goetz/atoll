@@ -111,10 +111,10 @@ pub(in crate::backup) fn publish(
     name: &str,
     bytes: &[u8],
 ) -> Result<(), BackupError> {
-    publish_at(parent, name, bytes, &format!(".tmp-{}", random_id()?), true)
+    publish_at(parent, name, bytes, &format!(".tmp-{}", random_id()?), true).map(drop)
 }
 
-pub(super) fn publish_new(parent: &File, name: &str, bytes: &[u8]) -> Result<(), BackupError> {
+pub(super) fn publish_new(parent: &File, name: &str, bytes: &[u8]) -> Result<File, BackupError> {
     publish_at(
         parent,
         name,
@@ -130,7 +130,7 @@ pub(super) fn publish_at(
     bytes: &[u8],
     tmp: &str,
     replace: bool,
-) -> Result<(), BackupError> {
+) -> Result<File, BackupError> {
     let mut file = File::from(
         openat(
             parent,
@@ -163,7 +163,8 @@ pub(super) fn publish_at(
     if result.is_err() {
         let _ = remove(parent, tmp);
     }
-    Ok(result?)
+    result?;
+    Ok(file)
 }
 
 pub(super) fn random_id() -> Result<String, BackupError> {
