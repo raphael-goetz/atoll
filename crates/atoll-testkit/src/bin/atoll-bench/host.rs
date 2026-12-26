@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     Args, baseline, bot_name,
-    bots::{self, Expected, Load, Role, Tally},
+    bots::{self, Expected, Load, Places, Role, Tally},
     fresh_dir, prepared,
     procs::{self, Proc, Usage},
     record::{self, Observation, Players, Process, Snapshot, Step, Ticks},
@@ -949,7 +949,10 @@ impl Loads {
                 center: Some([0.5, 0.5]),
                 ..place(LOBBY)
             }),
-            survival: Arc::new(place(SURVIVAL)),
+            survival: Arc::new(Load {
+                placed: true,
+                ..place(SURVIVAL)
+            }),
         }
     }
 
@@ -995,6 +998,137 @@ fn expected(
         .zip(walks)
         .map(|((name, fights), (_, walks))| (name, fights.plus(walks)))
         .collect()
+}
+
+/// Blocks from the spawn of survival, in each direction, over which its bots are
+/// spread. Most of them stay in view of each other.
+const RANGE: u32 = 50;
+
+/// How long the spread may take. The node fetches a command every few seconds.
+const SPREADING: Duration = Duration::from_secs(15);
+
+/// Bots that touch one of them before the driver spreads them during a step. The
+/// engine hurts a player who touches 24 others.
+const CROWD: usize = 12;
+
+/// The console command that puts players on the surface, three blocks apart.
+fn spread_command([x, z]: [f64; 2], players: &str) -> String {
+    format!("spreadplayers {x:.1} {z:.1} 3 {RANGE} false {players}")
+}
+
+/// Everybody who stands at this place.
+fn players_at([x, y, z]: [f64; 3]) -> String {
+    format!("@a[x={x:.1},y={y:.1},z={z:.1},distance=..2]")
+}
+
+/// Whether two players touch. One is 0.6 blocks wide.
+fn touch(a: &[f64; 3], b: &[f64; 3]) -> bool {
+    (a[0] - b[0]).abs() < 0.6 && (a[2] - b[2]).abs() < 0.6
+}
+
+/// How many others touch the bot at this place.
+fn touching(places: &Places, at: &[f64; 3]) -> usize {
+    let there = places.values().filter(|other| touch(at, other)).count();
+    there.saturating_sub(1)
+}
+
+/// The place that most bots share, and how many others touch the one there.
+fn busiest(places: &Places) -> Option<([f64; 3], usize)> {
+    places
+        .values()
+        .map(|at| (*at, touching(places, at)))
+        .max_by_key(|(_, others)| *others)
+}
+
+/// Bots that still stand where they stood before the spread, or touch another.
+fn unplaced(before: &Places, now: &Places) -> usize {
+    now.iter()
+        .filter(|(index, at)| {
+            before.get(*index).is_some_and(|old| touch(old, at)) || touching(now, at) > 0
+        })
+        .count()
+}
+
+/// Name of the operation behind Studio's console.
+const CONSOLE: &str = "instance.console.send";
+
+/// A line for the console of the survival server, as input of [`CONSOLE`].
+async fn console_input(
+    control: &Control,
+    servers: &BTreeMap<String, String>,
+    line: String,
+) -> Result<Value> {
+    let rows = control.instances().await?;
+    let survival = |row: &&Value| {
+        let name = row["id"].as_str().and_then(|id| servers.get(id));
+        name.is_some_and(|name| name == SURVIVAL)
+    };
+    let row = rows
+        .iter()
+        .find(survival)
+        .context("the survival server is not listed")?;
+    Ok(json!({
+        "network_id": control.network, "group_id": row["group_id"],
+        "instance_id": row["id"], "generation": row["generation"], "command": line,
+    }))
+}
+
+/// Spread the bots in survival. All of them join on one block, where the engine's
+/// rule against crowding would kill them over and over. `waiting` bots are in the
+/// waiting room, where no command reaches them.
+async fn spread(
+    network: &Network,
+    servers: &BTreeMap<String, String>,
+    tally: &Tally,
+    spawn: [f64; 2],
+    waiting: usize,
+) -> Result<()> {
+    let before = tally.places();
+    let control = &network.control;
+    let input = console_input(control, servers, spread_command(spawn, "@a")).await?;
+    control.change(CONSOLE, input).await?;
+    // A few can join, die or come back from the lobby in the meantime.
+    let done = || {
+        let now = tally.places();
+        unplaced(&before, &now) <= now.len() / 10 + waiting
+    };
+    if !bots::settle(SPREADING, done).await {
+        let now = tally.places();
+        bail!(
+            "{} of {} bots in survival do not stand apart {SPREADING:?} after the command to \
+             spread them, see the log of the server {SURVIVAL}",
+            unplaced(&before, &now),
+            now.len()
+        );
+    }
+    eprintln!(
+        "[bench] {} bots in survival stand apart",
+        tally.places().len()
+    );
+    Ok(())
+}
+
+/// Bots that come over from the lobby during a step join on the spawn. Spread
+/// them before they are a crowd, and leave everybody else in place.
+async fn disperse(
+    network: &Network,
+    servers: &BTreeMap<String, String>,
+    tally: &Tally,
+    spawn: [f64; 2],
+) {
+    let Some((at, _)) = busiest(&tally.places()).filter(|(_, others)| *others >= CROWD) else {
+        return;
+    };
+    // One attempt, because a longer one would hold up the look at the servers.
+    let sent = async {
+        let control = &network.control;
+        let line = spread_command(spawn, &players_at(at));
+        let input = console_input(control, servers, line).await?;
+        control.apply(CONSOLE, &input).await
+    };
+    if let Err(error) = sent.await {
+        eprintln!("[bench] could not spread the bots that came to survival: {error:#}");
+    }
 }
 
 fn snapshot(members: &[Member], tally: &Tally) -> Result<Snapshot> {
@@ -1048,6 +1182,7 @@ async fn run(
     let (stop, halt) = watch::channel(false);
     let mut players = JoinSet::new();
     let mut present = 0;
+    let mut spawn = None;
     let mut result = Ok(());
     for &count in counts {
         let joined = Instant::now();
@@ -1109,7 +1244,7 @@ async fn run(
             loads: &loads,
             roles: &roles[..count],
         };
-        match measure(args, &step, network, &measured, &tally).await {
+        match measure(args, &step, network, &measured, &tally, &mut spawn).await {
             Ok(record) => {
                 let broke = record["host"]["broke"].as_str().map(String::from);
                 result = save(record);
@@ -1209,6 +1344,7 @@ async fn measure(
     network: &Network,
     about: &Measured<'_>,
     tally: &Tally,
+    spawn: &mut Option<[f64; 2]>,
 ) -> Result<Value> {
     bots::settle(Duration::from_secs(5), || {
         tally.online() + tally.failed.load(Relaxed) + tally.disconnected.load(Relaxed) >= step.bots
@@ -1216,17 +1352,21 @@ async fn measure(
     .await;
     // One refused bot makes everybody behind it wait too, about a second each.
     let start = Instant::now();
-    loop {
+    let waiting = loop {
         let waiting = network.control.waiting().await?;
         if waiting == 0 {
-            break;
+            break waiting;
         }
         if start.elapsed() > SEATING {
             eprintln!("[bench] {waiting} bots are still in the waiting room");
-            break;
+            break waiting;
         }
         sleep(Duration::from_secs(1)).await;
-    }
+    };
+    // Before the first spread everybody stands on the spawn.
+    let ([x, _, z], _) = busiest(&tally.places()).context("no bot plays in survival")?;
+    let spawn = *spawn.get_or_insert([x, z]);
+    spread(network, about.servers, tally, spawn, waiting).await?;
     eprintln!(
         "[bench] {} of {} bots joined in {:.1} s, warming up {} s",
         tally.online(),
@@ -1234,7 +1374,12 @@ async fn measure(
         step.join_seconds,
         args.warmup
     );
-    sleep(Duration::from_secs(args.warmup)).await;
+    let warm = Instant::now() + Duration::from_secs(args.warmup);
+    while Instant::now() < warm {
+        let left = warm.saturating_duration_since(Instant::now());
+        sleep(left.min(Duration::from_secs(5))).await;
+        disperse(network, about.servers, tally, spawn).await;
+    }
     let members = network.members(about.servers).await?;
     let first = snapshot(&members, tally)?;
     let mut heard: BTreeMap<String, Heard> = about
@@ -1261,6 +1406,7 @@ async fn measure(
                 Ok(bots) => waiting.push(bots as f64),
                 Err(error) => eprintln!("[bench] skipped one look at the queue: {error:#}"),
             }
+            disperse(network, about.servers, tally, spawn).await;
         }
         looks += 1;
         // The next answer holds the same counters, so one failed read loses nothing.
@@ -1387,6 +1533,31 @@ mod tests {
         assert!(walks > 0.0);
         assert!((mean(true, "moves") - fights - walks / 2.0).abs() < 1e-6);
         Ok(())
+    }
+
+    #[test]
+    fn bots_on_the_spawn_are_a_crowd_until_they_are_spread() {
+        let spawn = [-7.5, 71.0, 8.5];
+        assert_eq!(
+            spread_command([spawn[0], spawn[2]], "@a"),
+            "spreadplayers -7.5 8.5 3 50 false @a"
+        );
+        assert_eq!(players_at(spawn), "@a[x=-7.5,y=71.0,z=8.5,distance=..2]");
+        let before: Places = (0..20).map(|index| (index, spawn)).collect();
+        assert_eq!(busiest(&before), Some((spawn, 19)));
+        assert_eq!(busiest(&Places::new()), None);
+        assert_eq!(unplaced(&before, &before), 20);
+        let mut now: Places = (0..20)
+            .map(|index| (index, [index as f64 * 2.0 + 0.5, 70.0, 20.5]))
+            .collect();
+        assert_eq!(unplaced(&before, &now), 0);
+        // One died and is back on the spawn. Two others stand in one place.
+        now.insert(0, spawn);
+        now.insert(1, [4.5, 70.0, 20.5]);
+        assert_eq!(unplaced(&before, &now), 3);
+        // A single bot that was not moved is not spread either.
+        let alone = Places::from([(36, spawn)]);
+        assert_eq!(unplaced(&alone, &alone), 1);
     }
 
     #[test]
