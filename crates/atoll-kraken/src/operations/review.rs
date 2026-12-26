@@ -131,6 +131,22 @@ fn replaced_files(
     )))
 }
 
+/// Set if the release has entries of the resource pack and is bound to no file.
+/// The host's check lets it pass only without a change to the pack.
+fn unbound_pack(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Option<String> {
+    let bound = manifest
+        .artifacts
+        .keys()
+        .any(|name| release::library_file(name).is_some());
+    let packed = manifest
+        .content
+        .values()
+        .any(|row| crate::builtin::in_pack(&row.schema, row.schema_version));
+    (cms.release_check.is_some() && packed && !bound).then(|| {
+        "This release is bound to no file of the asset library. If its items or blocks use files, no pack could be built from the files that are there now. The operation pack.check says why.".into()
+    })
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -319,10 +335,13 @@ pub(super) fn prepare_submission(
         .warnings
         .extend(selected_references(tx, cms, &item, &proposal.manifest)?);
     // A restore or a promotion brings its own files on purpose.
-    if item.kind == ReleaseKind::Changes
-        && let Some(replaced) = replaced_files(tx, n, &proposal.manifest)?
-    {
-        impact.warnings.push(replaced);
+    if item.kind == ReleaseKind::Changes {
+        impact
+            .warnings
+            .extend(replaced_files(tx, n, &proposal.manifest)?);
+        impact
+            .warnings
+            .extend(unbound_pack(cms, &proposal.manifest));
     }
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());

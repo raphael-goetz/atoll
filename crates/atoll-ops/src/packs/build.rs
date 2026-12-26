@@ -12,7 +12,7 @@ use std::{
 
 use atoll_content::{AssetHash, ContentId, Key};
 use atoll_kraken::{
-    Kraken, ProposedRelease,
+    Kraken, ProposedRelease, RevisionMetadata,
     builtin::in_pack,
     library_file,
     operations::{DiffTarget, PackSnapshot},
@@ -569,22 +569,32 @@ pub(crate) fn review(
         cms: Kraken::new(store.clone(), network),
         scope: format!("network:{network}"),
     };
-    let (artifacts, restores, reserved, library) = store.read(|tx| {
-        let artifacts = |id| -> Result<_, ApiError> {
-            let release = site.cms.pack_snapshot(tx, DiffTarget::Release(id))?;
-            Ok(release.artifacts)
-        };
-        let parent = proposed.parent.map(artifacts).transpose()?;
-        let restores = proposed.restores.map(artifacts).transpose()?;
+    let (parent, restores, reserved, library) = store.read(|tx| {
+        let release = |id| site.cms.pack_snapshot(tx, DiffTarget::Release(id));
+        let parent = proposed.parent.map(release).transpose()?;
+        let restores = proposed.restores.map(release).transpose()?;
         let base = predecessor(tx, &site.cms, &site.scope, proposed.parent, pinned(), true)?;
         let library = crate::assets::bindings(tx, &site.scope)?;
         Ok((
-            parent.unwrap_or_default(),
-            restores,
+            parent,
+            restores.map(|release| release.artifacts),
             base.map(|(_, manifest)| manifest),
             library,
         ))
     })?;
+    // A draft without a change to the pack takes over what players have. A
+    // file that somebody replaced or a stricter compiler is not its concern.
+    let unchanged = restores.is_none()
+        && parent
+            .as_ref()
+            .is_some_and(|release| pack_rows(&release.entries).eq(pack_rows(proposed.content)));
+    let artifacts = parent.map(|release| release.artifacts).unwrap_or_default();
+    if unchanged {
+        let files = bound(&artifacts);
+        if !files.is_empty() {
+            return Ok(files);
+        }
+    }
     let key = json!([
         &site.scope,
         proposed.parent,
@@ -637,6 +647,11 @@ pub(crate) fn review(
     };
     let compiled = compile_inputs(&site, &inputs, pinned())?;
     if compiled.pack.is_none() {
+        // The running release is from before files were bound. The review
+        // says that this one has none either.
+        if unchanged {
+            return answer(Files::new());
+        }
         return Err(refusal(&inputs.snapshot, compiled.issues));
     }
     let mut checked = checked();
@@ -646,6 +661,23 @@ pub(crate) fn review(
     checked.push_back((key, compiled.files.clone()));
     drop(checked);
     answer(compiled.files)
+}
+
+/// The entries of a release that end up in its pack.
+fn pack_rows(
+    content: &BTreeMap<ContentId, RevisionMetadata>,
+) -> impl Iterator<Item = &RevisionMetadata> {
+    content
+        .values()
+        .filter(|row| in_pack(&row.schema, row.schema_version))
+}
+
+/// The library files that a release is bound to.
+fn bound(artifacts: &BTreeMap<String, BlobId>) -> Files {
+    artifacts
+        .iter()
+        .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), *digest)))
+        .collect()
 }
 
 // The first finding becomes the message, with its entry and field. The rest
@@ -683,12 +715,6 @@ struct Compiled {
 /// partial restore come with the files of their releases.
 fn available(snapshot: &PackSnapshot, library: Vec<(String, BlobId)>) -> BTreeMap<Key, BlobId> {
     let library: Files = library.into_iter().collect();
-    let bound = |artifacts: &BTreeMap<String, BlobId>| -> Files {
-        artifacts
-            .iter()
-            .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), *digest)))
-            .collect()
-    };
     let own = bound(&snapshot.artifacts);
     // A caller's own compiler can name its assets by their plain keys.
     let mut sources = vec![snapshot.artifacts.clone()];
@@ -947,7 +973,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use atoll_kraken::{
-        ContentRevision, DraftEdit,
+        ContentRevision, DraftEdit, Schema,
         builtin::{BLOCK, ITEM},
     };
     use atoll_types::{AccountId, NetworkId};
@@ -1266,6 +1292,60 @@ mod tests {
         let model = |id| f.cms.release(id).unwrap().artifacts["file:demo:coin.json"];
         assert_eq!(model(next), model(first));
         f.follow(next);
+    }
+
+    #[test]
+    fn a_draft_without_a_change_to_the_pack_keeps_the_files_of_the_running_release() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        let red = crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        // Whatever replaces the texture, no pack could be built with it.
+        crate::assets::bind(&f.store, &f.scope(), path, b"not a picture");
+        let note = Schema::new("note", 1, json!({"type": "string"}));
+        f.cms.register_schema(note).unwrap();
+        let key = "demo:note".parse().unwrap();
+        let note = f.cms.create(key, "note", 1, json!("Hello")).unwrap();
+        let next = f.release(&[DraftEdit::Pin(note.reference())]);
+        let [first, next] = [first, next].map(|id| f.cms.release(id).unwrap());
+        assert_eq!(next.artifacts, first.artifacts);
+        assert_eq!(next.artifacts["file:demo:textures/coin.png"], red);
+    }
+
+    #[test]
+    fn a_draft_without_a_change_to_the_pack_passes_when_the_running_release_has_no_files() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        let content = f.cms.release(first).unwrap().content;
+        crate::assets::bind(&f.store, &f.scope(), path, b"not a picture");
+        // Releases from before files were bound look like this one.
+        let author = AccountId::generate();
+        let old = Kraken::new(f.store.clone(), f.network);
+        let draft = old.create_draft("staging", "Old", author).unwrap();
+        let edits = [DraftEdit::Pin(coin.reference())];
+        let draft = old
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let candidate = old.submit_draft(draft.id, draft.edit_version).unwrap();
+        let unbound = old.publish(draft.id, candidate.digest, author).unwrap();
+        assert!(unbound.artifacts.is_empty());
+
+        let review = |content, parent| {
+            let proposed = ProposedRelease {
+                content,
+                parent,
+                restores: None,
+            };
+            review(&f.store, f.network, &proposed, None)
+        };
+        let parent = Some(unbound.release);
+        assert_eq!(review(&content, parent).unwrap(), Files::new());
+        // An entry of the pack that is new still needs a pack that builds.
+        assert!(review(&content, None).is_err());
     }
 
     #[test]
