@@ -879,7 +879,8 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
 async fn a_player_whose_ticket_expired_stays_and_gets_a_new_one() -> Result {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use atoll_control::admission::{Authority, Limits};
+    use atoll_control::admission::Authority;
+    use atoll_routing::seats::Limits;
     use atoll_types::Timestamp;
 
     let offset = Arc::new(AtomicU64::default());
