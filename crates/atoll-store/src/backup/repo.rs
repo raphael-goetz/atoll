@@ -16,13 +16,15 @@ use super::{
     keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
     source,
 };
-use crate::{DumpSummary, Storage, Store};
+use super::{Erasure, ErasureKey, REPLAY};
+use crate::{DumpSummary, ReadTransaction, Storage, Store, WriteTransaction};
 
 const CONFIG: &str = "atoll-backup.json";
 const FORMAT: u32 = 1;
 const CHUNK: usize = 4 * 1024 * 1024;
 const STORE_ENTRY: &str = "store snapshot";
 const DUMP_FILE: &str = ".backup-store-dump";
+const INCOMPLETE: &str = ".backup-restore-incomplete";
 const CHUNK_AAD: &[u8] = b"atoll.backup.chunk.v1";
 const CHUNK_CONTEXT: &[u8] = b"atoll backup v1 chunk key\0";
 const NONCE: [u8; 12] = [0; 12];
@@ -34,6 +36,8 @@ const WORLD_ATTEMPTS: usize = 5;
 struct Config {
     format: u32,
     recipient: String,
+    #[serde(default)]
+    erasures: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -106,6 +110,8 @@ struct Entry {
 struct Body {
     entries: Vec<Entry>,
     store: DumpSummary,
+    #[serde(default)]
+    erasure_key: Option<String>,
 }
 
 /// One generation as listed without the recovery key.
@@ -306,6 +312,12 @@ pub struct PruneReport {
 /// Result of [`Repository::restore`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RestoreReport {
+    /// Decisions the host must replay before opening its listeners.
+    #[serde(default)]
+    pub erasures_staged: usize,
+    /// Explicit acknowledgement that decisions may be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erasure_warning: Option<String>,
     /// Restored generation.
     pub generation: String,
     /// Creation time of the generation in Unix seconds.
@@ -339,16 +351,16 @@ fn now() -> u64 {
 }
 
 #[cfg(unix)]
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = tempfile::Builder::new().prefix(".tmp-").tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
@@ -459,6 +471,7 @@ impl Repository {
                 let config = Config {
                     format: FORMAT,
                     recipient: recipient.to_string(),
+                    erasures: true,
                 };
                 write_atomic(root, CONFIG, &serde_json::to_vec_pretty(&config)?)?;
                 Ok(Self {
@@ -502,7 +515,24 @@ impl Repository {
         self.config()?.recipient.parse()
     }
 
-    fn lock(&self) -> Result<File, BackupError> {
+    // A repository created by an older binary has no list. Mark the upgrade
+    // before publishing any new generation. Older sealed bodies lack the
+    // installation key and always require an explicit acknowledgement.
+    pub(super) fn upgrade_list(
+        &self,
+        initialize: impl FnOnce() -> Result<(), BackupError>,
+    ) -> Result<(), BackupError> {
+        let mut config = self.config()?;
+        if config.erasures {
+            return Ok(());
+        }
+        initialize()?;
+        config.erasures = true;
+        write_atomic(&self.root, CONFIG, &serde_json::to_vec_pretty(&config)?)?;
+        Ok(())
+    }
+
+    pub(super) fn lock(&self) -> Result<File, BackupError> {
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -762,6 +792,20 @@ impl Repository {
         }
     }
 
+    /// Authenticate all erasure decisions and count those for the requested
+    /// generation, without staging them or changing the repository.
+    pub fn verify_erasures(&self, id: &str, recovery: &RecoveryKey) -> Result<usize, BackupError> {
+        let body = self.open_body(&self.requested(id)?, recovery)?;
+        let key = body
+            .erasure_key
+            .as_deref()
+            .and_then(ErasureKey::parse)
+            .ok_or(BackupError::ErasureList)?;
+        self.decisions(id, recovery, &key)
+            .map(|decisions| decisions.len())
+            .map_err(|_| BackupError::ErasureList)
+    }
+
     /// Apply a retention policy: remove generations it does not keep, then
     /// objects no surviving generation references. Generations created
     /// before an `expiry` are removed even if the policy would keep them;
@@ -904,6 +948,19 @@ impl Repository {
         key: &RecoveryKey,
         target: &Path,
     ) -> Result<RestoreReport, BackupError> {
+        self.restore_with_options(id, key, target, false)
+    }
+
+    /// Restore with an explicit operator decision about an unavailable erasure
+    /// list. Even with the override a readable list is always applied.
+    pub fn restore_with_options(
+        &self,
+        id: Option<&str>,
+        key: &RecoveryKey,
+        target: &Path,
+        allow_missing_erasures: bool,
+    ) -> Result<RestoreReport, BackupError> {
+        let _lock = self.lock()?;
         let started = Instant::now();
         let exists = match fs::read_dir(target) {
             Ok(mut entries) => {
@@ -926,12 +983,34 @@ impl Repository {
         let (_, unreadable) = self.readable()?;
         // A wrong or missing key fails before anything is written.
         let body = self.open_body(&manifest, key)?;
+        let erasure_key = body.erasure_key.as_deref().and_then(ErasureKey::parse);
+        let decisions = erasure_key
+            .as_ref()
+            .ok_or(BackupError::ErasureList)
+            .and_then(|host| self.decisions(&id, key, host));
+        let (decisions, warning) = match decisions {
+            Ok(decisions) => (decisions, None),
+            Err(_) if allow_missing_erasures => (Vec::new(), Some(
+                "Erasure list unavailable. Erased data may be present. Reconcile deletions before allowing access.".to_owned()
+            )),
+            Err(_) => return Err(BackupError::ErasureList),
+        };
         if !exists {
             create_private_dir(target)?;
         }
-        let result = self.restore_into(&manifest, &body, target);
+        // A crash between writing the first file and staging the decisions
+        // must never expose an unguarded database to a subsequent start.
+        write_atomic(target, INCOMPLETE, id.as_bytes())?;
+        let result = self
+            .restore_into(&manifest, &body, target, erasure_key.as_ref(), &decisions)
+            .and_then(|report| {
+                fs::remove_file(target.join(INCOMPLETE))?;
+                sync_dir(target)?;
+                Ok(report)
+            });
         match result {
             Ok(mut report) => {
+                report.erasure_warning = warning;
                 report.unreadable = unreadable;
                 report.elapsed_ms = started.elapsed().as_millis() as u64;
                 Ok(report)
@@ -940,12 +1019,18 @@ impl Repository {
                 if let Ok(entries) = fs::read_dir(target) {
                     for entry in entries.flatten() {
                         let path = entry.path();
+                        if path == target.join(INCOMPLETE) {
+                            continue;
+                        }
                         let _ = if path.is_dir() {
                             fs::remove_dir_all(path)
                         } else {
                             fs::remove_file(path)
                         };
                     }
+                }
+                if !target.join(crate::DATABASE).exists() {
+                    let _ = fs::remove_file(target.join(INCOMPLETE));
                 }
                 Err(error)
             }
@@ -957,6 +1042,8 @@ impl Repository {
         manifest: &Manifest,
         body: &Body,
         target: &Path,
+        erasure_key: Option<&ErasureKey>,
+        decisions: &[(String, Erasure)],
     ) -> Result<RestoreReport, BackupError> {
         let objects: BTreeMap<&str, &ObjectRef> = manifest
             .objects
@@ -969,6 +1056,8 @@ impl Repository {
             return Err(BackupError::Damaged(problems));
         }
         let mut report = RestoreReport {
+            erasures_staged: 0,
+            erasure_warning: None,
             generation: manifest.id.clone(),
             created_at: manifest.created_at,
             files: 0,
@@ -1049,6 +1138,18 @@ impl Repository {
         }
         let dump = target.join(DUMP_FILE);
         let (store, summary) = Store::import_snapshot(target, BufReader::new(File::open(&dump)?))?;
+        if let Some(key) = erasure_key {
+            key.install(target)?;
+        }
+        if !decisions.is_empty() {
+            store.write(|tx| {
+                for (id, decision) in decisions {
+                    tx.put(REPLAY, id, decision, Some(0))?;
+                    report.erasures_staged += 1;
+                }
+                Ok(())
+            })?;
+        }
         drop(store);
         fs::remove_file(&dump)?;
         if summary != body.store {
@@ -1324,6 +1425,15 @@ impl Writer<'_> {
 }
 
 impl Store {
+    /// Refuse a data directory left halfway through an offline restore.
+    pub fn check_restore(&self) -> crate::Result<()> {
+        if self.data_dir().join(INCOMPLETE).try_exists()? {
+            return Err(atoll_types::ApiError::new(atoll_types::ErrorCode::Unavailable,
+                "Restore did not finish. Restore again into an empty directory before starting Atoll").into());
+        }
+        Ok(())
+    }
+
     /// Write a new generation of this installation to `repo` while the
     /// installation keeps running. Writers are not blocked; blob collection
     /// waits until the generation is complete so that every blob the store
@@ -1347,6 +1457,12 @@ impl Store {
     ) -> Result<GenerationSummary, BackupError> {
         let _lock = repo.lock()?;
         let recipient = repo.recipient()?;
+        self.check_restore()?;
+        if self.read(|tx| Ok(!tx.scan(REPLAY)?.is_empty()))? {
+            return Err(BackupError::ErasureList);
+        }
+        let erasure_key = self.erasure_key()?;
+        self.sync_erasures_locked(repo, &erasure_key, &recipient)?;
         let created_at = options.created_at.unwrap_or_else(now);
         let mut suffix = [0u8; 4];
         getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
@@ -1424,7 +1540,11 @@ impl Store {
             }
             entries.push(entry);
         }
-        let body = Body { entries, store };
+        let body = Body {
+            entries,
+            store,
+            erasure_key: Some(self.erasure_key()?.encode()),
+        };
         let data_key = keys::random_key()?;
         let mut manifest = Manifest {
             format: FORMAT,

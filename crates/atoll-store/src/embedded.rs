@@ -93,6 +93,7 @@ pub struct Snapshot(redb::ReadTransaction);
 pub struct WriteTx {
     pub(crate) tx: redb::WriteTransaction,
     pub(crate) appended: bool,
+    pub(crate) erasure: Option<crate::backup::Publication>,
 }
 
 impl Storage for Store {
@@ -112,6 +113,7 @@ impl Storage for Store {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
+            erasure: None,
         };
         let value = match f(&mut writer) {
             Ok(value) => value,
@@ -120,11 +122,17 @@ impl Storage for Store {
                 return Err(error);
             }
         };
+        if let Some(publication) = &mut writer.erasure {
+            publication.prepare()?;
+        }
         writer.tx.commit()?;
         if writer.appended {
             // Notification order can differ from commit order. Only the durable
             // log establishes order, so a coalesced wake-up is sufficient.
             self.commits.send_replace(());
+        }
+        if let Some(publication) = writer.erasure {
+            publication.finish()?;
         }
         Ok(value)
     }

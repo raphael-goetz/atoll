@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! <repository>/atoll-backup.json        format and public recipient key
+//! <repository>/erasures.json            authenticated list of sealed decisions
 //! <repository>/objects/ab/cdef…          sealed chunks, named by BLAKE3 of the ciphertext
 //! <repository>/generations/<id>.json     one manifest per generation
 //! ```
@@ -25,6 +26,7 @@
 //! no surviving manifest lists. A backup that fails, including one that hits
 //! the storage limit or a full disk, removes only objects it created itself.
 
+mod erasures;
 pub mod keys;
 mod repo;
 mod retention;
@@ -32,6 +34,8 @@ mod source;
 
 use std::io;
 
+pub(crate) use erasures::Publication;
+pub use erasures::{Erasure, ErasureKey, REPLAY};
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
     BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository,
@@ -45,6 +49,11 @@ pub use source::checkpoint_digest;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BackupError {
+    /// There is no trustworthy account of deletions since this generation.
+    #[error(
+        "The backup erasure list is missing, unreadable or incomplete. Erased data could return. Repair the list or explicitly accept that risk with --allow-missing-erasures"
+    )]
+    ErasureList,
     /// The operating system could not supply random bytes.
     #[error("no secure random source")]
     Random,

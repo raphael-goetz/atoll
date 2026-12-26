@@ -132,6 +132,7 @@ impl Store {
         let mut writer = WriteTx {
             tx: self.db.begin_write()?,
             appended: false,
+            erasure: None,
         };
         let cursor = {
             let table = writer.tx.open_table(PROGRESS)?;

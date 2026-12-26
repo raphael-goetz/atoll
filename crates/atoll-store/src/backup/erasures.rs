@@ -1,0 +1,349 @@
+//! A recovery decision is sealed separately from the snapshots it covers.
+//! Only the installation can append to the list. The recovery key can open
+//! it, including after the installation has been lost.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
+
+use atoll_types::{ApiError, ErrorCode, Timestamp};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::{
+    BackupError, Recipient, RecoveryKey, Repository,
+    keys::{self, SecretKey, WrappedKey, decode_bytes, encode_hex},
+    repo::{sync_dir, write_atomic},
+};
+use crate::{ReadTransaction, Storage, Store, Table, WriteTx};
+
+const KEY: &str = ".backup-erasures.key";
+const LIST: &str = "erasures.json";
+const PENDING: &str = "erasures.pending";
+const AAD: &[u8] = b"atoll.backup.erasure.v1";
+const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
+
+/// Staged decisions. The host consumes each row together with its deletions.
+pub const REPLAY: Table<str, Erasure> = Table::new("backup.replay", 1);
+
+/// A deletion deadline and the privacy owner's opaque replay instructions.
+/// Old deadlines without instructions still take part in backup expiry.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Erasure {
+    /// Time of the original decision.
+    pub erased_at: Timestamp,
+    /// Last permitted instant for copies predating the decision.
+    pub expire_at: Timestamp,
+    /// Keyed selectors, rules and retention exceptions, never raw identities.
+    #[serde(default)]
+    pub replay: Option<serde_json::Value>,
+}
+
+/// Host secret for matching opaque references and authenticating the list.
+/// Its recovery copy is inside the sealed generation body.
+pub struct ErasureKey(SecretKey);
+
+impl ErasureKey {
+    /// Match only within one installation and one kind of reference.
+    pub fn digest(&self, domain: &str, value: &impl fmt::Display) -> String {
+        blake3::keyed_hash(
+            &self.0,
+            format!("atoll.erasure.v1\0{domain}\0{value}").as_bytes(),
+        )
+        .to_hex()
+        .to_string()
+    }
+
+    pub(super) fn encode(&self) -> String {
+        encode_hex(&self.0[..])
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let bytes = Zeroizing::new(decode_bytes(text)?);
+        Some(Self(Zeroizing::new(bytes.as_slice().try_into().ok()?)))
+    }
+
+    pub(super) fn install(&self, target: &Path) -> Result<(), BackupError> {
+        write_atomic(target, KEY, &self.0[..])?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Create the installation's private erasure key once, without replacing
+    /// another caller's key. An invalid existing file is never regenerated.
+    pub fn erasure_key(&self) -> crate::Result<ErasureKey> {
+        let root = self.data_dir();
+        let path = root.join(KEY);
+        if !path.try_exists()? {
+            let key =
+                keys::random_key().map_err(|_| crate::Error::Corrupt("no secure randomness"))?;
+            let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+            tmp.write_all(&key[..])?;
+            tmp.as_file().sync_all()?;
+            if let Err(error) = tmp.persist_noclobber(&path)
+                && error.error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error.error.into());
+            }
+            sync_dir(root)?;
+        }
+        let metadata = path.symlink_metadata()?;
+        let invalid = crate::Error::Corrupt("invalid erasure key");
+        if !metadata.is_file() || metadata.len() != 32 {
+            return Err(invalid);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(invalid);
+            }
+        }
+        let bytes = Zeroizing::new(fs::read(path)?);
+        Ok(ErasureKey(Zeroizing::new(
+            bytes.as_slice().try_into().map_err(|_| invalid)?,
+        )))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Sealed {
+    // Exact snapshot membership is independent of clock drift and timestamp
+    // resolution. A damaged manifest is included in case it is repaired.
+    generations: BTreeSet<String>,
+    key: WrappedKey,
+    body: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct List {
+    entries: BTreeMap<String, Sealed>,
+    // Tag of a decision prepared for the commit of a store transaction.
+    pending: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Signed {
+    list: List,
+    mac: String,
+}
+
+impl List {
+    fn mac(&self, key: &ErasureKey) -> Result<blake3::Hash, BackupError> {
+        let mut hasher = blake3::Hasher::new_keyed(&key.0);
+        hasher.update(b"atoll.backup.erasure-list.v1\0");
+        serde_json::to_writer(&mut hasher, self)?;
+        Ok(hasher.finalize())
+    }
+
+    fn read(root: &Path, file: &str, key: &ErasureKey) -> Result<Self, BackupError> {
+        let Signed { list, mac } = serde_json::from_slice(&fs::read(root.join(file))?)?;
+        if blake3::Hash::from_hex(mac).ok() != Some(list.mac(key)?) {
+            return Err(BackupError::ErasureList);
+        }
+        Ok(list)
+    }
+
+    fn write(self, root: &Path, file: &str, key: &ErasureKey) -> Result<(), BackupError> {
+        let mac = self.mac(key)?.to_hex().to_string();
+        write_atomic(
+            root,
+            file,
+            &serde_json::to_vec(&Signed { list: self, mac })?,
+        )?;
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        key: &ErasureKey,
+        recipient: &Recipient,
+        generations: &BTreeSet<String>,
+        id: &str,
+        decision: &Erasure,
+    ) -> Result<(), BackupError> {
+        let tag = key.digest("job", &id);
+        if decision.replay.is_none() || self.entries.contains_key(&tag) {
+            return Ok(());
+        }
+        let secret = keys::random_key()?;
+        let plain = Zeroizing::new(serde_json::to_vec(&(id, decision))?);
+        let sealed = Sealed {
+            generations: generations.clone(),
+            key: recipient.wrap(&secret)?,
+            body: encode_hex(&keys::seal(&secret, [0; 12], AAD, &plain)?),
+        };
+        self.entries.insert(tag, sealed);
+        Ok(())
+    }
+}
+
+impl Repository {
+    fn generation_ids(&self) -> Result<BTreeSet<String>, BackupError> {
+        let mut ids = BTreeSet::new();
+        for entry in fs::read_dir(self.root().join("generations"))? {
+            let name = entry?.file_name();
+            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
+                && !id.starts_with('.')
+            {
+                ids.insert(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    // Only the live store can decide which side of a crash committed.
+    fn current(
+        &self,
+        tx: &impl ReadTransaction,
+        key: &ErasureKey,
+        generations: &BTreeSet<String>,
+    ) -> Result<List, BackupError> {
+        let root = self.root();
+        self.upgrade_list(|| {
+            if !root.join(LIST).try_exists()? {
+                List::default().write(root, LIST, key)?;
+            }
+            Ok(())
+        })?;
+        if root.join(PENDING).try_exists()? {
+            let draft = List::read(root, PENDING, key).map_err(|_| BackupError::ErasureList)?;
+            let tag = draft.pending.as_ref().ok_or(BackupError::ErasureList)?;
+            let mut committed = false;
+            tx.visit(EXPIRY, |id, _| {
+                committed |= key.digest("job", &id) == *tag;
+                Ok(())
+            })?;
+            if committed {
+                fs::rename(root.join(PENDING), root.join(LIST))?;
+            } else {
+                fs::remove_file(root.join(PENDING))?;
+            }
+            sync_dir(root)?;
+        }
+        if !root.join(LIST).try_exists()? && generations.is_empty() {
+            return Ok(List::default());
+        }
+        List::read(root, LIST, key).map_err(|_| BackupError::ErasureList)
+    }
+
+    pub(super) fn decisions(
+        &self,
+        generation: &str,
+        recovery: &RecoveryKey,
+        key: &ErasureKey,
+    ) -> Result<Vec<(String, Erasure)>, BackupError> {
+        if self.root().join(PENDING).try_exists()? {
+            return Err(BackupError::ErasureList);
+        }
+        let list = List::read(self.root(), LIST, key)?;
+        let mut result = Vec::new();
+        for (tag, entry) in list.entries {
+            let secret = recovery.unwrap_key(&entry.key)?;
+            let sealed = decode_bytes(&entry.body).ok_or(BackupError::ErasureList)?;
+            let plain = keys::open(&secret, [0; 12], AAD, sealed)?;
+            let (id, decision): (String, Erasure) = serde_json::from_slice(&plain)?;
+            if key.digest("job", &id) != tag || decision.replay.is_none() {
+                return Err(BackupError::ErasureList);
+            }
+            if entry.generations.contains(generation) {
+                result.push((id, decision));
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl Store {
+    // Caller holds the repository lock across this snapshot and publication
+    // of the generation. Erasure takes the very same lock through commit.
+    pub(super) fn sync_erasures_locked(
+        &self,
+        repo: &Repository,
+        key: &ErasureKey,
+        recipient: &Recipient,
+    ) -> Result<(), BackupError> {
+        let generations = repo.generation_ids()?;
+        let mut list = self.read(|tx| Ok(repo.current(tx, key, &generations)))??;
+        let active = self.read(|tx| tx.scan(EXPIRY))?;
+        for (id, row) in &active {
+            list.append(key, recipient, &generations, id, &row.value)?;
+        }
+        let live: BTreeSet<_> = active.iter().map(|(id, _)| key.digest("job", id)).collect();
+        list.entries.retain(|tag, entry| {
+            live.contains(tag) || !entry.generations.is_disjoint(&generations)
+        });
+        list.pending = None;
+        list.write(repo.root(), LIST, key)
+    }
+
+    /// Reconcile an interrupted erasure and collect decisions after expiry.
+    pub fn sync_erasures(&self, repo: &Repository) -> Result<(), BackupError> {
+        let _lock = repo.lock()?;
+        self.sync_erasures_locked(repo, &self.erasure_key()?, &repo.recipient()?)
+    }
+}
+
+/// The repository lock stays held through the redb commit. No decision is
+/// written until job publication, audit and the final lease check all pass.
+pub(crate) struct Publication {
+    _lock: File,
+    repo: Repository,
+    list: List,
+    key: ErasureKey,
+}
+
+impl WriteTx {
+    /// Attach the sealed decision to this write transaction. A busy repository
+    /// is retryable. Never continue the erasure without a durable decision.
+    pub fn publish_erasure(
+        &mut self,
+        repo: Repository,
+        recipient: Recipient,
+        key: ErasureKey,
+        id: &str,
+        decision: &Erasure,
+    ) -> Result<(), BackupError> {
+        let lock = repo.lock()?;
+        if self.erasure.is_some() || repo.recipient()? != recipient {
+            return Err(BackupError::RecipientMismatch);
+        }
+        let generations = repo.generation_ids()?;
+        let mut list = repo.current(self, &key, &generations)?;
+        list.append(&key, &recipient, &generations, id, decision)?;
+        list.pending = Some(key.digest("job", &id));
+        self.erasure = Some(Publication {
+            _lock: lock,
+            repo,
+            list,
+            key,
+        });
+        Ok(())
+    }
+}
+
+impl Publication {
+    pub(crate) fn prepare(&mut self) -> crate::Result<()> {
+        std::mem::take(&mut self.list)
+            .write(self.repo.root(), PENDING, &self.key)
+            .map_err(|_| {
+                ApiError::new(
+                    ErrorCode::Unavailable,
+                    "Cannot save the backup erasure list",
+                )
+            })?;
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> crate::Result<()> {
+        let root = self.repo.root();
+        fs::rename(root.join(PENDING), root.join(LIST))?;
+        sync_dir(root)?;
+        Ok(())
+    }
+}

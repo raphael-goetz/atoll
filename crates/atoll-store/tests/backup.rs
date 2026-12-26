@@ -561,3 +561,104 @@ fn a_damaged_manifest_is_named_and_the_others_stay_usable() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store() -> TestResult {
+    use atoll_store::backup::{Erasure, REPLAY};
+    const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
+
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let root = tempfile::tempdir()?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
+    let old = store.backup(&repo, &options(10_000))?;
+    let list = root.path().join("erasures.json");
+    let empty = fs::read(&list)?;
+    let decision = Erasure {
+        erased_at: "2026-01-01T00:00:00Z".parse()?,
+        expire_at: "2026-01-31T00:00:00Z".parse()?,
+        replay: Some(json!({"selector":"opaque-fixture"})),
+    };
+    let publish = |fail| {
+        store.write(|tx| {
+            tx.put(EXPIRY, "fixture", &decision, Some(0))?;
+            tx.publish_erasure(
+                repo.clone(),
+                key.recipient(),
+                store.erasure_key()?,
+                "fixture",
+                &decision,
+            )
+            .unwrap();
+            if fail {
+                return Err(Error::Corrupt("audit failed"));
+            }
+            Ok(())
+        })
+    };
+    assert!(publish(true).is_err());
+    assert_eq!(fs::read(&list)?, empty);
+    publish(false)?;
+    assert!(!fs::read_to_string(&list)?.contains("fixture"));
+    let copy = tempfile::tempdir()?;
+    let first = repo.restore(Some(&old.id), &key, copy.path())?;
+    assert_eq!(first.erasures_staged, 1, "no intervening backup required");
+
+    // Same second, then a clock moved backwards. Neither new snapshot can
+    // restore the pre-erasure state.
+    let same = store.backup(&repo, &options(10_000))?;
+    let later = store.backup(&repo, &options(9_000))?;
+    drop(store);
+    data.close()?;
+    for generation in [old, same, later] {
+        let target = tempfile::tempdir()?;
+        let report = repo.restore(Some(&generation.id), &key, target.path())?;
+        let restored = Store::open(target.path())?;
+        let pending = restored.read(|tx| tx.scan(REPLAY))?;
+        assert_eq!(pending.len(), report.erasures_staged);
+        if generation.id == first.generation {
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].1.value.replay, decision.replay);
+            assert!(matches!(
+                restored.backup(&repo, &options(20_000)),
+                Err(BackupError::ErasureList)
+            ));
+        } else {
+            assert!(pending.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() -> TestResult {
+    let source = tempfile::tempdir()?;
+    let store = Store::open(source.path())?;
+    let root = tempfile::tempdir()?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
+    store.backup(&repo, &options(999))?;
+    let list = root.path().join("erasures.json");
+    let intact = fs::read(&list)?;
+    for issue in ["missing", "corrupt", "pending"] {
+        match issue {
+            "missing" => fs::remove_file(&list)?,
+            "corrupt" => fs::write(&list, b"{}")?,
+            _ => {
+                fs::write(&list, &intact)?;
+                fs::write(root.path().join("erasures.pending"), &intact)?;
+            }
+        }
+        let target = tempfile::tempdir()?;
+        assert!(matches!(
+            repo.restore(None, &key, target.path()),
+            Err(BackupError::ErasureList)
+        ));
+        assert!(target.path().read_dir()?.next().is_none());
+        assert!(store.backup(&repo, &options(1_000)).is_err());
+        let report = repo.restore_with_options(None, &key, target.path(), true)?;
+        assert!(report.erasure_warning.is_some());
+    }
+    Ok(())
+}
