@@ -377,3 +377,32 @@ async fn a_transfer_whose_answer_comes_too_late_does_not_end_the_player() -> Res
     bot.disconnect().await?;
     network.stop().await
 }
+
+/// The player stands in the world and only the seat is missing. An outdated
+/// copy of the sanctions delays the seat and does not end the player.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seat_waits_until_the_control_plane_answers() -> Result {
+    let mut network = network_with(Duration::from_secs(20), Duration::from_secs(2)).await?;
+    network.prove.send_replace(false);
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Seatless")).await?;
+    timeout(WAIT, network.loaded.recv())
+        .await?
+        .ok_or("no arrival")?;
+    network.answer.send_replace(false);
+    // Longer than the copy may be old.
+    sleep(Duration::from_secs(3)).await;
+    network.prove.send_replace(true);
+    let kicked = bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Disconnect { .. }),
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(matches!(kicked, Err(BotError::Timeout(_))), "{kicked:?}");
+    assert_eq!(network.seats.inspect()?.occupied, 0);
+    network.answer.send_replace(true);
+    network.seated(&mut bot).await?;
+    chat_echo(&mut bot, "still here").await?;
+    bot.disconnect().await?;
+    network.stop().await
+}
