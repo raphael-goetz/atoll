@@ -35,7 +35,7 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         "game.scaffold",
         json!({
             "template":"ghost-house", "key":"manor", "name":"Ghost House",
-            "values":{"numbers":{"hide_seconds":20, "end_seconds":4, "keys":0}}
+            "values":{"numbers":{"hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2}}
         }),
     )
     .await?;
@@ -48,10 +48,34 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         play.contains("haunted won") && play.contains("ghost won"),
         "{report}"
     );
-    // Use the room made by the deploy itself. No manual queue settings,
-    // pre-allocated match or second connection should be needed.
+    // Use only the room made by the deploy. A repeat visit must go through
+    // matchmaking again, not reclaim the first round's seat.
     let built = change(&staff, "game.deploy", json!({"key":"manor"})).await?;
     game_server(&staff, &ready.network_id, "manor", &built["component"]).await?;
+    play_alone(&ready).await?;
+    timeout(WAIT * 3, async {
+        loop {
+            let queues = staff
+                .read::<Value>("queue.inspect", &json!({"network_id": ready.network_id}))
+                .await?
+                .output;
+            if queues["matches"]
+                .as_array()
+                .context("missing matches")?
+                .is_empty()
+            {
+                return Ok::<(), anyhow::Error>(());
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .context("waiting for the first solo round to retire")??;
+    play_alone(&ready).await?;
+    network.shutdown().await
+}
+
+async fn play_alone(ready: &Ready) -> Result<()> {
     let mut solo = Bot::connect(
         ready.public,
         BotOptions {
@@ -83,5 +107,5 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         format!("solo opening: waiting={waiting} title={title} subtitle={subtitle} turns={turns}")
     })?;
     solo.disconnect().await?;
-    network.shutdown().await
+    Ok(())
 }
