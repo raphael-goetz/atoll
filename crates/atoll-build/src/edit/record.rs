@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use atoll_store::BlobId;
 use uuid::Uuid;
 
 use super::{Cell, Change, Changes, Display, DisplayChange, EditError, Extra};
@@ -57,19 +58,43 @@ pub fn batches(changes: Changes) -> Vec<Batch> {
     out
 }
 
+impl Changes {
+    /// Bind a reviewed edit to the ordered positions and both sides of each
+    /// change. Hash short runs of borrowed records so a plan need not keep a
+    /// second copy of the whole edit. Each digest has a fixed width and the
+    /// journal encoding distinguishes blocks from displays.
+    pub(crate) fn digest(&self) -> BlobId {
+        const GROUP: usize = 1024;
+        let mut parts = String::new();
+        for blocks in self.blocks.chunks(GROUP) {
+            let bytes = Batch::encode_parts(0, blocks, &[]);
+            parts.push_str(&BlobId::digest(&bytes).to_string());
+        }
+        for displays in self.displays.chunks(GROUP) {
+            let bytes = Batch::encode_parts(0, &[], displays);
+            parts.push_str(&BlobId::digest(&bytes).to_string());
+        }
+        BlobId::digest(parts.as_bytes())
+    }
+}
+
 impl Batch {
     /// Encode for the journal.
     pub fn encode(&self) -> Vec<u8> {
+        Self::encode_parts(self.number, &self.changes.blocks, &self.changes.displays)
+    }
+
+    fn encode_parts(number: u32, blocks: &[Change], displays: &[DisplayChange]) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
-        out.extend(self.number.to_le_bytes());
-        out.extend((self.changes.blocks.len() as u32).to_le_bytes());
-        for change in &self.changes.blocks {
+        out.extend(number.to_le_bytes());
+        out.extend((blocks.len() as u32).to_le_bytes());
+        for change in blocks {
             out.extend(change.pos.into_iter().flat_map(i32::to_le_bytes));
             cell(&mut out, &change.old);
             cell(&mut out, &change.new);
         }
-        out.extend((self.changes.displays.len() as u32).to_le_bytes());
-        for change in &self.changes.displays {
+        out.extend((displays.len() as u32).to_le_bytes());
+        for change in displays {
             out.push(match change {
                 DisplayChange::Added(_) => 1,
                 DisplayChange::Removed(_) => 0,

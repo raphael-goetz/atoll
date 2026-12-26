@@ -806,6 +806,25 @@ fn rollback_works_from_every_point_and_twice() -> Result {
 }
 
 #[test]
+fn plan_changes_include_inventories_and_display_transforms() {
+    let mut changes = Changes {
+        blocks: vec![Change {
+            pos: [1, 60, 2],
+            old: chest(b"occupied"),
+            new: Cell::plain(STONE),
+        }],
+        displays: vec![DisplayChange::Added(display(1, [1.5, 61., 2.5], 0.))],
+    };
+    let reviewed = changes.digest();
+    assert_eq!(reviewed, changes.clone().digest());
+    changes.blocks[0].old = chest(b"empty");
+    assert_ne!(reviewed, changes.digest());
+    changes.blocks[0].old = chest(b"occupied");
+    changes.displays[0] = DisplayChange::Added(display(1, [1.5, 61., 2.5], 90.));
+    assert_ne!(reviewed, changes.digest());
+}
+
+#[test]
 fn records_round_trip_and_damage_is_never_partial() -> Result {
     let mut changes = Changes {
         blocks: vec![

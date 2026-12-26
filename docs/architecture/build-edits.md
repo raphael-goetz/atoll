@@ -18,7 +18,10 @@ adapters on top, see [How builders reach it](#how-builders-reach-it).
 A plan names its selection, mask, operation, seed, physics policy, limits and
 base revision. The revision is the branch head and a counter that every
 finished edit, undo and redo raises. Changes come out in a fixed order that
-depends only on the plan and the world, so the preview and the edit agree.
+depends only on the plan and the world. The plan for `build.edit` includes a
+digest of the ordered block and display changes, including their old and new
+contents. A hand edit that moves a mask match invalidates the plan even if
+the counts and the branch head stay the same.
 
 Limits, chunks, memory and permission are checked before a chunk is loaded and
 long before the first write. Permission is asked for the whole affected volume,

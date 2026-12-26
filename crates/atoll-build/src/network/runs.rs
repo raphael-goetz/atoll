@@ -573,7 +573,11 @@ impl BuildHost for BuildNetwork {
                     chunks: preview.chunks.len() as u64,
                     notes: notes(&preview.omitted, &preview.left),
                 };
-                let revision = prepared.base().clone();
+                let revision = format!(
+                    "{}:{}",
+                    revision_text(prepared.base()),
+                    prepared.changes().digest()
+                );
                 (Step::Apply(Box::new(prepared)), revision, effect)
             }
             BuildAction::Undo(number) | BuildAction::Redo(number) => {
@@ -599,7 +603,7 @@ impl BuildHost for BuildNetwork {
                 } else {
                     Step::Redo(number)
                 };
-                (step, revision, effect)
+                (step, revision_text(&revision), effect)
             }
         };
         Ok(PreparedRun {
@@ -613,7 +617,7 @@ impl BuildHost for BuildNetwork {
             } else {
                 None
             },
-            revision: revision_text(&revision),
+            revision,
             effect,
         })
     }
