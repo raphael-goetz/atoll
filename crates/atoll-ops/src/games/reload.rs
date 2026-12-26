@@ -181,7 +181,16 @@ impl ReloadInput {
                 action: DevAction::Reload {
                     build,
                     manifest,
-                    match_id: self.match_id,
+                    restart: self
+                        .match_id
+                        .map(|id| {
+                            instance
+                                .runtime
+                                .as_ref()
+                                .and_then(|r| r.dev_restart(id))
+                                .ok_or_else(|| conflict("Choose a running development round"))
+                        })
+                        .transpose()?,
                 },
             },
             publication,
@@ -240,9 +249,6 @@ impl Mutation for Reload {
             impact
                 .resources
                 .push(publication.template.template_id.to_string());
-        }
-        if input.match_id.is_some() {
-            impact.warnings.push("A successful swap aborts the current round and restarts the guest with the same players.".into());
         }
         Ok(Preview {
             observed: prepared.observed,

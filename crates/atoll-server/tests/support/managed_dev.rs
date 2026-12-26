@@ -333,6 +333,10 @@ pub(super) async fn session() -> Result<()> {
     // Explicitly selecting the launch digest must still run those exact bytes.
     let id = allocate(&mut host, &target, &mut other, names, Some(first)).await?;
     let mut players = play(&mut host, &assignment, id, names, ORIGINAL).await?;
+    wait_for_runtime(&mut host, |r| {
+        r.dev_restart(id).is_some_and(|s| s.players == 2)
+    })
+    .await?;
     command(
         &mut host,
         &target,

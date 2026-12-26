@@ -45,7 +45,7 @@ const ARENA: u8 = 4;
 const DEV: u8 = 5;
 pub(crate) const ARENA_FILE: &str = "arena.json";
 pub(crate) const DEV_FILE: &str = "dev.json";
-const MAX_INSTRUCTION: usize = 512;
+const MAX_INSTRUCTION: usize = 768;
 
 pub(crate) fn arena_command(path: &std::path::Path) -> Option<ArenaCommand> {
     instruction(path)
@@ -533,13 +533,21 @@ fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
     } else {
         LEGACY_FRAME
     };
-    if bytes.len() < limit || report.mobs.is_none() {
+    if bytes.len() < limit {
         return Ok(bytes);
     }
-    encode(&RuntimeReport {
-        mobs: None,
-        ..report.clone()
-    })
+    let mut reduced = report.clone();
+    reduced.mobs = None;
+    let mut bytes = encode(&reduced)?;
+    if bytes.len() >= limit
+        && let Some(dev) = &mut reduced.dev
+    {
+        // A missing guest observation postpones destructive review. It can
+        // never authorize a restart based on an older sample.
+        dev.rounds.clear();
+        bytes = encode(&reduced)?;
+    }
+    Ok(bytes)
 }
 
 fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {

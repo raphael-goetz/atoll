@@ -248,6 +248,13 @@ impl RuntimeReport {
                     .as_ref()
                     .is_some_and(|id| id.parse::<BlobId>().is_err())
                     || dev.profile.as_ref().is_some_and(|p| !p.valid())
+                    || dev.rounds.len() > usize::from(MAX_ARENA_MATCHES)
+                    || {
+                        let mut seen = BTreeSet::new();
+                        dev.rounds
+                            .iter()
+                            .any(|r| r.match_id == 0 || r.round == 0 || !seen.insert(r.match_id))
+                    }
             })
         {
             return Err(invalid(

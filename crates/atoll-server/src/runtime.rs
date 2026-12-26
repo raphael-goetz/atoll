@@ -467,6 +467,7 @@ async fn supervise(
             _ = interval.tick() => {
                 if let Some(dev) = &mut report.dev {
                     dev.build = games.and_then(|g| g.active_build());
+                    dev.rounds = games.map_or_else(Vec::new, |g| g.active_rounds());
                     dev.profile = engine.profile();
                 }
                 sample(engine, link, report, console, actors).await?;
@@ -483,9 +484,9 @@ async fn supervise(
                         DevAction::Overlay { player, enabled } => engine.toggle_debug(player, enabled),
                         DevAction::Start { seconds } => engine.start_profile(seconds),
                         DevAction::Stop => engine.stop_profile(),
-                        DevAction::Reload { build, manifest, match_id } => {
+                        DevAction::Reload { build, manifest, restart } => {
                             let operation = async {
-                                games.context("no development game")?.reload(build, manifest, match_id).await
+                                games.context("no development game")?.reload(build, manifest, restart, engine).await
                             };
                             tokio::pin!(operation);
                             // Compilation and the trial start can span many heartbeats.

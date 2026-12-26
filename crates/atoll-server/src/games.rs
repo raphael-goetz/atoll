@@ -23,7 +23,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd};
+use atoll_control::{DevRestart, DevRound, GamePlacement, GameRecord, GameStat, RoundEnd};
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
     RoundOutcome, RoundRecord,
@@ -245,15 +245,38 @@ impl MatchGames {
             .map(|game| game.build().digest())
     }
 
+    fn active_round(id: MatchId, game: &GameMatch) -> Option<DevRound> {
+        if !game.round_active() || game.status() != &MatchStatus::Running {
+            return None;
+        }
+        Some(DevRound {
+            match_id: id.0,
+            round: game.round(),
+            build: game.build().digest().parse().ok()?,
+        })
+    }
+
+    pub(crate) fn active_rounds(&self) -> Vec<DevRound> {
+        let Ok(matches) = self.matches.try_lock() else {
+            return Vec::new();
+        };
+        matches
+            .iter()
+            .filter_map(|(&id, game)| Self::active_round(id, game))
+            .collect()
+    }
+
     /// Load the verified pair delivered to the current process directory.
     /// Compilation runs off the engine thread and outside the roster lock.
     pub async fn reload(
         self: &Arc<Self>,
         build: BlobId,
         manifest: BlobId,
-        match_id: Option<u32>,
+        restart: Option<DevRestart>,
+        engine: &RunningEngine,
     ) -> anyhow::Result<()> {
         let games = Arc::clone(self);
+        let read_slot = engine.match_reader();
         tokio::task::spawn_blocking(move || {
             let (component, json) =
                 atoll_node::read_game_reload(&std::env::current_dir()?, build, manifest)?;
@@ -265,9 +288,22 @@ impl MatchGames {
             );
             let staged = games.host.stage_reload(candidate, &component)?;
             let mut matches = games.lock();
-            let running = match_id
-                .map(|id| matches.get_mut(&MatchId(id)).context("unknown game match"))
-                .transpose()?;
+            let running = if let Some(review) = restart {
+                let id = MatchId(review.guest.match_id);
+                let game = matches.get_mut(&id).context("unknown game match")?;
+                let slot = read_slot(id).context("closed arena slot")?;
+                anyhow::ensure!(
+                    Self::active_round(id, game) == Some(review.guest)
+                        && slot.state == atoll_pumpkin::MatchState::Running
+                        && slot.resets == review.resets
+                        && slot.players == review.players as usize
+                        && game.players().len() == slot.players,
+                    "the approved round or player count changed"
+                );
+                Some(game)
+            } else {
+                None
+            };
             staged.activate(running)?;
             Ok(())
         })

@@ -1167,20 +1167,57 @@ async fn a_reload_pins_only_the_reviewed_build_for_this_running_generation() {
     };
     runtime.capabilities.insert(DEV_CAPABILITY.into());
     runtime.metrics.tick_count = 2;
-    host.change(
-        "node.heartbeat",
-        json!({
-            "network_id": network, "node_id": node, "generation": snapshot["generation"],
-            "architecture": "test", "labels": [], "logical_cpus": 4,
-            "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
-            "cached_digests": [], "instances": [{
-                "instance_id": server["id"], "generation": server["generation"],
-                "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
-                "attempts": 1, "limits_enforced": false, "runtime": runtime,
-            }]
-        }),
-    )
-    .await;
+    let mut heartbeat = json!({
+        "network_id": network, "node_id": node, "generation": snapshot["generation"],
+        "architecture": "test", "labels": [], "logical_cpus": 4,
+        "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
+        "cached_digests": [], "instances": [{
+            "instance_id": server["id"], "generation": server["generation"],
+            "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+            "attempts": 1, "limits_enforced": false, "runtime": runtime,
+        }]
+    });
+    let runtime = &mut heartbeat["instances"][0]["runtime"];
+    runtime["arena"] = json!({"capacity":1, "matches":[{
+        "id":4, "map":manifest.map, "revision":1, "state":"running", "players":2, "resets":3
+    }]});
+    runtime["dev"]["rounds"] = json!([{"match_id":4,"round":7,"build":deployed["component"]}]);
+    runtime["connections"] = json!(2);
+    runtime["metrics"]["players"] = json!(2);
+    host.change("node.heartbeat", heartbeat.clone()).await;
+    let mut live = target.clone();
+    live["match_id"] = json!(4);
+    let reviewed: Plan =
+        serde_json::from_value(f.call("game.reload", Mode::Plan, &live).await.unwrap()).unwrap();
+    assert_eq!(reviewed.impact.approvals, ["ops.production"]);
+    assert_eq!(reviewed.impact.affected_players, Some(2));
+    let restart = &reviewed.impact.changes["development"]["action"]["reload"]["restart"];
+    assert_eq!(restart["guest"]["round"], 7);
+    assert_eq!(restart["resets"], 3);
+    let apply = Call {
+        mode: Mode::Apply,
+        input: live,
+        plan_id: Some(reviewed.plan_id),
+    };
+    assert_eq!(
+        f.ops
+            .dispatch(&f.ctx.fresh(), "game.reload", apply.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    heartbeat["instances"][0]["runtime"]["dev"]["rounds"][0]["round"] = json!(8);
+    host.change("node.heartbeat", heartbeat).await;
+    let approved = f.ctx.fresh().with_approval(&reviewed, &f.ctx.principal);
+    assert_eq!(
+        f.ops
+            .dispatch(&approved, "game.reload", apply)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
 
     let fetch = json!({"network_id": network, "node_id": node, "instance_id": server["id"],
         "generation": server["generation"], "digest": digest});

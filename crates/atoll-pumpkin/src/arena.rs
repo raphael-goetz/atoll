@@ -540,6 +540,16 @@ impl RunningEngine {
         Ok(arena.info(id, entry))
     }
 
+    /// Read a slot again on a blocking worker after staging a game build.
+    pub fn match_reader(&self) -> impl Fn(MatchId) -> Option<MatchInfo> + Send + 'static {
+        let arena = self.arena.clone();
+        move |id| {
+            let arena = arena.as_ref()?;
+            let matches = lock(&arena.matches);
+            Some(arena.info(id, matches.get(&id)?))
+        }
+    }
+
     /// Prove the assigned snapshot can start in a private world before
     /// advertising any slots. A missing chunk filled with air must fail the
     /// floor check. The probe never becomes a placement target.

@@ -16,6 +16,54 @@ use crate::{
 /// Capability announced by a server that accepts development commands.
 pub const DEV_CAPABILITY: &str = "dev_debug";
 
+/// A live guest round. A match number alone survives a reset or restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DevRound {
+    /// Arena slot on this process.
+    pub match_id: u32,
+    /// Monotonic round number within this match.
+    pub round: u32,
+    /// Component currently playing the round.
+    #[schemars(with = "String")]
+    pub build: BlobId,
+}
+
+/// State approved for a destructive restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DevRestart {
+    /// Live guest reviewed by staff.
+    pub guest: DevRound,
+    /// Completed resets of the arena slot.
+    pub resets: u64,
+    /// Occupancy shown in the plan.
+    pub players: u32,
+}
+
+impl crate::RuntimeReport {
+    /// Resolve a live development round and its matching arena observation.
+    pub fn dev_restart(&self, id: u32) -> Option<DevRestart> {
+        let slot = self
+            .arena
+            .as_ref()?
+            .matches
+            .iter()
+            .find(|m| m.id == id && m.state == "running")?;
+        let guest = self
+            .dev
+            .as_ref()?
+            .rounds
+            .iter()
+            .find(|g| g.match_id == id)?;
+        Some(DevRestart {
+            guest: *guest,
+            resets: slot.resets,
+            players: slot.players,
+        })
+    }
+}
+
 /// Generation-local result. The observed sequence starts at zero.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +75,9 @@ pub struct DevReport {
     /// Component digest in use for new matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    /// Active rounds eligible for review. A busy host may omit this sample.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<DevRound>,
     /// Current or most recently completed capture, available through dev.profile.get.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<TickProfile>,
@@ -58,8 +109,8 @@ pub enum DevAction {
         /// Game manifest digest.
         #[schemars(with = "String")]
         manifest: BlobId,
-        /// Explicitly restart this match as well as changing the default.
-        match_id: Option<u32>,
+        /// Explicitly restart only this reviewed round.
+        restart: Option<DevRestart>,
     },
 }
 
@@ -195,6 +246,7 @@ impl Change for DevRequest {
             .ok_or_else(|| conflict("Missing server report"))?;
         let dev = runtime
             .dev
+            .as_ref()
             .ok_or_else(|| conflict("Missing development report"))?;
         let previous = s
             .desired
@@ -203,23 +255,45 @@ impl Change for DevRequest {
         if dev.sequence != previous {
             return Err(conflict("Wait for the previous command in dev.profile.get"));
         }
+        let mut impact = Impact::default();
         match self.action {
             DevAction::Start { seconds } if !(1..=MAX_PROFILE_SECONDS).contains(&seconds) => {
                 return Err(invalid("seconds", "Choose a duration from 1 to 60 seconds"));
             }
-            DevAction::Start { .. } if dev.profile.is_some_and(|p| p.active) => {
+            DevAction::Start { .. } if dev.profile.as_ref().is_some_and(|p| p.active) => {
                 return Err(conflict("Stop the current capture first"));
             }
-            DevAction::Reload { match_id, .. } => {
+            DevAction::Reload { restart, .. } => {
                 if dev.build.is_none() {
                     return Err(conflict("Start a development server with a game first"));
                 }
-                if let Some(id) = match_id
-                    && !runtime
+                if let Some(review) = restart {
+                    let id = review.guest.match_id;
+                    if crate::queues::load(tx, self.network_id)?.protected(
+                        self.instance_id,
+                        self.generation,
+                        Some(id),
+                    ) {
+                        return Err(conflict("The match allocator owns this round"));
+                    }
+                    let ack = runtime
                         .arena
-                        .is_some_and(|a| a.matches.iter().any(|m| m.id == id))
-                {
-                    return Err(missing("Unknown development match"));
+                        .as_ref()
+                        .and_then(|a| a.last_command)
+                        .map_or(0, |a| a.sequence);
+                    if runtime.dev_restart(id) != Some(review)
+                        || s.desired
+                            .arena_command(&instance.assignment)
+                            .is_some_and(|c| c.sequence != ack)
+                    {
+                        return Err(conflict("Review the current running round again"));
+                    }
+                    impact.approvals.push("ops.production".into());
+                    impact.affected_players = Some(u64::from(review.players));
+                    impact.warnings.push(format!(
+                        "Restarting match {id} aborts round {} for {} players. The previous guest state cannot be recovered.",
+                        review.guest.round, review.players
+                    ));
                 }
             }
             _ => {}
@@ -238,7 +312,7 @@ impl Change for DevRequest {
             resources: vec![self.instance_id.to_string()],
             changes: json!({"development": command}),
             recovery: vec!["Check sequence and accepted in dev.profile.get. A stopped server forgets its diagnostics and live build overrides.".into()],
-            ..Default::default()
+            ..impact
         }))
     }
 }
