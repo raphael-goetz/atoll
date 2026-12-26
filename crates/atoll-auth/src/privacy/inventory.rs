@@ -27,7 +27,7 @@ const OTHER: &str = "
     moderation.edge.progress moderation.subject_count
 
     control.admission_directory control.desired control.follow_retries
-    control.health control.health_cursor control.health_latest control.idle
+    control.health control.health_cursor control.health_latest control.health_partial control.idle
     control.map_bindings control.menu_operations control.networks control.observed
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events

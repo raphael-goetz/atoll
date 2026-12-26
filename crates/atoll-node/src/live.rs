@@ -315,10 +315,11 @@ mod tests {
     fn retiring_a_generation_removes_stale_tail_pages_and_keeps_its_successor() -> io::Result<()> {
         use atoll_ops::{furniture_live::page_file, item_delivery::RECEIPTS};
         let dir = tempfile::tempdir()?;
+        let data = &dir.path().canonicalize()?;
         let id = InstanceId::generate();
         let write = |name: &str, generation: u64| {
             fs::write(
-                dir.path().join(name),
+                data.join(name),
                 serde_json::json!({
                     "instance_id":id, "generation":generation, "pieces":[], "pages":1,
                 })
@@ -328,13 +329,13 @@ mod tests {
         write(&page_file(0), 2)?;
         write(&page_file(80), 1)?;
         write(RECEIPTS, 2)?;
-        retire(dir.path(), (id, 1))?;
-        assert!(dir.path().join(page_file(0)).is_file());
-        assert!(dir.path().join(RECEIPTS).is_file());
-        assert!(!dir.path().join(page_file(80)).exists());
+        retire(data, (id, 1))?;
+        assert!(data.join(page_file(0)).is_file());
+        assert!(data.join(RECEIPTS).is_file());
+        assert!(!data.join(page_file(80)).exists());
         write(&page_file(70), 1)?;
-        retire_reports(dir.path(), (id, 3), true)?;
-        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        retire_reports(data, (id, 3), true)?;
+        assert_eq!(fs::read_dir(data)?.count(), 0);
         Ok(())
     }
 
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(fs::read_dir(&spool).unwrap().count(), 2);
         let next = spool.join("next.json");
         fs::write(&next, serde_json::to_vec(&click(21, 4)).unwrap()).unwrap();
-        retire(dir.path(), (server.instance, 3)).unwrap();
+        retire(&server.data, (server.instance, 3)).unwrap();
         assert_eq!(fs::read_dir(&spool).unwrap().count(), 1);
         assert!(next.is_file());
     }
