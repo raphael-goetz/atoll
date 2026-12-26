@@ -1699,12 +1699,27 @@ impl Player {
         let Err(error) = advancements.load() else {
             return true;
         };
-        let path = advancements.path.display();
-        if matches!(error, advancement::AdvancementDataError::Version(_)) {
-            warn!(%path, "Advancements are not loaded and not saved: {error}");
-            return true;
+        // No path, which names the player, and no text of the parser, which quotes the file.
+        match error {
+            advancement::AdvancementDataError::Version(version) => {
+                warn!(
+                    version,
+                    "A player's advancements are of another version: not loaded, not saved, no rewards"
+                );
+                return true;
+            }
+            advancement::AdvancementDataError::Io(error) => {
+                tracing::error!("Cannot read a player's advancements: {error}");
+            }
+            advancement::AdvancementDataError::Json(error) => {
+                let (line, column) = (error.line(), error.column());
+                tracing::error!(
+                    line,
+                    column,
+                    "Cannot read a player's advancements: damaged file"
+                );
+            }
         }
-        tracing::error!(%path, "Cannot read a player's advancements: {error}");
         false
     }
 

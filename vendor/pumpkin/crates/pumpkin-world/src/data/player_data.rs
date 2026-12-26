@@ -94,7 +94,8 @@ impl PlayerDataStorage {
         // The base answers only for a player without a file of their own.
         let own = self.get_player_data_path(uuid);
         let base = self.base.as_ref().map(|b| b.join(format!("{uuid}.dat")));
-        for path in std::iter::once(own).chain(base) {
+        for (layer, path) in [("own", Some(own)), ("base", base)] {
+            let Some(path) = path else { continue };
             match read_player_data(&path) {
                 Ok(Some(nbt)) => {
                     debug!("Loaded player data for {uuid} from disk");
@@ -102,7 +103,8 @@ impl PlayerDataStorage {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    error!(path = %path.display(), "Cannot read a player data file: {e}");
+                    // The path names the player and the host's folders.
+                    error!(layer, "Cannot read a player data file: {e}");
                     return Err(e);
                 }
             }
@@ -156,7 +158,7 @@ impl PlayerDataStorage {
         if let Some(parent) = path.parent()
             && let Err(e) = create_dir_all(parent)
         {
-            error!("Failed to create player data directory for {uuid}: {e}");
+            error!("Failed to create player data directory: {e}");
             return Err(PlayerDataError::Io(e));
         }
 
@@ -167,7 +169,7 @@ impl PlayerDataStorage {
         match &result {
             Ok(()) => debug!("Saved player data for {uuid} to disk"),
             Err(e) => {
-                error!("Failed to save player data for {uuid}: {e}");
+                error!("Failed to save player data: {e}");
                 let _ = remove_file(&new);
             }
         }
