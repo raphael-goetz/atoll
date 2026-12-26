@@ -340,6 +340,8 @@ struct Pending {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    committed_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     event: Option<OperationId>,
     request: String,
@@ -409,6 +411,51 @@ fn check_token(
 
 const PLANS: Table<PlanId, Pending> = Table::new("ops.plans", 1);
 const RECEIPTS: Table<(String, String, OperationId), Receipt> = Table::new("ops.receipts", 1);
+
+pub(crate) fn has_receipt(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+) -> Result<bool, ApiError> {
+    let mut found = false;
+    tx.visit(RECEIPTS, |key, record| {
+        found |= ids.matches(&key.0) || ids.referenced(&record.value.output);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+type ReceiptKey = (String, String, OperationId);
+
+pub(crate) fn expired_receipts(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+) -> Result<Vec<ReceiptKey>, ApiError> {
+    let mut expired = Vec::new();
+    tx.visit(RECEIPTS, |key, row| {
+        // Legacy rows predate the commit timestamp. The server generated
+        // their plan ID just before apply. Never trust a client retry ID.
+        let due = match row.value.committed_at {
+            Some(at) => at <= cutoff,
+            None => {
+                i128::from(row.value.plan_id.into_ulid().timestamp_ms())
+                    <= i128::from(cutoff.into_jiff().as_millisecond())
+            }
+        };
+        if due {
+            expired.push(key);
+        }
+        Ok(())
+    })?;
+    Ok(expired)
+}
+
+pub(crate) fn prune_receipts(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let keys = expired_receipts(tx, cutoff)?;
+    for key in &keys {
+        tx.delete(RECEIPTS, key, None)?;
+    }
+    Ok(keys.len())
+}
 
 pub(crate) const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
     id: "privacy.private-event-audiences",
@@ -784,6 +831,7 @@ impl WriteServices {
                     )?;
                 }
                 let receipt = Receipt {
+                    committed_at: Some(event.timestamp),
                     event: private_event,
                     request,
                     plan_id,
@@ -881,6 +929,7 @@ mod private_events {
         let appeal = AppealId::generate();
         let key = (own.id.clone(), own.scope.clone(), event.request_id);
         let receipt = Receipt {
+            committed_at: None,
             event: None,
             plan_id: PlanId::generate(),
             request: String::new(),

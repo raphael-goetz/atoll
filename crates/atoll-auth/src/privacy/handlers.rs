@@ -236,8 +236,16 @@ pub(super) fn builtins() -> Vec<Source> {
             erase: |tx, who, _, job| {
                 atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)
             },
-            preview: |tx, limits| atoll_ops::privacy::expired_derived(tx, limits.now),
-            retain: |tx, limits| atoll_ops::privacy::prune_derived(tx, limits.now),
+            preview: |tx, limits| {
+                let cutoff = limits.cutoff(limits.policy.history)?;
+                Ok(atoll_ops::privacy::expired_derived(tx, limits.now)?
+                    + atoll_ops::privacy::expired_history(tx, cutoff)?)
+            },
+            retain: |tx, limits| {
+                let cutoff = limits.cutoff(limits.policy.history)?;
+                Ok(atoll_ops::privacy::prune_derived(tx, limits.now)?
+                    + atoll_ops::privacy::prune_history(tx, cutoff)?)
+            },
         },
     ]
 }

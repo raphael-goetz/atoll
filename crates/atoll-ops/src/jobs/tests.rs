@@ -450,3 +450,42 @@ async fn stale_revision_or_failed_audit_cannot_publish() {
         }
     }
 }
+
+#[tokio::test]
+async fn history_sweep_expires_private_replay_and_jobs_but_not_running_work() {
+    use crate::{Applied, privacy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = registry();
+    let ctx = context(&store);
+    let mut events = store.subscribe_from(0);
+    let job = submit(&registry, &ctx).await;
+    let applied = loop {
+        let event = events.recv().await.unwrap().unwrap();
+        if event.topic == Applied::TOPIC {
+            assert!(!event.payload.to_string().contains(&ctx.principal.id));
+            break serde_json::from_value::<Applied>(event.payload).unwrap();
+        }
+    };
+    assert!(applied.visible(&store, &ctx.principal).unwrap());
+    assert!(step(&registry, &store));
+    assert!(step(&registry, &store));
+    let cutoff = get(&registry, &ctx, job).await.updated_at;
+    let active = submit(&registry, &ctx).await;
+    store
+        .write(|tx| {
+            let count = privacy::expired_history(tx, cutoff)?;
+            // Both the completed job and its receipt are due.
+            assert!(count >= 2);
+            assert_eq!(privacy::prune_history(tx, cutoff)?, count);
+            assert_eq!(privacy::prune_history(tx, cutoff)?, 0);
+            assert!(tx.get(JOBS, &job.job_id)?.is_none());
+            assert!(tx.get(HISTORY, &ctx.principal.id)?.is_none());
+            assert!(tx.get(STAGING, &active.job_id)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!applied.visible(&store, &ctx.principal).unwrap());
+    assert_eq!(get(&registry, &ctx, active).await.state, State::Queued);
+}

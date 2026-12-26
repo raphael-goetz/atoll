@@ -367,6 +367,40 @@ pub(crate) fn privacy_history(
     Ok(rows)
 }
 
+pub(crate) fn expired_history(
+    tx: &impl ReadTransaction,
+    cutoff: Timestamp,
+) -> Result<Vec<(String, JobId)>, ApiError> {
+    let mut expired = Vec::new();
+    tx.visit(JOBS, |id, row| {
+        let job = row.value.job;
+        if !matches!(job.state, State::Queued | State::Running) && job.updated_at <= cutoff {
+            expired.push((row.value.owner.subject, id));
+        }
+        Ok(())
+    })?;
+    Ok(expired)
+}
+
+pub(crate) fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    let expired = expired_history(tx, cutoff)?;
+    let mut removed = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for (actor, id) in &expired {
+        tx.delete(JOBS, id, None)?;
+        removed.entry(actor.as_str()).or_default().insert(*id);
+    }
+    for (actor, ids) in removed {
+        let mut jobs = history(tx, actor)?;
+        jobs.retain(|id| !ids.contains(id));
+        if jobs.is_empty() {
+            tx.delete(HISTORY, actor, None)?;
+        } else {
+            tx.put(HISTORY, actor, &jobs, None)?;
+        }
+    }
+    Ok(expired.len())
+}
+
 pub(crate) fn erase_derived(
     tx: &mut WriteTx,
     ids: &crate::privacy::Identities,

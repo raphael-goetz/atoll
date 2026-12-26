@@ -310,6 +310,27 @@ pub(crate) fn expired(tx: &impl ReadTransaction, now: Timestamp) -> Result<Expir
     Ok(Expired { plans, actors })
 }
 
+pub(crate) fn has_activity(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+) -> Result<bool, ApiError> {
+    let mut found = false;
+    tx.visit(REVIEWS, |_, row| {
+        let review = row.value;
+        let impact = review.view.plan.impact;
+        found |= ids.matches(&review.subject)
+            || impact.resources.iter().any(|key| ids.matches(key))
+            || ids.referenced(&impact.changes)
+            || review.excluded_reviewers.iter().any(|id| ids.matches(id));
+        Ok(())
+    })?;
+    tx.visit(CONSENTS, |_, proof| {
+        found |= ids.matches(&proof.value.reviewer);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
 pub(crate) fn erase_derived(
     tx: &mut WriteTx,
     ids: &crate::privacy::Identities,

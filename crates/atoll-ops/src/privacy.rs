@@ -74,7 +74,10 @@ pub fn has_activity(
     player: PlayerRef,
     account: Option<AccountId>,
 ) -> Result<bool, ApiError> {
-    crate::jobs::has_activity(tx, &Identities::new(player, account))
+    let ids = Identities::new(player, account);
+    Ok(crate::jobs::has_activity(tx, &ids)?
+        || crate::mutation::has_receipt(tx, &ids)?
+        || crate::plans::has_activity(tx, &ids)?)
 }
 
 /// Return the subject's own job activity without private inputs, references,
@@ -96,6 +99,18 @@ pub fn expired_derived(tx: &impl ReadTransaction, now: Timestamp) -> Result<usiz
 /// Expire private plans and their approval, review and batch indexes.
 pub fn prune_derived(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError> {
     crate::plans::expired(tx, now)?.prune(tx)
+}
+
+/// Count expired retry receipts and terminal jobs. Active leases have
+/// their own deadline and never expire via the history sweep.
+pub fn expired_history(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
+    Ok(crate::jobs::expired_history(tx, cutoff)?.len()
+        + crate::mutation::expired_receipts(tx, cutoff)?.len())
+}
+
+/// Remove old receipts, private event audiences and terminal job indexes.
+pub fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    Ok(crate::jobs::prune_history(tx, cutoff)? + crate::mutation::prune_receipts(tx, cutoff)?)
 }
 
 /// Remove private operation state in the final, audited erasure transaction.
