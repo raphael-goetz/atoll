@@ -16,7 +16,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 use uuid::Uuid;
 
-use super::{FurnitureRecord, FurnitureRuntime, Refusal, lock};
+use super::{FurnitureRecord, FurnitureRuntime, Refusal, clear_line, lock};
 
 /// An empty item display that carries one player.
 pub(super) struct Seat {
@@ -97,8 +97,14 @@ impl Seat {
 }
 
 impl FurnitureRuntime {
-    /// Sit down on the first free seat. A piece without seats changes nothing.
-    pub(super) fn sit(&self, player: &Arc<Player>, piece: &FurnitureRecord) -> Result<(), Refusal> {
+    /// Sit down on the first free seat that is not behind or in a block, seen
+    /// from the point that was clicked. A piece without seats changes nothing.
+    pub(super) fn sit(
+        &self,
+        player: &Arc<Player>,
+        piece: &FurnitureRecord,
+        clicked: [f64; 3],
+    ) -> Result<(), Refusal> {
         let _changes = self.begin()?;
         let Some(kind) = self.content.kinds.get(&piece.definition) else {
             return Ok(());
@@ -122,21 +128,27 @@ impl FurnitureRuntime {
             .filter(|seat| seat.get_entity().has_passengers())
             .map(|seat| seat.index)
             .collect();
-        let (index, seat) = kind
+        let origin = piece.origin();
+        let mut free = kind
             .shape
             .seats
             .iter()
             .enumerate()
-            .find(|(index, _)| !taken.contains(index))
-            .ok_or(Refusal::Taken)?;
-
-        let origin = piece.origin();
-        let offset = turned(seat.position.map(f64::from), piece.turn);
-        let at = Vector3::new(
-            origin[0] + offset[0],
-            origin[1] + offset[1],
-            origin[2] + offset[2],
-        );
+            .filter(|(index, _)| !taken.contains(index))
+            .map(|(index, seat)| {
+                let offset = turned(seat.position.map(f64::from), piece.turn);
+                let at = [0, 1, 2].map(|axis| origin[axis] + offset[axis]);
+                (index, seat, at)
+            })
+            .peekable();
+        if free.peek().is_none() {
+            return Err(Refusal::Taken);
+        }
+        // A box can reach through a wall, and a slanted piece into a block.
+        let (index, seat, [x, y, z]) = free
+            .find(|(_, _, at)| clear_line(&world, &piece.cells, [clicked, *at]))
+            .ok_or(Refusal::Blocked)?;
+        let at = Vector3::new(x, y, z);
         let before = player.position();
         // Without an angle of its own a seat faces where the model's front
         // faces, which is north before the turn. Players count the other way.

@@ -30,6 +30,8 @@ const FLOOR: i32 = 10;
 const SPOT: Cell = [4, FLOOR + 1, 8];
 const EAST: Cell = [5, FLOOR + 1, 8];
 const NORTH: Cell = [4, FLOOR + 1, 7];
+/// Where somebody clicks on the upper side of the piece at [`SPOT`].
+const ABOVE: [f64; 3] = [4.5, 12.01, 8.5];
 
 fn id(n: usize) -> Result<ContentId> {
     Ok(format!("cnt_{n:026}").parse()?)
@@ -1132,7 +1134,7 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     let sit = |player: &SimulatedPlayer| {
         let (shared, player) = (Arc::clone(&shared), Arc::clone(player.player()));
         let piece = piece.clone();
-        tokio::task::spawn_blocking(move || shared.sit(&player, &piece))
+        tokio::task::spawn_blocking(move || shared.sit(&player, &piece, ABOVE))
     };
     let rides = |player: &SimulatedPlayer| player.player().get_entity().has_vehicle();
     let ground = world.owner.player().position();
@@ -1263,13 +1265,28 @@ async fn a_wall_hides_a_piece_and_a_rider_who_leaves_stays_outside() -> Result {
     assert_eq!(shared.seen(actor, ray), Err(Refusal::Blocked));
     set(BlockStateId::AIR).await?;
 
+    // A box that reaches through a wall gives nobody the seat behind it.
+    let piece = engine.placed_furniture().remove(0);
+    let behind = [4.5, 11.5, 11.5];
+    let through = async |piece: &FurnitureRecord| {
+        let (shared, player) = (Arc::clone(&shared), Arc::clone(world.owner.player()));
+        let piece = piece.clone();
+        tokio::task::spawn_blocking(move || shared.sit(&player, &piece, behind)).await
+    };
+    set(Block::STONE.default_state.id).await?;
+    assert_eq!(through(&piece).await?, Err(Refusal::Blocked));
+    set(BlockStateId::AIR).await?;
+    through(&piece).await??;
+    let level = Arc::clone(&engine.server.worlds.load()[0]);
+    shared.stand_up(&level, piece.id);
+
     // The rider leaves the server while they sit.
     let ground = world.owner.player().position();
     let piece = engine.placed_furniture().remove(0);
     let player = Arc::clone(world.owner.player());
     let sitting = Arc::clone(&shared);
     let sat = Arc::clone(&player);
-    tokio::task::spawn_blocking(move || sitting.sit(&sat, &piece)).await??;
+    tokio::task::spawn_blocking(move || sitting.sit(&sat, &piece, ABOVE)).await??;
     assert_ne!(player.position(), ground);
     world.owner.disconnect().await?;
     let saved = engine
@@ -1463,7 +1480,7 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
     let piece = engine.placed_furniture().remove(0);
     let sit = || {
         let (shared, player, piece) = (Arc::clone(&shared), Arc::clone(player), piece.clone());
-        tokio::task::spawn_blocking(move || shared.sit(&player, &piece))
+        tokio::task::spawn_blocking(move || shared.sit(&player, &piece, ABOVE))
     };
     sit().await??;
     assert_eq!(sit().await?, Err(Refusal::Riding));

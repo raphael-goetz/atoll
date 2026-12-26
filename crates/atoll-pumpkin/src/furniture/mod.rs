@@ -1618,7 +1618,7 @@ impl FurnitureRuntime {
             if empty && player.get_entity().is_sneaking() {
                 return runtime.turn(player, actor);
             }
-            runtime.sit(player, &piece)?;
+            runtime.sit(player, &piece, ray[1])?;
             (runtime.listener)(&FurnitureUse {
                 player: PlayerId(player.gameprofile.id),
                 piece: piece.id,
