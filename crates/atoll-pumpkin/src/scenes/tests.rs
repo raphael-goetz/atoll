@@ -57,7 +57,7 @@ pub(crate) fn viewer(server: &Arc<Server>) -> Result<(Arc<Player>, DuplexStream)
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    _peer: DuplexStream,
+    peer: DuplexStream,
     server: Arc<Server>,
     player: Arc<Player>,
     runtime: Arc<Runtime>,
@@ -136,7 +136,7 @@ impl Fixture {
         hooks::install(&server, &runtime);
         Ok(Self {
             _dir: dir,
-            _peer: peer,
+            peer,
             server,
             player,
             runtime,
@@ -336,6 +336,76 @@ async fn a_command_during_or_between_fades_keeps_the_title() -> Result {
         title.fade(&f.player, owner, 10, fade)?;
         assert!(f.player.title_owner.lock().unwrap().is_none());
         title.release(&f.player, owner, &content);
+    }
+    Ok(())
+}
+
+async fn next_hud(peer: &mut DuplexStream) -> Result<(atoll_wire::hud::HudPacket, Vec<u8>)> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let frame = atoll_wire::read_frame(peer, None).await?;
+            if let Some(packet) = atoll_wire::hud::decode(&frame)? {
+                return Ok((packet, frame));
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_title_commands_reset_scene_text_and_times_before_their_own_packet() -> Result {
+    use atoll_wire::hud::HudPacket;
+    use pumpkin_core::command::CommandSender;
+    let mut f = Fixture::new().await?;
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    for (command, expected) in [
+        (
+            "title Viewer subtitle Arrival",
+            HudPacket::Subtitle("Arrival".into()),
+        ),
+        (
+            "title Viewer times 1 2 3",
+            HudPacket::TitleTimes {
+                fade_in: 1,
+                stay: 2,
+                fade_out: 3,
+            },
+        ),
+    ] {
+        let owner = f.start()?;
+        assert!(f.step(owner, 1));
+        assert!(f.step(owner, 1));
+        assert!(
+            matches!(next_hud(&mut f.peer).await?.0, HudPacket::TitleTimes { stay, .. } if stay > 70)
+        );
+        assert!(matches!(
+            next_hud(&mut f.peer).await?.0,
+            HudPacket::Subtitle(_)
+        ));
+        assert!(matches!(
+            next_hud(&mut f.peer).await?.0,
+            HudPacket::Title(_)
+        ));
+        f.server
+            .command_dispatcher
+            .load()
+            .handle_command(&CommandSender::Console.into_source(&f.server), command);
+        assert_eq!(*f.player.title_owner.lock().unwrap(), None);
+        let (packet, bytes) = next_hud(&mut f.peer).await?;
+        assert_eq!(packet, HudPacket::ClearTitles);
+        let mut payload = bytes.as_slice();
+        atoll_wire::read_varint(&mut payload)?;
+        assert_eq!(
+            payload,
+            &[1],
+            "the reset bit restores the normal title times"
+        );
+        assert_eq!(next_hud(&mut f.peer).await?.0, expected);
+        assert!(f.stop(SceneEnd::Stopped));
     }
     Ok(())
 }

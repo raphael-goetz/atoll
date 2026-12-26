@@ -3255,7 +3255,14 @@ impl Player {
             .title_owner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *owner = None;
+        if owner.take().is_some() {
+            // A partial command (subtitle or times) must not inherit the
+            // host's title or its extended lifetime. Keep the guard through
+            // both the reset and the caller's replacement packet.
+            self.try_send_client_packet(&pumpkin_protocol::java::client::play::CClearTitle::new(
+                true,
+            ));
+        }
         owner
     }
 
