@@ -673,7 +673,9 @@ mod retention {
             reference: PlayerRef::generate(),
             account: Some(leaver),
         };
-        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        let exported = store
+            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .unwrap();
         assert_eq!(exported.len(), 2);
         store
             .write(|tx| Ok(privacy::erase(tx, who, base, |_| Ok(Protection::Ordinary))?))
@@ -705,14 +707,87 @@ mod retention {
                         Protection::Ordinary
                     })
                 };
-                let preview =
-                    privacy::preview(tx, now, cutoff(now, 180), cutoff(now, 365), protection)?;
-                let swept =
-                    privacy::retain(tx, now, cutoff(now, 180), cutoff(now, 365), protection)?;
+                let preview = privacy::preview(
+                    tx,
+                    now,
+                    cutoff(now, 180),
+                    cutoff(now, 365),
+                    cutoff(now, 90),
+                    protection,
+                )?;
+                let swept = privacy::retain(
+                    tx,
+                    now,
+                    cutoff(now, 180),
+                    cutoff(now, 365),
+                    cutoff(now, 90),
+                    protection,
+                )?;
                 assert_eq!(preview, swept.len());
                 Ok(swept)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn notes_expire_by_write_time_and_holds_do_not_extend_exports() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let base = Timestamp::now();
+        let staff = AccountId::generate();
+        let player = PlayerRef::generate();
+        let id = store
+            .write(|tx| {
+                let id =
+                    cases::open(tx, network, staff, player, "Report".into(), &[], base)?.case_id;
+                let mut revision = cases::get(tx, network, id)?.revision;
+                for change in [Edit::Claim, Edit::Comment("Private observation".into())] {
+                    revision =
+                        cases::edit(tx, network, id, revision, staff, change, base)?.revision;
+                }
+                let resolve = Edit::Resolve(Resolution::NoAction, "Private conclusion".into());
+                cases::edit(tx, network, id, revision, staff, resolve, after(base, 1))?;
+                Ok(id)
+            })
+            .unwrap();
+        let saved = || {
+            store
+                .read(|tx| Ok(serde_json::to_string(&cases::get(tx, network, id)?)?))
+                .unwrap()
+        };
+        assert!(
+            sweep(&store, after(base, 90), Some(id))
+                .notes_erased
+                .is_empty()
+        );
+        assert!(saved().contains("Private observation"));
+        assert_eq!(
+            sweep(&store, after(base, 90), None).notes_erased,
+            [(network, id)]
+        );
+        assert!(!saved().contains("Private observation"));
+        assert!(saved().contains("Private conclusion"));
+        assert_eq!(
+            sweep(&store, after(base, 91), None).notes_erased,
+            [(network, id)]
+        );
+        assert!(!saved().contains("Private conclusion"));
+        assert!(sweep(&store, after(base, 91), None).notes_erased.is_empty());
+        let who = Subject {
+            network,
+            player: PlayerId(Default::default()),
+            reference: player,
+            account: None,
+        };
+        store
+            .read(|tx| {
+                assert_eq!(privacy::export(tx, who, base)?.len(), 1);
+                assert!(privacy::export(tx, who, after(base, 1))?.is_empty());
+                assert!(privacy::discover(tx, who)?);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -794,6 +869,7 @@ mod retention {
                     after(base, 400),
                     cutoff(after(base, 400), 180),
                     cutoff(after(base, 400), 365),
+                    cutoff(after(base, 400), 90),
                     |(_, id)| {
                         Ok(if id == held {
                             Protection::Pending
@@ -844,7 +920,9 @@ mod retention {
             PlayerRef::generate(),
             base,
         );
-        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        let exported = store
+            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .unwrap();
         assert_eq!(exported.len(), 3);
         assert!(exported.iter().all(|row| row.get("evidence").is_none()));
         assert!(store.read(|tx| Ok(privacy::discover(tx, who)?)).unwrap());
@@ -874,7 +952,9 @@ mod retention {
         assert_eq!(get(open).unwrap().evidence.len(), 1);
         assert_eq!(get(unrelated).unwrap().evidence.len(), 1);
         // Only the deferred open case still refers to the subject.
-        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        let exported = store
+            .read(|tx| Ok(privacy::export(tx, who, cutoff(base, 365))?))
+            .unwrap();
         assert_eq!(exported.len(), 1);
     }
 }

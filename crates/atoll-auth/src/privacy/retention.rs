@@ -13,7 +13,7 @@ use atoll_types::{ApiError, OperationId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Registry, files, sanctions, unavailable};
+use super::{Registry, appeals, cases, files, sanctions, unavailable};
 use crate::{audit, invalid, preview};
 
 const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
@@ -342,8 +342,12 @@ impl Registry {
             for source in &self.sources {
                 removed += (source.retain)(tx, &limits)?;
             }
-            for (key, _) in limits.holds.into_iter().filter(|(_, h)| !h.active(now)) {
-                tx.delete(HOLDS, &key, None)?;
+            for (key, hold) in limits.holds {
+                // A released case or appeal can still be open. Its owner
+                // completes the pending deletion when resolution permits it.
+                if !hold.active(now) && !matches!(key.0.as_str(), cases::NAME | appeals::NAME) {
+                    tx.delete(HOLDS, &key, None)?;
+                }
             }
             let request_id = OperationId::generate();
             let operation = "privacy.retention.enforce";
