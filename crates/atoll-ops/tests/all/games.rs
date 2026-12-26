@@ -143,7 +143,7 @@ impl Fixture {
             .with_service(WriteServices::new(store.clone(), TestHost))
             .with_service(Lab(lab.clone()));
         let mut fixture = Self {
-            ops: Registry::standard().unwrap(),
+            ops: registry(),
             store,
             ctx,
             lab,
@@ -182,7 +182,7 @@ impl Fixture {
         .authenticated(PrincipalKind::Agent, TokenId::generate(), TestHost);
         principal.scope = self.ctx.principal.scope.clone();
         Self {
-            ops: Registry::standard().unwrap(),
+            ops: registry(),
             store: self.store.clone(),
             ctx: Context::new(principal)
                 .with_service(WriteServices::new(self.store.clone(), TestHost))
@@ -282,7 +282,7 @@ impl Fixture {
         let job = self
             .change("game.test", json!({"key": key, "draft_id": draft}))
             .await;
-        for _ in 0..40 {
+        for _ in 0..600 {
             // A waiting run releases its slot for a moment.
             if !self
                 .ops
@@ -305,6 +305,12 @@ impl Fixture {
         self.read("kraken.draft.entry", json!({"draft_id": draft, "id": id}))
             .await
     }
+}
+
+fn registry() -> Registry {
+    let mut registry = Registry::standard().unwrap();
+    atoll_ops::control::register(&mut registry).unwrap();
+    registry
 }
 
 fn capture(values: Value) -> Value {
