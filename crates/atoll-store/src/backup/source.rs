@@ -5,6 +5,7 @@
 //! | Path | Why it is left out |
 //! | --- | --- |
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
+//! | `blobs/uploads/` | Temporary transfers and unreferenced parts awaiting garbage collection. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `proxy/sanctions/` | The edge rebuilds this derived database from the restored authority. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
@@ -78,7 +79,7 @@ fn skipped_path(relative: &str, required: &Required) -> bool {
     edge_cache(relative)
         || matches!(
             relative,
-            "atoll.redb" | "blobs/private-exports" | "build" | "privacy-nodes"
+            "atoll.redb" | "blobs/private-exports" | "blobs/uploads" | "build" | "privacy-nodes"
         )
         || node_dir(relative, "cache")
         || disposable_world(relative)

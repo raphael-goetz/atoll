@@ -129,6 +129,11 @@ impl Store {
                 },
             )?;
             summary.tables += 1;
+            // Keep the table's revision fence, but omit temporary handles
+            // together with blobs/uploads. Ordinary logical dumps stay exact.
+            if required.is_some() && name == "uploads.files" {
+                continue;
+            }
             let definition: embedded::Rows = TableDefinition::new(&name);
             let rows = match tx.open_table(definition) {
                 Ok(rows) => rows,

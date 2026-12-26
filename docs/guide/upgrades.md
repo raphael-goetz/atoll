@@ -103,6 +103,7 @@ A successful request queues work. Check `pending`, `last_success` and
 | --- | --- |
 | A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors |
 | Every published blob, including asset textures and map previews, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
+| Registered assets and staged map revisions | Temporary file uploads, their parts and resume handles. Start unfinished transfers again after restore |
 | Results already in the store and pending result files | Delivered or queued console and arena commands, live menu state and click spools |
 | Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
