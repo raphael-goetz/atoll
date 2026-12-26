@@ -278,7 +278,9 @@ async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture
     };
     let network = NetworkId::generate();
     let (user, game, reference) = linked_player(&auth, &registry, &owner, network).await?;
-    survival(data, network, game.subject().player)?;
+    let player = game.subject().player;
+    survival(data, network, player)?;
+    let inventory = format!("{player}.dat");
     let draft = Kraken::new(store.clone(), network)
         .create_draft("dev", "Draft", user.account_id)?
         .id;
@@ -323,8 +325,14 @@ async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture
             matches!(status.state, State::Queued | State::Running),
             "{status:?}"
         );
-        assert!(registry.run_job_step(&store, |owner| auth.job_context(owner))?);
+        if !registry.run_job_step(&store, |owner| auth.job_context(owner))? {
+            // The records are gone. The files of the stopped server follow
+            // with the next maintenance, which also finishes the job.
+            assert_eq!(status.progress, 99);
+            registry.run_maintenance(&store, Timestamp::now())?;
+        }
     }
+    assert_eq!(named(&data.join(SURVIVAL), &inventory)?, 0);
     // A loss right after the job commits must be recoverable, too.
     assert_eq!(repo.verify_erasures(&before, &key)?, 1);
     let after = store.backup(&repo, &options)?.id;
