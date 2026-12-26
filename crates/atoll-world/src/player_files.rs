@@ -5,9 +5,11 @@
 mod checkpoints;
 mod lists;
 mod reports;
+mod temporary;
 
 pub use lists::{expired_lists, held_bans};
 pub use reports::{has_live_reports, live_report};
+pub use temporary::{has_scratch, temporary_name};
 
 use std::{
     fs::{self, File, TryLockError},
@@ -218,6 +220,9 @@ fn project(path: &Path, kind: &str) -> Result<Value> {
 
 // The legacy layout is still a source: conversion moves it on first startup.
 fn world(root: &Path, who: Selector, action: Action, rows: &mut Vec<Value>) -> Result<bool> {
+    if action == Action::Erase {
+        temporary::files(root, true)?;
+    }
     let mut found = furniture(&root.join(FURNITURE), who, action, rows)?;
     for legacy in [false, true] {
         let base = if legacy {
@@ -297,7 +302,7 @@ pub fn inspect(
     if !export && !found {
         // The archive uses the canonical save. A stale report cannot add
         // another person's details, or an owner the world no longer has.
-        found = reports::mentions(instance, who)?;
+        found = reports::mentions(instance, who)? || temporary::scratch(instance, Some(who))?;
     }
     Ok((found, rows))
 }
@@ -320,6 +325,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
     } else if pending.is_empty()
         && !present(&instance.join("data"))?
         && !has_live_reports(instance)?
+        && !has_scratch(instance)?
     {
         return Ok(true);
     }
@@ -333,6 +339,7 @@ pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bo
         return Ok(false);
     };
     reports::clear(instance)?;
+    temporary::scratch(instance, None)?;
     if pending.is_empty() {
         lists::scan(instance, None, now, Action::Erase, &mut Vec::new())?;
         return Ok(true);

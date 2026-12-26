@@ -272,3 +272,31 @@ fn live_reports_stay_private_and_disappear_after_drain_even_if_the_world_is_gone
     assert!(!inspect(instance, who, now, false)?.0);
     Ok(())
 }
+
+#[test]
+fn abandoned_disposable_saves_and_private_staging_wait_for_the_writer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let instance = dir.path();
+    let scratch = instance.join(".tmpAbc345");
+    let world = instance.join("world");
+    fs::create_dir(&scratch)?;
+    fs::create_dir(&world)?;
+    furniture_file(&scratch)?;
+    let temp = world.join(".tmpZyx123");
+    fs::write(&temp, ONE)?;
+    let unrelated = world.join(".tmp-not-an-engine-file");
+    fs::write(&unrelated, b"keep")?;
+    let who = selector();
+    let now = Timestamp::now();
+    assert!(inspect(instance, who, now, false)?.0);
+    assert!(inspect(instance, who, now, true)?.1.is_empty());
+    let writer = File::create(instance.join(".atoll.lock"))?;
+    writer.lock()?;
+    assert!(!clean(instance, &[who], now)?);
+    assert!(scratch.exists() && temp.exists());
+    drop(writer);
+    assert!(clean(instance, &[who], now)?);
+    assert!(!scratch.exists() && !temp.exists());
+    assert!(unrelated.exists());
+    Ok(())
+}

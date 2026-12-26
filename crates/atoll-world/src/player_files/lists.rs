@@ -48,6 +48,9 @@ pub(super) fn scan(
     if !directory(&root)? {
         return Ok((false, 0));
     }
+    if action == Action::Erase {
+        super::temporary::files(&root, true)?;
+    }
     let mut found = false;
     let mut due = 0;
     for name in [CACHE, "ops.json", "whitelist.json", BANS, ADDRESSES] {

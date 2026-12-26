@@ -12,7 +12,7 @@ use std::{
 use atoll_store::BlobId;
 use serde::Deserialize;
 
-use super::{Action, Selector, damaged, directory, present, replace, sync, world};
+use super::{Action, Selector, damaged, directory, present, replace, sync, temporary, world};
 use crate::{Result, tree};
 
 #[derive(Deserialize)]
@@ -88,7 +88,7 @@ pub(super) fn erase(root: &Path, who: Selector) -> Result<()> {
             continue;
         }
         let id = name.parse::<BlobId>().map_err(|_| damaged())?;
-        if !world(&old, who, Action::Find, &mut Vec::new())? {
+        if !world(&old, who, Action::Find, &mut Vec::new())? && !temporary::files(&old, false)? {
             continue;
         }
         let temp = tempfile::TempDir::new_in(&snapshots)?;

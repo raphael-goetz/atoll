@@ -54,6 +54,9 @@ fn skipped_name(name: &str) -> bool {
 
 fn skipped_path(relative: &str) -> bool {
     matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
+        || (relative.starts_with("node/")
+            && relative.contains("/results/")
+            && relative.ends_with(".partial"))
         || node_dir(relative, "cache")
         || (relative.starts_with("node/")
             && matches!(
