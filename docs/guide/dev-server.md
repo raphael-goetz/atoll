@@ -30,6 +30,11 @@ A host shared with production is supported only with enforced kernel filesystem 
 template's release. For lasting world edits, use `template.publish` to
 publish a revision with `world` set to `writable` and omit `follow`.
 
+A session without match slots takes most releases while it runs, and your
+players stay connected. [Some changes](../architecture/content-delivery.md#which-changes-are-live)
+start a new server. A session with match slots always gets a new server, and
+its current matches finish on the old one.
+
 Use `group.get` and `instance.list` to find the group, ready instance and
 generation. Route a test hostname to this group in `routing.policy.publish`,
 preserving the other rules. Join through the proxy. The management commands

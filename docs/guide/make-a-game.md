@@ -184,6 +184,12 @@ To try a previously pinned build, replace `"key":"hill"` with `"revision":1`.
 Choose a revision of this server's template with the same map selectors and
 roster. Only the game and its manifest may differ. A process restart restores
 the deployed revision. Use `game.test` and `game.deploy` for a lasting change.
+
+If the server's group follows a content environment, a new release starts a
+new server beside the old one. Current matches finish on the old server with
+the game that you tried. The new server starts with the deployed game. A
+reload on the old server is refused from then on, so reload the game on the
+new server once it is ready.
 Groups created with the earlier `arena` distro still use rollouts.
 
 ## Give a game a service secret

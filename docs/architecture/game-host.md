@@ -168,7 +168,8 @@ selects an existing pair of pins on the same template. The world and runtime
 must stay compatible. See [Try a build](../guide/make-a-game.md#try-a-build-without-restarting-the-server).
 
 The node fetches the two command pins through `node.artifact` into the
-generation's private directory. Both the node and server verify each digest
+generation's private directory as `game-reload.wasm` and `game-reload.json`.
+Both the node and server verify each digest
 and bound the component to 8 MiB and its manifest to 1 MiB. The server
 compiles the replacement outside the roster lock. It tries a player join,
 round start, tick and round end without forwarding effects or results.
@@ -187,6 +188,12 @@ players, handles and host clock survive. No guest memory or timers migrate.
 The scenes that play in that match end.
 Check the sequence, acceptance and active digest in `runtime.dev` of
 `instance.list`. The override ends with the server process.
+
+A content release for the same process has its own offer, `reload.json`, and
+its own acknowledgement. Both can travel in one reply of the monitor, and
+neither waits for the other. A server with match slots gets no live content.
+There a release starts a replacement, and `game.reload` refuses the server
+that is being replaced.
 
 ## Arena integration
 
