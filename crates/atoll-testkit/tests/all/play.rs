@@ -232,20 +232,24 @@ async fn build(bot: &mut Bot, sequence: i32, place: bool) -> Result {
     Ok(())
 }
 
+async fn arena(root: &std::path::Path) -> Result<RunningEngine> {
+    let mut config = Distro::Arena.settings();
+    config.data_dir = root.join("arena");
+    config.port = 0;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    Ok(Engine::start(config).await?)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Result {
     use atoll_types::play::{MatchInput, PlayerAction};
     use atoll_wire::items::ItemPacket;
 
     let root = tempfile::tempdir()?;
-    let mut config = Distro::Arena.settings();
-    config.data_dir = root.path().join("arena");
-    config.port = 0;
-    config.online_mode = false;
-    config.april_fools = false;
-    config.view_distance = 2;
-    config.simulation_distance = 2;
-    let server = Engine::start(config).await?;
+    let server = arena(root.path()).await?;
     let id = server
         .create_match(MatchTemplate {
             map: "courtyard".into(),
@@ -368,16 +372,67 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picture_choice_survives_a_rejoin_without_affecting_other_viewers() -> Result {
+    let root = tempfile::tempdir()?;
+    let server = arena(root.path()).await?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "courtyard".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    server.start_match(id)?;
+    let mut first = join(&server, id, "Listener").await?;
+    let mut second = join(&server, id, "Viewer").await?;
+    let preference = |event: &BotEvent| {
+        matches!(event, BotEvent::SystemMessage(text)
+        if text.contains("Game pictures and lightning"))
+    };
+    first.command("/pictures off").await?;
+    first.wait_for(preference, WAIT).await?;
+    first.disconnect().await?;
+    timeout(WAIT, async {
+        while server.match_info(id)?.players != 1 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    let mut back = join(&server, id, "Listener").await?;
+    let viewer = back.uuid();
+    boundary(&server, id, move |_, game| {
+        game.present(Presentation::Picture {
+            viewer: Some(viewer),
+            hud: "ui:caught".into(),
+            fallback: "Caught".into(),
+            ticks: 16,
+        }) && game.present(Presentation::Lightning { at: STAND })
+    })
+    .await?;
+    let private = seen(&mut back).await?;
+    let public = seen(&mut second).await?;
+    assert!(private.bolts.is_empty());
+    assert_eq!(public.bolts.len(), 1);
+    assert!(private.hud.contains(&HudPacket::Title("Caught".into())));
+    assert!(!public.hud.iter().any(|e| matches!(e, HudPacket::Title(_))));
+    back.command("/pictures on").await?;
+    back.wait_for(preference, WAIT).await?;
+    boundary(&server, id, |_, game| {
+        game.present(Presentation::Lightning { at: STAND })
+    })
+    .await?;
+    assert_eq!(seen(&mut back).await?.bolts.len(), 1);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     let root = tempfile::tempdir()?;
-    let mut config = Distro::Arena.settings();
-    config.data_dir = root.path().join("arena");
-    config.port = 0;
-    config.online_mode = false;
-    config.april_fools = false;
-    config.view_distance = 2;
-    config.simulation_distance = 2;
-    let server = Engine::start(config).await?;
+    let server = arena(root.path()).await?;
     let template = MatchTemplate {
         map: "courtyard".into(),
         map_id: None,
