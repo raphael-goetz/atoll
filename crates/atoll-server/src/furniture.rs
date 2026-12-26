@@ -43,7 +43,7 @@ pub(crate) fn install(
     staged: Option<&[u8]>,
     map: Option<&ArenaMap>,
 ) -> Result<Option<mpsc::Receiver<FurnitureUse>>> {
-    let Some((view, release)) = active else {
+    let Some(active) = active else {
         if map.is_none() && engine.has_furniture_records() {
             engine
                 .install_furniture(FurnitureContent::default(), Arc::new(|_| {}))
@@ -51,6 +51,28 @@ pub(crate) fn install(
         }
         return Ok(None);
     };
+    let mut content = load(active, staged)?;
+    if let Some(map) = map {
+        content.map = pieces(&content.kinds, map);
+        engine.show_map_furniture(content);
+        return Ok(None);
+    }
+    let (send, uses) = mpsc::channel(MAX_USES);
+    let listener = Arc::new(move |used: &FurnitureUse| {
+        let _ = send.try_send(*used);
+    });
+    match engine.install_furniture(content, listener) {
+        Ok(()) => Ok(Some(uses)),
+        // Nothing is placed in a static world, such as a lobby.
+        Err(EngineError::InvalidConfig("furniture needs writable terrain")) => Ok(None),
+        Err(error) => Err(error).context("installing furniture"),
+    }
+}
+
+pub(crate) fn load(
+    (view, release): &(View, ReleaseId),
+    staged: Option<&[u8]>,
+) -> Result<FurnitureContent> {
     let mut models = view
         .artifact(REGISTRY_ARTIFACT)
         .or(staged)
@@ -84,26 +106,11 @@ pub(crate) fn install(
             },
         );
     }
-    let mut content = FurnitureContent {
+    Ok(FurnitureContent {
         release: Some(*release),
         kinds,
         map: Vec::new(),
-    };
-    if let Some(map) = map {
-        content.map = pieces(&content.kinds, map);
-        engine.show_map_furniture(content);
-        return Ok(None);
-    }
-    let (send, uses) = mpsc::channel(MAX_USES);
-    let listener = Arc::new(move |used: &FurnitureUse| {
-        let _ = send.try_send(*used);
-    });
-    match engine.install_furniture(content, listener) {
-        Ok(()) => Ok(Some(uses)),
-        // Nothing is placed in a static world, such as a lobby.
-        Err(EngineError::InvalidConfig("furniture needs writable terrain")) => Ok(None),
-        Err(error) => Err(error).context("installing furniture"),
-    }
+    })
 }
 
 /// The pieces of an assigned map. A map pins the release that its arena runs,

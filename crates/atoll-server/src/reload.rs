@@ -7,13 +7,17 @@ use std::{collections::BTreeSet, sync::Arc};
 use anyhow::{Context, Result, ensure};
 use atoll_control::{ReloadFailure, RuntimeReport};
 use atoll_node::{Reload, RuntimeLink};
-use atoll_pumpkin::{RunningEngine, Sounds, items::PreparedItems};
+use atoll_pumpkin::{
+    RunningEngine, Sounds,
+    furniture::{FurnitureContent, FurnitureSwitch},
+    items::PreparedItems,
+};
 use atoll_store::BlobId;
 use atoll_types::{ReleaseId, TemplateId};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::{actors, content, hud, items, menus, mobs, sounds};
+use crate::{actors, content, furniture, hud, items, menus, mobs, sounds};
 
 type Switch = Box<dyn FnOnce() + Send>;
 
@@ -22,6 +26,7 @@ struct Snapshot {
     menus: menus::Prepared,
     actors: Option<Arc<mobs::Content>>,
     mobs: Switch,
+    furniture: FurnitureContent,
     hud: Switch,
     sounds: Switch,
 }
@@ -64,6 +69,8 @@ async fn prepare(
             items: items::encode(active.release, prepared, &locale)
                 .context("An item cannot be represented by this server.")?,
             menus: menus::prepare(&pinned, bytes).context("The menu registry is invalid.")?,
+            furniture: furniture::load(&pinned, bytes)
+                .context("The furniture registry is invalid.")?,
             mobs: Box::new(
                 mobs::reload(mobs, actors.as_deref())
                     .context("The mob definitions changed beyond their drops.")?,
@@ -94,6 +101,7 @@ struct Activation {
     request: Reload,
     menus: menus::Prepared,
     actions: Vec<Switch>,
+    furniture: FurnitureSwitch,
     actors: Option<Arc<mobs::Content>>,
 }
 
@@ -115,6 +123,7 @@ impl Activation {
         Self {
             request,
             menus: next.menus,
+            furniture: engine.switch_furniture(next.furniture),
             actions,
             actors: next.actors,
         }
@@ -134,10 +143,14 @@ impl Activation {
             source.capabilities.is_subset(capabilities),
             "Required server capabilities changed."
         );
+        let Some(furniture) = self.furniture.try_enter() else {
+            return Ok(false);
+        };
         menus.switch(self.request.expected, &mut self.menus, || {
             for switch in self.actions.drain(..) {
                 switch();
             }
+            furniture();
         })
     }
 }
