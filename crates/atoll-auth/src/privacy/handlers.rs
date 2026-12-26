@@ -449,7 +449,7 @@ fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_stor
     for private in [actor.to_string(), target, sanction, account, scope] {
         assert!(!rows.to_string().contains(&private));
     }
-    let id = store.read(|tx| {
+    let (id, retained) = store.read(|tx| {
         assert!((source.discover)(tx, who)?);
         assert!(tx.get(audit::ROWS, &5)?.is_none());
         let limits = Retention::load(tx, now)?;
@@ -467,7 +467,7 @@ fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_stor
                 .iter()
                 .all(|h| h.review_at == review && h.until == Some(end))
         );
-        Ok(holds[0].id)
+        Ok((holds[0].id, tx.get(audit::ROWS, &2)?.unwrap()))
     })?;
     store.write(|tx| Ok(retention::change(tx, Change::Release { id })?))?;
     assert_eq!(export(now)?.unwrap().as_array().unwrap().len(), 2);
@@ -475,7 +475,7 @@ fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_stor
     assert!(export(end)?.is_none());
     store.read(|tx| {
         // The legal hold preserves the original, inaccessible expired row.
-        assert_eq!(tx.get(audit::ROWS, &2)?.unwrap().version, 1);
+        assert_eq!(tx.get(audit::ROWS, &2)?.unwrap(), retained);
         for sequence in [1, 3, 4, 5] {
             assert!(tx.get(audit::ROWS, &sequence)?.is_none());
         }

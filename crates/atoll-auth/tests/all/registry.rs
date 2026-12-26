@@ -372,23 +372,23 @@ async fn denied_exports_and_evidence_reads_leave_redacted_immutable_records_unti
     let records = || {
         store
             .read(|tx| {
-                let mut keys = Vec::new();
+                let mut events = Vec::new();
                 tx.visit(ROWS, |sequence, row| {
                     if requests.contains(&row.value.request_id) {
-                        assert_eq!(row.version, 1);
-                        keys.push(sequence);
+                        events.push((sequence, row));
                     }
                     Ok(())
                 })?;
-                Ok(keys)
+                Ok(events)
             })
             .unwrap()
     };
-    assert_eq!(records().len(), 3);
+    let original = records();
+    assert_eq!(original.len(), 3);
     let now = Timestamp::now();
     let later = |days: u64| now.checked_add(Duration::from_secs(days * 86400)).unwrap();
     f.registry.run_maintenance(&store, later(364)).unwrap();
-    assert_eq!(records().len(), 3);
+    assert_eq!(records(), original);
     f.registry.run_maintenance(&store, later(365)).unwrap();
     assert!(records().is_empty());
 }
