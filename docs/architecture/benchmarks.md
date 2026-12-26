@@ -122,22 +122,26 @@ how many players it carries on the CPUs of `--server-cpus`
    deploys them, and starts a lobby and a survival server. It uses the
    operations of the command line, as an operator would.
 3. **Load.** The bots join in steps, by default 50, 100, 150 and 200, to the same
-   processes. The warm-up of the first step begins when both matches have started. After each step the driver compares the targets of
-   [the vision](../vision.md) and stops at the first step that breaks one. The
-   record names the target that broke first in this order: lost or refused bots;
-   for each server 20 ticks per second, a tick p95 below 40 ms and less than 1 %
-   late ticks; 8 GiB for all processes. If one step breaks several, the
-   record lists all of them.
+   processes. The 32 fighters come first. The others join when all fighters are on
+   their servers, or after 150 seconds without them, and such a record is refused.
+   The warm-up starts when nobody is left in the waiting room, at the latest after
+   another 150 seconds. After each step the driver compares the targets of [the vision](../vision.md) and
+   stops at the first step that breaks one. The record names the target that broke
+   first in this order: lost or refused bots; bots that stand in the waiting room for
+   half of the window; for each server 20 ticks per second and less than 1 % late
+   ticks; 8 GiB for all processes. If one step breaks several, the record lists all
+   of them.
 
 | Bots | What they do |
 |---|---|
 | 32 | Queue for a match, are moved into one of two arenas and fight there, 8 against 8 |
 | 2 | Wait in the queue for a match that has no free server |
-| Two thirds of the rest | Walk, sprint, jump, chat and stand in the lobby |
-| One third of the rest | Stand, look around and chat in survival |
+| Two thirds of the rest at the start | Walk, sprint, jump, chat and stand in the lobby |
+| One third of the rest at the start | Stand, look around and chat in survival |
 
-The bots in the lobby and in survival leave for the other server every 60 seconds
-on average, over a new connection. All processes of the tree count: each has a row
+The bots in the lobby and in survival leave for the other server every five minutes
+on average, over a new connection. The longer a run lasts, the more evenly they are
+spread over both. All processes of the tree count: each has a row
 by name, and `all processes` holds the sum.
 
 **What it does not cover of the fixture.**
@@ -147,7 +151,11 @@ by name, and `all processes` holds the sum.
 - Both arenas run the capture template. The ring template and the parkour are not
   played. The match lasts longer than the run, so no round ends and no
   result is settled.
-- Moves between the lobby and survival are reconnects. The only switch on an open
+- A bot that has to wait for a place lands in the lobby, also if it asked for
+  survival, because the waiting room only leads to a lobby.
+- Moves between the lobby and survival are reconnects. They need the network's
+  reconnect grace turned off, because within it the proxy leads a returning player
+  to the old server or a lobby. So nobody returns to a seat that was kept. The only switch on an open
   connection is the one from the queue into a match.
 - There are four groups instead of ten and no scale-to-zero for idle games.
 - No parties, no resource packs, no map rollout or rollback, and no failure of a
@@ -158,11 +166,18 @@ by name, and `all processes` holds the sum.
 **What limits the numbers.**
 
 - `atoll up` clears the environment of its servers, so they write no stats file.
-  Tick times come from the server list of the control plane, which holds one tick
-  per report, and a server reports every ten seconds. The p95 is therefore a sample
-  of about twelve ticks in a window of 120 seconds, close to the longest of them. Ticks and late ticks are
-  counters and exact. A late tick is one that ended after the next one was due.
-  The driver reads that list once a second, which the control plane has to answer.
+  Ticks come from the server list of the control plane, which a server updates
+  every ten seconds. Late ticks are a counter and exact: a late tick is one that
+  ended after the next one was due. Ticks per second are the mean of about twelve
+  reports in a window of 120 seconds.
+- There is no tick percentile. A report holds the length of one tick, taken at a
+  fixed place of the tick grid, which misses single slow ticks. The target of a p95
+  below 40 ms is therefore not checked.
+- The driver reads the server list every second and the queue every five, which the
+  control plane has to answer.
+- The waiting room lets in about one player per second, and while somebody waits
+  there, everybody who joins has to wait as well. Many moves at once can build a line
+  that does not end. The record holds how many waited.
 - The node of `atoll up` has a fixed budget of 2 CPUs and 2 GiB for reservations.
   The four servers fill it. It is no limit on what a process may use.
 - `all processes` adds up resident memory. Pages that several processes share, such
@@ -181,16 +196,19 @@ cargo xtask bench --suite distros --server-cpus 0-3 --bot-cpus 8-15
 
 Every measured process, with everything it starts, runs on the first set and the
 driver with its bots on the second. The driver then uses one thread per CPU of its
-set, eight at most, instead of four. The sets must not overlap. Servers choose their
-thread counts from the CPUs they may use, as on a machine with that many. Both sets
+set, eight at most, instead of four. The sets must not overlap. Servers that
+the driver starts itself choose their thread counts from the CPUs they may use, as on
+a machine with that many. In `host` the node sets them from each server's
+reservation. Both sets
 stand in every record. Records with different sets are never combined, and a
 check does not gate timing against a baseline with other sets. The two sets still
 share the memory bandwidth and, on most processors, the last cache level.
 
 Two CPU numbers can be the two threads of one core. Look at `lscpu -e` first and
-never split a core between the two sets. On the machine above, CPUs 0 to 3 are two
-cores with two threads each, which is also what a small VPS with four virtual CPUs
-usually has.
+never split a core between the two sets. On the machine above, Linux
+reports CPUs 0 to 3 as two cores with two threads each, which is also what a small VPS
+with four virtual CPUs usually has. It runs under WSL, where Windows may move these
+CPUs to other cores.
 
 ## Every run
 
@@ -204,11 +222,12 @@ The minutes are calculated from the windows and rounds, without the release buil
 | Figures | `--suite figures --server-cpus 0-3 --bot-cpus 8-15` | 10 | The content time of 100 figures in front of 50 bots | 50 |
 | Host | `--suite host --repeat 1 --server-cpus 0-3 --bot-cpus 8-15` | 20 | Idle memory, and the first target that breaks as bots join | 99, and 30 for idle memory |
 | Host, long | `--suite host --bots 100 --repeat 3 --duration 1800 --server-cpus 0-3 --bot-cpus 8-15` | 120 | Whether 100 bots hold for three times 30 minutes | 99 |
-| Comparison | `--scenarios atoll,paper,atoll-proxy,velocity --steps --repeat 3 --warmup 90 --duration 60 --server-cpus 0-7 --bot-cpus 8-15` with the [Java options](performance.md#paper-comparison) | 75 | Atoll against Paper and Velocity | 30 |
+| Comparison | `--scenarios atoll,paper,atoll-proxy,velocity --steps --repeat 2 --warmup 90 --duration 60 --server-cpus 0-7 --bot-cpus 8-15` with the [Java options](performance.md#paper-comparison) | 50 | Atoll against Paper and Velocity | 30 |
 
 `host` also builds `atoll` and the game templates. It uses the ports from
 `--port-base` to 29 above it. The comparison gives both sides eight CPUs, because
-its proxied scenarios run two servers and a proxy at once.
+its proxied scenarios run two servers and a proxy at once. It has two rounds. If each
+runs with its own `--out`, `--results` with both files gives the table.
 
 ## Plan for the quiet window
 
@@ -223,9 +242,9 @@ appended.
 | 1 | `--suite distros --run a --out target/quiet/a --server-cpus 0-3 --bot-cpus 8-15` | 25 | 25 |
 | 2 | `--suite figures --out target/quiet/figures --server-cpus 0-3 --bot-cpus 8-15` | 10 | 35 |
 | 3 | `--suite host --repeat 1 --out target/quiet/host --server-cpus 0-3 --bot-cpus 8-15` | 20 | 55 |
-| 4 | The comparison above with `--out target/quiet/compare` | 75 | 130 |
-| 5 | `--suite distros --run b --out target/quiet/b --server-cpus 0-3 --bot-cpus 8-15` | 25 | 155 |
-| 6 | `--suite host --bots 100 --repeat 3 --duration 1800 --out target/quiet/host-long --server-cpus 0-3 --bot-cpus 8-15` | 120 | 275 |
+| 4 | The comparison above with `--out target/quiet/compare` | 50 | 105 |
+| 5 | `--suite distros --run b --out target/quiet/b --server-cpus 0-3 --bot-cpus 8-15` | 25 | 130 |
+| 6 | `--suite host --bots 100 --repeat 3 --duration 1800 --out target/quiet/host-long --server-cpus 0-3 --bot-cpus 8-15` | 120 | 250 |
 
 After 1 and 5, [combine both runs into the baseline](#check-a-run-against-the-baseline).
 A refused record names its reason; repeat only that round with `--rounds`.
