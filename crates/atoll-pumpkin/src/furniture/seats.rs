@@ -120,6 +120,7 @@ impl FurnitureRuntime {
             return Err(Refusal::Riding);
         }
         let world = self.world.upgrade().ok_or(Refusal::Stopping)?;
+        Self::is_here(&world, player)?;
         let taken: Vec<usize> = lock(&self.state)
             .seats
             .get(&piece.id)

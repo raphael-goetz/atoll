@@ -770,7 +770,7 @@ async fn a_piece_stays_while_its_owner_has_no_room_for_the_item() -> Result {
         .iter()
         .find(|world| world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER)
         .ok_or("no nether")?;
-    let at = Vector3::new(0.5, 100., 0.5);
+    let at = Vector3::new(6.5, f64::from(FLOOR + 1), 10.5);
     let owner = engine
         .server
         .spawn_simulated_player_with_persistence(away, "Owner", at, GameMode::Survival, true)
@@ -778,6 +778,18 @@ async fn a_piece_stays_while_its_owner_has_no_room_for_the_item() -> Result {
     fill(&owner, dirt)?;
     assert_eq!(clear().await?, kept);
     stands(&owner).await?;
+    // The same coordinates there are not in reach of a piece here.
+    fill(&owner, ItemStack::EMPTY.clone())?;
+    give(engine, &owner, 1)?;
+    let record = engine.placed_furniture().remove(0);
+    let spot = BlockPos::new(8, FLOOR, 8);
+    assert_eq!(
+        place(engine, owner.player(), spot).await?,
+        Err(Refusal::Reach)
+    );
+    let player = Arc::clone(owner.player());
+    let sat = tokio::task::spawn_blocking(move || shared.sit(&player, &record, ABOVE));
+    assert_eq!(sat.await?, Err(Refusal::Reach));
     fill(&owner, ItemStack::EMPTY.clone())?;
     let returned = clear().await?;
     assert_eq!(

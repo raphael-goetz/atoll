@@ -872,6 +872,16 @@ impl FurnitureRuntime {
             })
     }
 
+    /// Whether the player is still in the world of the pieces. Changes wait for
+    /// their turn, and a portal does not wait for them.
+    fn is_here(world: &Arc<World>, player: &Player) -> Result<(), Refusal> {
+        if Arc::ptr_eq(world, &player.world()) {
+            Ok(())
+        } else {
+            Err(Refusal::Reach)
+        }
+    }
+
     fn begin(&self) -> Result<MutexGuard<'_, bool>, Refusal> {
         let changes = lock(&self.changes);
         if *changes {
@@ -932,6 +942,7 @@ impl FurnitureRuntime {
         let _changes = self.begin()?;
         let (world, server) = self.place_of_change()?;
         let player = &order.player;
+        Self::is_here(&world, player)?;
         self.may_pay(&server, player)?;
         // The click before this one may have taken the last item.
         let held = player.inventory().get_stack_in_hand(order.hand);
