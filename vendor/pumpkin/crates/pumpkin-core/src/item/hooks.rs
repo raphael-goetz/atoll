@@ -50,6 +50,12 @@ pub trait ItemHook: Send + Sync {
         false
     }
 
+    /// Is this the host's inert presentation of an already worn item?
+    /// Only equipment reporting may use this, never an equip request.
+    fn keep_worn(&self, _stack: &ItemStack) -> bool {
+        false
+    }
+
     /// Validate a server-owned stack before a move, drop or pickup.
     fn allow_move(&self, _stack: &ItemStack) -> bool {
         true

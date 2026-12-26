@@ -576,6 +576,16 @@ fn awaiting_pack(stack: &ItemStack, id: ItemIdentity) -> ItemStack {
 /// every behavior component is dropped. The identity is never removed.
 fn retired(material: &'static Item, count: u8, id: ItemIdentity, damage: i32) -> ItemStack {
     let mut patch = Vec::with_capacity(5);
+    // Keep an already worn piece in its owner's slot without inheriting
+    // protection or allowing another equip from the vanilla carrier.
+    if material
+        .components
+        .iter()
+        .any(|(key, _)| *key == DataComponent::Equippable)
+    {
+        patch.push((DataComponent::AttributeModifiers, None));
+        patch.push((DataComponent::Equippable, None));
+    }
     if let Ok(entry) = identity(id, true) {
         patch.push(entry);
     }
@@ -1210,6 +1220,18 @@ impl ItemHook for Hook {
         }
         *stack = current;
         true
+    }
+
+    fn keep_worn(&self, stack: &ItemStack) -> bool {
+        let Classified::Custom {
+            identity,
+            inert: true,
+        } = classify(stack)
+        else {
+            return false;
+        };
+        same_stack(stack, &fallback(stack, identity))
+            || same_stack(stack, &awaiting_pack(stack, identity))
     }
 
     fn allow_move(&self, stack: &ItemStack) -> bool {

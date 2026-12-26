@@ -260,6 +260,48 @@ async fn bots_receive_custom_items_and_hooks_enforce_policy() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_worn_armor_keeps_it_on_the_owner_with_a_full_inventory() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut bot = Bot::connect_embedded(engine, BotOptions::named("Wearer")).await?;
+        let player = bot.uuid();
+        engine
+            .install_items(registry(&[1, 4], false)?, "en")
+            .await?;
+        engine.set_player_permission(player, "port:item.crown", true);
+        let crown = engine.give_item(player, id(4)?, 1).await?.stack;
+        received(&mut bot, &crown).await?;
+        bot.quick_move(36).await?;
+        settle(engine, player, |slots| slots.get(&39) == Some(&crown)).await?;
+        for _ in 0..36 {
+            engine.give_item(player, id(1)?, 1).await?;
+        }
+        engine.install_items(registry(&[1], false)?, "en").await?;
+        // Pass the equipment report in the switch tick.
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        let slots = engine.inventory(player)?;
+        assert_eq!(holdings(engine, &slots, id(1)?)?, 36);
+        let worn = slots.get(&39).context("lost worn crown")?;
+        assert_eq!(
+            worn.components.get("minecraft:attribute_modifiers"),
+            Some(&None)
+        );
+        assert!(
+            worn.component("minecraft:custom_data")
+                .unwrap_or_default()
+                .contains(&id(4)?.to_string())
+        );
+        assert!(engine.item_entities().is_empty());
+        engine
+            .install_items(registry(&[1, 4], false)?, "en")
+            .await?;
+        assert_eq!(engine.inventory(player)?.get(&39), Some(&crown));
+        bot.disconnect().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn block_use_checks_the_custom_item_without_placing_the_carrier() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let engine = Engine::start(EngineConfig {
