@@ -15234,6 +15234,46 @@
                   "target"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a prop or an empty slot.",
+                "properties": {
+                  "at": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/game.build.push.Input/$defs/Place"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional destination, including the target of an unfinished glide."
+                  },
+                  "do": {
+                    "const": "see_prop",
+                    "type": "string"
+                  },
+                  "item": {
+                    "description": "Vanilla item or content ID. Omit for an empty slot.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "slot": {
+                    "description": "Match display slot.",
+                    "format": "uint8",
+                    "maximum": 31,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -17907,6 +17947,46 @@
                 "required": [
                   "do",
                   "target"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a prop or an empty slot.",
+                "properties": {
+                  "at": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/game.scaffold.Output/$defs/Place"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional destination, including the target of an unfinished glide."
+                  },
+                  "do": {
+                    "const": "see_prop",
+                    "type": "string"
+                  },
+                  "item": {
+                    "description": "Vanilla item or content ID. Omit for an empty slot.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "slot": {
+                    "description": "Match display slot.",
+                    "format": "uint8",
+                    "maximum": 31,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
                 ],
                 "type": "object"
               }
