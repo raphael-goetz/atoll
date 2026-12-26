@@ -485,7 +485,7 @@ fn prop(slot: u8, viewer: Option<Uuid>) -> Presentation {
             yaw: 0.,
             pitch: 0.,
             scale: 1.,
-            full_bright: true,
+            full_bright: viewer.is_some(),
             transform: PropTransform::Fixed,
         }),
     }
@@ -553,6 +553,7 @@ async fn returning_bots_get_the_target_of_public_props_and_no_private_replay() -
     assert_eq!(glide.poses.len(), 1);
     assert_eq!(glide.poses[0].0, public);
     assert_eq!(glide.poses[0].1.duration, Some(40));
+    assert!(glide.poses[0].1.brightness.is_some());
     assert_eq!(glide.poses[0].1.translation, Some([4., 0., 0.]));
     first.disconnect().await?;
     timeout(WAIT, async {
@@ -574,6 +575,7 @@ async fn returning_bots_get_the_target_of_public_props_and_no_private_replay() -
     assert_eq!(replay.poses.len(), 1);
     assert_eq!(replay.poses[0].1.translation, glide.poses[0].1.translation);
     assert_eq!(replay.poses[0].1.duration, Some(0));
+    assert_eq!(replay.poses[0].1.brightness, glide.poses[0].1.brightness);
     let mut outsider = join(&server, other, "Visitor").await?;
     boundary(&server, id, |_, game| {
         game.tick(None);

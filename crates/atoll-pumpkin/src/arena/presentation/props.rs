@@ -15,6 +15,7 @@ use pumpkin_core::{
     world::World,
 };
 use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_util::math::position::BlockPos;
 use uuid::Uuid;
 
 use super::{Services, connected};
@@ -180,6 +181,7 @@ struct Display {
     anchor: [f64; 3],
     body: PropBody,
     pose: DisplayTransform,
+    brightness: Option<Brightness>,
     appearance: Appearance,
     paired: BTreeMap<Uuid, Pair>,
 }
@@ -224,6 +226,9 @@ impl Display {
             uuid: display_id(slot),
             viewer,
             anchor: body.at,
+            brightness: body
+                .full_bright
+                .then_some(Brightness { block: 15, sky: 15 }),
             body,
             pose,
             appearance,
@@ -245,10 +250,7 @@ impl Display {
                     // Client distance checks use the original anchor even after
                     // translation. A display can cross the entire match map.
                     view_range: 1_500_000.,
-                    brightness: self
-                        .body
-                        .full_bright
-                        .then_some(Brightness { block: 15, sky: 15 }),
+                    brightness: self.brightness,
                 };
                 let context = match self.body.transform {
                     PropTransform::Head => 5,
@@ -347,9 +349,21 @@ impl Display {
             start_delta: 0,
             duration: ticks,
         };
-        let Some(packet) = actors::update_transform(self.entity, target, window) else {
+        // A transform moves the model but leaves the client's light probe
+        // at the spawn anchor. Sample loaded light at each glide destination
+        // in the same packet. The cached pose also serves late arrivals.
+        let light = (!self.body.full_bright).then(|| {
+            let [x, y, z] = to.map(|v| v.floor() as i32);
+            let pos = BlockPos::new(x, y, z);
+            Brightness {
+                block: world.get_block_light_level(&pos).unwrap_or(0),
+                sky: world.get_sky_light_level(&pos),
+            }
+        });
+        let Some(packet) = actors::update_transform(self.entity, target, window, light) else {
             return false;
         };
+        self.brightness = light.or(self.brightness);
         self.pose = target;
         self.body.at = to;
         self.body.yaw = yaw;

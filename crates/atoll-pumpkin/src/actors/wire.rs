@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use atoll_model::rig::{
-    DisplayOptions, DisplayTransform, InterpolationWindow, ItemDisplay, Volume,
+    Brightness, DisplayOptions, DisplayTransform, InterpolationWindow, ItemDisplay, Volume,
 };
 use bytes::Bytes;
 use pumpkin_data::{
@@ -53,6 +53,12 @@ impl Entries {
         Metadata::new(tracked, value)
             .write(&mut self.0, &CURRENT_MC_VERSION)
             .ok()
+    }
+
+    fn brightness(&mut self, light: Brightness) -> Option<()> {
+        // Vanilla LightTexture.pack: block light in bits 4..8, sky light in bits 20..24.
+        let packed = (i32::from(light.block) << 4) | (i32::from(light.sky) << 20);
+        self.put(field::DATA_BRIGHTNESS_OVERRIDE_ID, VarInt(packed))
     }
 
     fn item(&mut self, stack: ItemStack) -> Option<()> {
@@ -140,9 +146,7 @@ pub(crate) fn spawn_stack(
     entries.transform(transform, InterpolationWindow::default())?;
     entries.put(field::DATA_VIEW_RANGE_ID, options.view_range)?;
     if let Some(light) = options.brightness {
-        // Vanilla LightTexture.pack: block light in bits 4..8, sky light in bits 20..24.
-        let packed = (i32::from(light.block) << 4) | (i32::from(light.sky) << 20);
-        entries.put(field::DATA_BRIGHTNESS_OVERRIDE_ID, VarInt(packed))?;
+        entries.brightness(light)?;
     }
     entries.item(stack)?;
     if let Some(context) = context {
@@ -164,16 +168,20 @@ pub(crate) fn update(
     display: &ItemDisplay,
     window: InterpolationWindow,
 ) -> Option<Bytes> {
-    update_transform(entity, display.transform, window)
+    update_transform(entity, display.transform, window, None)
 }
 
 pub(crate) fn update_transform(
     entity: i32,
     transform: DisplayTransform,
     window: InterpolationWindow,
+    brightness: Option<Brightness>,
 ) -> Option<Bytes> {
     let mut entries = Entries(Vec::with_capacity(96));
     entries.transform(transform, window)?;
+    if let Some(light) = brightness {
+        entries.brightness(light)?;
+    }
     entries.finish(entity)
 }
 
@@ -327,8 +335,15 @@ mod tests {
         };
         assert_eq!(
             update(7, &d, window),
-            update_transform(7, d.transform, window)
+            update_transform(7, d.transform, window, None)
         );
+        let light = Brightness { block: 6, sky: 2 };
+        let glide = update_transform(7, d.transform, window, Some(light)).unwrap();
+        let PlayPacket::DisplayData { data, .. } = decode_play(&glide).unwrap() else {
+            panic!("expected display data");
+        };
+        assert_eq!(data.brightness, Some((6 << 4) | (2 << 20)));
+        assert_eq!(data.duration, Some(59));
     }
 
     #[test]
