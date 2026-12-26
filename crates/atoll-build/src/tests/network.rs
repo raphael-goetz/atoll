@@ -39,6 +39,7 @@ struct Crowd {
     bots: Mutex<HashMap<Uuid, Bot>>,
     told: Mutex<Vec<(Uuid, String)>>,
     records: Mutex<Vec<(String, GameEvent)>>,
+    fail_audit: AtomicBool,
     /// Whether no lobby takes anybody.
     full: AtomicBool,
     /// Whose lobby does not answer.
@@ -101,6 +102,9 @@ impl Players for Crowd {
     }
 
     fn record(&self, builder: &Principal, event: GameEvent) -> std::result::Result<(), ApiError> {
+        if self.fail_audit.load(SeqCst) {
+            return Err(ApiError::new(ErrorCode::Unavailable, "Audit unavailable"));
+        }
         self.records
             .lock()
             .unwrap()
@@ -457,6 +461,116 @@ impl Stage {
                 .path(),
         )
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_game_audit_leaves_the_edit_and_its_history_intact() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    stage.crowd.fail_audit.store(true, SeqCst);
+    for command in ["undo", "fill dirt"] {
+        stage.say(builder, command, "audit record").await?;
+        let history = stage.history(map).await?;
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].undone);
+        let edit = stage.project(map)?.edit(writer()).await?;
+        let cells = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        assert_eq!(cells.get([0, 0, 0]).unwrap().state, STONE);
+    }
+    // A later undo is allowed, but a failed redo leaves the undo in place.
+    stage.crowd.fail_audit.store(false, SeqCst);
+    stage.say(builder, "undo", "Edit 1 undone").await?;
+    stage.crowd.fail_audit.store(true, SeqCst);
+    stage.say(builder, "redo", "audit record").await?;
+    assert!(stage.history(map).await?[0].undone);
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let cells = edit
+        .copy(area, Mask::Any, area.min(), Arc::default())
+        .await?;
+    assert_eq!(cells.get([0, 0, 0]).unwrap().state, 0);
+    drop(edit);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_masked_fill_refuses_to_follow_a_block_moved_after_review() -> Result {
+    use atoll_ops::{
+        AuditEvent, AuditSink, Call, Context, Mode, Registry, WriteServices, build::Builds,
+    };
+
+    struct Audit;
+    impl AuditSink for Audit {
+        fn record(
+            &self,
+            _: &mut atoll_store::WriteTx,
+            _: &AuditEvent<'_>,
+        ) -> std::result::Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
+    let stage = Stage::new().await?;
+    let store = stage.fixture.store.clone();
+    let mut caller = writer();
+    caller.scope = "network:01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
+    let maps = MapStore::new(store.clone());
+    let initial = maps.stage_new(Generator::Void)?;
+    let map = store.write(|tx| Ok(maps.create(tx, &caller.scope, "Castle", None, &initial)?.id))?;
+    let project = stage.host.project(
+        &caller,
+        &ProjectRef {
+            map,
+            branch: "main".into(),
+        },
+    )?;
+    let edit = project.edit(caller.clone()).await?;
+    let (a, b) = ([0, 70, 0], [1, 70, 0]);
+    edit.set_block(a, STONE).await?;
+
+    let registry = Registry::standard()?;
+    let ctx = Context::new(caller)
+        .with_service(WriteServices::new(store, Audit))
+        .with_service(Builds(stage.host.clone()));
+    let mut call = Call {
+        input: json!({
+            "map": map,
+            "edit": {
+                "action": "fill", "area": {"from": a, "to": b},
+                "pattern": "gold_block", "mask": "stone",
+            },
+        }),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = registry.dispatch(&ctx, "build.edit", call.clone()).await?;
+    let plan: atoll_ops::Plan = serde_json::from_value(plan)?;
+    assert_eq!(plan.impact.changes["effect"]["blocks"], 1);
+    // Both positions are in the same chunk. Only the identity of the
+    // affected cell changes, leaving every count in the preview intact.
+    edit.set_block(a, 0).await?;
+    edit.set_block(b, STONE).await?;
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let error = registry
+        .dispatch(&ctx, "build.edit", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let cells = edit
+        .copy(Selection::new(a, b), Mask::Any, a, Arc::default())
+        .await?;
+    assert_eq!(cells.get([0, 0, 0]).unwrap().state, 0);
+    assert_eq!(cells.get([1, 0, 0]).unwrap().state, STONE);
+    drop(edit);
+    stage.close().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

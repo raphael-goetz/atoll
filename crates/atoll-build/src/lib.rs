@@ -71,7 +71,7 @@ pub enum Error {
     /// This UUID already has a visit or is still disconnecting.
     #[error("visit already active")]
     Busy,
-    /// A previous open failed. A trusted host must start a fresh session.
+    /// The shared open failed. A sole host can retry on a new request.
     #[error("build session unavailable")]
     Unavailable,
     /// This host has its fixed number of worlds open.
@@ -103,6 +103,9 @@ pub enum Error {
     /// A bulk edit was refused before it wrote anything.
     #[error(transparent)]
     Edit(#[from] edit::EditError),
+    /// A command was taken back because its audit entry could not be saved.
+    #[error("the audit record could not be saved, so the edit was stopped")]
+    Audit,
     /// The builder cancelled a bulk edit. The world is as it was before.
     #[error("edit cancelled")]
     Cancelled,

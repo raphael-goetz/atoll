@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -111,6 +114,7 @@ struct Config {
     grace: Duration,
     physics: Physics,
     hosting: Hosting,
+    failed_loads: AtomicU64,
 }
 
 enum State {
@@ -179,26 +183,38 @@ impl Project {
                 physics,
                 grace,
                 hosting,
+                failed_loads: AtomicU64::default(),
             }),
             state: Arc::new(AsyncMutex::new(State::Cold)),
         }
     }
 
+    /// Remember the attempt before waiting on the state lock, including
+    /// when a plan first waits to find out whether the world is open.
+    pub(crate) fn failed_loads(&self) -> u64 {
+        self.config.failed_loads.load(Ordering::Acquire)
+    }
+
     /// Issue a visit to an authenticated account and its verified Java UUID.
-    /// A cancelled waiter cannot cancel a shared load. An unsuccessful load
-    /// leaves an explicit failure for every subsequent waiter.
+    /// Cancelling a waiter cannot cancel a shared load. If it fails, a sole
+    /// host retries only for requests made after the failure.
     pub async fn visit(&self, principal: Principal, id: Uuid) -> Result<Visit> {
         let project = self.clone();
-        tokio::spawn(async move { project.join(principal, id).await }).await?
+        let seen = self.failed_loads();
+        tokio::spawn(async move { project.join(principal, id, seen).await }).await?
     }
 
     /// Edit without a visit, for a caller who is not in the world. The world
     /// stays open until the handle is dropped.
     pub async fn edit(&self, principal: Principal) -> Result<Edit> {
+        self.edit_after(principal, self.failed_loads()).await
+    }
+
+    pub(crate) async fn edit_after(&self, principal: Principal, seen: u64) -> Result<Edit> {
         let project = self.clone();
         tokio::spawn(async move {
             let mut state = project.state.clone().lock_owned().await;
-            let (session, access) = project.admit(&mut state, principal).await?;
+            let (session, access) = project.admit(&mut state, principal, seen).await?;
             access.edit()?;
             session.idle = None;
             Ok(Edit {
@@ -210,9 +226,9 @@ impl Project {
         .await?
     }
 
-    async fn join(self, principal: Principal, id: Uuid) -> Result<Visit> {
+    async fn join(self, principal: Principal, id: Uuid, seen: u64) -> Result<Visit> {
         let mut state = self.state.lock().await;
-        let (session, access) = self.admit(&mut state, principal).await?;
+        let (session, access) = self.admit(&mut state, principal, seen).await?;
         let mut roster = lock(&session.roster);
         if roster.contains_key(&id) || session.engine.online_players().iter().any(|p| p.uuid == id)
         {
@@ -236,6 +252,7 @@ impl Project {
         &self,
         state: &'a mut State,
         principal: Principal,
+        seen: u64,
     ) -> Result<(&'a mut Loaded, Arc<Access>)> {
         let config = self.config.clone();
         let principal = spawn_blocking(move || {
@@ -259,6 +276,9 @@ impl Project {
             Ok(principal)
         })
         .await??;
+        if seen != self.failed_loads() {
+            return Err(Error::Unavailable);
+        }
         if matches!(*state, State::Failed(_)) && self.config.hosting.sole {
             // An operator may have given the lost session up meanwhile.
             self.config.unsaved().await?;
@@ -273,6 +293,11 @@ impl Project {
                     // claims can try again. So can every host after a
                     // refusal for want of room, which claimed nothing.
                     if self.config.hosting.sole || matches!(error, Error::Full { .. }) {
+                        // Capacity and recovery refusals did not start a
+                        // world. Keep their specific advice for every caller.
+                        if !matches!(error, Error::Full { .. } | Error::Unsaved) {
+                            self.config.failed_loads.fetch_add(1, Ordering::Release);
+                        }
                         *state = State::Cold;
                     }
                     return Err(error);

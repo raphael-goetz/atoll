@@ -531,13 +531,67 @@ impl MetadataEdit {
             ));
         }
         if let (Some(acl), Some(actor)) = (access.policy, actor) {
+            let mut denied = Vec::new();
             for (id, list) in &acl.regions {
-                if !granted(list, actor, MapAction::Edit) && touches(id, &old, &self.metadata)? {
+                if granted(list, actor, MapAction::Edit) {
+                    continue;
+                }
+                if touches(id, &old, &self.metadata)? {
                     return Err(WorldError::Forbidden);
                 }
+                if let Some(region) = old.regions.get(id) {
+                    denied.push(region);
+                }
+            }
+            if !denied.is_empty() && old.placements != self.metadata.placements {
+                self.check_placements(maps, &old, &denied)?;
             }
         }
         Ok(access.version)
+    }
+
+    // Moving a piece frees its old cells and fills its new ones. The same
+    // pinned shape and turn determine the barriers when Build opens the map.
+    fn check_placements(
+        &self,
+        maps: &MapStore,
+        old: &MapMetadata,
+        denied: &[&ProtectedRegion],
+    ) -> Result<()> {
+        let registry = maps
+            .manifest(self.revision)?
+            .dependencies
+            .registry
+            .ok_or(WorldError::Forbidden)?;
+        let models = atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+            .map_err(|_| WorldError::Forbidden)?;
+        for (from, to) in [(old, &self.metadata), (&self.metadata, old)] {
+            for (name, placement) in &from.placements {
+                if to.placements.get(name) == Some(placement) {
+                    continue;
+                }
+                let model = models.get(&placement.asset).ok_or(WorldError::Forbidden)?;
+                let (cell, turn) = placement.pose(model).ok_or(WorldError::Forbidden)?;
+                let mut point = placement.position.clone();
+                let offsets = model
+                    .shape
+                    .cells(turn)
+                    .into_iter()
+                    .chain(model.shape.reach(turn))
+                    .chain([[0; 3]]);
+                for offset in offsets {
+                    for (coord, (base, delta)) in
+                        point.xyz.iter_mut().zip(cell.into_iter().zip(offset))
+                    {
+                        *coord = f64::from(base.checked_add(delta).ok_or(WorldError::Forbidden)?);
+                    }
+                    if denied.iter().any(|region| region.contains(&point)) {
+                        return Err(WorldError::Forbidden);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Check permissions before staging immutable bytes outside the writer.

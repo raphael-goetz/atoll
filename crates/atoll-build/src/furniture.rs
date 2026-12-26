@@ -63,7 +63,7 @@ impl Furniture {
                     item: model.shape.item?,
                     // The registry names the model file and no revision.
                     revision: 0,
-                    permission: None,
+                    permission: model.shape.permission.clone().flatten(),
                     shape: model.shape,
                     rig: model.rig,
                     java: model.java,
@@ -133,13 +133,8 @@ impl Furniture {
         {
             return None;
         }
-        // A name that is no ID still gives the same one at every start.
-        let id = name.parse::<Uuid>().unwrap_or_else(|_| {
-            let digest = BlobId::digest(name.as_bytes()).to_string();
-            Uuid::parse_str(&digest[..32]).unwrap_or_default()
-        });
         kind.from_map(
-            id,
+            atoll_world::placement_id(name),
             placement.asset,
             placement.position.xyz,
             placement.transform,

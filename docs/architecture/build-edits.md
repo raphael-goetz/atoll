@@ -18,7 +18,10 @@ adapters on top, see [How builders reach it](#how-builders-reach-it).
 A plan names its selection, mask, operation, seed, physics policy, limits and
 base revision. The revision is the branch head and a counter that every
 finished edit, undo and redo raises. Changes come out in a fixed order that
-depends only on the plan and the world, so the preview and the edit agree.
+depends only on the plan and the world. The plan for `build.edit` includes a
+digest of the ordered block and display changes, including their old and new
+contents. A hand edit that moves a mask match invalidates the plan even if
+the counts and the branch head stay the same.
 
 Limits, chunks, memory and permission are checked before a chunk is loaded and
 long before the first write. Permission is asked for the whole affected volume,
@@ -51,8 +54,12 @@ The recorded contents can still hold personal data, see [Undo](#undo).
 4. For each batch: write the blob, add it to the row, then move the batch file
    into the folder. Each is flushed to disk.
 5. Write that batch to the world, over as many ticks as the budget needs.
-6. After the last batch, in one tick: save the world, then rename the folder
-   out of it. **This rename completes the edit.**
+   The batch file reserves one byte per change. Each tick marks the changes
+   it wrote or skipped before a checkpoint can copy the world. The worker
+   flushes those marks after the batch.
+6. After the last batch, in one tick, save the world, record the result of
+   an in-game command and rename the folder out of the world.
+   **This rename completes the edit.**
 7. Set the row to `Done`, raise the counter and remove old history.
 8. Delete what is left outside the world.
 
@@ -66,11 +73,10 @@ Cancelling an edit, losing the permission and an engine error roll the edit
 back at once. The row goes back to `Started` first, so that an interruption
 after the folder was closed cannot pass the edit off as complete.
 
-Rollback compares every position before it writes, so it can itself be
-interrupted and repeated. A display keeps its UUID, so it is never restored
-twice. A block that holds neither the old nor the new content was changed by
-somebody else. It stays. The error then is `RolledBack` and lists these places;
-otherwise the world is as it was before.
+Rollback only takes back changes marked as written. It compares each block,
+including container contents, and each display again. It can be interrupted
+and repeated. A skipped position or a later change stays in place and is
+reported in `RolledBack`. An untouched position stays out of the report.
 
 If the rollback fails too, the folder stays and the error is `Recovery`. The
 next bulk step and the last save before the world closes try the rollback
@@ -89,8 +95,8 @@ The recovery looks at the folder first, then at the index:
 | --- | --- | --- |
 | 1 | Row `Started`, no folder | Removes the row. The world never changed. |
 | 2 or 3 | Folder without batches | Closes the folder and removes the row. |
-| 4 | Batch recorded, its blocks unchanged | Compares each block, finds nothing to restore, closes. |
-| 5, or in the middle of it | Any part of the batches so far | Restores the old content, last batch first, saves, closes and removes the row. |
+| 4 | Batch recorded, its blocks unchanged | Finds no completed writes and closes. |
+| 5, or in the middle of it | Any part of the batches so far | Reverses completed writes that still match, last batch first, saves, closes and removes the row. |
 | Save in 6, before the rename | Complete edit and its folder | Rolls back, as above. |
 | 6 | Complete edit, no folder, row `Writing` | Sets the row to `Done`, if this session wrote it. |
 | 7 | Leftovers outside the world | Deletes them. |
@@ -277,7 +283,9 @@ the run into the outbox. The host starts a run only from there, so no edit
 changes a block without a record. A checked edit that nobody starts is dropped
 after 60 seconds, and each caller has at most two. A third is refused. It never
 takes the place of an earlier one, whose record may exist already. A plan alone
-takes no place.
+takes no place. `build.cancel` signals the live run only after the cancellation
+and its audit record commit. A failed request leaves the run alone. Replaying a
+receipt does not signal the run again.
 
 A command in the game takes the same way without a stored plan. If the edit
 covers more than 32,768 blocks, the builder reads volume, changes, displays and
@@ -285,14 +293,13 @@ chunks and has to type `/build confirm`. The number is a cube of 32 blocks:
 larger than what one places by eye, small enough that a slip with a corner is
 noticed. An undo does not ask. An edit through the API always has its plan.
 
-Every bulk edit, undo and redo in the game that has ended leaves one audit
-record under the name of the operation that does the same: account, map,
-branch, kind, box, counts and result. An undo and a redo name the number of
-the edit instead of the box. Entering a project leaves `build.open`. The record
-of an edit is written after the edit, because its result is part of it. So a
-crash in between loses the record, and if the store fails, the log of the
-process says that one is missing. The world is saved after that, so the crash
-usually takes the edit too. Blocks placed by hand leave no record.
+A bulk edit, undo or redo in the game must save its audit record before
+the journal closes. It names the account, map, branch, kind, box, counts
+and result. An undo or redo names the original edit instead of the box.
+A failed audit write triggers rollback. If the final rename fails after
+the audit succeeds, the log can also contain a failure for the same command.
+Failed and cancelled attempts are logged when the store is available.
+Entering a project leaves `build.open`. Blocks placed by hand leave no record.
 `build.edits` lists the index of a project for holders of `maps.audit`, with its
 network selected. The built-in roles `owner`, `admin` and `duty.audit` have it,
 for one network or for all. `audit.read` cannot be held for a network, and a

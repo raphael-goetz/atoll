@@ -591,6 +591,7 @@ fn api_error(error: Error) -> ApiError {
         | Error::Unsaved
         | Error::Unavailable
         | Error::Recovery
+        | Error::Audit
         | Error::Slow => ErrorCode::Unavailable,
         Error::RolledBack { .. } | Error::Unrecorded(_) => ErrorCode::Internal,
         _ => {

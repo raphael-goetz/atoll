@@ -312,8 +312,9 @@ impl BuildNetwork {
         caller: &Principal,
         edit: Edit,
         step: Prepared,
+        progress: Arc<Progress>,
     ) -> Result<OperationId, ApiError> {
-        self.keep(caller, None, edit, Step::Apply(Box::new(step)))
+        self.keep(caller, None, edit, Step::Apply(Box::new(step)), progress)
     }
 
     fn keep(
@@ -322,6 +323,7 @@ impl BuildNetwork {
         remote: Option<Key>,
         edit: Edit,
         step: Step,
+        progress: Arc<Progress>,
     ) -> Result<OperationId, ApiError> {
         let run = OperationId::generate();
         let caller = owner(caller);
@@ -348,7 +350,7 @@ impl BuildNetwork {
                 caller,
                 remote,
                 phase: Phase::Waiting(edit, step),
-                progress: Arc::default(),
+                progress,
                 at: Instant::now(),
             },
         );
@@ -481,11 +483,12 @@ impl BuildNetwork {
             return Err(api_error(Error::Forbidden));
         }
         let handle = Handle::current();
+        let seen = world.failed_loads();
         let opens = !handle.block_on(world.is_open());
         if opens {
             self.plan(caller, &key)?;
         }
-        let edit = handle.block_on(world.edit(caller.clone()));
+        let edit = handle.block_on(world.edit_after(caller.clone(), seen));
         if opens && !handle.block_on(world.is_open()) {
             self.in_use(&key);
         }
@@ -573,7 +576,11 @@ impl BuildHost for BuildNetwork {
                     chunks: preview.chunks.len() as u64,
                     notes: notes(&preview.omitted, &preview.left),
                 };
-                let revision = prepared.base().clone();
+                let revision = format!(
+                    "{}:{}",
+                    revision_text(prepared.base()),
+                    prepared.changes().digest()
+                );
                 (Step::Apply(Box::new(prepared)), revision, effect)
             }
             BuildAction::Undo(number) | BuildAction::Redo(number) => {
@@ -599,7 +606,7 @@ impl BuildHost for BuildNetwork {
                 } else {
                     Step::Redo(number)
                 };
-                (step, revision, effect)
+                (step, revision_text(&revision), effect)
             }
         };
         Ok(PreparedRun {
@@ -609,11 +616,11 @@ impl BuildHost for BuildNetwork {
                     scope: caller.scope.clone(),
                     project: project.clone(),
                 };
-                Some(self.keep(caller, Some(key), edit, step)?)
+                Some(self.keep(caller, Some(key), edit, step, Arc::default())?)
             } else {
                 None
             },
-            revision: revision_text(&revision),
+            revision,
             effect,
         })
     }

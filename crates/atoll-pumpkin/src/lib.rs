@@ -69,9 +69,9 @@ pub use dev::DebugRegion;
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
-    import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
-    turn_state,
+    EditWriteError, SliceReport, UnknownBlock, block_name, block_of_state, canonical_entity,
+    export_display, import_display, same_block, same_display, state_from_name, state_name,
+    state_with, states_with, turn_state,
 };
 pub use figures::{
     Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,

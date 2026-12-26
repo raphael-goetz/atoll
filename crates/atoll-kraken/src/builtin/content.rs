@@ -72,13 +72,13 @@ pub(super) fn dependencies(
         .collect()
 }
 
-// The pack needs the look and the boxes, and a map that pins the pack's registry
-// the item. The permission and action stay with the authored entry, which the
-// server reads.
+// Build needs both the placing item and its furniture's placement rule.
+// Only the server runs the action on use.
 fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
     serde_json::from_slice::<super::Furniture>(bytes).map(|piece| {
         Definition::Furniture(atoll_content::Furniture {
             item: Some(piece.item),
+            permission: Some(piece.permission),
             ..piece.shape
         })
     })

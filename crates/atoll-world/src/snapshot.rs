@@ -607,13 +607,37 @@ impl MapStore {
                     source,
                 })?;
             metadata.resolve_placements(&bytes)?;
-        }
-        for (name, p) in &metadata.placements {
-            if target.placements.get(&p.asset) != Some(&(p.revision, p.item)) {
-                return Err(invalid(
-                    format!("placements/{name}"),
-                    "unresolved placement",
-                ));
+            let models = atoll_pack::compiler::release_furniture(&bytes);
+            let mut ids = BTreeSet::new();
+            for (name, p) in &metadata.placements {
+                if target.placements.get(&p.asset) != Some(&(p.revision, p.item)) {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "unresolved placement",
+                    ));
+                }
+                if !ids.insert(crate::placement_id(name)) {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "duplicate furniture identity",
+                    ));
+                }
+                let models = models.as_ref().map_err(|_| {
+                    invalid(
+                        format!("placements/{name}"),
+                        "the pinned registry cannot supply map furniture",
+                    )
+                })?;
+                if models
+                    .get(&p.asset)
+                    .and_then(|model| p.pose(model))
+                    .is_none()
+                {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "the match needs overworld furniture with its pinned item, model and placement transform",
+                    ));
+                }
             }
         }
         Ok((m, metadata))

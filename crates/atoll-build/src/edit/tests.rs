@@ -758,6 +758,27 @@ fn undo_notices_changed_contents_and_displays_and_ignores_skipped_blocks() -> Re
 }
 
 #[test]
+fn rollback_leaves_a_display_another_builder_turned() -> Result {
+    let mut grid = Grid::default();
+    let placed = display(9, [0.5, 60., 0.5], 0.);
+    let id = placed.id;
+    grid.add(Display {
+        yaw: 90.,
+        ..placed.clone()
+    });
+    let back = rollback(
+        &grid,
+        Changes {
+            blocks: Vec::new(),
+            displays: vec![DisplayChange::Added(placed)],
+        },
+    )?;
+    assert!(back.changes.is_empty());
+    assert_eq!(back.conflicts, [Conflict::Display(id)]);
+    Ok(())
+}
+
+#[test]
 fn rollback_works_from_every_point_and_twice() -> Result {
     let mut before = scene();
     before.fill([-2, 61, -2], [1, 61, 1], DIRT);
@@ -782,6 +803,25 @@ fn rollback_works_from_every_point_and_twice() -> Result {
         assert!(rollback(&grid, both.clone())?.changes.is_empty());
     }
     Ok(())
+}
+
+#[test]
+fn plan_changes_include_inventories_and_display_transforms() {
+    let mut changes = Changes {
+        blocks: vec![Change {
+            pos: [1, 60, 2],
+            old: chest(b"occupied"),
+            new: Cell::plain(STONE),
+        }],
+        displays: vec![DisplayChange::Added(display(1, [1.5, 61., 2.5], 0.))],
+    };
+    let reviewed = changes.digest();
+    assert_eq!(reviewed, changes.clone().digest());
+    changes.blocks[0].old = chest(b"empty");
+    assert_ne!(reviewed, changes.digest());
+    changes.blocks[0].old = chest(b"occupied");
+    changes.displays[0] = DisplayChange::Added(display(1, [1.5, 61., 2.5], 90.));
+    assert_ne!(reviewed, changes.digest());
 }
 
 #[test]

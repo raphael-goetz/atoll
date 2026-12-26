@@ -146,17 +146,23 @@ item and the transform. The entry and the item come from the content registry
 that the map's dependencies pin, so a later release changes nothing in it.
 
 - **Build worlds.** `/build item <key>` gives a builder the item, and placing,
-  turning and removing work as above. A build world makes its records from the
+  turning and removing work as above. Build checks the furniture permission
+  stored in the pinned registry. Older packs without this field still show
+  existing pieces. Rebuild and pin a new pack to place more.
+  A build world makes its records from the
   placements when it opens, and
   [each save](../../crates/atoll-build/src/furniture.rs) writes them back
   together with the terrain. A placed model that is no possible piece, such as
   a tilted one, stays in the map unchanged. The build world does not show it.
   The same holds for a piece whose model in the pinned registry is no longer
   the one that was placed. `/build open` names those.
-- **Matches.** Every match on a published map shows the map's pieces. They are
-  scenery: solid, because the terrain holds their barriers, but nobody can
-  use, turn or remove them.
-- **Studio.** The [map preview](map-tiles.md) draws the same placements.
+- **Matches.** A release accepts only overworld furniture with the pinned
+  item, model and a transform that a match can restore. Pieces keep their
+  Build IDs. The server refuses to start with a missing or incompatible
+  piece. If other matches use all available actors, a piece waits for a slot.
+  The pieces are scenery. Nobody can use, turn or remove them.
+- **Studio.** The [map preview](map-tiles.md) can also draw standalone rigs
+  and transforms in drafts that cannot be released for a match.
 
 An owner is not part of a map. In a build world everybody who may build can
 change a piece. A map without a registry, or with one that has no furniture,

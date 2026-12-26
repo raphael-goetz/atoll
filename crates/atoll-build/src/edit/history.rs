@@ -99,9 +99,8 @@ pub fn redo(
     Ok(inverse)
 }
 
-/// What to write to be back before an edit of which any part may have
-/// happened. A block counts as written by its state and custom data alone: a
-/// container somebody filled during the edit still goes back.
+/// Reverse completed writes of an interrupted edit. Preserve intervening
+/// changes, including changes to container inventories.
 pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
     let mut inverse = Inverse::default();
     for Change { pos, old, new } in edit.blocks {
@@ -109,15 +108,7 @@ pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
         if view.same(&now, &old) {
             continue;
         }
-        let custom =
-            |cell: &super::Cell| cell.extra.as_ref().and_then(|extra| extra.custom.clone());
-        // The state is written before the block entity, and the custom data of
-        // all chunks is saved later than the blocks. A crash can leave either
-        // value of each, or a custom block's carrier without its data.
-        let ours = [&old, &new].iter().any(|cell| {
-            cell.state == now.state && (custom(&now).is_none() || custom(cell) == custom(&now))
-        });
-        if ours {
+        if view.same(&now, &new) {
             inverse.changes.blocks.push(Change {
                 pos,
                 old: now,
@@ -130,11 +121,11 @@ pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
     for change in edit.displays {
         let present = present(view, change.display())?;
         match (change, present) {
-            // The engine cannot take a stack apart and put it back.
-            (DisplayChange::Added(added), Some(now)) if now.stacked => {
+            (DisplayChange::Added(added), Some(now))
+                if now.stacked || !same_display(&now, &added) =>
+            {
                 inverse.conflicts.push(Conflict::Display(added.id));
             }
-            // Whatever became of the copy, it did not exist before.
             (DisplayChange::Added(_), Some(now)) => {
                 inverse.changes.displays.push(DisplayChange::Removed(now));
             }
