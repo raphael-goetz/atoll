@@ -1,6 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::SocketAddr,
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -20,12 +24,74 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION, PackStore};
+use crate::{
+    Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION, PackStore, Reception,
+};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 type Reader = FrameReader<BufReader<Input>>;
 type Writer = FrameWriter<Output>;
+
+/// Shared with the bot handle, which reads it while the socket task counts.
+#[derive(Default)]
+pub(super) struct Received {
+    packets: AtomicU64,
+    undecoded: AtomicU64,
+    undecoded_positions: AtomicU64,
+    /// Undecoded packets by name, since the last [`Received::take_undecoded`].
+    kinds: Mutex<BTreeMap<&'static str, u64>>,
+}
+
+/// Names of the play packets that a server sends, from the pinned packet table.
+static NAMES: LazyLock<HashMap<i32, &'static str>> = LazyLock::new(|| {
+    #[derive(serde::Deserialize)]
+    struct Table<'a> {
+        #[serde(borrow)]
+        clientbound: HashMap<&'a str, HashMap<&'a str, i32>>,
+    }
+    let table = include_str!("../../../vendor/pumpkin/assets/packets.json");
+    serde_json::from_str::<Table<'static>>(table)
+        .ok()
+        .and_then(|mut table| table.clientbound.remove("play"))
+        .into_iter()
+        .flatten()
+        .map(|(name, id)| (id, name))
+        .collect()
+});
+
+/// The name of a play packet, or `unknown` for an ID outside the table.
+fn packet_name(mut packet: &[u8]) -> &'static str {
+    atoll_wire::read_varint(&mut packet)
+        .ok()
+        .and_then(|id| NAMES.get(&id).copied())
+        .unwrap_or("unknown")
+}
+
+impl Received {
+    pub(super) fn read(&self) -> Reception {
+        Reception {
+            packets: self.packets.load(Relaxed),
+            undecoded: self.undecoded.load(Relaxed),
+            undecoded_positions: self.undecoded_positions.load(Relaxed),
+        }
+    }
+
+    pub(super) fn take_undecoded(&self) -> BTreeMap<&'static str, u64> {
+        std::mem::take(&mut *self.kinds.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn refuse(&self, packet: &[u8]) {
+        // The name comes first, so that nobody sees a count without it.
+        let mut kinds = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        *kinds.entry(packet_name(packet)).or_default() += 1;
+        drop(kinds);
+        self.undecoded.fetch_add(1, Relaxed);
+        if atoll_wire::is_position_sync(packet) {
+            self.undecoded_positions.fetch_add(1, Relaxed);
+        }
+    }
+}
 
 async fn encrypt(
     reader: &mut Reader,
@@ -80,7 +146,9 @@ async fn login(
             serverbound::transfer_handshake(transfer.host, addr.port(), options.protocol)?
         }
         None => {
-            serverbound::login_handshake(&addr.ip().to_string(), addr.port(), options.protocol)?
+            let address = addr.ip().to_string();
+            let host = options.host.as_deref().unwrap_or(&address);
+            serverbound::login_handshake(host, addr.port(), options.protocol)?
         }
     };
     writer.write(handshake).await?;
@@ -157,6 +225,7 @@ pub(super) async fn connect(
     let mut play = Play::new(writer, updates, location);
     play.observe_effects = options.observe_effects;
     play.observe_chunks = options.observe_chunks;
+    play.observe_blocks = options.observe_blocks;
     play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
     play.pack_delay = options.pack_delay;
@@ -166,10 +235,12 @@ pub(super) async fn connect(
     play.auto_respawn = options.auto_respawn;
     play.locale = options.locale;
     play.settings = ClientSettings {
+        view_distance: options.view_distance,
         chat_mode: options.chat_mode,
         text_filtering: options.text_filtering,
     };
     let first_batch = play.first_batch.subscribe();
+    let received = play.received.clone();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
     let (actions, requests) = mpsc::channel(16);
@@ -194,6 +265,7 @@ pub(super) async fn connect(
         sneaking: false.into(),
         actions,
         events,
+        received,
         task,
     })
 }
@@ -243,6 +315,8 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    observe_blocks: bool,
+    received: Arc<Received>,
     observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     pack_delay: Duration,
@@ -276,6 +350,8 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            observe_blocks: false,
+            received: Arc::default(),
             observe_sounds: false,
             pack_responses: Default::default(),
             pack_delay: Duration::ZERO,
@@ -546,6 +622,17 @@ impl Play {
     }
 
     fn decode(&mut self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+        self.received.packets.fetch_add(1, Relaxed);
+        match self.interpret(bytes) {
+            Err(_) if self.lenient => {
+                self.received.refuse(bytes);
+                Ok(PlayPacket::Other)
+            }
+            result => result,
+        }
+    }
+
+    fn interpret(&mut self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
         use atoll_wire::migration::{Notice, observe};
         if let Some(notice) = observe(bytes)? {
             self.emit(match notice {
@@ -557,39 +644,27 @@ impl Play {
             });
             return Ok(PlayPacket::Other);
         }
-        match atoll_wire::hud::decode(bytes) {
-            Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(hud) = atoll_wire::hud::decode(bytes)? {
+            self.emit(BotEvent::Hud(hud));
         }
-        if self.observe_sounds {
-            match atoll_wire::sounds::decode(bytes) {
-                Ok(Some(sound)) => self.emit(BotEvent::Heard(sound)),
-                Err(error) if !self.lenient => return Err(error),
-                _ => {}
-            }
+        if self.observe_sounds
+            && let Some(sound) = atoll_wire::sounds::decode(bytes)?
+        {
+            self.emit(BotEvent::Heard(sound));
         }
-        match atoll_wire::player::decode(bytes) {
-            Ok(Some(player)) => self.emit(BotEvent::Player(player)),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(player) = atoll_wire::player::decode(bytes)? {
+            self.emit(BotEvent::Player(player));
         }
-        match atoll_wire::figures::decode(bytes) {
-            Ok(Some(packet)) => self.figure(packet),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(packet) = atoll_wire::figures::decode(bytes)? {
+            self.figure(packet);
         }
-        match atoll_wire::menus::decode(bytes) {
-            Ok(Some(window)) => self.emit(BotEvent::Window(window)),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(window) = atoll_wire::menus::decode(bytes)? {
+            self.emit(BotEvent::Window(window));
         }
-        let packet = match decode_play(bytes) {
-            Err(_) if self.lenient => PlayPacket::Other,
-            result => result?,
-        };
+        let packet = decode_play(bytes)?;
+        let blocks = self.observe_chunks || self.observe_blocks;
         if matches!(packet, PlayPacket::Other)
-            && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
+            && let Some(event) = super::terrain::observe(bytes, self.observe_chunks, blocks)?
         {
             self.emit(event);
         }
@@ -659,6 +734,7 @@ impl Play {
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".
+                self.emit(BotEvent::Died);
                 self.writer.write(serverbound::respawn()?).await?;
                 self.loaded = false;
             }
@@ -809,6 +885,7 @@ mod tests {
         let settings = ClientSettings {
             chat_mode: ChatMode::Commands,
             text_filtering: true,
+            ..ClientSettings::default()
         };
         play.settings = settings;
         play.pack_responses = vec![
@@ -880,6 +957,48 @@ mod tests {
             }
         }
         assert_eq!(events.try_recv()?, BotEvent::KeepAlive);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lenient_bot_counts_what_it_cannot_decode() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (client, _peer) = tokio::io::duplex(4096);
+        let (updates, _events) = broadcast::channel(8);
+        let mut play = Play::new(
+            Writer::new(Box::new(client)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        // An acknowledgement (5) without its sequence number.
+        assert!(play.decode(&[5]).is_err());
+        play.lenient = true;
+        assert!(matches!(play.decode(&[5])?, PlayPacket::Other));
+        assert!(matches!(play.decode(&[5, 1])?, PlayPacket::Other));
+        let seen = play.received.read();
+        assert_eq!((seen.packets, seen.undecoded), (3, 1));
+        assert_eq!(seen.undecoded_positions, 0);
+        // A teleport whose body is cut off after its ID.
+        let id = (0..=127).find(|id| atoll_wire::is_position_sync(&[*id]));
+        let id = id.ok_or("no position packet")?;
+        assert!(matches!(play.decode(&[id])?, PlayPacket::Other));
+        let seen = play.received.read();
+        assert_eq!((seen.undecoded, seen.undecoded_positions), (2, 1));
+        // A movement in several steps: entity 9, one step, not on the ground.
+        let id = (0..=127).find(|id| packet_name(&[*id]) == "move_entity_pos");
+        let id = id.ok_or("no movement packet")?;
+        let stepped = [id, 9, 2, 0, 1, 0, 2, 0, 3];
+        assert!(matches!(play.decode(&stepped)?, PlayPacket::Other));
+        assert_eq!(
+            play.received.take_undecoded(),
+            BTreeMap::from([
+                ("block_changed_ack", 1),
+                ("move_entity_pos", 1),
+                ("player_position", 1)
+            ])
+        );
+        assert_eq!(play.received.take_undecoded(), BTreeMap::new());
+        assert_eq!(packet_name(&[0xff, 0x7f]), "unknown");
         Ok(())
     }
 

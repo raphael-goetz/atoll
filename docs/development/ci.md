@@ -40,6 +40,11 @@ the version in all three workflow files, plus the fixes for what the newer
 Clippy reports. Local work follows `rust-toolchain.toml`, which selects
 stable, so `rustc --version` can differ from the CI version.
 
+[bench.yml](../../.github/workflows/bench.yml) runs on manual dispatch only,
+until a baseline is committed. It compares the work counters and memory of every
+server distro at 20 bots with that baseline, see
+[Benchmarks per distro](../architecture/benchmarks.md#check-a-run-against-the-baseline).
+
 ## Run the checks locally
 
 Start at the repository root with rustup. Keep an existing `CARGO_TARGET_DIR`

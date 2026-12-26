@@ -76,13 +76,25 @@ pub enum ChatMode {
 }
 
 /// The settings of [`client_information_with`] that a test varies.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientSettings {
+    /// View radius in chunks. Servers send the smaller one of this and their own.
+    pub view_distance: i8,
     /// The player's chat visibility.
     pub chat_mode: ChatMode,
     /// Ask for filtered text. A real client copies this from the profanity
     /// filter of the Microsoft account.
     pub text_filtering: bool,
+}
+
+impl Default for ClientSettings {
+    fn default() -> Self {
+        Self {
+            view_distance: 4,
+            chat_mode: ChatMode::default(),
+            text_filtering: false,
+        }
+    }
 }
 
 /// [`client_information`] with this language, such as `de_de`, and settings,
@@ -94,7 +106,7 @@ pub fn client_information_with(
 ) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
         locale,
-        view_distance: 4,
+        view_distance: settings.view_distance,
         chat_mode: VarInt(settings.chat_mode as i32),
         chat_colors: true,
         skin_parts: 0x7f,

@@ -78,6 +78,9 @@ pub struct BotOptions {
     pub name: String,
     /// Language of the client, such as `de_de`.
     pub locale: String,
+    /// Address that the client says it connects to, by which a proxy chooses
+    /// where to send it. `None` names the IP address of the connection.
+    pub host: Option<String>,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
     /// Report effects and absolute entity moves, including camera targets.
@@ -88,6 +91,8 @@ pub struct BotOptions {
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Include block changes in the event stream without the terrain packets.
+    pub observe_blocks: bool,
     /// Report every sound packet as [`BotEvent::Heard`]. Off by default
     /// because worlds with mobs send many.
     pub observe_sounds: bool,
@@ -108,8 +113,12 @@ pub struct BotOptions {
     /// connections to see what a player who comes back downloads again.
     pub pack_store: Option<PackStore>,
     /// Treat play packets that fail to decode as unobserved instead of
-    /// closing the connection. Load runs against other servers use this.
+    /// closing the connection. Load runs against other servers use this and
+    /// watch [`Reception::undecoded`].
     pub lenient: bool,
+    /// View radius in chunks that the client asks for. The server sends the
+    /// smaller one of this and its own.
+    pub view_distance: i8,
     /// Respawn as soon as the bot dies. Without it a dead bot stays on the
     /// death screen until [`Bot::respawn`].
     pub auto_respawn: bool,
@@ -126,16 +135,19 @@ impl Default for BotOptions {
         Self {
             name: "AtollBot".into(),
             locale: "en_us".into(),
+            host: None,
             protocol: PROTOCOL_VERSION,
             observe_effects: false,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            observe_blocks: false,
             observe_sounds: false,
             pack_responses: Vec::new(),
             pack_delay: Duration::ZERO,
             load_delay: Duration::ZERO,
             pack_store: None,
             lenient: false,
+            view_distance: 4,
             auto_respawn: true,
             text_filtering: false,
             chat_mode: ChatMode::Enabled,
@@ -183,6 +195,18 @@ pub enum BotError {
     /// The background socket task failed to join.
     #[error("bot task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+}
+
+/// What one connection received in play so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reception {
+    /// Play packets of any kind.
+    pub packets: u64,
+    /// Packets that a [`BotOptions::lenient`] bot could not decode.
+    pub undecoded: u64,
+    /// Undecoded packets that carried a position. The bot could not confirm it,
+    /// so the server ignores its movement from then on.
+    pub undecoded_positions: u64,
 }
 
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
@@ -252,7 +276,7 @@ pub enum BotEvent {
     },
     /// The server processed block actions up through this sequence number.
     BlockAck(i32),
-    /// Block states as sent, when chunk observation is enabled.
+    /// Block states as sent, when chunk or block observation is enabled.
     BlocksChanged {
         /// True for a section update, false for a single block update.
         section: bool,
@@ -266,6 +290,8 @@ pub enum BotEvent {
         /// Source position in blocks.
         position: [f64; 3],
     },
+    /// The bot died and asked to respawn. The next position is its respawn.
+    Died,
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -375,6 +401,7 @@ pub struct Bot {
     sneaking: AtomicBool,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
+    received: std::sync::Arc<session::Received>,
     task: JoinHandle<Result<(), BotError>>,
 }
 
@@ -458,6 +485,17 @@ impl Bot {
     /// Most recent local move or server correction. Use the engine for authoritative checks.
     pub fn position(&self) -> [f64; 3] {
         *self.position.borrow()
+    }
+
+    /// Packet and teleport counts, including those of the login and every switch.
+    pub fn reception(&self) -> Reception {
+        self.received.read()
+    }
+
+    /// Packets that a [`BotOptions::lenient`] bot could not decode since the last
+    /// call, by their name in the packet table.
+    pub fn take_undecoded(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        self.received.take_undecoded()
     }
 
     /// Read the buffered event stream directly. A slow reader receives a lag error.

@@ -326,9 +326,21 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
+/// The time of writing, for the end of the stats file. A reader divides by the
+/// time between two files, not between two reads.
+fn written() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "# TYPE atoll_stats_written_seconds gauge\natoll_stats_written_seconds {:.3}\n",
+        now.as_secs_f64()
+    )
+}
+
 fn write_stats(path: &Path, text: &str) {
     let staging = path.with_extension("tmp");
-    if fs::write(&staging, text)
+    if fs::write(&staging, format!("{text}{}", written()))
         .and_then(|()| fs::rename(&staging, path))
         .is_err()
     {

@@ -1,0 +1,64 @@
+name: Benchmarks
+
+# The regression gate for work counters and memory. Hosted runners are
+# shared machines, so CPU and tick times are recorded but never gated here. See
+# docs/architecture/benchmarks.md for the gate on a quiet machine.
+#
+# Manual start only: there is no committed baseline yet, so a nightly run would
+# cost a release build and gate nothing. Add a schedule with the baseline.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  distros:
+    name: Distros at 20 bots
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
+      - name: Measure and compare with the committed baseline
+        # Until the first baseline is recorded on the quiet machine there is
+        # nothing to compare with. The run then says so instead of passing quietly.
+        run: |
+          baseline=docs/architecture/benchmarks/distros-baseline.json
+          if [ -f "$baseline" ]; then
+            cargo xtask bench --suite distros --bots 20 --check "$baseline" --gate work,memory
+          else
+            echo "::warning::$baseline does not exist yet, so nothing was gated"
+            cargo xtask bench --suite distros --bots 20
+          fi
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f target/atoll-bench/summary.md ]; then
+            cat target/atoll-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-results
+          path: |
+            target/atoll-bench/results.jsonl
+            target/atoll-bench/summary.md
+          if-no-files-found: warn

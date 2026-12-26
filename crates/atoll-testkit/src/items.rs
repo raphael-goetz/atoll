@@ -57,6 +57,12 @@ impl Bot {
         .await
     }
 
+    /// Ask a creative server to put `count` stone blocks in a window slot.
+    pub async fn creative_block(&self, slot: i16, count: u8) -> Result<(), BotError> {
+        self.send(items::creative_block(slot, count)?, Change::None)
+            .await
+    }
+
     /// Use the item in the main hand (0) or off hand (1) without a block target.
     pub async fn use_item(&self, hand: i32, sequence: i32) -> Result<(), BotError> {
         self.use_item_facing(hand, sequence, 0.0, 0.0).await

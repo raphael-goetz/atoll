@@ -612,6 +612,7 @@ mod tests {
                     let settings = ClientSettings {
                         chat_mode,
                         text_filtering,
+                        ..ClientSettings::default()
                     };
                     let packet = serverbound::client_information_with("en_us", settings, in_play)?;
                     state.observe(&packet, in_play)?;

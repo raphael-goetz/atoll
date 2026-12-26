@@ -273,6 +273,13 @@ pub(crate) fn component(input: &mut &[u8]) -> Result<String, WireError> {
         .get_text())
 }
 
+/// Whether a play packet moves the client, even if its body does not decode. A
+/// server ignores the movement of a client that does not confirm such a packet.
+#[must_use]
+pub fn is_position_sync(mut packet: &[u8]) -> bool {
+    read_varint(&mut packet).is_ok_and(|id| PacketId(id) == id::PLAYER_POSITION)
+}
+
 /// Read a clientbound play packet, including its ID, after removing frame headers.
 ///
 /// Only observed fields are decoded. World settings after the login ID and

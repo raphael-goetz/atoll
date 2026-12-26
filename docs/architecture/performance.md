@@ -1,11 +1,15 @@
 # Performance: CPU under play-like load
 
-This page records where Atoll spends CPU while bots play, how that compares
-with Paper under the same load, and which CPU work should come next. It is the
-first part of roadmap step 30. **All timings here are provisional**: they come
-from a shared development machine while other agents were compiling. The
-counters (packets, compressions, socket writes) do not depend on machine noise.
-The orchestrator repeats the reference run in a quiet window.
+This page records where Atoll spends CPU while bots play, how that compared
+with Paper under the same load, and which CPU work should come next.
+
+**The timings on this page are superseded.** They come from one provisional run
+on a shared development machine while other agents were compiling, before the
+changes under [Implementation status](#implementation-status). New memory, CPU
+and tick numbers per distro follow in [Benchmarks per distro](benchmarks.md)
+after a run on a quiet machine. The analysis of the counters (packets,
+compressions, socket writes) still explains the design, for the build it was
+made with. They varied between the two rounds too.
 
 ## Reference run
 
@@ -21,15 +25,17 @@ cargo xtask bench --scenarios atoll,paper,atoll-proxy --bots 20,100 --repeat 3 \
 Without `--java` and `--paper-dir`, use `--scenarios atoll,atoll-proxy`. The
 driver writes `target/atoll-bench/results.jsonl` (one JSON record per run) and
 `target/atoll-bench/summary.md` (median and min–max per scenario, bot count and
-process). Add `--profile` for a separate run that records a macOS `sample`
-profile of every process. `atoll-bench --help` lists the load options.
+process). Add `--profile` for a separate run that also profiles every process,
+with `sample` on macOS or `perf` on Linux where it is installed and works without
+root. `atoll-bench --help` lists the load options.
 
 ## Method
 
 **Harness.** `atoll-bench` (`crates/atoll-testkit/src/bin/atoll-bench/`) starts
 the processes under test as separate OS processes, connects the testkit's bots
 and measures each process from the outside. The bots run in the driver process
-on four Tokio workers.
+on four Tokio workers. On Linux, `--server-cpus` and `--bot-cpus` keep both on
+[separate CPUs](benchmarks.md#separate-cpus).
 
 **Scenarios.**
 
@@ -38,11 +44,17 @@ on four Tokio workers.
 | `atoll` | one `atoll-server` | the server, offline mode |
 | `atoll-proxy` | `atoll-proxy` plus two `atoll-server` replicas, `lobby` and `arena`, with modern forwarding | the proxy, offline mode, client compression threshold 256 |
 | `paper` | Paper 26.4.1 | the server, offline mode |
-| `velocity` | Velocity in front of Paper | Velocity (implemented, not yet measured) |
+| `velocity` | Velocity in front of two Paper servers, `lobby` and `arena`, with modern forwarding | Velocity, offline mode, client compression threshold 256 (not yet measured) |
+| `velocity-fast` | The same with Velocity at compression level 1 | An extra row, not part of the main comparison (not yet measured) |
 
-All Atoll and Paper servers in a comparison use the same settings: the vanilla
-superflat preset, view distance 4, simulation distance 4, offline mode,
-compression threshold 256, loopback only. The bots ask for view distance 4.
+All Atoll and Paper servers in a comparison use the vanilla superflat preset,
+view distance 4, simulation distance 4, offline mode and loopback only. The bots
+ask for view distance 4. The
+[settings that differ](#settings-that-differ) are listed below.
+`--view-distance` sets another value for the servers and the bots of both sides.
+Every table of the comparison names the value in its caption. Four chunks leave
+out most of the terrain cost: a player at 10 chunks holds 441 chunks instead of
+81, with the memory, the chunk packets and the ticking area that go with it.
 Bots stay inside their arenas, so the terrain they see is generated during
 the joins and the warm-up, before the window. The proxy scenario uses the same flat terrain on both
 replicas, because the void lobby and arena distros kick walking bots for
@@ -69,10 +81,13 @@ floating.
 **Measurements**, per process, over the window between two snapshots taken
 after the joins and the warm-up:
 
-- CPU: user and system seconds from `ps -o utime,stime`. CPU ms per
+- CPU: user and system seconds from `ps -o utime,stime` on macOS and from
+  `/proc/<pid>/stat` on Linux. CPU ms per
   player-second is (Δuser + Δsys) / Σ(connected bots, sampled every second).
   `cores` is the CPU time divided by the window length.
-- Memory: resident set size at the end of the window.
+- Memory: resident set size at the end of the window. For Paper and Velocity
+  this is mostly the heap chosen for them: `-Xms` equals `-Xmx`, and
+  `AlwaysPreTouch` touches all of it at the start.
 - Ticks (Atoll): p50, p95 and p99 of the whole tick from the new
   `atoll_tick_work_seconds` histogram (64 geometric buckets in 20 % steps from
   20 µs, linear interpolation inside a bucket). Paper: `/mspt` over RCON (mean,
@@ -84,13 +99,17 @@ after the joins and the warm-up:
   so their read counters are the server's packets and bytes out.
 - Processes write their counters to the file named by `ATOLL_STATS_FILE`
   twice a second (`crates/atoll-proxy/src/main.rs`,
-  `crates/atoll-server/src/lib.rs`). Nothing is written without the variable.
+  `crates/atoll-server/src/lib.rs`), with the time of writing. Counters are
+  divided by the time between two files. Nothing is written without the variable.
 
 **Hardware.** Apple M1 (4 performance and 4 efficiency cores), 16 GB RAM,
 macOS. The scheduler can move a process between core types, which changes CPU
 time per unit of work; the spread over repeated, interleaved runs shows it.
 
-## Results (provisional)
+## Results (provisional, superseded)
+
+Kept as the reference for the analysis below. Do not quote these timings, see
+[Benchmarks per distro](benchmarks.md#results).
 
 Two interleaved rounds per scenario and bot count, 30 s warm-up after the joins,
 30 s window, the default mix. CPU cells give the median and, in brackets, the
@@ -251,12 +270,13 @@ aarch64 (SHA-256 verified), default Paper configuration with these
 `white-list=false` (Paper 26.4.1 defaults to an empty whitelist),
 `level-type=minecraft:flat`, `generate-structures=false`, `spawn-protection=0`,
 `view-distance=4`, `simulation-distance=4`, `max-players=500`,
-`network-compression-threshold=256`, `difficulty=peaceful`, `enable-rcon=true`.
+`network-compression-threshold=256` (`-1` behind Velocity), `difficulty=peaceful`,
+`enable-rcon=true`.
 The bundled spark profiler stayed on, as shipped. JVM: Aikar's G1 flags with
 `-Xms2G -Xmx2G` (`java_flags` in `crates/atoll-testkit/src/bin/atoll-bench/main.rs`).
 Paper's player tracking range is 128 blocks (`entities.tracking-range.player` in `paper-world-defaults.yml`); whether the view distance caps it was not checked.
 Atoll used the same terrain preset (vanilla `minecraft:flat`), distances,
-threshold and bot load. One difference remains: Atoll has no difficulty setting
+threshold and bot load. One difference in this run: Atoll has no difficulty setting
 and ran at Pumpkin's default, normal, where Paper ran peaceful; Atoll's natural
 spawner was 4.0 % of its server CPU samples.
 
@@ -266,7 +286,49 @@ download the newest build listed at
 check its SHA-256, install the Temurin release that Paper's version record asks
 for, write the properties above and `eula=true`, and start Paper once so that it
 fetches the Mojang server jar and generates the world. Pass the JDK and the
-directory with `--java` and `--paper-dir`.
+directory with `--java` and `--paper-dir`, and the RCON password in a file with
+`--rcon-password-file`.
+
+**The next comparison** uses a warm-up of 90 seconds and a window of 60 seconds
+for every scenario, so the tick rates of Atoll and Paper cover the same minute. It
+runs `atoll` against `paper`, and `atoll-proxy` against
+`velocity`, on the machine described in
+[Benchmarks per distro](benchmarks.md#results), with Paper 26.4.1 build 80,
+Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses
+the same heaps: `-Xms2G -Xmx2G` for each Paper server (`--paper-heap 2G`) and
+`-Xms512M -Xmx512M` for Velocity. `--steps` adds the 100-bot step to the running
+servers, so Java code is warm for longer. The command is in the
+[table of all runs](benchmarks.md#every-run). Its results follow, under the caption
+"View and simulation distance 4 on both sides. Terrain cost at larger distances
+is not part of this comparison."
+
+### Settings that differ
+
+Each side runs the way its own documentation recommends for a proxy on the same
+host. The driver sets these values in its copy of the prepared directory, so they
+do not depend on what was prepared.
+
+| Setting | Atoll | Paper and Velocity |
+|---|---|---|
+| Server to client, without a proxy | Compressed from 256 bytes at zlib level 4, the engine's default | Compressed from 256 bytes at Paper's default level |
+| Server to proxy | Uncompressed: the server offers no compression to forwarded logins | Uncompressed: `network-compression-threshold=-1` |
+| Proxy to client | Compressed from 256 bytes at zlib level 1, which is fixed | Compressed from 256 bytes at Velocity's default level (`compression-level = -1`, zlib's 6) |
+| Difficulty | Normal, because there is no setting. The spawner runs and mobs can appear | `peaceful`, so no hostile mobs |
+| World | Generated at the start of every session and saved | The same, from a copy without a world |
+| Memory | Grows with use | A fixed heap, touched at the start: the memory column mostly shows the heap that was chosen |
+
+A higher level costs Velocity more CPU and sends fewer bytes, so compare the
+bytes per player-second next to the CPU. `velocity-fast` runs Velocity at level 1
+to show how much of the difference is the level. It is a separate row, because
+nobody runs Velocity that way by default.
+
+The driver expects fixed ports above its `--port-base`: 21 for the direct Paper
+server, 23 and 25 for the servers `lobby` and `arena` under
+`--paper-proxied-dir`, each with RCON on the next port, and 27 for Velocity in
+`--velocity-dir`. Turn off the connection throttle in `bukkit.yml` and the login
+and command rate limits in `velocity.toml`, because all bots come from one
+address. The two servers behind Velocity mirror the `atoll-proxy` scenario, so
+both proxies carry the same switches.
 
 **Results.** See the tables above. At 100 players in one shared view, Paper
 used 16.2 to 17.7 CPU ms per player-second and Atoll 7.3 to 10.7, about half.
@@ -307,7 +369,7 @@ noisy machine.
   `atoll up` the proxy and the control plane share one process. Measure it with
   servers reporting through node agents.
 - Velocity in front of Paper (second-priority comparison).
-- Distro defaults: the proxied scenario uses flat, generating worlds instead of
-  the void lobby and arena distros, whose flight check kicks walking bots.
+- The proxied scenario uses flat, generating worlds instead of the lobby and
+  arena distros. [Benchmarks per distro](benchmarks.md) measures those directly.
 - Server-side socket writes and compressions: Pumpkin has no such counters. The
   bots' read counters stand in for them in direct runs.

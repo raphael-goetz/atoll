@@ -6,6 +6,7 @@ mod block_writes;
 mod blocks;
 mod bots_tool;
 mod distros;
+mod edits;
 mod embedded;
 mod hitboxes;
 mod hud;
