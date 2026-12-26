@@ -50,11 +50,15 @@ fn info(options: &[(&str, &str)]) -> MatchInfo {
 }
 
 fn state(g: &Game) -> &Round {
-    g.game().round.as_ref().unwrap()
+    let Some(round) = g.game().round.as_ref() else {
+        panic!("The mock host did not start a round");
+    };
+    round
 }
 
 fn just_started(count: u32, options: &[(&str, &str)]) -> Game {
-    let mut g = Game::create(info(options)).unwrap();
+    let mut g = Game::create(info(options))
+        .unwrap_or_else(|error| panic!("Could not start the test manor. {error}"));
     for id in 1..=count {
         g.player_joined(Player {
             id,
