@@ -133,6 +133,35 @@ async fn expiry_within_one_minute_and_approved_pruning_keep_a_replacement() {
 }
 
 #[tokio::test]
+async fn the_limit_cannot_spend_an_object_that_the_incoming_backup_reuses() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    let mut config = settings(&path, &key, 2);
+    config["interval_minutes"] = json!(15);
+    host.change(&owner, "backup.configure", config.clone())
+        .await
+        .unwrap();
+    let file = host.store.data_dir().join("fixture");
+    let now = unix_now();
+    fs::write(&file, vec![1; 600_000]).unwrap();
+    atoll_ops::backups::tick(&host.store, now).unwrap();
+    fs::remove_file(&file).unwrap();
+    atoll_ops::backups::tick(&host.store, now + 3600).unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let before = repo.generations().unwrap();
+    config["retention"]["max_bytes"] = json!(repo.usage().unwrap() + 100_000);
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    fs::write(&file, vec![1; 600_000]).unwrap();
+    fs::write(file.with_file_name("extra"), vec![2; 300_000]).unwrap();
+    atoll_ops::backups::tick(&host.store, now + 7200).unwrap();
+    assert_eq!(repo.generations().unwrap(), before);
+}
+
+#[tokio::test]
 async fn moving_resets_attempts_but_an_alias_keeps_the_same_history() {
     let host = Host::new();
     let owner = host.client(OWNER);

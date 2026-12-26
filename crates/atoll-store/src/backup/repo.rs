@@ -4,11 +4,12 @@ pub(in crate::backup) mod directory;
 mod identity;
 mod objects;
 mod order;
+mod space;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, BufReader, ErrorKind, Read, Write},
+    io::{self, BufReader, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -284,7 +285,7 @@ impl Inventory {
 
     /// What [`Repository::prune`] would remove and keep.
     pub fn plan(&self, policy: &Retention, expiry: Option<Expiry>) -> PrunePlan {
-        self.plan_for(policy, expiry, None)
+        self.plan_for(policy, expiry, None, &BTreeMap::new())
     }
 
     fn plan_for(
@@ -292,6 +293,7 @@ impl Inventory {
         policy: &Retention,
         expiry: Option<Expiry>,
         incoming: Option<u64>,
+        pinned: &BTreeMap<String, u64>,
     ) -> PrunePlan {
         let pairs = self.generations.iter().map(|g| {
             (
@@ -310,7 +312,8 @@ impl Inventory {
                 .flat_map(|g| g.objects.iter().map(|o| (o.id.clone(), o.size)))
                 .collect()
         };
-        let held = objects(&kept);
+        let mut held = objects(&kept);
+        held.extend(pinned.clone());
         let manifests: u64 = removed.iter().map(|g| g.manifest).sum();
         let unused: u64 = objects(&removed)
             .iter()
@@ -450,7 +453,7 @@ fn world_of(entry: &Entry) -> Option<&str> {
 /// names. See [`source::TreeHash`].
 fn check_world(entries: &[Entry], world: &str, manifest: &str) -> Result<(), String> {
     let digest = source::current_checkpoint(manifest)
-        .ok_or_else(|| format!("{world}/.atoll/CURRENT: invalid manifest"))?;
+        .ok_or_else(|| "invalid checkpoint manifest".to_owned())?;
     let checkpoints = format!("{world}/.atoll/checkpoints/");
     let mut present = false;
     let mut tree = source::TreeHash::default();
@@ -465,29 +468,23 @@ fn check_world(entries: &[Entry], world: &str, manifest: &str) -> Result<(), Str
             }
             Some((name, inner)) if name == digest => inner,
             _ => {
-                return Err(format!(
-                    "{world}: holds files of another checkpoint than {digest}, which its manifest names"
-                ));
+                return Err("the world includes files of another checkpoint".into());
             }
         };
         let content = match entry.kind {
             Kind::Directory => None,
             _ => Some(
                 blake3::Hash::from_hex(&entry.digest)
-                    .map_err(|_| format!("{}: invalid content digest", entry.path))?,
+                    .map_err(|_| "invalid checkpoint content digest".to_owned())?,
             ),
         };
         tree.add(inner, content);
     }
     if !present {
-        return Err(format!(
-            "{world}: the files of checkpoint {digest}, which its manifest names, are missing"
-        ));
+        return Err("the checkpoint files are missing".into());
     }
     if tree.finish() != digest {
-        return Err(format!(
-            "{world}: the files do not match checkpoint {digest}, which its manifest names"
-        ));
+        return Err("the files do not match checkpoint contents".into());
     }
     Ok(())
 }
@@ -758,28 +755,13 @@ impl Repository {
         })
     }
 
-    /// Remove what a generation created at `incoming` would replace under the
-    /// policy, so that a repository at its storage limit can take it. The
-    /// newest generation stays, because the next backup may still fail.
-    /// Removes nothing when that would free less than `bytes`.
-    pub fn make_room(
-        &self,
-        policy: &Retention,
-        incoming: u64,
-        bytes: u64,
-    ) -> Result<PruneReport, BackupError> {
-        let plan = self.inventory()?.plan_for(policy, None, Some(incoming));
-        // Objects stay while a generation is unreadable, so space would too.
-        if plan.removed.is_empty() || !plan.unreadable.is_empty() || plan.bytes_freed < bytes {
-            return Ok(PruneReport::default());
-        }
-        let ids = plan.removed.into_iter().map(|g| g.id).collect();
-        self.remove(&ids, policy)
-    }
-
     /// Read what is in the repository once, to plan retention from it.
     pub fn inventory(&self) -> Result<Inventory, BackupError> {
         let _lease = self.read_lock()?;
+        self.inventory_locked()
+    }
+
+    fn inventory_locked(&self) -> Result<Inventory, BackupError> {
         let (manifests, unreadable) = self.complete()?;
         let dir = self.manifests()?;
         let generations = manifests
@@ -822,6 +804,15 @@ impl Repository {
         select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
     ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
+        self.delete_locked(policy, &BTreeMap::new(), select)
+    }
+
+    fn delete_locked(
+        &self,
+        policy: &Retention,
+        pinned: &BTreeMap<String, u64>,
+        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
+    ) -> Result<PruneReport, BackupError> {
         let (manifests, unreadable) = self.complete()?;
         let keep = select(&manifests);
         if keep.len() < manifests.len()
@@ -836,7 +827,7 @@ impl Repository {
             unreadable,
             ..PruneReport::default()
         };
-        let mut referenced = BTreeSet::new();
+        let mut referenced: BTreeSet<_> = pinned.keys().cloned().collect();
         for manifest in &manifests {
             if keep.contains(manifest.id.as_str()) {
                 report.kept.push(manifest.id.clone());
@@ -846,7 +837,6 @@ impl Repository {
         // Manifests go first, so an interruption leaves only unreferenced
         // objects behind, which the next prune removes.
         let generations = self.manifests()?;
-
         for manifest in &manifests {
             if !keep.contains(manifest.id.as_str()) {
                 let name = format!("{}.json", manifest.id);
@@ -863,7 +853,6 @@ impl Repository {
         report.over_limit = policy.max_bytes.is_some_and(|max| report.bytes_held > max);
         Ok(report)
     }
-
     /// Restore a generation (the newest when `id` is `None`) into an empty or
     /// absent directory. Needs no running service. On failure the target is
     /// emptied again and the error names every damaged object or path.
@@ -1132,12 +1121,15 @@ struct Writer<'a> {
     repo: &'a Repository,
     dedup: &'a [u8; KEY_LEN],
     created: Vec<objects::Created>,
+    publishing: bool,
+    data: &'a Path,
+    policy: Option<&'a Retention>,
+    spill: space::Spill,
     referenced: BTreeMap<String, u64>,
     base: u64,
     added: u64,
-    /// Bytes past the limit. From the first object that does not fit, the run
-    /// only counts what it would add, so that the error names the full size.
-    /// It never writes a generation then.
+    /// Bytes still needed. After the first object that does not fit, measure
+    /// the remainder and stage the ciphertext if retention can make room.
     counted: u64,
     limit: Option<u64>,
     /// Told each path right before its content is read.
@@ -1171,11 +1163,8 @@ impl Writer<'_> {
                 Err(error) => return Err(error.into()),
             };
             let size = sealed.len() as u64;
-            if !intact && (self.counted > 0 || self.check_limit(size).is_err()) {
-                self.counted += size;
-            } else if !intact {
-                self.created.push(self.repo.put_object(&id, &sealed)?);
-                self.added += size;
+            if !intact {
+                self.write_or_count(&id, &sealed)?;
             }
             self.referenced.insert(id.clone(), size);
         }
@@ -1250,6 +1239,7 @@ impl Writer<'_> {
     fn world(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
         let referenced = self.referenced.clone();
         let counted = self.counted;
+        let staged = self.spill.position();
         let mut last = BackupError::DamagedSource("world checkpoint".into());
         for _ in 0..WORLD_ATTEMPTS {
             match self.world_once(world) {
@@ -1263,6 +1253,7 @@ impl Writer<'_> {
             // What was written stays and is found again. What was only counted
             // would be counted twice.
             self.counted = counted;
+            self.spill.rollback(staged, counted)?;
         }
         Err(last)
     }
@@ -1307,6 +1298,17 @@ impl Store {
         self.backup_observed(repo, options, &mut |_| ())
     }
 
+    /// Write under the retention policy. Make room only after sizing and
+    /// pinning the complete incoming generation under the repository lease.
+    pub fn backup_retained(
+        &self,
+        repo: &Repository,
+        options: &BackupOptions,
+        policy: &Retention,
+    ) -> Result<GenerationSummary, BackupError> {
+        self.backup_inner(repo, options, Some(policy), &mut |_| ())
+    }
+
     /// [`Self::backup`] that reports each path right before it reads the
     /// content. Tests change the source at an exact moment with it.
     #[doc(hidden)]
@@ -1314,6 +1316,16 @@ impl Store {
         &self,
         repo: &Repository,
         options: &BackupOptions,
+        observe: &mut dyn FnMut(&str),
+    ) -> Result<GenerationSummary, BackupError> {
+        self.backup_inner(repo, options, None, observe)
+    }
+
+    fn backup_inner(
+        &self,
+        repo: &Repository,
+        options: &BackupOptions,
+        policy: Option<&Retention>,
         observe: &mut dyn FnMut(&str),
     ) -> Result<GenerationSummary, BackupError> {
         let _lock = repo.lock()?;
@@ -1326,6 +1338,10 @@ impl Store {
             repo,
             dedup: &options.dedup_key,
             created: Vec::new(),
+            publishing: false,
+            policy,
+            data: self.data_dir(),
+            spill: space::Spill::default(),
             referenced: BTreeMap::new(),
             base: repo.usage()?,
             added: 0,
@@ -1340,6 +1356,9 @@ impl Store {
             .and_then(|result| result);
         match result {
             Ok(summary) => Ok(summary),
+            // A failed directory sync does not tell us whether the manifest
+            // became visible. Its objects stay for the next collection.
+            Err(error) if writer.publishing => Err(error),
             Err(error) => {
                 // Only objects this run created; existing generations keep theirs.
                 for id in &writer.created {
@@ -1358,19 +1377,12 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
-        let mut dump = tempfile::Builder::new()
-            .prefix(".backup-dump-")
-            .tempfile_in(data)
-            // About the data directory, not about space in the repository.
+        let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
-        let (store, required) = self.backup_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
-        let mut entries = vec![writer.entry(
-            STORE_ENTRY.into(),
-            Kind::Store,
-            None,
-            BufReader::new(dump.reopen()?),
-        )?];
-        drop(dump);
+        let (store, required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        dump.rewind()?;
+        let mut entries =
+            vec![writer.entry(STORE_ENTRY.into(), Kind::Store, None, BufReader::new(dump))?];
         let mut worlds = 0;
         for listed in source::collect(data)? {
             let item = match listed {
@@ -1413,15 +1425,16 @@ impl Store {
                 .collect(),
             worlds: Some(worlds),
             oldest_checkpoint: None,
-            checksum: None,
             key: recipient.wrap(&data_key)?,
             body: String::new(),
+            checksum: None,
         };
         let plain = Zeroizing::new(serde_json::to_vec(&body)?);
         manifest.body = encode_hex(&keys::seal(&data_key, NONCE, &manifest.aad(), &plain)?);
         let bytes = manifest.encoded()?;
-        writer.check_limit(bytes.len() as u64)?;
+        writer.finish_objects(created_at, bytes.len() as u64)?;
         writer.repo.reserve(manifest.sequence)?;
+        writer.publishing = true;
         directory::publish_new(&writer.repo.manifests()?, &format!("{id}.json"), &bytes)?;
         Ok(manifest.summary())
     }
@@ -1482,6 +1495,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_visible_manifest_keeps_its_objects_when_the_directory_sync_fails() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("control"))?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
+        let options = BackupOptions {
+            dedup_key: Zeroizing::new([7; KEY_LEN]),
+            max_bytes: None,
+            created_at: Some(1_000),
+        };
+        directory::FAIL_MANIFEST_SYNC.set(true);
+        assert!(matches!(
+            store.backup(&repo, &options),
+            Err(BackupError::Io(_))
+        ));
+        let manifests = repo.generations()?;
+        assert_eq!(manifests.len(), 1);
+        assert!(
+            repo.verify(&manifests[0].id, Some(&key))?
+                .problems
+                .is_empty()
+        );
+        repo.prune(&Retention::default(), None)?;
+        assert_eq!(repo.latest()?, manifests[0]);
+        Ok(())
+    }
+
     /// Rewrite a generation with one world file under another name, as an
     /// older version could have mixed two checkpoints. Every object, every
     /// digest and the seal stay valid.
@@ -1521,6 +1562,7 @@ mod tests {
             world.join(".atoll/CURRENT"),
             format!("generation = 1\ndigest = \"{digest}\"\n"),
         )?;
+        fs::write(world.join(".atoll/generation"), "1")?;
         let key = RecoveryKey::generate()?;
         let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
         let options = BackupOptions {
@@ -1543,7 +1585,7 @@ mod tests {
             matches!(&refused, Err(BackupError::Damaged(problems)) if *problems == report.problems)
         );
         // Refused before anything was written.
-        assert_eq!(fs::read_dir(&target)?.count(), 0);
+        assert!(!target.try_exists()?);
         Ok(())
     }
 }
