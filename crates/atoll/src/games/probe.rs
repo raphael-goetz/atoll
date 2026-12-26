@@ -20,14 +20,16 @@ use atoll_game_host::{BuildError, GameHost, GameManifest, HostPolicy, MatchStatu
 use atoll_ops::games::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Scenario, Step,
 };
-use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, RunningEngine};
+use atoll_pumpkin::{
+    CommandQueue, Distro, Engine, EngineConfig, MatchId, MatchTemplate, RunningEngine,
+};
 use atoll_server::games::MatchGames;
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
 use atoll_wire::{effects::Effect, hud::HudPacket, items::ItemPacket, sounds::SoundPacket};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::broadcast::error::RecvError,
+    sync::{broadcast::error::RecvError, watch},
     task::{JoinSet, block_in_place},
     time::{Instant, sleep},
 };
@@ -355,7 +357,8 @@ async fn host_round(
             timeline: Vec::new(),
         });
     }
-    let driver = games.spawn(server.commands());
+    let commands = server.commands();
+    let marker = uuid::Uuid::new_v4().to_string();
     let log = Log::new();
     let mut players = Vec::new();
     let status = || games.status(id).unwrap_or(MatchStatus::Running);
@@ -370,26 +373,28 @@ async fn host_round(
         let bot = Bot::connect(server.local_addr(), options)
             .await
             .context("connecting a bot")?;
-        players.push(Player::new(bot, name, log.clone()));
-        // Join in script order even on a slow server. A game can give the
-        // first player a special role, and hit targets use this same order.
-        let joined = Instant::now() + Duration::from_secs(10);
-        while games.with(id, |game| game.players().len()) < Some(players.len())
-            && status() == MatchStatus::Running
-        {
-            if Instant::now() >= joined {
-                driver.abort();
-                block_in_place(|| games.detach(id));
-                bail!("a bot did not join the match in time");
+        players.push(Player::new(bot, name, log.clone(), marker.clone()));
+        // Subscribe before the first join callback, in script order. A game
+        // can give the first player a special role, and hit targets use it.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while games.with(id, |game| game.players().len()) < Some(players.len())
+                && status() == MatchStatus::Running
+            {
+                games.step(&commands).await?;
             }
-            sleep(POLL).await;
-        }
+            anyhow::Ok(())
+        })
+        .await
+        .context("a bot did not join the match in time")??;
     }
     say(&Line::Progress(50))?;
     log.note(MomentKind::Transition, "round started");
     block_in_place(|| games.start_round(id));
-    // A round that breaks on its first ticks did not start.
-    sleep(Duration::from_secs(1)).await;
+    // The first step collects round-start effects. The next applies them to
+    // the engine. A selector such as `told` can now use the actual delivery.
+    games.step(&commands).await?;
+    games.step(&commands).await?;
+    observe_boundary(&commands, id, &marker, &mut players).await?;
     let (startup, limit) = match status() {
         MatchStatus::Running => (Check::pass("a server started a round with bots"), None),
         MatchStatus::Ended(reason) => {
@@ -397,6 +402,7 @@ async fn host_round(
             (Check::fail(fault.detail), fault.limit)
         }
     };
+    let driver = games.spawn(commands.clone());
     let played = match ticks {
         Some(ticks) if startup.passed => {
             let expected = Duration::from_millis(ticks.saturating_mul(50));
@@ -421,7 +427,13 @@ async fn host_round(
         _ => None,
     };
     driver.abort();
+    let _ = driver.await;
+    // The round can be sealed while its last effects are still pending.
+    // Apply those before detach replaces pending work with cleanup.
+    games.step(&commands).await?;
     block_in_place(|| games.detach(id));
+    games.step(&commands).await?;
+    observe_boundary(&commands, id, &marker, &mut players).await?;
     say(&Line::Progress(90))?;
     Ok(Served {
         startup,
@@ -429,6 +441,36 @@ async fn host_round(
         played,
         timeline: log.take(),
     })
+}
+
+/// Each bot receives this private marker after the game's packets on the
+/// same socket. Wait for its listener, including on an otherwise quiet bot.
+async fn observe_boundary(
+    commands: &CommandQueue,
+    id: MatchId,
+    marker: &str,
+    players: &mut [Player],
+) -> anyhow::Result<()> {
+    let marker = marker.to_owned();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (_, sent) = commands
+            .try_enqueue(move |ctx| ctx.broadcast_to_match(id, marker))?
+            .wait()
+            .await?;
+        if sent != players.len() {
+            bail!("a bot left the match before receiving the game's output");
+        }
+        for player in players {
+            player
+                .observed
+                .changed()
+                .await
+                .context("a bot stopped listening")?;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("a bot did not receive the game's output in time")?
 }
 
 /// Compare the sealed result with the expected winner.
@@ -560,6 +602,7 @@ impl Log {
 struct Player {
     bot: Bot,
     ears: Arc<Mutex<Ears>>,
+    observed: watch::Receiver<()>,
     listener: tokio::task::JoinHandle<()>,
 }
 
@@ -569,9 +612,18 @@ impl Drop for Player {
     }
 }
 
-/// Text that scripts can wait for and the corresponding on-screen or sound cue.
-fn notice(event: &BotEvent) -> Option<(MomentKind, &'static str, &str)> {
+/// Only an exact system marker acknowledges the boundary. It must not
+/// appear in the report or satisfy a guest message selector.
+fn notice<'a>(
+    event: &'a BotEvent,
+    marker: &str,
+    arrived: &watch::Sender<()>,
+) -> Option<(MomentKind, &'static str, &'a str)> {
     match event {
+        BotEvent::SystemMessage(text) if text == marker => {
+            arrived.send_replace(());
+            None
+        }
         BotEvent::SystemMessage(text) => Some((MomentKind::Message, "message", text)),
         BotEvent::Heard(SoundPacket::Play { name, .. }) => Some((MomentKind::Sound, "sound", name)),
         BotEvent::Hud(packet) => {
@@ -593,10 +645,11 @@ fn notice(event: &BotEvent) -> Option<(MomentKind, &'static str, &str)> {
 impl Player {
     /// Keep a private stream per bot. A title visible only to the second bot
     /// must neither disappear from the report nor unblock the first one.
-    fn new(mut bot: Bot, name: String, log: Log) -> Self {
+    fn new(mut bot: Bot, name: String, log: Log, marker: String) -> Self {
         log.register(bot.entity_id(), &name);
         let ears = Arc::new(Mutex::new(Ears::default()));
         let (heard, mut events) = (ears.clone(), bot.events().resubscribe());
+        let (arrived, observed) = watch::channel(());
         let listener = tokio::spawn(async move {
             let mut glowing = BTreeSet::new();
             loop {
@@ -630,9 +683,10 @@ impl Player {
                             MomentKind::Transition,
                             &format!("{name} was disconnected: {reason}"),
                         );
+                        break;
                     }
                     Ok(event) => {
-                        if let Some((kind, label, text)) = notice(&event) {
+                        if let Some((kind, label, text)) = notice(&event, &marker, &arrived) {
                             log.note(kind, &format!("{label} to {name}: {text}"));
                             heard
                                 .lock()
@@ -640,7 +694,13 @@ impl Player {
                                 .push(text);
                         }
                     }
-                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        log.note(
+                            MomentKind::Transition,
+                            &format!("{name} missed game output"),
+                        );
+                        break;
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -648,6 +708,7 @@ impl Player {
         Self {
             bot,
             ears,
+            observed,
             listener,
         }
     }
@@ -682,6 +743,9 @@ impl Player {
                 }
             }
             Act::Hear { text } => loop {
+                if self.observed.has_changed().is_err() {
+                    return Err(BotError::Closed);
+                }
                 {
                     let mut ears = self.ears.lock().unwrap_or_else(PoisonError::into_inner);
                     if ears.hear(text) {
@@ -786,6 +850,20 @@ async fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_private_system_marker_acknowledges_delivery() {
+        let (arrived, mut observed) = watch::channel(());
+        let packet = |event: &BotEvent| notice(event, "marker", &arrived).is_some();
+        assert!(packet(&BotEvent::Hud(HudPacket::Title("marker".into()))));
+        assert!(packet(&BotEvent::SystemMessage("a marker".into())));
+        for _ in 0..2 {
+            assert!(matches!(observed.has_changed(), Ok(false)));
+            assert!(!packet(&BotEvent::SystemMessage("marker".into())));
+            assert!(matches!(observed.has_changed(), Ok(true)));
+            drop(observed.borrow_and_update());
+        }
+    }
 
     #[test]
     fn the_server_timeline_names_both_the_subject_and_the_viewer() {
