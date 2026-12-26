@@ -746,11 +746,9 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
         .store
         .read(|tx| crate::assets::bindings(tx, &site.scope))?;
     let mut files = available(snapshot, library);
-    let bindings = files
-        .iter()
-        .map(|(key, digest)| Ok((key.clone(), asset_hash(*digest)?)))
-        .collect::<Result<_, ApiError>>()?;
-    let mut content = match site.cms.hud_content(&snapshot.entries, bindings) {
+    // The entries come first. Which file each of them may use depends on what
+    // they name, so only the compiler below compares the two.
+    let mut content = match site.cms.pack_content(&snapshot.entries) {
         Ok(content) => content,
         Err(e) if e.code == ErrorCode::InvalidInput => {
             let entry = e.details["id"].as_str().and_then(|id| id.parse().ok());
@@ -763,6 +761,10 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
         }
         Err(e) => return Err(e),
     };
+    content.assets = files
+        .iter()
+        .map(|(key, digest)| Ok((key.clone(), asset_hash(*digest)?)))
+        .collect::<Result<_, ApiError>>()?;
     // An entry names its own files with their digests. One that somebody
     // replaced in the library stays what it was in an unchanged entry. A pack
     // holds only one file per path, so entries that share it must agree. If
