@@ -51,8 +51,8 @@ pub struct GameMatch {
     outbox: VecDeque<RoundRecord>,
 }
 
-/// Sealed rounds a match keeps while its sink refuses them.
-const OUTBOX: usize = 64;
+/// Pause new rounds at this many waiting records. Open rounds can still finish.
+pub const MAX_PENDING_ROUNDS: usize = 128;
 
 fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
     MatchInfo {
@@ -332,15 +332,6 @@ impl GameMatch {
             result,
             stats,
         };
-        if self.outbox.len() >= OUTBOX
-            && let Some(dropped) = self.outbox.pop_front()
-        {
-            tracing::error!(
-                match_id = self.id,
-                round = dropped.round,
-                "round record outbox full, oldest dropped"
-            );
-        }
         self.outbox.push_back(record);
         self.retry_settlement();
     }
@@ -454,10 +445,23 @@ impl GameMatch {
         self.settle();
     }
 
-    /// Start the next round.
-    pub fn start_round(&mut self) {
-        if self.status != MatchStatus::Running || self.data().round_active {
-            return;
+    /// Start the next round. Returns false if the guest stopped or results
+    /// must be saved before another round can start.
+    pub fn start_round(&mut self) -> bool {
+        if self.status != MatchStatus::Running {
+            return false;
+        }
+        if self.data().round_active {
+            return true;
+        }
+        if self.outbox.len() >= MAX_PENDING_ROUNDS && self.retry_settlement() >= MAX_PENDING_ROUNDS
+        {
+            tracing::warn!(
+                match_id = self.id,
+                waiting = self.outbox.len(),
+                "save waiting results before starting another round"
+            );
+            return false;
         }
         self.round = self.round.saturating_add(1);
         self.data_mut().round_active = true;
@@ -466,6 +470,7 @@ impl GameMatch {
             game.atoll_game_callbacks().call_round_started(store, round)
         });
         self.settle();
+        self.status == MatchStatus::Running
     }
 
     /// Advance one match tick: deliver `tick`, then due timers in order.
@@ -566,6 +571,14 @@ impl GameMatch {
             || !self.round_active()
         {
             return Err(BuildError::Manifest("choose a running round of this game"));
+        }
+        // A restart seals the old round and can finish the new one on start.
+        if self.outbox.len() + 1 >= MAX_PENDING_ROUNDS
+            && self.retry_settlement() + 1 >= MAX_PENDING_ROUNDS
+        {
+            return Err(BuildError::Manifest(
+                "save waiting results before restarting",
+            ));
         }
         self.switch(next).map_err(BuildError::Trial)?;
         self.pending = None;

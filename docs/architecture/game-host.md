@@ -135,10 +135,11 @@ When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord`: match, game, build digest, round,
 outcome, the committed result (none on abort) and the round's statistic
 changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
-record the sink refuses stays in the match outbox in order, at most 64, until
-`GameMatch::retry_settlement` or the next round end succeeds; without a sink
-records wait there for `take_unsettled`. `RoundRecord::key` names the round
-within one process; a sink that shares storage adds the process to it. The guest never reaches storage itself.
+refused record stays in order for `GameMatch::retry_settlement` or the next
+round end. Without a sink, records wait for `take_unsettled`. At 128 waiting
+records the host pauses new rounds until there is room. Open rounds can still
+finish. `RoundRecord::key` names the round within one process. A shared sink
+adds the process to the key. Guests never reach storage.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
@@ -233,9 +234,14 @@ build at startup and fails the start if one is rejected, so a generation
 never opens without the game it was assigned. `arena.match.game` runs the
 build in a match by its digest.
 
-The arena driver gives the game host a `ResultFiles` sink: each sealed
-`RoundRecord` becomes one JSON file in the instance's `data/results`, written
-to a temporary file, synced and renamed. The node agent submits them with
+The arena owns a queue across all matches. Replacing or closing a game leaves
+its sealed records in that queue. A storage failure logs a warning and the
+driver retries even with no matches. At 128 waiting records the arena pauses
+new rounds across the server. Records wait in memory until the file and
+directory are synced. A crash before that point can lose them.
+
+`ResultFiles` writes each sealed round to a temporary file, syncs it and
+renames it into the instance's `data/results`. The node agent submits them with
 `node.results` (reporting grant), one report per instance and tick with up to
 32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a

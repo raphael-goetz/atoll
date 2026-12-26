@@ -129,6 +129,76 @@ async fn queued_edits_follow_the_world_that_produced_them() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sealed_rounds_survive_replacement_and_close_until_disk_recovers() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let results = root.path().join("results");
+    fs::write(&results, [])?;
+    games
+        .results()
+        .set_dir(results.clone(), (InstanceId::generate(), 1));
+    games
+        .host()
+        .activate(manifest("fixture"), &fs::read(guests.first)?)?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "duel".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    games.attach(id, 1, "fixture")?;
+    games.start_round(id);
+    games.end_round(id, RoundOutcome::Finished);
+    games.attach(id, 2, "fixture")?;
+    games.start_round(id);
+    games.detach(id);
+    assert!(games.flush_results().await.is_err());
+    assert_eq!(games.pending_results(), 2);
+    fs::remove_file(&results)?;
+
+    // No match remains to prompt a retry.
+    let driver = games.spawn(server.commands());
+    let mut records = tokio::time::timeout(WAIT, async {
+        loop {
+            let mut records = Vec::new();
+            if results.is_dir() {
+                for entry in fs::read_dir(&results)? {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        records.push(serde_json::from_slice::<atoll_control::GameRecord>(
+                            &fs::read(path)?,
+                        )?);
+                    }
+                }
+            }
+            if records.len() >= 2 {
+                return Result::Ok(records);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    records.sort_by_key(|r| r.round);
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (records[0].round, records[0].outcome),
+        (1, atoll_control::RoundEnd::Finished)
+    );
+    assert_eq!(
+        (records[1].round, records[1].outcome),
+        (2, atoll_control::RoundEnd::Aborted)
+    );
+    driver.abort();
+    server.shutdown().await?;
+    Ok(())
+}
+
 fn capture_manifest() -> GameManifest {
     [
         Capability::Messages,

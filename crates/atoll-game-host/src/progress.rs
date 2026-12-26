@@ -122,7 +122,8 @@ impl RoundRecord {
     }
 }
 
-/// Durable storage for sealed rounds, for example the server's store.
+/// Accept sealed rounds for storage. A buffering sink owns accepted records
+/// until their writes are durable, even after the match is gone.
 ///
 /// `commit` must be idempotent per [`RoundRecord::key`]: after a crash or an
 /// error the host offers the same record again.

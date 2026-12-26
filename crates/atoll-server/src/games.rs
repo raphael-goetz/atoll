@@ -8,13 +8,12 @@
 //! Guest code never runs on the engine's tick thread, and a match whose guest
 //! ended keeps its world until the arena resets or closes it.
 //!
-//! Sealed round records go to [`ResultFiles`]: one JSON file per record in
-//! `results/` next to the staged builds, written atomically before the host
-//! drops it from the match outbox. The node agent submits them to control
+//! The server keeps sealed rounds until each has an atomic JSON file in
+//! `results/` next to the staged builds. The node agent submits them to control
 //! (`node.results`) and deletes each file once stored.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     io::{Error, Write},
     path::{Path, PathBuf},
@@ -28,8 +27,8 @@ use atoll_control::{
     ServiceSecrets,
 };
 use atoll_game_host::{
-    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
-    RoundOutcome, RoundRecord, SecretSource,
+    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MAX_PENDING_ROUNDS, MatchError,
+    MatchStatus, ProgressSink, RoundOutcome, RoundRecord, SecretSource,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
@@ -172,7 +171,8 @@ impl ProgressSink for ResultFiles {
                 let previous: GameRecord = serde_json::from_slice(&fs::read(&target)?)?;
                 record.sealed_at = previous.sealed_at;
                 return if previous == record {
-                    Ok(())
+                    // A previous attempt may have failed at the directory sync.
+                    fs::File::open(&dir)?.sync_all()
                 } else {
                     Err(Error::other(format!(
                         "another record is stored under {}",
@@ -191,6 +191,56 @@ impl ProgressSink for ResultFiles {
             fs::File::open(&dir)?.sync_all()
         };
         write().map_err(|error| error.to_string())
+    }
+}
+
+// The server owns accepted records until the file and directory are synced.
+// Replacing or closing a guest cannot retire its outstanding results.
+#[derive(Default)]
+struct Results {
+    files: ResultFiles,
+    waiting: Mutex<VecDeque<Arc<RoundRecord>>>,
+    // Serializes writers only. Remember a failure to log once per outage.
+    blocked: Mutex<bool>,
+    wake: tokio::sync::Notify,
+}
+
+impl Results {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<RoundRecord>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn flush(&self) -> usize {
+        let mut blocked = self.blocked.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let next = self.waiting().front().cloned();
+            let Some(record) = next else {
+                if *blocked {
+                    tracing::info!("all waiting game results were saved");
+                    *blocked = false;
+                }
+                return 0;
+            };
+            if let Err(error) = self.files.commit(&record) {
+                let waiting = self.waiting().len();
+                if !*blocked {
+                    warn!(waiting, %error, "game results are waiting for storage");
+                    *blocked = true;
+                }
+                return waiting;
+            }
+            self.waiting().pop_front();
+        }
+    }
+}
+
+impl ProgressSink for Results {
+    fn commit(&self, round: &RoundRecord) -> Result<(), String> {
+        self.waiting().push_back(Arc::new(round.clone()));
+        if self.flush() != 0 {
+            self.wake.notify_one();
+        }
+        Ok(())
     }
 }
 
@@ -256,7 +306,7 @@ pub struct MatchGames {
     /// builds. Queues use it to start new matches on the active replacement.
     pin: OnceLock<String>,
     secrets: Arc<ServerSecrets>,
-    results: Arc<ResultFiles>,
+    results: Arc<Results>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<Pending>>,
@@ -287,7 +337,7 @@ impl MatchGames {
         policy: HostPolicy,
         secrets: ServiceSecrets,
     ) -> Result<Arc<Self>, atoll_game_host::BuildError> {
-        let results = Arc::new(ResultFiles::default());
+        let results = Arc::new(Results::default());
         let secrets = Arc::new(ServerSecrets(secrets));
         let host = GameHost::new(policy)?
             .with_progress(results.clone())
@@ -320,7 +370,20 @@ impl MatchGames {
 
     /// The durable outbox of sealed rounds.
     pub fn results(&self) -> &ResultFiles {
-        &self.results
+        &self.results.files
+    }
+
+    /// Sealed rounds still waiting for a durable file, including any write in progress.
+    pub fn pending_results(&self) -> usize {
+        self.results.waiting().len()
+    }
+
+    /// Wait for all sealed rounds to reach disk, or report a storage failure.
+    pub async fn flush_results(&self) -> anyhow::Result<()> {
+        let results = Arc::clone(&self.results);
+        let waiting = tokio::task::spawn_blocking(move || results.flush()).await?;
+        anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
+        Ok(())
     }
 
     /// The host that validates and activates builds.
@@ -387,6 +450,10 @@ impl MatchGames {
             let staged = games.host.stage_reload(candidate, &component)?;
             let mut matches = games.lock();
             let running = if let Some(review) = restart {
+                anyhow::ensure!(
+                    games.pending_results() < MAX_PENDING_ROUNDS,
+                    "save waiting results before restarting"
+                );
                 let id = MatchId(review.guest.match_id);
                 let game = matches.get_mut(&id).context("unknown game match")?;
                 let slot = read_slot(id).context("closed arena slot")?;
@@ -485,7 +552,7 @@ impl MatchGames {
     /// never opens without the game it was assigned.
     pub fn load_dir(&self, dir: &Path, assignment: (InstanceId, u64)) -> anyhow::Result<usize> {
         if let Some(parent) = dir.parent() {
-            self.results.set_dir(parent.join(RESULTS_DIR), assignment);
+            self.results().set_dir(parent.join(RESULTS_DIR), assignment);
         }
         let mut activated = 0;
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -521,6 +588,8 @@ impl MatchGames {
             game.close();
             waiting += game.retry_settlement();
         }
+        drop(matches);
+        waiting += self.results.flush();
         anyhow::ensure!(waiting == 0, "could not save {waiting} round results");
         Ok(())
     }
@@ -543,10 +612,22 @@ impl MatchGames {
     }
 
     /// Start the next round of a match's game.
-    pub fn start_round(&self, id: MatchId) {
-        if let Some(game) = self.lock().get_mut(&id) {
-            game.start_round();
+    pub fn start_round(&self, id: MatchId) -> bool {
+        self.lock()
+            .get_mut(&id)
+            .is_some_and(|game| self.start_game(game))
+    }
+
+    fn start_game(&self, game: &mut GameMatch) -> bool {
+        let waiting = self.pending_results();
+        if !game.round_active() && waiting >= MAX_PENDING_ROUNDS {
+            warn!(
+                waiting,
+                "save waiting results before starting another round"
+            );
+            return false;
         }
+        game.start_round()
     }
 
     /// End the current round at a safe point for hot reload.
@@ -727,13 +808,29 @@ impl MatchGames {
     pub fn spawn(self: &Arc<Self>, commands: CommandQueue) -> tokio::task::JoinHandle<()> {
         let games = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match games.step(&commands).await {
-                    // The step waited for a boundary.
-                    Ok(Some(_)) => {}
-                    Ok(None) | Err(CommandError::Full) => tokio::time::sleep(STEP).await,
-                    Err(CommandError::Closed) => break,
+            let ticks = async {
+                loop {
+                    match games.step(&commands).await {
+                        // The step waited for a boundary.
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(CommandError::Full) => tokio::time::sleep(STEP).await,
+                        Err(CommandError::Closed) => break,
+                    }
                 }
+            };
+            let storage = async {
+                loop {
+                    games.results.wake.notified().await;
+                    while games.pending_results() != 0 {
+                        if games.flush_results().await.is_err() {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                () = ticks => {}
+                () = storage => {}
             }
         })
     }
