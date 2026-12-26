@@ -466,10 +466,22 @@ impl SoundDirector {
 
     /// Stop one playback for one member of its audience.
     pub fn stop_for(&mut self, id: PlaybackId, viewer: PlayerId) -> Vec<SoundCommand> {
+        self.stop_many_for([id], viewer)
+    }
+
+    /// End one viewer's playbacks together. Check which event and channel
+    /// pairs are still needed once, even when a scene owned many cues.
+    pub fn stop_many_for(
+        &mut self,
+        ids: impl IntoIterator<Item = PlaybackId>,
+        viewer: PlayerId,
+    ) -> Vec<SoundCommand> {
         let mut out = Vec::new();
         let tick = self.tick;
         if let Some(state) = self.viewers.get_mut(&viewer) {
-            state.end(Owner::Playback(id), tick);
+            for id in ids {
+                state.end(Owner::Playback(id), tick);
+            }
             state.reap(viewer, tick, &mut out);
         }
         self.count(&out);

@@ -296,6 +296,31 @@ impl Inner {
 }
 
 impl Sounds {
+    // A scene belongs to the original connection. Do not look up its UUID
+    // again between checking the play state and sending a start or stop.
+    pub(crate) fn play_in_scene(
+        &self,
+        player: &Arc<Player>,
+        request: &SoundRequest,
+    ) -> Result<Option<PlaybackId>, SoundDeliveryError> {
+        if !self.inner.hears(player) {
+            return Ok(None);
+        }
+        let viewer = PlayerId(player.gameprofile.id);
+        self.start([(viewer, player.clone())].into(), request)
+            .map(Some)
+    }
+
+    pub(crate) fn end_scene_audio(&self, player: &Player, ids: Vec<PlaybackId>) {
+        let viewer = PlayerId(player.gameprofile.id);
+        let mut state = self.inner.state();
+        for command in state.director.stop_many_for(ids, viewer) {
+            if crate::scenes::connected(player) {
+                deliver(player, &command);
+            }
+        }
+    }
+
     /// Play a sound for exactly these viewers. Anyone who is offline or
     /// without the release's pack is skipped. Nobody else gets a packet.
     pub fn play(

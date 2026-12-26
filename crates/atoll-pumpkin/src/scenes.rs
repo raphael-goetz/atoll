@@ -411,7 +411,7 @@ impl Runtime {
     }
 }
 
-fn connected(player: &Player) -> bool {
+pub(crate) fn connected(player: &Player) -> bool {
     player.client.java().is_some_and(|java| {
         !java.is_closed() && java.connection_state.load() == ConnectionState::Play
     })
@@ -494,7 +494,11 @@ impl Playback {
                     .as_ref()
                     .ok_or(SceneError::Invalid("missing sound runtime"))?;
                 let request = SoundRequest::new(id, SoundChannel::Records);
-                self.sounds.push(sounds.play(&[viewer], &request)?);
+                self.sounds.push(
+                    sounds
+                        .play_in_scene(&self.player, &request)?
+                        .ok_or(SceneError::Pack)?,
+                );
             }
             Action::Particle(burst) => presentation::burst(&self.player, self.origin, &burst)?,
             Action::Text(text) => self.title.show(&self.player, self.owner, content, &text)?,
@@ -530,11 +534,7 @@ impl Playback {
         }
         let content = &self.catalog.content;
         if let Some(sounds) = &content.sounds {
-            for id in self.sounds {
-                if let Err(error) = sounds.stop_for(id, PlayerId(self.player.gameprofile.id)) {
-                    tracing::warn!(%error, "Could not end scene audio");
-                }
-            }
+            sounds.end_scene_audio(&self.player, self.sounds);
         }
         self.title.release(&self.player, self.owner, content);
         tracing::debug!(?reason, "Scene ended");

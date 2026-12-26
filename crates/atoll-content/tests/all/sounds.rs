@@ -150,6 +150,24 @@ fn leaving_one_region_keeps_the_same_track_of_the_other() {
 }
 
 #[test]
+fn ending_all_scene_cues_respects_a_shared_channel_and_other_viewers() {
+    let mut director = director(vec![], 1);
+    let (a, b) = (player(1), player(2));
+    let track = SoundRequest::new(id(TRACK), SoundChannel::Records);
+    let bell = SoundRequest::new(id(BELL), SoundChannel::Records);
+    let (game, _) = director.play(&[a], &track).unwrap();
+    let (first, _) = director.play(&[a, b], &track).unwrap();
+    let (second, _) = director.play(&[a], &bell).unwrap();
+    let (third, _) = director.play(&[a], &bell).unwrap();
+    let ids = [first, second, third];
+    assert_eq!(names(&director.stop_many_for(ids, a)), ["-harbor:bell"]);
+    assert!(director.stop_many_for(ids, a).is_empty());
+    assert_eq!((director.active(a), director.active(b)), (1, 1));
+    assert_eq!(names(&director.stop_for(game, a)), ["-harbor:track"]);
+    assert_eq!(names(&director.stop_many_for(ids, b)), ["-harbor:track"]);
+}
+
+#[test]
 fn the_same_sound_on_another_channel_stops_on_its_own() {
     let mut director = director(
         vec![
