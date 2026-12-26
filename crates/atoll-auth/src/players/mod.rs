@@ -252,6 +252,21 @@ fn upsert(
         }
         old
     } else {
+        // Erasure removes the old profile and publishes its world handoff
+        // together. Only profile creation needs to check outstanding jobs.
+        let mut pending = false;
+        tx.visit(atoll_ops::privacy::WORLD_ERASURES, |_, row| {
+            pending |= row.value.blocks_login(network, subject.player);
+            Ok(())
+        })?;
+        if pending {
+            let mut error = ApiError::new(
+                ErrorCode::Unavailable,
+                "Your saved game is being updated. Try again later.",
+            );
+            error.retryable = true;
+            return Err(error);
+        }
         // Use all 128 bits of entropy. A public reference must not encode a
         // creation time or be computable from a known UUID and network.
         let held = atoll_moderation::privacy::resume_reference(tx, network, subject.player, now)?;

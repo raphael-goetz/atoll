@@ -63,6 +63,12 @@ impl Erasure {
         }
     }
 
+    /// Rejoining this network before the final save is cleaned could restore
+    /// the old inventory or erase progress from the new session.
+    pub fn blocks_login(&self, network: NetworkId, player: PlayerId) -> bool {
+        self.network == network && self.who == Selector::new(network, player)
+    }
+
     /// Bind a committed request to the same enrolled hosts and offline mounts
     /// that will be checked again before delivery and acknowledgment.
     pub fn bind(&mut self, tx: &WriteTx) -> io::Result<bool> {

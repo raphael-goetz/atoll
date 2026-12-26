@@ -152,6 +152,46 @@ async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
     let now = Timestamp::now();
     host.registry.run_maintenance(&host.store, now).unwrap();
     assert_eq!(host.status(&staff, erasure).await.state, State::Running);
+    let destination = f.game.session().destination.clone();
+    assert!(host.auth.player_context(&f.game).is_err());
+    assert!(
+        host.auth
+            .player_transfer(&f.game, destination.clone())
+            .is_err()
+    );
+    let login = |subject, name: &str| {
+        host.auth.player_login(
+            subject,
+            Profile {
+                name: name.into(),
+                skin: None,
+            },
+            destination.clone(),
+        )
+    };
+    let error = login(f.game.subject(), "OwnProfile").err().unwrap();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(error.retryable);
+    assert_eq!(
+        error.message,
+        "Your saved game is being updated. Try again later."
+    );
+    login(
+        Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        },
+        "NewProfile",
+    )
+    .unwrap();
+    login(
+        Subject {
+            network: NetworkId::generate(),
+            player: f.game.subject().player,
+        },
+        "OwnProfile",
+    )
+    .unwrap();
     fs::rename(&original, &root).unwrap();
     assert!(stats.exists());
     host.registry
@@ -162,6 +202,7 @@ async fn approvals_projections_and_erasures_follow_the_original_stopped_host() {
         .unwrap();
     assert_eq!(host.status(&staff, erasure).await.state, State::Committed);
     assert!(!stats.exists());
+    login(f.game.subject(), "OwnProfile").unwrap();
 }
 
 #[tokio::test]
