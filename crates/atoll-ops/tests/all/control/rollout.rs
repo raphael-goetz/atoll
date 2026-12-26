@@ -405,16 +405,13 @@ async fn a_completed_irreversible_upgrade_can_go_back_only_through_the_saved_che
     upgrade_writer("restore_required").await;
 }
 
-async fn upgrade_writer(migration: &str) {
-    let dir = TempDir::new().unwrap();
-    let host = Host::open(&dir);
-    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+async fn writable_group(host: &Host, replicas: u32) -> (Fixture, u64) {
+    let mut f = Fixture::with_replicas(host, json!({"players":20}), "lobby", 0).await;
     let op = host.operator();
-    let mut writable = f.template.clone();
-    writable["manifest"]["distro"] = json!("survival");
-    writable["manifest"]["world"] = json!("writable");
-    writable["manifest"]["content_release"] = Value::Null;
-    let from = op.change("template.publish", writable.clone()).await["revision"]
+    f.template["manifest"]["distro"] = json!("survival");
+    f.template["manifest"]["world"] = json!("writable");
+    f.template["manifest"]["content_release"] = Value::Null;
+    let from = op.change("template.publish", f.template.clone()).await["revision"]
         .as_u64()
         .unwrap();
     let created = op
@@ -423,14 +420,80 @@ async fn upgrade_writer(migration: &str) {
             json!({
                 "network_id":f.network,"name":"world","environment":"dev","kind":"survival",
                 "template_id":f.template["template_id"],"revision":from,
-                "policy":{"fixed":{"replicas":1}}
+                "policy":{"fixed":{"replicas":replicas}}
             }),
         )
         .await;
-    let group = json!({"network_id":f.network,"group_id":created["id"]});
+    f.group = json!({"network_id":f.network,"group_id":created["id"]});
+    (f, from)
+}
+
+async fn checkpoint_drained(host: &Host, node: &FakeNode) {
+    let snapshot = node.poll(host).await;
+    for writer in snapshot["assignments"].as_array().unwrap() {
+        if writer["intent"] != "drain" {
+            continue;
+        }
+        for phase in ["draining", "saving"] {
+            node.report(host, writer, phase).await;
+        }
+        let digest = host
+            .store
+            .blobs()
+            .put(writer["id"].as_str().unwrap().as_bytes())
+            .unwrap();
+        let mut stopped = node.observation(writer, "stopped");
+        stopped["outcome"] = json!({"saved":{"generation":writer["generation"],"digest":digest}});
+        node.client(host)
+            .change(control::NODE_REPORT, stopped)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    let (f, initial) = writable_group(&host, 1).await;
+    let mut current = initial;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    for (migration, config) in [("restore_required", b"v2"), ("reversible", b"v3")] {
+        let to = publish(&host, &f.template, config).await;
+        let mut request = begin(&f.group, current, to, settings(1, 1));
+        request["settings"]["migration"] = json!(migration);
+        op.change(BEGIN, request).await;
+        checkpoint_drained(&host, &f.node).await;
+        op.change(ADVANCE, f.group.clone()).await;
+        serve(&host, &f.node, &f.group, 100_000, None).await;
+        let done = op.change(ADVANCE, f.group.clone()).await;
+        assert_eq!(done["rollout"]["status"], "completed");
+        current = to;
+    }
+    let alias = op.change("template.publish", f.template.clone()).await["revision"]
+        .as_u64()
+        .unwrap();
+    for target in [initial, alias] {
+        let mut back = begin(&f.group, current, target, settings(1, 1));
+        back["settings"]["migration"] = json!("reversible");
+        let error = op.preview(BEGIN, back).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains("backup"));
+    }
+    let writer = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(writer["intent"], "run");
+    assert_eq!(writer["revision"], current);
+}
+
+async fn upgrade_writer(migration: &str) {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, from) = writable_group(&host, 1).await;
+    let op = host.operator();
+    let group = f.group.clone();
     serve(&host, &f.node, &group, 100_000, None).await;
     let writer = instances(&host, &group).await.remove(0).assignment;
-    let to = publish(&host, &writable, b"world2").await;
+    let to = publish(&host, &f.template, b"world2").await;
     let mut input = begin(&group, from, to, settings(1, 1));
     assert_eq!(
         op.preview(BEGIN, input.clone()).await.unwrap_err().code,

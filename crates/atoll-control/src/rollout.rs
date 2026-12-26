@@ -231,6 +231,10 @@ pub struct Rollout {
     pub from: u64,
     /// Target revision.
     pub to: u64,
+    /// Earlier irreversible upgrades left these revisions unable to open the
+    /// world. Their checkpoint rollback is no longer the current rollout.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub incompatible_revisions: BTreeSet<u64>,
     /// Replacement method.
     pub strategy: Strategy,
     /// Settings supplied at the start.
@@ -1006,14 +1010,30 @@ impl Change for BeginRollout {
         let before = s.desired.manifest(group.template_id, group.revision)?;
         let after = s.desired.manifest(group.template_id, self.revision)?;
         let strategy = compatible(&group, before, after, self.settings)?;
-        if group
-            .rollout
-            .as_ref()
-            .is_some_and(|r| r.completed_irreversible() && r.from == self.revision)
-        {
-            return Err(conflict(
-                "The old template cannot open this world. Plan group.rollout.rollback to stop the writers and restore their checkpoints",
-            ));
+        let mut incompatible_revisions = BTreeSet::new();
+        if let Some(previous) = &group.rollout {
+            // Replacing the rollout record must not erase a known format
+            // boundary, even if the next rollout itself later rolls back.
+            let targets = |revision| {
+                revision == self.revision
+                    || s.desired
+                        .manifest(group.template_id, revision)
+                        .is_ok_and(|m| m == after)
+            };
+            incompatible_revisions.clone_from(&previous.incompatible_revisions);
+            if incompatible_revisions.iter().copied().any(targets) {
+                return Err(conflict(
+                    "This template cannot open the upgraded world. Restore the backup taken before the irreversible upgrade",
+                ));
+            }
+            if previous.completed_irreversible() {
+                if targets(previous.from) {
+                    return Err(conflict(
+                        "The old template cannot open this world. Plan group.rollout.rollback to stop the writers and restore their checkpoints",
+                    ));
+                }
+                incompatible_revisions.insert(previous.from);
+            }
         }
         let repinned = before.content_release != after.content_release;
         // Both the rollback and the upgrade inputs must stay verifiable.
@@ -1044,6 +1064,7 @@ impl Change for BeginRollout {
         let mut rollout = Rollout {
             from: group.revision,
             to: self.revision,
+            incompatible_revisions,
             strategy,
             settings: self.settings,
             batches,
