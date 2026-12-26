@@ -626,10 +626,8 @@ pub mod privacy {
             record.summary.clear();
         }
 
-        fn remember(&mut self, who: &Subject<'_>, at: Timestamp) {
-            let keys = std::iter::once(identity(who.network, who.player))
-                .chain(who.names.iter().map(|n| name(who.network, n)));
-            for key in keys {
+        fn remember(&mut self, keys: &[BlobId], at: Timestamp) {
+            for &key in keys {
                 let entry = self.erased.entry(key).or_insert(at);
                 *entry = (*entry).max(at);
             }
@@ -657,6 +655,14 @@ pub mod privacy {
     }
 
     impl Subject<'_> {
+        /// Network-scoped selectors for a sealed recovery decision. Include
+        /// identity even when no placement was recorded under a winner name.
+        pub fn selectors(&self) -> Vec<BlobId> {
+            std::iter::once(identity(self.network, self.player))
+                .chain(self.names.iter().map(|n| name(self.network, n)))
+                .collect()
+        }
+
         fn is(&self, player: &str) -> bool {
             // Records keep the identity as text of any accepted spelling.
             player.parse::<PlayerId>().is_ok_and(|id| id == self.player)
@@ -806,13 +812,46 @@ pub mod privacy {
         Ok(count)
     }
 
+    /// Merge the approval's selectors with those in an older directory.
+    /// Queued reports can name a player whose profile was not yet backed up.
+    pub fn restore_selectors(
+        tx: &mut WriteTx,
+        network: NetworkId,
+        selectors: &[BlobId],
+        at: Timestamp,
+    ) -> Result<(), ApiError> {
+        let mut fences = Fences::load(tx, network)?;
+        fences.remember(selectors, at);
+        tx.put(ERASURES, &network, &fences, None)?;
+        let mut rows = Vec::new();
+        tx.visit(RESULTS, |key, mut row| {
+            let record = &mut row.value.record;
+            if key.0 == network
+                && record.winner_player.is_none()
+                && record
+                    .winner
+                    .as_deref()
+                    .is_some_and(|label| selectors.contains(&name(network, label)))
+            {
+                record.winner = None;
+                record.summary.clear();
+                rows.push((key, row));
+            }
+            Ok(())
+        })?;
+        for (key, row) in rows {
+            tx.put(RESULTS, &key, &row.value, Some(row.version))?;
+        }
+        Ok(())
+    }
+
     /// Remove the player from every round. The round stays with the other
     /// players' places and statistics. Winner and summary are texts of the
     /// game that can name the player, so they go too. The key stays, so a
     /// repeated report cannot bring the record back.
     pub fn erase(tx: &mut WriteTx, who: &Subject<'_>, now: Timestamp) -> Result<(), ApiError> {
         let mut fences = Fences::load(tx, who.network)?;
-        fences.remember(who, now);
+        fences.remember(&who.selectors(), now);
         tx.put(ERASURES, &who.network, &fences, None)?;
         let mut rows = Vec::new();
         tx.visit(RESULTS, |key, mut row| {
@@ -910,6 +949,51 @@ mod tests {
         assert_eq!(round.winner.as_deref(), Some("team"));
         assert_eq!(round.stats.len(), 1);
         assert!(!who.erase(&mut round));
+    }
+
+    #[test]
+    fn a_name_only_winner_matches_the_snapshot_or_the_later_approval() -> atoll_store::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let who = privacy::Subject {
+            network,
+            player: atoll_types::PlayerId(uuid::Uuid::from_u128(1)),
+            names: &["Before".into()],
+        };
+        let approved = privacy::Subject {
+            names: &["Later".into()],
+            ..who
+        };
+        let mut stored = example(now);
+        stored.record.winner = Some("later".into());
+        store.write(|tx| {
+            PendingResults {
+                network,
+                rows: vec![stored.clone()],
+            }
+            .commit(tx)?;
+            privacy::restore_selectors(tx, network, &approved.selectors(), now)?;
+            privacy::erase(tx, &who, now)?;
+            for label in ["Before", "LATER"] {
+                let mut pending = example(now);
+                pending.record.winner = Some(label.into());
+                PendingResults {
+                    network,
+                    rows: vec![pending],
+                }
+                .commit(tx)?;
+            }
+            let rows = tx.scan(RESULTS)?;
+            assert_eq!(rows.len(), 3);
+            for (_, row) in rows {
+                assert!(row.value.record.winner.is_none());
+                assert!(row.value.record.summary.is_empty());
+                assert_eq!(row.value.record.stats, stored.record.stats);
+            }
+            Ok(())
+        })
     }
 
     #[test]

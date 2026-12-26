@@ -62,7 +62,6 @@ fn stage(source: &Store, restored: &Store, who: Target, at: Timestamp) -> JobId 
             let mut limits = Retention::load(tx, at)?;
             limits.record_holds(&key);
             let registry = Registry::default();
-            registry.erase(tx, who, &limits, job).unwrap();
             Ok(decision(
                 &registry,
                 &key,

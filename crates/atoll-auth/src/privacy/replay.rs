@@ -41,6 +41,7 @@ struct Rules {
     reference: String,
     account: Option<String>,
     world: atoll_control::server_privacy::Erasure,
+    rounds: Vec<atoll_store::BlobId>,
     reason: Option<Reason>,
     policy: Policy,
     holds: Decisions,
@@ -61,6 +62,15 @@ fn decision(
     reason: Option<Reason>,
 ) -> Result<Erasure, ApiError> {
     let network = who.subject.network;
+    let rounds = atoll_control::privacy::Subject {
+        network,
+        player: who.subject.player,
+        names: &players::known_names(tx, who.subject)?,
+    }
+    .selectors();
+    registry
+        .erase(tx, who, limits, job)
+        .map_err(|(_, error)| error)?;
     let expire_at = limits
         .now
         .checked_add(days(limits.policy.backups))
@@ -74,6 +84,7 @@ fn decision(
     tx.put(SEQUENCE, &(), &sequence, None)?;
     let mut rules = Rules {
         sequence,
+        rounds,
         version: 1,
         key_check: String::new(),
         network,
@@ -116,9 +127,6 @@ pub(super) fn prepare(
         let who = super::target(tx, ctx, input, true)?;
         let mut limits = Retention::load(tx, Timestamp::now())?;
         limits.record_holds(&key);
-        registry
-            .erase(tx, who, &limits, job)
-            .map_err(|(_, error)| error)?;
         Ok(decision(
             registry,
             &key,
@@ -164,9 +172,6 @@ pub(super) fn record(
     let mut limits = Retention::load(tx, entry.erased_at)?;
     limits.record_holds(&prepared.key);
     limits.reuse_ids(rules.holds)?;
-    registry
-        .erase(tx, who, &limits, job)
-        .map_err(|(_, error)| error)?;
     // Approval, authorization and binding have all been rechecked by now.
     // Any intervening change to selectors, order, outcomes or holds aborts
     // this transaction. A later preparation reconciles the uncommitted draft.
@@ -201,6 +206,7 @@ impl Rules {
             &self.reference,
             &self.account,
             &self.world,
+            &self.rounds,
             self.reason,
             self.policy,
             &self.holds,
@@ -361,6 +367,13 @@ impl Registry {
                     }
                     owner = "the restored directory";
                     let found = rules.resolve(tx, &key)?;
+                    owner = "game_results";
+                    atoll_control::privacy::restore_selectors(
+                        tx,
+                        rules.network,
+                        &rules.rounds,
+                        entry.erased_at,
+                    )?;
                     // Files may be newer than the directory snapshot. Use
                     // the world owner's sealed selector even without a profile.
                     if found.is_none_or(|(_, account_only)| account_only) {
