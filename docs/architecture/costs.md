@@ -5,6 +5,66 @@ what a model says. It answers [CL-050](../requirements/cloud.md#cl-050-single-ho
 and [CL-051](../requirements/cloud.md#cl-051-planning-fixture) as far as the
 measurements go.
 
+## One small network for 200 players
+
+**Atoll's network of a lobby, two arenas and survival fitted into 8 GB. The same network on
+Paper needs a larger server if every Paper server gets the memory that PaperMC suggests.** On the
+cheapest offers below that could be ordered, that is €12.29 against €33.78 a month. The first shape is
+measured, the second is a model, and its price follows from the assumed memory.
+
+| | Atoll, measured | Paper and Velocity, modelled |
+|---|---|---|
+| Processes | One `atoll up` with proxy and control plane, four servers with monitors, one node | Velocity and four Paper servers |
+| CPU threads at 200 players | 1.17 ([host records](benchmarks.md#the-network)) | About 2.8: 1.17 × 2.4 |
+| Memory, 2 GB heap per Paper server | 1.7 GiB in use | 11.0 GiB, from the memory measured per process |
+| Memory, 4 GB heap per Paper server | | 19.5 GiB |
+| Smallest size in the table below | 4 vCPU, 8 GB | 16 GB with 2 GB heaps, 24 GB with 4 GB heaps |
+
+Assumptions of the Paper column:
+
+- **Factor 2.4.** Velocity with two Paper servers used 21.34 CPU ms per player-second and Atoll's
+  same setup 8.88, with 100 bots in [one round](performance.md#atoll-against-paper-and-velocity). The bots
+  did other things there than in the network, so the 2.8 threads are rough. A longer
+  Java warm-up can lower them.
+- **Heap.** 2 GB is what the comparison used. 4 GB is the start command in PaperMC's
+  [getting started][paper-start]. Its page on [startup flags][paper-flags] recommends
+  at least 6 to 10 GB "no matter how few players"; four such servers fit no size in the table.
+  Velocity gets 512 MB, or 1 GB as in [its start command][velocity-start] in the case with 4 GB.
+- **Beside the heap** a Paper server used about 600 MiB and Velocity about 200 MiB in the comparison.
+- **Players.** That Paper holds 200 players in this shape was not tested.
+
+[paper-start]: https://docs.papermc.io/paper/getting-started/
+[paper-flags]: https://docs.papermc.io/paper/aikars-flags/
+[velocity-start]: https://docs.papermc.io/velocity/getting-started/
+
+Price per 1,000 connected player-hours, for a month of 730 hours with 200, 100 or 50
+players online on average:
+
+| Server | € per month | Full | Half | Quarter |
+|---|---:|---:|---:|---:|
+| **Atoll:** OVHcloud VPS-2, 8 GB | 12.29 | €0.08 | €0.17 | €0.34 |
+| **Atoll:** netcup VPS 1000, 8 GB | 20.40 | €0.14 | €0.28 | €0.56 |
+| **Atoll:** Hetzner CPX32, 8 GB | 43.54 | €0.30 | €0.60 | €1.19 |
+| **Paper**, 2 GB heaps: netcup VPS 2000, 16 GB | 37.96 | €0.26 | €0.52 | €1.04 |
+| **Paper**, 2 GB heaps: Hetzner CPX42, 16 GB | 84.95 | €0.58 | €1.16 | €2.33 |
+| **Paper**, 2 or 4 GB heaps: OVHcloud VPS-4, 24 GB | 33.78 | €0.23 | €0.46 | €0.93 |
+
+**What the comparison carries, and what it does not.**
+
+- It carries a statement about CPU: in one round, under the same load, Atoll used less.
+- It does not show that Paper needs the larger server. The least heap was not measured.
+  With 1 GB per server and the same memory beside it, the sum would be about 7.0 GiB. If Paper runs well with that, both
+  networks may fit on the same server at the same price.
+- It does not show how many players a rented server carries. The measured CPU is a
+  desktop processor, and no run was longer than two minutes per step. No target broke up to 200 bots,
+  so 200 is the most that was tried, not a limit.
+- The bots saw 4 chunks far in the comparison. Real players see more, move more and stay longer.
+- Paper runs Bukkit plugins and is closer to vanilla, which Atoll does not offer. Atoll's shape
+  contains a control plane, match queue and Studio, which the Paper shape lacks.
+- The unmodified engine, which CL-051 also asks for, was not measured.
+- With 200 bots online all month, the measured traffic would be about 15 TB. That is within the
+  limits in the table below.
+
 ## What has to be rented
 
 A provider rents fixed sizes. A network that uses 3 GiB still pays for the server
