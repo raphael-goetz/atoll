@@ -1,5 +1,8 @@
 use super::*;
 use atoll_model::{TextureSource, import_bbmodel};
+use atoll_pack::assets::{
+    AssetMetadata, AssetPipeline, DeclaredKind, GlyphGrid, Limits, TexturePurpose,
+};
 
 #[test]
 fn embedded_shroud_imports_and_matches_the_equipped_geometry() -> Result<()> {
@@ -80,6 +83,71 @@ struct Entry {
     payload: serde_json::Value,
 }
 
+// Exercise the same upload boundary a game author uses, including the
+// editable project that is deliberately absent from the published catalogue.
+fn ingest(dir: &Path, pipeline: AssetPipeline<'_>) -> Result<BTreeMap<String, String>> {
+    let limits = Limits {
+        max_channels: 1,
+        min_sample_rate: sound::RATE,
+        max_sample_rate: sound::RATE,
+        ..Limits::default()
+    };
+    pipeline.ingest(
+        &fs::read(dir.join("ghost.bbmodel"))?,
+        DeclaredKind::Blockbench,
+        &limits,
+    )?;
+    let assets: BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(dir.join("assets.json"))?)?;
+    for (key, hash) in &assets {
+        let path = key
+            .strip_prefix("ghost_house:")
+            .context("wrong namespace")?;
+        let kind = if path.starts_with("models/") {
+            DeclaredKind::Model
+        } else if path.starts_with("sounds/") {
+            DeclaredKind::Sound
+        } else if path.starts_with("textures/font/") {
+            DeclaredKind::FontBitmap(GlyphGrid {
+                columns: 1,
+                rows: 1,
+            })
+        } else {
+            DeclaredKind::Texture {
+                purpose: TexturePurpose::Item,
+                mcmeta: None,
+            }
+        };
+        let record = pipeline
+            .ingest(&fs::read(dir.join(path))?, kind, &limits)
+            .with_context(|| format!("ingesting {key}"))?;
+        assert_eq!(&record.hash.to_string(), hash, "{key}");
+        match record.metadata {
+            AssetMetadata::FontBitmap { image, .. } => {
+                assert_eq!((image.width, image.height), (256, 256))
+            }
+            AssetMetadata::Texture { image, animation } => {
+                assert!(animation.is_none());
+                if ICONS
+                    .iter()
+                    .any(|(name, _)| path == format!("textures/item/{name}.png"))
+                {
+                    assert_eq!((image.width, image.height), (32, 32));
+                }
+            }
+            AssetMetadata::Sound(info) => {
+                let clip = sound::CUES
+                    .iter()
+                    .find(|c| path == format!("sounds/{}.ogg", c.key))
+                    .context("unknown clip")?;
+                assert_eq!(info.samples, clip.len() as u64);
+            }
+            _ => {}
+        }
+    }
+    Ok(assets)
+}
+
 #[test]
 fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles() -> Result<()> {
     use atoll_kraken::{
@@ -99,15 +167,7 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
     cms.register_items()?;
     cms.register_huds()?;
     cms.register_sounds()?;
-    let assets: BTreeMap<String, String> =
-        serde_json::from_slice(&fs::read(dir.join("assets.json"))?)?;
-    for (key, hash) in &assets {
-        let path = key
-            .strip_prefix("ghost_house:")
-            .context("wrong namespace")?;
-        let bytes = fs::read(dir.join(path))?;
-        assert_eq!(&store.blobs().put(&bytes)?.to_string(), hash, "{key}");
-    }
+    let assets = ingest(&dir, AssetPipeline::new(store.blobs()))?;
     let entries: Vec<Entry> = serde_json::from_slice(&fs::read(dir.join("entries.json"))?)?;
     let mut pins = Vec::new();
     let mut face = None;
@@ -126,9 +186,11 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
     assert_eq!(pins.len(), 30);
     // A real HUD needs the font ID issued by this installation of Kraken.
     let font = face.context("missing font")?;
-    let title=cms.create("ghost_house:caught".parse()?,HUD,1,json!({
-        "surface":"title","width":101,"layers":[{"x":0,"y":0,"glyph":{"font":font,"glyph":"caught"}}]
-    }))?;
+    let panel = json!({
+        "surface":"title", "width":101,
+        "layers":[{"x":0,"y":0,"glyph":{"font":font,"glyph":"caught"}}]
+    });
+    let title = cms.create("ghost_house:caught".parse()?, HUD, 1, panel)?;
     pins.push(DraftEdit::Pin(title.reference()));
     let draft = cms.create_draft("dev", "The manor", AccountId::generate())?;
     let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
