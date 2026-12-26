@@ -91,6 +91,44 @@ fn row(collection: &str, id: u128, text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn editorial_mappings_cannot_certify_a_world_release() {
+    use atoll_kraken::builtin::{BindingCatalog, MAP, Map};
+
+    let site = Site::new();
+    site.cms
+        .register_builtins(&BindingCatalog::default())
+        .unwrap();
+    let projection = json!({
+        "world":"map_01J00000000000000000000001",
+        "release":"mrel_01J00000000000000000000001",
+        "manifest":"a".repeat(64), "evidence":"b".repeat(64), "component":"c".repeat(64),
+        "players":{"min":1,"max":1},
+        "dimensions":{"minecraft:overworld":null},
+        "spawns":{"start":{
+            "position":{"dimension":"minecraft:overworld","xyz":[0.5,65,0.5]},
+            "purpose":"start","safe_floor":true,"clear_headroom":true
+        }}
+    });
+    serde_json::from_value::<Map>(projection.clone())
+        .unwrap()
+        .validate()
+        .unwrap();
+    let mut entry = row("arenas", 1, "");
+    entry["data"] = projection;
+    let scan = site
+        .scan(
+            json!({"arenas":[entry]}),
+            json!([{"prefix":"arenas.","schema":MAP,"version":1,"target":"hub:arena"}]),
+        )
+        .await;
+    let plan = site.preview(&scan);
+    let receipt = site.apply(&scan, &plan).unwrap().1;
+    assert_eq!(plan.decisions[0].action, Action::Quarantine);
+    assert!(plan.decisions[0].target.is_none());
+    assert!(receipt.draft_id.is_none());
+}
+
+#[tokio::test]
 async fn retained_history_references_reconciliation_and_atomic_retry() {
     let site = Site::new();
     let mut input: Value = serde_json::from_str(include_str!("fixtures/versions.json")).unwrap();

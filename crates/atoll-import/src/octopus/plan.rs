@@ -158,6 +158,12 @@ impl Scan {
         for row in rows.iter_mut().filter(|r| r.reason.is_none()) {
             row.mapping = Some(index);
         }
+        // A map entry vouches for terrain that somebody checked. Only the
+        // import of a published world can do that, as in the editor.
+        if rule.schema == atoll_kraken::builtin::MAP {
+            reject(rows, "import a verified world release");
+            return Ok(None);
+        }
         let schema = match schemas.entry((rule.schema.clone(), rule.version)) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
             std::collections::btree_map::Entry::Vacant(entry) => {
