@@ -33,9 +33,9 @@ canonical bytes become digest and length pairs. Longer paths become digests.
 
 The summary covers all changes. Detail pages contain 1–32 rows by request,
 with 10 by default. Pass the returned continuation with the same comparison.
-An edit or new submission invalidates a draft continuation. On transports
-that page only the items, call `kraken.release.diff_summary` with `from` and
-`to` for the same counts. Each page recomputes the comparison in one read
+An edit or new submission invalidates a draft continuation. Over MCP too,
+each page of items carries the summary. To read only the counts, call
+`kraken.release.diff_summary` with `from` and `to`. Each page recomputes the comparison in one read
 snapshot. A work in progress shows explicit edits on the draft base, with
 `build_pending` set until there is a frozen build.
 
@@ -43,9 +43,11 @@ A custom schema can declare `x-atoll-activation` at its JSON Schema root.
 Use `live`, `next_match`, `pack_ready` or `restart`. Unknown hints remain
 visible. These declarations describe intent. The
 [consumer compiler](../../crates/atoll-kraken/src/client/runtime.rs) enforces
-the runtime boundary locally. The five built-in presentations use live updates.
-Diffs report `pack_ready` for [custom items](custom-items.md) so reviewers
-can see when a change depends on applying the matching resource pack.
+the runtime boundary locally. For the built-in schemas a comparison reports
+the boundary that servers use: `live` for messages, menus, NPCs and network
+settings, `next_match` for games, maps, kits and rewards, and `pack_ready` for
+[custom items](custom-items.md), blocks, sounds and everything else that needs
+the matching resource pack.
 
 ## Restore without rebuilding
 
