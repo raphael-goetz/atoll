@@ -196,6 +196,12 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
         if row.key.as_str() == "ghost_house:ghost" {
             assert_eq!(row.payload["components"]["equippable"]["slot"], "head");
         }
+        if ICONS
+            .iter()
+            .any(|&(key, _)| row.key.as_str() == format!("ghost_house:{key}"))
+        {
+            assert_eq!(row.payload["components"]["use_cooldown"]["seconds"], 0.05);
+        }
         pins.push(DraftEdit::Pin(row.reference()));
     }
     assert_eq!(pins.len(), 30);

@@ -47,6 +47,10 @@ pub(super) fn bind(files: &mut Files) -> Result<()> {
         let mut components = json!({"max_stack_size":1});
         if key == "ghost" {
             components["equippable"] = json!({"slot":"head"});
+        } else if ICONS.iter().any(|&(icon, _)| icon == key) {
+            // Give each paper icon its own Java cooldown group. The guest
+            // extends this one-tick click guard only after a successful cast.
+            components["use_cooldown"] = json!({"seconds":0.05});
         }
         let material = format!("minecraft:{material}");
         entries.push(entry(
