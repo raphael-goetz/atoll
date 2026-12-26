@@ -51,6 +51,7 @@ Options (defaults in brackets):
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
+  <name|all> use-on X Y Z | sneak on|off
   <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
   <name|all> chat-mode enabled|commands|hidden
   wait SECS
@@ -62,6 +63,13 @@ const TICK: Duration = Duration::from_millis(50);
 
 /// Walking speed in blocks per tick.
 const WALK: f64 = 0.2158;
+
+/// Eyes over the feet, in blocks.
+const EYE: f64 = 1.62;
+const SNEAKING_EYE: f64 = 1.27;
+
+/// The sneak key in the held movement keys.
+const SNEAK: i8 = 32;
 
 /// Time between two looks at the command file.
 const POLL: Duration = Duration::from_millis(100);
@@ -198,6 +206,15 @@ fn offline_uuid(name: &str) -> Uuid {
     uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
 }
 
+/// Angles from eyes this high over the feet to the middle of a block's top.
+fn aim([x, y, z]: [f64; 3], eye: f64, block: [i32; 3]) -> (f32, f32) {
+    let [dx, dz] = [(block[0], x), (block[2], z)].map(|(block, at)| f64::from(block) + 0.5 - at);
+    let dy = f64::from(block[1]) + 1.0 - (y + eye);
+    let yaw = (-dx).atan2(dz).to_degrees();
+    let pitch = (-dy).atan2(dx.hypot(dz)).to_degrees();
+    (yaw as f32, pitch as f32)
+}
+
 /// A connected bot and the task that prints what it sees.
 struct Live {
     name: String,
@@ -206,6 +223,7 @@ struct Live {
     reader: JoinHandle<()>,
     /// Item uses so far, numbered as a client does.
     uses: i32,
+    sneaking: bool,
 }
 
 /// A connection ended on its own.
@@ -380,6 +398,7 @@ impl House {
             view,
             reader,
             uses: 0,
+            sneaking: false,
         })
     }
 
@@ -524,16 +543,19 @@ impl Live {
         (view.yaw, view.pitch)
     }
 
+    async fn turn(&mut self, yaw: f32, pitch: f32) -> Result<()> {
+        self.bot.look(yaw, pitch).await?;
+        let mut view = lock(&self.view);
+        (view.yaw, view.pitch) = (yaw, pitch);
+        Ok(())
+    }
+
     async fn perform(&mut self, action: &Action) -> Result<()> {
         match action {
             Action::Say(text) => self.bot.chat(text).await?,
             Action::Command(text) => self.bot.command(text).await?,
             Action::ChatMode(mode) => self.bot.set_chat_mode(*mode).await?,
-            Action::Look(yaw, pitch) => {
-                self.bot.look(*yaw, *pitch).await?;
-                let mut view = lock(&self.view);
-                (view.yaw, view.pitch) = (*yaw, *pitch);
-            }
+            Action::Look(yaw, pitch) => self.turn(*yaw, *pitch).await?,
             Action::Walk(dx, dz) => self.walk(*dx, *dz).await?,
             Action::Jump => self.jump().await?,
             Action::Click(slot, button, mode) => {
@@ -555,6 +577,17 @@ impl Live {
                 self.uses += 1;
                 let (yaw, pitch) = self.facing();
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
+            }
+            Action::UseOn(block) => {
+                let height = if self.sneaking { SNEAKING_EYE } else { EYE };
+                let (yaw, pitch) = aim(self.bot.position(), height, *block);
+                self.turn(yaw, pitch).await?;
+                self.uses += 1;
+                self.bot.use_item_on(*block, self.uses).await?;
+            }
+            Action::Sneak(on) => {
+                self.bot.input(if *on { SNEAK } else { 0 }).await?;
+                self.sneaking = *on;
             }
             Action::Interact(entity) => self.bot.interact(*entity).await?,
             Action::Answer(number) => {
@@ -667,4 +700,25 @@ async fn main() -> Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_aim_hits_the_middle_of_the_upper_side() {
+        let near = |a: (f32, f32), b: (f32, f32)| {
+            assert!(
+                (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01,
+                "{a:?}"
+            );
+        };
+        let feet = [0.5, 64.0, 0.5];
+        // South is 0, west 90 and east -90 degrees. Down is positive.
+        near(aim(feet, 2.0, [0, 63, 2]), (0.0, 45.0));
+        near(aim(feet, 2.0, [-2, 63, 0]), (90.0, 45.0));
+        near(aim(feet, 2.0, [2, 63, 0]), (-90.0, 45.0));
+        near(aim(feet, 2.0, [0, 67, 2]), (0.0, -45.0));
+    }
 }

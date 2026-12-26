@@ -60,6 +60,8 @@ pub(crate) struct View {
     arriving: Vec<(i32, [f64; 3])>,
     /// Boxes of each visible mob.
     mobs: Vec<Vec<i32>>,
+    /// What the bot sits on.
+    seat: Option<i32>,
     /// On the death screen.
     pub(crate) dead: bool,
     /// Chunk packets of this world as received.
@@ -422,9 +424,19 @@ impl View {
                     if let Some(uuid) = self.players.remove(&id) {
                         lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
                     }
+                    if self.seat.take_if(|seat| *seat == id).is_some() {
+                        lines.push(("seat", json!({"entity": id, "taken": false})));
+                    }
                     if let Some(at) = self.mobs.iter().position(|boxes| boxes.contains(&id)) {
                         lines.push(("mob_gone", json!({"boxes": self.mobs.swap_remove(at)})));
                     }
+                }
+            }
+            BotEvent::Passengers { vehicle, riders } => {
+                let on = riders.contains(&self.entity);
+                if on != (self.seat == Some(vehicle)) {
+                    self.seat = on.then_some(vehicle);
+                    lines.push(("seat", json!({"entity": vehicle, "taken": on})));
                 }
             }
             BotEvent::Transfer { host, port } => return (lines, Some(End::Transfer(host, port))),
@@ -476,6 +488,7 @@ impl View {
                 self.figures.clear();
                 self.buttons.clear();
                 self.mobs.clear();
+                self.seat = None;
                 self.actionbar = None;
                 self.bars.clear();
                 self.dead = false;
@@ -670,6 +683,34 @@ mod tests {
         assert_eq!(lines[0].0, "switched");
         assert_eq!(lines[0].1["entity"], 2);
         assert_eq!(kinds(&mut view, here()), ["moved"]);
+    }
+
+    #[test]
+    fn a_seat_prints_when_the_bot_takes_and_leaves_it() {
+        let mut view = View::new(HashMap::new(), "decline");
+        kinds(&mut view, login(1));
+        kinds(&mut view, here());
+        let mut riders = |riders: &[i32]| {
+            view.observe(BotEvent::Passengers {
+                vehicle: 9,
+                riders: riders.into(),
+            })
+            .0
+        };
+        assert!(riders(&[2]).is_empty(), "somebody else");
+        assert_eq!(
+            riders(&[1]),
+            [("seat", json!({"entity": 9, "taken": true}))]
+        );
+        assert!(riders(&[1]).is_empty());
+        assert_eq!(
+            riders(&[]),
+            [("seat", json!({"entity": 9, "taken": false}))]
+        );
+        riders(&[1]);
+        // The seat is gone before its last rider was reported.
+        let gone = view.observe(BotEvent::EntitiesRemoved(vec![9])).0;
+        assert_eq!(gone, [("seat", json!({"entity": 9, "taken": false}))]);
     }
 
     #[test]

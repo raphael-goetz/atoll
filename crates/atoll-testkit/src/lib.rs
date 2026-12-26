@@ -330,6 +330,13 @@ pub enum BotEvent {
     /// The server attached the camera to this entity ID. The bot's own ID
     /// means its own view.
     Camera(i32),
+    /// Who rides an entity from now on, by entity ID.
+    Passengers {
+        /// What they ride or sit on.
+        vehicle: i32,
+        /// Everybody on it. Empty once the last one has left.
+        riders: Vec<i32>,
+    },
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
     /// A sound started or stopped, with [`BotOptions::observe_sounds`].
