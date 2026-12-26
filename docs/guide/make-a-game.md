@@ -175,6 +175,11 @@ death screen, grant `combat`, `events` and `watching`, then call
 `revive`. Until then the downed player cannot act. A block click while
 holding an item can report both `BlockUsed` and `ItemUsed`.
 
+Item and outline feedback targets Java clients. Use a namespaced vanilla
+item name for cooldowns. A custom item that reaches the game reports its
+content ID. While a kit slot is locked the server also blocks bulk transfers,
+pick item and recipe autofill that could move its contents.
+
 For example, to let the holder of a stick step forward, grant `positions`,
 `world-view`, `teleport`, `items`, `sounds` and `events`. Call this helper
 from `Game::input` on `ItemUsed` and handle its error. The path check tests
