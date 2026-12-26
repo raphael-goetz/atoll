@@ -794,9 +794,11 @@ impl TrackedEntity {
         // Vanilla isChunkTracked: never spawn before the chunk packet.
         if visible
             && self.entity.get_player().is_none_or(|subject| {
-                subject.world().player_policy.get().is_none_or(|policy| {
-                    policy.visible_to(subject, player)
-                })
+                subject
+                    .world()
+                    .player_policy
+                    .get()
+                    .is_none_or(|policy| policy.visible_to(subject, player))
             })
             && player
                 .chunk_sender
@@ -1146,9 +1148,12 @@ impl TrackedEntity {
             flags |= 1 << crate::entity::Flag::Glowing as u8;
         }
         let mut buf = Vec::new();
-        Metadata::new(pumpkin_data::tracked_data::entity::DATA_SHARED_FLAGS_ID, flags)
-            .write(&mut buf, &CURRENT_MC_VERSION)
-            .ok()?;
+        Metadata::new(
+            pumpkin_data::tracked_data::entity::DATA_SHARED_FLAGS_ID,
+            flags,
+        )
+        .write(&mut buf, &CURRENT_MC_VERSION)
+        .ok()?;
         buf.put_u8(255);
         let packet = CSetEntityMetadata::new(self.entity_id.into(), buf.into());
         JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION).ok()
@@ -1157,14 +1162,23 @@ impl TrackedEntity {
     /// Update one existing Java pairing after a host changes a private outline.
     /// As at spawn, a queued packet dies with this particular pairing.
     pub fn refresh_player_flags(&self, player: &Player) {
-        let Some(subject) = self.entity.get_player() else { return };
-        let Some(client) = player.client.java() else { return };
+        let Some(subject) = self.entity.get_player() else {
+            return;
+        };
+        let Some(client) = player.client.java() else {
+            return;
+        };
         let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(viewer) = seen.get(&player.gameprofile.id) else { return };
+        let Some(viewer) = seen.get(&player.gameprofile.id) else {
+            return;
+        };
         if viewer.player.entity_id() != player.entity_id() {
             return;
         }
-        let outline = subject.world().player_policy.get()
+        let outline = subject
+            .world()
+            .player_policy
+            .get()
             .is_some_and(|policy| policy.glowing_to(subject, player));
         if let Some(data) = self.player_flags(outline) {
             self.enqueue_java_pairing(client, viewer, data, None);
@@ -1175,7 +1189,9 @@ impl TrackedEntity {
     /// shared flags byte. Reapply just the privately added bit afterwards.
     pub(crate) fn refresh_outlines(&self, world: &World) {
         let (Some(policy), Some(subject)) = (world.player_policy.get(), self.entity.get_player())
-        else { return };
+        else {
+            return;
+        };
         let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
         let data = OnceCell::new();
         for viewer in seen.values() {

@@ -79,7 +79,10 @@ impl JavaClient {
 
                     let gamemode = player.gamemode.load();
                     if world.level.static_world.is_some()
-                        || world.player_policy.get().is_some_and(|policy| !policy.may_break())
+                        || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.may_break())
                         || player.block_action_restricted(block)
                     {
                         player.sync_block_state(&world, position);
@@ -186,7 +189,10 @@ impl JavaClient {
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
                     if world.level.static_world.is_some()
-                        || world.player_policy.get().is_some_and(|policy| !policy.may_break())
+                        || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.may_break())
                     {
                         player.reset_mining();
                         player.sync_block_state(&world, location);
