@@ -438,7 +438,11 @@ impl Registry {
         if ran {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
-            files::collect(store)?;
+            if files::collect(store).is_err() {
+                tracing::warn!(
+                    "Private export cleanup deferred. Check storage permissions. The next sweep will retry."
+                );
+            }
             if let Err(error) = world::collect(store, now) {
                 if error.code != atoll_types::ErrorCode::Unavailable {
                     return Err(error);

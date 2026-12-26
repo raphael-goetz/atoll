@@ -690,6 +690,28 @@ mod tests {
     }
 
     #[test]
+    fn inaccessible_private_storage_defers_collection_without_stopping_jobs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let private = blobs(&store)?;
+        let orphan = private.put(b"unfinished")?;
+        let root = dir.path().join("blobs/private-exports");
+        let offline = dir.path().join("offline");
+        std::fs::rename(&root, &offline)?;
+        std::fs::write(&root, [])?;
+        let now = Timestamp::now();
+        let registry = crate::privacy::Registry::default();
+        registry.maintain(&store, now)?;
+        std::fs::remove_file(&root)?;
+        std::fs::rename(&offline, &root)?;
+        private.verify(orphan)?;
+        registry.maintain(&store, now.checked_add(Duration::from_secs(60)).unwrap())?;
+        assert!(private.get(orphan).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_collection_reclaims_only_abandoned_private_data()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
