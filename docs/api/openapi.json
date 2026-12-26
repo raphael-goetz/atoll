@@ -33365,6 +33365,387 @@
         "title": "Receipt",
         "type": "object"
       },
+      "insights.activity.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Range": {
+            "description": "UTC calendar buckets, including the current partial hour or day.",
+            "oneOf": [
+              {
+                "const": "24h",
+                "description": "Current hour and 23 preceding hours.",
+                "type": "string"
+              },
+              {
+                "const": "7d",
+                "description": "Today and six preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "30d",
+                "description": "Today and 29 preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "90d",
+                "description": "Today and 89 preceding days.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/insights.activity.Input/$defs/GroupId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional group for players and queues. Cases and support stay network-wide."
+          },
+          "range": {
+            "$ref": "#/components/schemas/insights.activity.Input/$defs/Range",
+            "default": "24h",
+            "description": "Calendar buckets including the current hour or day. Defaults to 24h."
+          }
+        },
+        "title": "ActivityInput",
+        "type": "object"
+      },
+      "insights.activity.Output": {
+        "$defs": {
+          "DailyPlayers": {
+            "description": "Distinct players online during one UTC day, including overnight stays.",
+            "properties": {
+              "estimated": {
+                "description": "Cardinality estimated from a fixed-size sketch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+                "description": "Midnight UTC."
+              }
+            },
+            "required": [
+              "start",
+              "estimated"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerPoint": {
+            "description": "Concurrent players in one hour or day.",
+            "properties": {
+              "peak": {
+                "description": "Highest concurrent count in the bucket.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+                "description": "Inclusive UTC bucket start."
+              }
+            },
+            "required": [
+              "start",
+              "peak"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Timing": {
+            "description": "Percentiles of completed durations. Null means no observations.",
+            "properties": {
+              "median_seconds": {
+                "description": "Upper bound of the bucket containing the middle observation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "p90_seconds": {
+                "description": "Upper bound of the bucket containing the 90th percentile.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "samples": {
+                "description": "Number of completed observations.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "samples",
+              "median_seconds",
+              "p90_seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Network workload. A group selection affects only players and queues.",
+        "properties": {
+          "abandoned": {
+            "description": "Tickets abandoned before admission.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "as_of": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Time of this snapshot."
+          },
+          "first_reply": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Time to a first staff response."
+          },
+          "groups": {
+            "description": "Groups with retained observations in this network.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/GroupId"
+            },
+            "type": "array"
+          },
+          "oldest_seconds": {
+            "description": "Age of the oldest such case, or null when none are open.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "online": {
+            "description": "Players connected now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peak": {
+            "description": "Highest concurrency across the selected buckets.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "players": {
+            "description": "Hourly or daily peaks, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/PlayerPoint"
+            },
+            "type": "array"
+          },
+          "queue": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Waits for admitted tickets."
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
+            "description": "Time until a support conversation ended."
+          },
+          "unique": {
+            "description": "Daily estimates, today only for the hourly view.",
+            "items": {
+              "$ref": "#/components/schemas/insights.activity.Output/$defs/DailyPlayers"
+            },
+            "type": "array"
+          },
+          "unresolved": {
+            "description": "Currently open or claimed cases across the network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "as_of",
+          "online",
+          "peak",
+          "players",
+          "unique",
+          "groups",
+          "queue",
+          "abandoned",
+          "unresolved",
+          "oldest_seconds",
+          "first_reply",
+          "resolution"
+        ],
+        "title": "Activity",
+        "type": "object"
+      },
+      "insights.cases.Input": {
+        "additionalProperties": false,
+        "title": "OpenInput",
+        "type": "object"
+      },
+      "insights.cases.Output": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseRow": {
+            "description": "One unresolved case, available only to case readers.",
+            "properties": {
+              "claimed": {
+                "description": "Whether a moderator owns the case.",
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/components/schemas/insights.cases.Output/$defs/CaseId",
+                "description": "Use with moderation.case.get for the separately audited timeline."
+              },
+              "opened": {
+                "$ref": "#/components/schemas/insights.cases.Output/$defs/Timestamp",
+                "description": "Original opening time."
+              }
+            },
+            "required": [
+              "id",
+              "opened",
+              "claimed"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/insights.cases.Output/$defs/CaseRow"
+        },
+        "title": "Array_of_CaseRow",
+        "type": "array"
+      },
+      "insights.oversight.Input": {
+        "$defs": {
+          "Range": {
+            "description": "UTC calendar buckets, including the current partial hour or day.",
+            "oneOf": [
+              {
+                "const": "24h",
+                "description": "Current hour and 23 preceding hours.",
+                "type": "string"
+              },
+              {
+                "const": "7d",
+                "description": "Today and six preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "30d",
+                "description": "Today and 29 preceding days.",
+                "type": "string"
+              },
+              {
+                "const": "90d",
+                "description": "Today and 89 preceding days.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/insights.oversight.Input/$defs/Range",
+            "default": "24h",
+            "description": "Calendar buckets including the current hour or day. Defaults to 24h."
+          }
+        },
+        "title": "OversightInput",
+        "type": "object"
+      },
+      "insights.oversight.Output": {
+        "description": "Privileged counts in a network, without subjects or case material.",
+        "properties": {
+          "delivery_failures": {
+            "description": "Deliveries that exhausted retries.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "economy_adjustments": {
+            "description": "Authorized adjustments to the economy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "filter_overrides": {
+            "description": "Authorized filter overrides.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lifted": {
+            "description": "Appeals that lifted the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reduced": {
+            "description": "Appeals that reduced the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeat_reports": {
+            "description": "Additional reports on an existing case.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversals": {
+            "description": "Reductions and revocations, including appeal outcomes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upheld": {
+            "description": "Appeals that left the sanction unchanged.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repeat_reports",
+          "upheld",
+          "reduced",
+          "lifted",
+          "reversals",
+          "filter_overrides",
+          "delivery_failures",
+          "economy_adjustments"
+        ],
+        "title": "Oversight",
+        "type": "object"
+      },
       "instance.console.send.Input": {
         "$defs": {
           "GroupId": {
@@ -100893,6 +101274,255 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.activity": {
+      "post": {
+        "description": "Network totals and UTC series. Unique players are estimates. Waits, first replies and resolutions use histogram upper bounds in seconds. Group filters apply only to players and queues. Open cases and connected players are current.",
+        "operationId": "insights.activity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.activity.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.activity.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show player peaks, queue waits, open cases and support times",
+        "x-capability": "insights.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.cases": {
+      "post": {
+        "description": "Up to 100 open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.",
+        "operationId": "insights.cases",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.cases.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.cases.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect the oldest unresolved cases",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/insights.oversight": {
+      "post": {
+        "description": "Network counts for repeat reports, appeal outcomes, sanction reversals, filter overrides, terminal delivery failures and authorized economy adjustments. No case text or identities.",
+        "operationId": "insights.oversight",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/insights.oversight.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/insights.oversight.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Review moderation outcomes and operational exceptions",
+        "x-capability": "insights.oversight",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
