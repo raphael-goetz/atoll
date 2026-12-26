@@ -141,14 +141,19 @@ template on each original host and port. The node verifies the saved
 checkpoint, stages the world and a new checkpoint copy, then exchanges the
 directories atomically. The writer generation counter never goes backwards.
 Only then does the node launch the old template. Scaling stays paused until
-all restored writers report ready. A failed restore halts again and can be
-retried without replacing worlds already back in service.
+all restored writers report ready. Each plan lists the writers that can
+start within the current budget. When a batch finishes with failures or
+writers still waiting for capacity, the rollout halts again. Review
+`group.rollout.rollback` for the remaining writers. It skips worlds already
+back in service.
 
 After a completed reversible rollout, begin another rollout to the previous
 revision. After a completed irreversible rollout, use the
 [halt and restore procedure](../../crates/atoll-control/README.md#recover-a-halted-world-rollout)
-while the recorded rollout, worlds and owners still match. Otherwise,
-restore the backup taken before the upgrade.
+while the recorded rollout, worlds and owners still match. Later rollouts
+carry the incompatible revisions forward. They reject a return to one of
+those revisions, including a new publication of the same manifest.
+Use the backup taken before the irreversible upgrade to return to one.
 
 ## Limits
 

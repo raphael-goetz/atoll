@@ -190,7 +190,9 @@ been assigned. A requested rollback also halts there. The first step
 withdraws the upgraded writers. **Restoring loses all world changes since
 the checkpoints listed in the plan.** For a completed irreversible rollout,
 you can still request this rollback while it is the latest rollout and the
-same set of worlds remains on the same hosts.
+same set of worlds remains on the same hosts. A later rollout remembers
+incompatible template revisions and refuses to start them. To return to
+one of those revisions, restore the backup taken before the upgrade.
 
 Sign in as the owner. Save the two IDs in `group.json`, replacing both
 placeholders.
@@ -216,11 +218,15 @@ placeholders.
    becomes `rolled_back` once those writers report ready. Scaling can then
    resume. Use `group.reconcile` for any other replicas still missing.
 
-If the rollout halts again, look at the last transition in `instance.list`.
-Free space on the owning node for two more copies of the saved world,
-resolve a writer still holding the world lock, or recover the exact saved
-checkpoint from a trusted copy. Repeat step 3. Worlds that already came back
-are skipped. If the checkpoint or its host is lost, use the
+If the rollout halts again, check `rollout.slots` in `group.get`.
+
+| State | What to do |
+| --- | --- |
+| `restored` | Leave this world running. Later attempts skip it |
+| `waiting_for_capacity` | The host or network could not fit every startup at once. Check the original host and port, then repeat step 3 for the remaining writers |
+| `restore_failed` | Read the last transition in `instance.list`. Free space for two copies of the saved world, resolve a writer still holding the lock, or recover the exact saved checkpoint from a trusted copy. Then repeat step 3 |
+
+If the checkpoint or its host is lost, use the
 [pre-upgrade backup](../../docs/guide/upgrades.md#restore).
 
 ## Route new arrivals
