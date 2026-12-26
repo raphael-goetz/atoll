@@ -116,8 +116,9 @@ release the instance runs. A release without such content is joinable
 without an offer.
 
 A restored release gets the Java pack it had. If an earlier release of the
-same environment has a build and the same content digest, that build is
-used again, byte for byte. A promoted release takes over the build of its
+same environment has a build of the same pack entries with the same
+artifacts, that build is used again, byte for byte. A change to texts or to
+other entries outside the pack therefore builds no pack. A promoted release takes over the build of its
 source only while its own environment has no build. A new build extends the
 carrier table of the nearest ancestor that has one, so custom blocks keep
 their carriers when releases in between were never built.
@@ -127,9 +128,13 @@ compiles the pack once, and the release lists each file of the asset library
 that the pack uses with its digest, as the artifact `file:<path>`. The
 release digest covers them. A file that somebody replaces later changes
 neither the approved release nor a copy of it in another environment, and a
-replaced file reaches players with the next release. Two limits remain. A
-release from before this rule lists no files, so it is compiled with the
-files the library holds at that moment. And the carriers of custom blocks
+replaced file reaches players with the next release that changes the pack. A
+file that the pack does not use is named neither in the release nor in the
+registry that servers download. An upload during a review stops the review
+only if the pack compiler looked for a file at that path. Two limits remain. A
+release from before this rule does not say which files it uses. Until it has a
+build it is compiled with the files the library holds at that moment. And the
+carriers of custom blocks
 belong to the environment: a promoted release has the same blocks and files,
 but its blocks can use other carriers there.
 
