@@ -490,7 +490,10 @@ async fn acceptance() -> Result {
             gap["offset"] = json!(1);
             assert!(node_client.plan("node.heartbeat", &gap).await.is_err());
         }
-        change(&node_client, "node.heartbeat", page).await?;
+        let plan = node_client.plan("node.heartbeat", &page).await?;
+        node_client
+            .apply::<Value>("node.heartbeat", &page, plan.plan_id, None)
+            .await?;
         let rows = host
             .owner
             .read::<Vec<HealthSample>>("node.health", &reference)
