@@ -7,6 +7,8 @@
 mod client_rollout;
 #[path = "up/dev.rs"]
 mod dev;
+#[path = "support/ghost_guest.rs"]
+mod ghost_guest;
 #[path = "up/hot_reload.rs"]
 mod hot_reload;
 #[path = "up/live.rs"]
@@ -5053,17 +5055,10 @@ fn levels(report: &Value) -> Vec<bool> {
 
 #[tokio::test]
 async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
-    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
-        .map_err(anyhow::Error::msg)?;
+    let bytes = ghost_guest::bytes()?;
     let home = tempfile::tempdir()?;
     let games = home.path().join("target/games");
     fs::create_dir_all(&games)?;
-    let library = guests.parkour.with_file_name("ghost_house.wasm");
-    let bytes = fs::read(if library.is_file() {
-        library
-    } else {
-        guests.parkour.with_file_name("ghost-house.wasm")
-    })?;
     fs::write(games.join("ghost-house.wasm"), &bytes)?;
     fs::write(
         games.join("ghost-house.blake3"),
