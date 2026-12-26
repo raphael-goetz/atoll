@@ -383,6 +383,7 @@ fn id_of(written: &Value, key: &str) -> Value {
 #[tokio::test]
 async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
     let f = Fixture::new().await;
+    f.servers(false).await;
     let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
     let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
     let files = plan["changes"]["assets"].as_object().unwrap();
@@ -426,6 +427,44 @@ async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
     let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
     assert_eq!(plan["changes"]["content_release"], release);
     f.change("game.deploy", game).await;
+
+    // Another template can use the published head by ID in a fixed slot.
+    let values = json!({"kits":{"red":[{"item":mask, "slot":39}]}});
+    f.change("game.scaffold", capture(values)).await;
+    let hill = json!({"key":"hill"});
+    let current = f.read("game.get", hill.clone()).await;
+    assert_eq!(current["values"]["kits"]["red"][0]["item"], mask);
+    assert_eq!(current["values"]["kits"]["red"][0]["slot"], 39);
+    assert_eq!(f.test("hill").await["passed"], true);
+    let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
+    f.change("game.deploy", hill).await;
+}
+
+#[tokio::test]
+async fn scaffolding_keeps_the_texture_an_author_chose_for_a_bundled_path() {
+    let f = Fixture::new().await;
+    let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
+    f.change("game.scaffold", input.clone()).await;
+    let path = "ghost_house:textures/item/runner.png";
+    let replacement =
+        include_bytes!("../../../atoll-game-sdk/examples/ghost-house/look/textures/item/shade.png");
+    let upload = f.upload(replacement).await;
+    let entry = f
+        .change(
+            "asset.register",
+            json!({"upload":upload,"path":path,"used_as":"item_texture","replace":true}),
+        )
+        .await;
+    let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
+    let file = &plan["changes"]["assets"][path];
+    assert_eq!(file["add"], false);
+    assert_eq!(file["keep"], entry["hash"]);
+    assert_ne!(file["keep"], file["hash"]);
+    f.change("game.scaffold", input).await;
+    let listed = f.read("asset.list", json!({"query":path})).await;
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"][0]["hash"], entry["hash"]);
 }
 
 #[tokio::test]
