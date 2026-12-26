@@ -298,7 +298,7 @@ async fn serve(
             content,
             &actors.hud,
             sounds.clone(),
-            crate::games::scene_events(games.as_ref(), pinned.as_ref()),
+            crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
         )?;
     }
     // Engine::start waits for the first complete tick. Require a second

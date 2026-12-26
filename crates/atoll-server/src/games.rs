@@ -515,6 +515,7 @@ fn declarations<'a>(games: impl Iterator<Item = &'a Game>) -> SceneDeclarations 
 /// Forward permitted viewer cues to the games of this release. The engine
 /// checks the viewer's emit permission and captures the slot at the cue.
 pub(crate) fn scene_events(
+    engine: &RunningEngine,
     games: Option<&Arc<MatchGames>>,
     pinned: Option<&(View, ReleaseId)>,
 ) -> Option<mpsc::Sender<SceneEvent>> {
@@ -532,6 +533,7 @@ pub(crate) fn scene_events(
         Arc::downgrade(games),
         declared,
         events,
+        engine.scene_event_check(),
     ));
     Some(sender)
 }
@@ -542,6 +544,7 @@ async fn deliver_scene_events(
     games: Weak<MatchGames>,
     declared: SceneDeclarations,
     mut events: mpsc::Receiver<SceneEvent>,
+    current: impl Fn(&SceneEvent) -> bool + Clone + Send + 'static,
 ) {
     let declared = Arc::new(declared);
     while let Some(event) = events.recv().await {
@@ -549,11 +552,13 @@ async fn deliver_scene_events(
             return;
         };
         let declared = Arc::clone(&declared);
+        let current = current.clone();
         let result = tokio::task::spawn_blocking(move || {
             games.signal_player(event.player, Some(event.slot), &event.name, |digest| {
-                declared
-                    .get(digest)
-                    .is_some_and(|names| names.contains(&event.name))
+                current(&event)
+                    && declared
+                        .get(digest)
+                        .is_some_and(|names| names.contains(&event.name))
             })
         })
         .await;
@@ -699,6 +704,15 @@ mod tests {
         other_build.events = vec!["other".into()];
         let declared = declarations([&game, &shared, &other_build].into_iter());
         let (send, receive) = mpsc::channel(8);
+        // A valid name from the previous world must not reach this round,
+        // even with the same player, match slot, game and guest handle.
+        send.try_send(SceneEvent {
+            player: viewer,
+            slot: here,
+            resets: 0,
+            entity_id: 1,
+            name: "arrive".into(),
+        })?;
         for (slot, player, name) in [
             (here, viewer, "arrive"),
             (there, viewer, "arrive"),
@@ -711,6 +725,8 @@ mod tests {
             send.try_send(SceneEvent {
                 player,
                 slot,
+                resets: 1,
+                entity_id: 1,
                 name: name.into(),
             })
             .map_err(|_| anyhow::anyhow!("scene event queue full"))?;
@@ -722,7 +738,10 @@ mod tests {
             (here, vec![member(viewer)]),
             (there, vec![member(departing)]),
         ]));
-        deliver_scene_events(Arc::downgrade(&games), declared, receive).await;
+        deliver_scene_events(Arc::downgrade(&games), declared, receive, |event| {
+            event.resets == 1
+        })
+        .await;
         let signals = |game: &GameMatch| {
             game.log()
                 .into_iter()

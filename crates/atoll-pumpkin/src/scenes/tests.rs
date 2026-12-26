@@ -402,6 +402,8 @@ fn scene_event_backpressure_expires_and_closed_channels_fail_immediately() -> Re
     let signal = || SceneEvent {
         player: PlayerId(Uuid::nil()),
         slot: MatchId(1),
+        resets: 0,
+        entity_id: 1,
         name: "arrival".into(),
     };
     let mut wait = None;

@@ -62,6 +62,10 @@ pub struct SceneEvent {
     pub player: PlayerId,
     /// The match owning the world at the time of the cue.
     pub slot: MatchId,
+    /// Completed resets of the slot when the cue ran.
+    pub resets: u64,
+    /// The emitting connection's player entity, local to this process.
+    pub entity_id: i32,
     /// A game event name. The release must declare it for that build.
     pub name: String,
 }
@@ -275,6 +279,34 @@ impl RunningEngine {
         state.end_all(runtime, SceneEnd::Reload);
         state.catalog = Some(catalog);
         Ok(())
+    }
+
+    /// Recheck a queued signal at guest dispatch without retaining the engine.
+    pub fn scene_event_check(
+        &self,
+    ) -> impl Fn(&SceneEvent) -> bool + Clone + Send + Sync + 'static + use<> {
+        let server = Arc::downgrade(&self.server);
+        let arena = self.arena.as_ref().map(Arc::downgrade);
+        move |event| {
+            let Some(server) = server.upgrade() else {
+                return false;
+            };
+            let Some(player) = server.get_player_by_uuid(event.player.0) else {
+                return false;
+            };
+            player.entity_id() == event.entity_id
+                && connected(&player)
+                && server.permission_manager.has_permission(
+                    &event.player.0,
+                    EMIT_PERMISSION,
+                    player.permission_lvl.load(),
+                )
+                && arena
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .and_then(|arena| arena.match_round(player.world().uuid))
+                    == Some((event.slot, event.resets))
+        }
     }
 
     /// Start at the viewer's current feet on the next tick. A rejected
@@ -559,13 +591,15 @@ impl Playback {
                         self.player.permission_lvl.load(),
                     )
                     && let Some(arena) = runtime.arena.as_ref().and_then(Weak::upgrade)
-                    && let Some(slot) = arena.match_of(self.world)
+                    && let Some((slot, resets)) = arena.match_round(self.world)
                 {
                     return enqueue_event(
                         events,
                         SceneEvent {
                             player: viewer,
                             slot,
+                            resets,
+                            entity_id: self.player.entity_id(),
                             name,
                         },
                         &mut self.event_wait,

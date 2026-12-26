@@ -566,17 +566,23 @@ async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -
     };
     let (played, first) = tokio::join!(play(&mut member, true), drain);
     played?;
-    for (signal, name) in [(first?, "entered"), (signals.try_recv()?, "ready")] {
+    let current = server.scene_event_check();
+    let first = first?;
+    for (signal, name) in [(first.clone(), "entered"), (signals.try_recv()?, "ready")] {
+        assert!(current(&signal));
         assert_eq!(
             signal,
             SceneEvent {
                 player: PlayerId(member.uuid()),
                 slot,
+                resets: 0,
+                entity_id: member.entity_id(),
                 name: name.into(),
             }
         );
     }
     play(&mut member, false).await?;
+    assert!(!current(&first), "permission was revoked after enqueue");
     assert!(signals.is_empty());
     drop(signals);
     server.set_player_permission(member.uuid(), EMIT_PERMISSION, true);
@@ -589,7 +595,22 @@ async fn scene_signals_require_the_viewers_match_and_current_emit_permission() -
     })
     .await??;
     assert!(!server.stop_scene(member.uuid()));
-    member.disconnect().await?;
+    assert!(current(&first));
+    let (fresh, _) = server.reset_match(slot).await?;
+    assert_eq!(fresh.resets, 1);
+    server.start_match(slot)?;
+    let rejoined = join(&server, "Contestant").await?;
+    server.set_player_permission(rejoined.uuid(), EMIT_PERMISSION, true);
+    let mut stale = first;
+    assert!(!current(&stale));
+    stale.entity_id = rejoined.entity_id();
+    assert!(
+        !current(&stale),
+        "old world incarnation passed the dispatch check"
+    );
+    stale.resets = fresh.resets;
+    assert!(current(&stale));
+    rejoined.disconnect().await?;
     outside.disconnect().await?;
     server.shutdown().await?;
     Ok(())
