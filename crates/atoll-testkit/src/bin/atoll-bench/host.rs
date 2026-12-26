@@ -250,6 +250,19 @@ impl Control {
         }
     }
 
+    /// The server template with this name.
+    async fn template(&self, name: &str) -> Result<Value> {
+        let network = json!({"network_id": self.network});
+        let templates = self.read("template.list", &network).await?;
+        templates
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|template| template["name"] == name)
+            .cloned()
+            .with_context(|| format!("the network has no template {name}"))
+    }
+
     /// Create a group with one server from a changed copy of the lobby's own
     /// template revision.
     async fn group(&self, name: &str, kind: &str, manifest: &Value) -> Result<Value> {
@@ -572,8 +585,8 @@ impl Network {
     async fn furnish(&self, most: usize) -> Result<BTreeMap<String, String>> {
         let control = &self.control;
         let network = json!({"network_id": control.network});
-        let templates = control.read("template.list", &network).await?;
-        let mut manifest = templates[0]["revisions"]["1"].clone();
+        // `atoll up` also offers a template for development servers.
+        let mut manifest = control.template("lobby").await?["revisions"]["1"].take();
         ensure!(manifest.is_object(), "the bundled lobby has no template");
         for schemas in ["install_gameplay", "install_packs"] {
             control
