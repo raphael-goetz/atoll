@@ -24,6 +24,7 @@ use tempfile::NamedTempFile;
 
 pub(super) const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
+const DEV: &str = "dev";
 /// Lobbies that `atoll up` has set to follow published content once. From
 /// then on the policy belongs to the operator, also when they clear it.
 const FOLLOWED: Table<GroupId, ()> = Table::new("up.followed_lobbies", 1);
@@ -235,6 +236,19 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
     })
 }
 
+fn dev_manifest(store: &Store) -> Result<Manifest, ApiError> {
+    Ok(Manifest {
+        distro: DEV.into(),
+        world: WorldPolicy::CopyOnWrite,
+        required_capabilities: [atoll_control::DEV_CAPABILITY.into(), "hot_reload".into()].into(),
+        capacity: Capacity {
+            players: 8,
+            ..Capacity::default()
+        },
+        ..manifest(store)?
+    })
+}
+
 // Probe both ports at once to avoid duplicate reservations. Control keeps the
 // exact choices across restarts. The agent rechecks each port before spawn.
 fn local_ports() -> io::Result<Vec<PortRange>> {
@@ -295,6 +309,9 @@ pub(super) async fn provision(
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;
     node_config(&node_dir, network_id, node_id)?;
     let group = lobby(registry, &setup, store, network_id).await?;
+    // Offer a private session on demand. Leave the second port and startup
+    // reservation available for a lobby rollout until someone creates one.
+    ensure_template(registry, &setup, store, network_id, DEV).await?;
     let replicas = match group.policy {
         Policy::Fixed { replicas } => replicas,
         Policy::ReadyBuffer { ready, .. } => ready,
@@ -430,15 +447,16 @@ async fn local_node(
     Ok(node.id)
 }
 
-async fn lobby(
+async fn ensure_template(
     registry: &Registry,
     setup: &Context,
     store: &Store,
     network_id: NetworkId,
-) -> Result<Group, ApiError> {
+    name: &str,
+) -> Result<Template, ApiError> {
     let scope = json!({"network_id": network_id});
-    let templates: Vec<Template> = read(registry, setup, "template.list", scope.clone()).await?;
-    let template = match templates.into_iter().find(|t| t.name == LOBBY) {
+    let templates: Vec<Template> = read(registry, setup, "template.list", scope).await?;
+    let mut template = match templates.into_iter().find(|t| t.name == name) {
         Some(template) => template,
         None => {
             apply(
@@ -447,25 +465,43 @@ async fn lobby(
                 "template.create",
                 CreateTemplate {
                     network_id,
-                    name: LOBBY.into(),
+                    name: name.into(),
                 },
             )
             .await?
         }
     };
     if template.revisions.is_empty() {
-        apply::<Revision>(
+        let revision = apply::<Revision>(
             registry,
             setup,
             "template.publish",
             PublishTemplate {
                 network_id,
                 template_id: template.id,
-                manifest: manifest(store)?,
+                manifest: if name == DEV {
+                    dev_manifest(store)?
+                } else {
+                    manifest(store)?
+                },
             },
         )
         .await?;
+        template
+            .revisions
+            .insert(revision.revision, revision.manifest);
     }
+    Ok(template)
+}
+
+async fn lobby(
+    registry: &Registry,
+    setup: &Context,
+    store: &Store,
+    network_id: NetworkId,
+) -> Result<Group, ApiError> {
+    let template = ensure_template(registry, setup, store, network_id, LOBBY).await?;
+    let scope = json!({"network_id": network_id});
     let groups: Vec<Group> = read(registry, setup, "group.list", scope).await?;
     let group = match groups.into_iter().find(|g| g.name == LOBBY) {
         Some(g)
@@ -692,6 +728,7 @@ mod tests {
                 name: "second".into(),
                 environment: ENVIRONMENT.into(),
                 kind: GroupKind::Lobby,
+                dev_idle_seconds: None,
                 template_id: template,
                 revision: 1,
                 policy: Some(Policy::Fixed { replicas: 0 }),
@@ -800,9 +837,12 @@ mod tests {
         assert!(next.forwarding == first.forwarding && next.node_token == first.node_token);
         let templates: Vec<Template> =
             read(&registry, &next.context, "template.list", scope).await?;
-        assert_eq!(templates.len(), 1);
-        assert_eq!(templates[0].revisions.len(), 1);
-        assert_eq!(templates[0].revisions[&1], manifest(&store)?);
+        assert_eq!(templates.len(), 2);
+        for (name, expected) in [(LOBBY, manifest(&store)?), (DEV, dev_manifest(&store)?)] {
+            let template = templates.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(template.revisions.len(), 1);
+            assert_eq!(template.revisions[&1], expected);
+        }
         fs::remove_file(first.node_dir.join("identity.key"))?;
         let failed = provision(data.path(), &store, &restored, &registry).await;
         assert!(matches!(

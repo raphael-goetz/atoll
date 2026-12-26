@@ -2008,13 +2008,20 @@ fn free_ports(range: std::ops::Range<u16>) -> Result<String> {
     Ok(format!("{first}-{}", first + 4))
 }
 
+fn template_named<'a>(templates: &'a [Value], name: &str) -> Result<&'a Value> {
+    templates
+        .iter()
+        .find(|t| t["name"] == name)
+        .with_context(|| format!("missing {name} template"))
+}
+
 /// Start a group of one flat development server with this release. It runs the
 /// lobby's bundled runtime under another distro.
 async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Ready> {
     let network = json!(ready.network_id);
     let id = json!({"network_id": network});
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let revisions = templates[0]["revisions"].as_object();
+    let revisions = template_named(&templates, "lobby")?["revisions"].as_object();
     let mut manifest = revisions
         .and_then(|all| all.values().find(|m| m["content_release"] == release))
         .context("no lobby revision with the release")?
@@ -2456,7 +2463,7 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
 
     // The arena reuses the lobby's bundled runtime under another distro.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let mut manifest = templates[0]["revisions"]["1"].clone();
+    let mut manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     manifest["distro"] = json!("arena");
     manifest["capacity"] = json!({"players": 8, "matches": 1});
     let network_id = &id["network_id"];
@@ -2711,7 +2718,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
 
     // A second group runs the lobby's own runtime and world.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let manifest = templates[0]["revisions"]["1"].clone();
+    let manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     let template = replanned(
         &staff,
         "template.create",
@@ -2986,7 +2993,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
 
     // The lobby's runtime also runs the survival profile. Its worlds persist.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let mut manifest = templates[0]["revisions"]["1"].clone();
+    let mut manifest = template_named(&templates, "lobby")?["revisions"]["1"].clone();
     manifest["distro"] = json!("survival");
     manifest["world"] = json!("writable");
     let template = replanned(
@@ -3323,8 +3330,9 @@ async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()
 
     // The operation that the reply names: it starts a server of this group.
     let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
-    let lobby = templates[0]["id"].clone();
-    let manifest = templates[0]["revisions"]["1"].clone();
+    let starter = template_named(&templates, "lobby")?;
+    let lobby = starter["id"].clone();
+    let manifest = starter["revisions"]["1"].clone();
     let network_id = json!(ready.network_id);
     let input = json!({"network_id": network_id, "name": "arcade"});
     let template = replanned(&staff, "template.create", input).await?;
