@@ -5047,6 +5047,77 @@ fn levels(report: &Value) -> Vec<bool> {
         .unwrap_or_default()
 }
 
+// Exercise the same probe as game.test. The first runner sees a private cue,
+// uses the kit and a block, then receives the other bot's actual attack.
+#[tokio::test]
+async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result<()> {
+    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .map_err(anyhow::Error::msg)?;
+    let project = tempfile::tempdir()?;
+    let release = project.path().join("target/wasm32-wasip2/release");
+    fs::create_dir_all(&release)?;
+    fs::copy(guests.play, release.join("game.wasm"))?;
+    let game = json!({
+        "template": "parkour",
+        "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5"},
+        "capabilities": [
+            "messages", "positions", "kits", "results", "sounds", "screen", "particles",
+            "condition", "visibility", "combat", "events", "watching", "world-view", "items", "rules"
+        ],
+        "scenario": {
+            "players": 2,
+            "steps": [
+                {"act": {"do": "walk", "to": {"setting": "spawn"}}},
+                {"told": "Run!", "act": {"do": "use_item", "slot": 0}},
+                {"told": "Run!", "act": {"do": "hear", "text": "item used"}},
+                {"told": "Run!", "act": {"do": "use_block", "at": {"setting": "spawn", "offset": [1, -1, 0]}}},
+                {"told": "Run!", "act": {"do": "hear", "text": "block used"}},
+                {"act": {"do": "hit", "target": 1}},
+                {"told": "Run!", "act": {"do": "hear", "text": "hit"}}
+            ],
+            "expect": {"end": "winner", "name": "pursuer"}
+        }
+    });
+    fs::write(project.path().join("game.json"), serde_json::to_vec(&game)?)?;
+    let result = atoll()
+        .args(["--json", "game", "check"])
+        .arg(project.path())
+        .output()
+        .await?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout)?;
+    ensure!(report["playability"]["passed"] == true, "{report}");
+    let timeline = report["timeline"]
+        .as_array()
+        .context("missing game report timeline")?;
+    for part in ["objective", "server"] {
+        let seen = |text: &str| {
+            timeline.iter().any(|entry| {
+                entry["part"] == part && entry["text"].as_str().is_some_and(|s| s.contains(text))
+            })
+        };
+        for cue in [
+            "title to Bot1: Run!",
+            "sound to Bot1: minecraft:block.note_block.pling",
+            "to Bot1: item used",
+            "to Bot1: block used",
+            "to Bot1: hit",
+        ] {
+            ensure!(seen(cue), "{part} missed {cue}: {report}");
+        }
+        ensure!(
+            !seen("title to Bot2: Run!")
+                && !seen("sound to Bot2: minecraft:block.note_block.pling"),
+            "{part}: {report}"
+        );
+    }
+    Ok(())
+}
+
 // GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
 // publishes and rolls back a game. No model is configured and nothing is
 // compiled on the host.
