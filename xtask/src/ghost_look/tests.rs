@@ -161,3 +161,21 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
     }
     Ok(())
 }
+
+#[test]
+fn the_eyes_stay_separate_at_twenty_blocks() {
+    let proof = view::distances(&ghost::mourner(), &ghost::atlas());
+    // At 20 blocks each glimmer covers only about two source-screen pixels.
+    let centre = proof.w - 150;
+    let left = centre - 10;
+    let mut groups = 0;
+    let mut lit = false;
+    for x in left..centre + 10 {
+        let eye = (proof.h / 2 - 26..proof.h / 2 - 15).any(|y| proof.at(x, y)[1] > 120);
+        if eye && !lit {
+            groups += 1;
+        }
+        lit = eye;
+    }
+    assert_eq!(groups, 2);
+}

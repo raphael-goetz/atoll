@@ -39,6 +39,7 @@ pub(super) fn write(dir: &Path) -> Result<()> {
         views.push(image);
     }
     png("ghost", &grid(&views, 3, 420))?;
+    png("ghost-night", &super::view::distances(&ghost, &cloth))?;
     let mut gear = vec![];
     for (i, &(key, _)) in KEYS.iter().enumerate() {
         let img = render(&props::key(i), &metal, 352, 12., false);

@@ -34,6 +34,7 @@ struct View<'a> {
     depth: Vec<f64>,
     texture: &'a Image,
     camera: Camera,
+    night: bool,
 }
 
 impl View<'_> {
@@ -89,15 +90,47 @@ impl View<'_> {
                 [[a, b, z], [x, b, z], [a, y, z]]
             };
             let top = [[x, b, z], [a, b, z], [x, b, c]];
-            let glow = f64::from(part.light) / 12.;
-            self.face(side, part.tile, 0.64_f64.max(glow));
-            self.face(front, part.tile, 0.91_f64.max(glow));
-            self.face(top, part.tile, 1.);
+            let glow = f64::from(part.light) / 15.;
+            let ambient = if self.night { 0.12 } else { 1. };
+            self.face(side, part.tile, (0.64_f64 * ambient).max(glow));
+            self.face(front, part.tile, (0.91_f64 * ambient).max(glow));
+            self.face(top, part.tile, ambient.max(glow));
         }
     }
 }
 
 pub(super) fn render(model: &Model, texture: &Image, size: i32, yaw: f64, ghost: bool) -> Image {
+    proof(model, texture, size, yaw, ghost, false)
+}
+
+// Compare the projected sizes on a 900-pixel-high view with 70° vertical FOV.
+// The dark proof approximates the emission floor independently of the client.
+pub(super) fn distances(model: &Model, texture: &Image) -> Image {
+    let apparent = |blocks: f64| {
+        let px = 450. / (35_f64.to_radians().tan() * blocks);
+        proof(
+            model,
+            texture,
+            (px * 37. / 16.).round() as i32,
+            0.,
+            true,
+            true,
+        )
+    };
+    let near = apparent(3.);
+    let far = apparent(20.);
+    Image::draw(near.w + 300, near.h, |x, y| {
+        let (tile, mid) = if x < near.w {
+            (&near, near.w / 2)
+        } else {
+            (&far, near.w + 150)
+        };
+        let p = tile.at(x - mid + tile.w / 2, y - (near.h - tile.h) / 2);
+        if p[3] == 0 { rgb(0x040810) } else { p }
+    })
+}
+
+fn proof(model: &Model, texture: &Image, size: i32, yaw: f64, ghost: bool, night: bool) -> Image {
     let (sy, cy) = yaw.to_radians().sin_cos();
     let (sp, cp) = (if ghost { 0.064_f64 } else { 0.19_f64 }).sin_cos();
     let camera = Camera {
@@ -110,6 +143,9 @@ pub(super) fn render(model: &Model, texture: &Image, size: i32, yaw: f64, ghost:
     };
     let mut view = View {
         img: Image::draw(size, size, |x, y| {
+            if night {
+                return rgb(0x040810);
+            }
             let u = x as f64 / size as f64 - 0.5;
             let v = y as f64 / size as f64;
             let haze = (1. - (u * 1.65).hypot((v - 0.4) * 1.3)).max(0.);
@@ -120,6 +156,7 @@ pub(super) fn render(model: &Model, texture: &Image, size: i32, yaw: f64, ghost:
         depth: vec![f64::NEG_INFINITY; (size * size) as usize],
         texture,
         camera,
+        night,
     };
     view.draw(model);
     view.img
