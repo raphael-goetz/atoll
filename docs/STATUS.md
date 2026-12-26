@@ -7,6 +7,25 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **An erasure survives a restore (97, part)**. A backup repository keeps a sealed list of the erasures that
+  came after its older generations. When such a generation is restored, Atoll repeats them in the database
+  and in the worlds before a server starts or a player can join. Evidence of an open case stays with its
+  reason and its review date. If the list is missing or damaged, the restore stops and says so;
+  `--allow-missing-erasures` goes on without it. Backups no longer wait while a world is still to be cleaned,
+  and they expire by the exact generations that hold the player. The hourly clean-up reads file contents only
+  when it is about to delete something. Checked by tests, one of which kills the process in the middle of a
+  repetition. [Restore](guide/upgrades.md#restore). [Limits](#data-loss-and-recovery).
+- **Export and erasure reach every store (90)**. A register names each table, file and cache that can hold a
+  player's data, with its purpose, its lifetime and the code that exports and erases it, and a test fails
+  when somebody adds a store without an entry. `privacy.export` and `privacy.erase` now reach the worlds as
+  well: saves, statistics and progress, the owners of furniture and entities that remember a player, also in
+  checkpoints, and on other hosts whose folder an operator mounts for it. The plan of an erasure names what
+  goes with the player, such as a staff account with its drafts, and a staff member confirms it. A world in
+  use is cleaned when its server stops; until then that player cannot come back to the network. Support
+  messages, staff notes, game results, webhook deliveries, finished jobs and queued console lines expire by
+  themselves. A page in Studio shows these periods and the holds that delay an erasure, and can switch off
+  the capture of private chat in all networks. Checked by tests only. [Privacy](architecture/privacy.md).
+  [Limits](#access-and-privacy).
 - **A distro for trying things out (28)**. `atoll up` offers a fifth template, `dev`: a server that hosts any
   content, a flat or a saved world, and games. It exists only in an environment named `dev` that is not
   marked as production; the control plane, the node and the server each refuse it anywhere else. Staff
@@ -630,7 +649,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 |---|---|---|
 | Server distros | 30 benchmarks | |
 | Content creation | 50 content hot reload | |
-| Moderation and support | 83 chat pipeline, 90 privacy | |
+| Moderation and support | 83 chat pipeline | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -659,6 +678,21 @@ the problem.
   somebody else names the player stays until the buffer expires, after 15 minutes by default. For about
   a second after an erasure, an in-game `/report` can still store the player's messages in a case. A
   player who is online when they are erased stays connected.
+- **Privacy: what the reviews left open (90).**
+  - No player can ask for their own export or erasure: that needs a web session, which no route creates. Staff
+    of the network do it for them.
+  - A `/support` or `/report` that was sent in the same moment as the erasure can create a new record of the
+    player. An observed player, reports about staff and the event stream keep some references.
+  - A volume that does not answer holds up the clean-up of all networks. A survey of worlds that takes longer
+    than an hour needs a new plan.
+  - An export or erasure that was started before this update does not finish after it: start it again. Update
+    servers and nodes together, because results from an older server can be dropped once an erasure expired.
+  - The last result of a match can be lost when the disk fails at that moment, and a slow disk delays the
+    other matches of the server. A console line whose file cannot be written is skipped for good.
+  - A file name inside an uploaded map and chat text that spans several lines can reach an error message or a
+    log unmasked. The names of an asset's file and its uploader stay in receipts longer than the period says.
+  - Holds can be renewed for up to a year although the document says 30 days. A repeated request is not
+    recorded again as a read of protected data.
 
 ### Data loss and recovery
 
@@ -681,7 +715,6 @@ the problem.
     capitals on a disk that ignores them, can write readable data into the repository.
   - Damaged or very large files of the repository's own lists are read whole and can use up the memory.
   - Leftover temporary files in a repository are neither counted nor removed.
-  - The hourly clean-up reads the whole repository, also when there is nothing to delete.
 - **A server that is killed while it saves can lose or double an item.** It writes the player's file first
   and the chest's region after it. An item that a player holds on the cursor is missing in a checkpoint.
 - **What a restore does not bring back (97).** Logs of servers that had ended are not in the restored
@@ -689,8 +722,11 @@ the problem.
   plane that went back behind what it saw, and its worlds need a backup of their own. An installation that
   an earlier version restored and that does not start:
   [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
-- **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
-  it. Repeat such erasures by hand before you open the restored network.
+- **Erasures and restores: what the reviews left open (97).** A node on another host that had not delivered a
+  result yet can bring back an erased score after a restore. A player can get the same warning twice after
+  one. The number of erasures that a start repeated is only in the log. The sealed list counts neither in the
+  size of a repository nor in its limit, and thousands of erasures make logins slower. Unfinished uploads are
+  not part of a backup: start them again.
 
 ### Found by the first stock client
 
@@ -767,11 +803,10 @@ built. A point leaves this list once it has been seen working on a running netwo
   with secrets reads the whole list. Secrets from an earlier version have no upgrade test of their own.
   The standalone proxy reads its keys from files as before.
 - Way back after an upgrade (97): it ends when the next rollout of that group starts, also when a published
-  release starts it; the plan of that rollout says so. The kept world holds the players' data of that day,
-  and a privacy erasure does not reach it. A plan to go back names the revisions, worlds and hosts, and
-  not the port and the environment, and Tern's panel leaves some of these details out. The audit does not
-  connect a confirmation with what the node did afterwards. Checking a large server program again can hold
-  up other changes for a moment.
+  release starts it; the plan of that rollout says so. A plan to go back names the revisions, worlds and
+  hosts, and not the port and the environment, and Tern's panel leaves some of these details out. The audit
+  does not connect a confirmation with what the node did afterwards. Checking a large server program again
+  can hold up other changes for a moment.
 - Scenes (48): a play or a stop that still waits for its server also reaches a player who left and came
   back meanwhile. If 32 console lines wait for one server, further ones are lost, a stop included. The
   plan names the scene by its ID and does not say that it replaces a running one. The camera waits for the
