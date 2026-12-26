@@ -1362,6 +1362,19 @@ impl Store {
             limit: options.max_bytes,
             observe,
         };
+        // A local rollout must not install a different world schema between
+        // the assignment snapshot and the checkpoint read. The node holds a
+        // shared lease on this directory only during world preparation.
+        // Wait before pinning blobs or opening any store transaction.
+        #[cfg(unix)]
+        let _node = match File::open(self.data_dir().join("node")) {
+            Ok(node) => {
+                node.lock()?;
+                Some(node)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
         let result = self
             .blobs()
             .pinned(|| self.write_generation(&mut writer, &recipient, &id, created_at))
@@ -1392,6 +1405,7 @@ impl Store {
             .tempfile_in(data)
             // About the data directory, not about space in the repository.
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
+        (writer.observe)(STORE_ENTRY);
         let store = self.export_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
         let mut entries = vec![writer.entry(
             STORE_ENTRY.into(),

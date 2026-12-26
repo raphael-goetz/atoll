@@ -179,6 +179,30 @@ fn a_retained_rollout_checkpoint_keeps_every_file_across_restore() -> TestResult
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_local_rollout_cannot_cross_the_assignment_snapshot_and_world_read() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let node = fs::File::open(data.path().join("node"))?;
+    let mut snapshot = false;
+    let mut checkpoint = false;
+    store.backup_observed(&repo, &options(1_000), &mut |path| {
+        snapshot |= path == "store snapshot";
+        checkpoint |= path.ends_with("/level.dat");
+        assert!(matches!(
+            node.try_lock_shared(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+    })?;
+    assert!(snapshot && checkpoint);
+    node.try_lock_shared()?;
+    Ok(())
+}
+
 /// The server publishes checkpoint B after the backup listed checkpoint A,
 /// and in the second case also prunes A while A is being read.
 #[test]

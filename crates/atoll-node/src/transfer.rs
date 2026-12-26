@@ -154,6 +154,7 @@ impl Failure {
 pub(crate) struct Running {
     task: JoinHandle<Result<PathBuf, Failure>>,
     world: Option<(PathBuf, WorldChange)>,
+    local_node: Option<PathBuf>,
 }
 
 impl Drop for Running {
@@ -166,11 +167,31 @@ impl Running {
     /// The result if it arrives within this time. A finished transfer must
     /// not be asked again.
     pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<PathBuf, Failure>> {
+        // The all-in-one host backs up assignments before reading the worlds.
+        // Defer this change while it holds the node directory exclusively.
+        // Never block supervision or delay a withdrawal behind a large backup.
+        let lease = if self.world.is_some()
+            && let Some(local) = &self.local_node
+        {
+            if !self.task.is_finished() {
+                return None;
+            }
+            match world_lease(local) {
+                Ok(lease) => Some(lease),
+                Err(fs::TryLockError::WouldBlock) => return None,
+                Err(fs::TryLockError::Error(error)) => {
+                    return Some(Err(Failure::Agent(error.into())));
+                }
+            }
+        } else {
+            None
+        };
         match tokio::time::timeout(wait, &mut self.task).await {
             Err(_) => None,
             Ok(Ok(Ok(executable))) if self.world.is_some() => {
                 let (data, change) = self.world.take()?;
                 self.task = tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
                     crate::world::prepare(&data, &change).map_err(|error| {
                         warn!(
                             reason = error.reason(),
@@ -196,6 +217,12 @@ impl Running {
     }
 }
 
+fn world_lease(local: &std::path::Path) -> Result<fs::File, fs::TryLockError> {
+    let node = fs::File::open(local).map_err(fs::TryLockError::Error)?;
+    node.try_lock_shared()?;
+    Ok(node)
+}
+
 impl Transfer {
     pub(crate) fn spawn(self, work: Work) -> Running {
         let world = work
@@ -203,6 +230,11 @@ impl Transfer {
             .clone()
             .map(|change| (artifacts::data_dir(&self.directory), change));
         Running {
+            local_node: self
+                .forwarding
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(PathBuf::from),
             task: tokio::spawn(async move { self.run(&work).await }),
             world,
         }
@@ -317,6 +349,33 @@ impl Transfer {
             fs::create_dir_all(&self.directory)?;
             arena_map::stage(&self.directory, objects)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_world_changes_share_the_node_but_wait_for_a_backup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let backup = fs::File::open(root.path())?;
+        let one = world_lease(root.path())?;
+        let two = world_lease(root.path())?;
+        assert!(matches!(
+            backup.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop((one, two));
+        backup.try_lock()?;
+        assert!(matches!(
+            world_lease(root.path()),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(backup);
+        world_lease(root.path())?;
         Ok(())
     }
 }
