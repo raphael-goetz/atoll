@@ -178,6 +178,36 @@ fn title(viewer: Uuid) -> Presentation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_titles_release_the_screen_at_the_first_round_deadline() -> Result {
+    use atoll_types::play::ROUND_END_CUE_TICKS;
+    let f = Fixture::new().await?;
+    let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let mut long = title(a.gameprofile.id);
+    if let Presentation::Title {
+        card: Some(card), ..
+    } = &mut long
+    {
+        card.stay = 12_000;
+    }
+    assert!(f.send(long));
+    f.game.end_round(&f.world);
+    for _ in 1..ROUND_END_CUE_TICKS {
+        f.game.tick(&f.world);
+    }
+    assert!(lock(&a.title_owner).is_some());
+    f.game.end_round(&f.world);
+    f.game.tick(&f.world);
+    assert!(lock(&a.title_owner).is_none());
+    assert_eq!(
+        collect(&a, &mut peer).await?.hud.last(),
+        Some(&HudPacket::ClearTitles)
+    );
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn round_end_restores_rules_now_and_expires_only_the_old_displays() -> Result {
     use atoll_types::play::ROUND_END_CUE_TICKS;
     use std::sync::atomic::Ordering::Relaxed;

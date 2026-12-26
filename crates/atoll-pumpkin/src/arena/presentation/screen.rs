@@ -128,6 +128,9 @@ impl Screen {
     }
 
     pub(super) fn end_round(&mut self, until: u64) {
+        if let Some((_, deadline)) = &mut self.title {
+            *deadline = (*deadline).min(until);
+        }
         for (_, _, deadline) in self.bars.iter_mut().flatten() {
             deadline.get_or_insert(until);
         }
