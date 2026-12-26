@@ -5,7 +5,6 @@ mod chat;
 mod social;
 
 use std::{
-    collections::VecDeque,
     future::{Future, pending},
     net::IpAddr,
     time::Duration,
@@ -30,6 +29,7 @@ use crate::{
     Profile, Proxy, ProxyError, SwitchError,
     configuration::Client,
     control::{Registration, Request},
+    held::Held,
     packs::{self, Viewer},
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
@@ -57,13 +57,9 @@ pub(super) struct Session<'a> {
     since: Instant,
 }
 
-/// Packets held back for a player whose arrival is not confirmed yet. A full
-/// queue leaves the rest in the socket.
-const HELD: usize = 2048;
-
 struct Play<'a> {
-    // What the client sent after its world loaded, in order.
-    held: VecDeque<Vec<u8>>,
+    // What the client sent after its world loaded.
+    held: Held,
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
@@ -165,7 +161,7 @@ impl<'a> Session<'a> {
         let mut session = Self {
             migrating: false,
             play: Play {
-                held: VecDeque::new(),
+                held: Held::default(),
                 chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
@@ -1136,19 +1132,20 @@ impl Play<'_> {
                 // After PlayerLoaded, hold subsequent actions until the runtime
                 // verifies the role and the seat commits.
                 packet = async {
-                    match self.held.pop_front() {
-                        Some(packet) if mode != Relay::AwaitingProof => Ok(packet),
-                        Some(packet) => {
-                            self.held.push_front(packet);
-                            self.client.link.receive().await
-                        }
-                        None => self.client.link.receive().await,
+                    if mode != Relay::AwaitingProof
+                        && let Some(packet) = self.held.next()
+                    {
+                        return Ok(packet);
                     }
-                }, if mode != Relay::AwaitingProof || self.held.len() < HELD => {
+                    self.client.link.receive().await
+                }, if mode != Relay::AwaitingProof || self.held.has_room() => {
                     let packet = packet?;
-                    if mode == Relay::AwaitingProof && !ClientState::cannot_wait(&packet) {
-                        self.held.push_back(packet);
+                    let packet = if mode == Relay::AwaitingProof {
+                        self.held.hold(packet)
                     } else {
+                        Some(packet)
+                    };
+                    if let Some(packet) = packet {
                         self.handle_player(packet, &mut mode).await?;
                     }
                 }

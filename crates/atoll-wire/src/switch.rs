@@ -300,6 +300,20 @@ fn valid_channel(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_CHANNEL_BYTES && !name.chars().any(char::is_control)
 }
 
+/// How long a play packet can wait for the server to confirm its player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hold {
+    /// Not at all. The client says it once and waits for the answer, so
+    /// holding it back would leave the player in place for good.
+    Pass,
+    /// It says nothing once its moment has passed.
+    Drop,
+    /// Only the newest packet with this number matters.
+    Latest(i32),
+    /// As long as necessary, in order.
+    Keep,
+}
+
 /// Bounded, per-connection state that a new backend needs. No chat messages,
 /// receipt offsets, arbitrary custom payloads or old registry replies are cached.
 #[derive(Default)]
@@ -359,20 +373,31 @@ impl ClientState {
         registration(&names, true, true).map(Some)
     }
 
-    /// Validate one packet and retain only state that survives a switch.
-    /// Whether this play packet must reach a server that has not confirmed the
-    /// player yet. The client says each of them once and waits for the answer,
-    /// so holding one back would leave the player in place for good. Records
-    /// nothing: the packet still goes through [`Self::observe`].
-    pub fn cannot_wait(packet: &[u8]) -> bool {
+    /// What to do with this play packet while the server has not confirmed the
+    /// player yet. Records nothing: a packet that goes on still passes
+    /// [`Self::observe`].
+    #[must_use]
+    pub fn hold(packet: &[u8]) -> Hold {
         let mut fields = packet;
         match read_varint(&mut fields).map(PacketId) {
-            Ok(sb::play::PLAYER_LOADED | sb::play::KEEP_ALIVE) => true,
-            Ok(sb::play::CLIENT_COMMAND) => respawns(packet),
-            _ => false,
+            Ok(sb::play::PLAYER_LOADED | sb::play::KEEP_ALIVE) => Hold::Pass,
+            Ok(sb::play::CLIENT_COMMAND) if respawns(packet) => Hold::Pass,
+            Ok(sb::play::CLIENT_TICK_END) => Hold::Drop,
+            Ok(
+                id @ (sb::play::MOVE_PLAYER_POS
+                | sb::play::MOVE_PLAYER_POS_ROT
+                | sb::play::MOVE_PLAYER_ROT
+                | sb::play::MOVE_PLAYER_STATUS_ONLY
+                | sb::play::MOVE_VEHICLE
+                | sb::play::PADDLE_BOAT
+                | sb::play::PLAYER_INPUT
+                | sb::play::SWING),
+            ) => Hold::Latest(id.0),
+            _ => Hold::Keep,
         }
     }
 
+    /// Validate one packet and retain only state that survives a switch.
     /// An acknowledgement is valid only when explicitly requested by the proxy.
     pub fn observe<'a>(
         &mut self,
@@ -588,15 +613,15 @@ mod tests {
         let mut state = ClientState::default();
         let mut loaded = serverbound::player_loaded()?;
         assert_eq!(state.observe(&loaded, true)?, ClientPacket::PlayerLoaded);
-        assert!(ClientState::cannot_wait(&loaded));
+        assert_eq!(ClientState::hold(&loaded), Hold::Pass);
         loaded.push(0);
         assert!(state.observe(&loaded, true).is_err());
         let respawn = serverbound::respawn()?;
         assert_eq!(state.observe(&respawn, true)?, ClientPacket::Respawn);
-        assert!(ClientState::cannot_wait(&respawn));
-        assert!(!ClientState::cannot_wait(&serverbound::move_player(
-            [1.0; 3], true
-        )?));
+        assert_eq!(ClientState::hold(&respawn), Hold::Pass);
+        let tick = serverbound::client_tick_end()?;
+        assert_eq!(ClientState::hold(&tick), Hold::Drop);
+        assert_eq!(ClientState::hold(&serverbound::attack(1)?), Hold::Keep);
         for reply in [
             serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
             serverbound::chunk_batch_received()?,
