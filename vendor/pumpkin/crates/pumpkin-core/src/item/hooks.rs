@@ -16,6 +16,47 @@ use pumpkin_util::Hand;
 
 use crate::entity::player::Player;
 
+/// Check the screen's *actual* inventory and index. Bulk moves choose
+/// destinations inside a handler and cannot promise to avoid a locked slot.
+pub(crate) fn allow_slot_click(
+    player: &Player,
+    screen: &dyn ScreenHandler,
+    packet: &SClickSlot,
+) -> bool {
+    let world = player.world();
+    let Some(policy) = world.player_policy.get() else {
+        return true;
+    };
+    if !policy.allow_drops()
+        && (packet.mode == SlotActionType::Throw || packet.slot == -999)
+    {
+        return false;
+    }
+    let locks = policy.locked_slots(player);
+    if locks == 0 {
+        return true;
+    }
+    if matches!(
+        packet.mode,
+        SlotActionType::QuickMove | SlotActionType::PickupAll | SlotActionType::QuickCraft
+    ) || (packet.mode == SlotActionType::Swap
+        && (0..=40).contains(&packet.button)
+        && locks & (1 << packet.button) != 0)
+    {
+        return false;
+    }
+    let inventory: Arc<dyn Inventory> = player.inventory.clone();
+    screen
+        .get_behaviour()
+        .slots
+        .get(packet.slot as usize)
+        .is_none_or(|slot| {
+            !Arc::ptr_eq(&slot.get_inventory(), &inventory)
+                || slot.get_index() > 40
+                || locks & (1 << slot.get_index()) == 0
+        })
+}
+
 /// The interaction being attempted with a stack.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ItemAction {

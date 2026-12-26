@@ -7405,6 +7405,11 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            let locks = self
+                .world()
+                .player_policy
+                .get()
+                .map_or(0, |policy| policy.locked_slots(self));
             let (main_inv, equipment) = {
                 let inventory = self.inventory();
                 let mut main_inv = inventory
@@ -7415,13 +7420,24 @@ impl Player {
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (
-                    std::mem::replace(
-                        &mut *main_inv,
-                        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
-                    ),
-                    std::mem::take(&mut equipment.equipment),
-                )
+                let mut dropped = std::mem::replace(
+                    &mut *main_inv,
+                    std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+                );
+                let mut gear = std::mem::take(&mut equipment.equipment);
+                if locks != 0 {
+                    for (i, stack) in dropped.iter_mut().enumerate() {
+                        if locks & (1 << i) != 0 {
+                            std::mem::swap(&mut main_inv[i], stack);
+                        }
+                    }
+                    for (&index, slot) in inventory.equipment_slots.iter() {
+                        if locks & (1 << index) != 0 && let Some(stack) = gear.remove(slot) {
+                            equipment.equipment.insert(slot.clone(), stack);
+                        }
+                    }
+                }
+                (dropped, gear)
             };
             for stack in main_inv.into_iter().chain(equipment.into_values()) {
                 if stack.is_empty() || prevents_equipment_drop(&stack) {
@@ -7884,6 +7900,13 @@ impl Player {
                 return;
             }
         }
+        if let Some(policy) = self.world().player_policy.get()
+            && (!policy.allow_drops()
+                || policy.locked_slots(self) & (1 << self.inventory.get_selected_slot()) != 0)
+        {
+            self.sync_hand_slot(usize::from(self.inventory.get_selected_slot()), self.inventory.held_item());
+            return;
+        }
         item_stack.decrement(drop_amount);
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
@@ -7914,6 +7937,15 @@ impl Player {
             if event.cancelled {
                 return;
             }
+        }
+        if let Some(policy) = self.world().player_policy.get()
+            && policy.locked_slots(self)
+                & ((1 << self.inventory.get_selected_slot()) | (1 << PlayerInventory::OFF_HAND_SLOT))
+                != 0
+        {
+            self.sync_hand_slot(usize::from(self.inventory.get_selected_slot()), self.inventory.held_item());
+            self.sync_hand_slot(PlayerInventory::OFF_HAND_SLOT, self.inventory.off_hand_item());
+            return;
         }
         let (main_hand_item, off_hand_item) = self.inventory.swap_item();
         let equipment = &[
@@ -9223,8 +9255,10 @@ impl Player {
             return;
         }
 
-        if let Some(hook) = server.item_hook.get()
-            && !crate::item::hooks::allow_click(hook.as_ref(), self, &*screen_handler, &packet)
+        if !crate::item::hooks::allow_slot_click(self, &*screen_handler, &packet)
+            || server.item_hook.get().is_some_and(|hook| {
+                !crate::item::hooks::allow_click(hook.as_ref(), self, &*screen_handler, &packet)
+            })
         {
             screen_handler.cancel();
             return;

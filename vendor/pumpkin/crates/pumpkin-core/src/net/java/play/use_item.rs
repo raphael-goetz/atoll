@@ -161,6 +161,22 @@ impl JavaClient {
             })
             .map(|equippable| equippable.slot.clone());
         if let Some(slot) = equipment_slot {
+            if let Some(policy) = player.world().player_policy.get() {
+                let source = if hand == Hand::Right {
+                    usize::from(inventory.get_selected_slot())
+                } else {
+                    PlayerInventory::OFF_HAND_SLOT
+                };
+                let destination = if slot == EquipmentSlot::OFF_HAND {
+                    PlayerInventory::OFF_HAND_SLOT
+                } else {
+                    36 + slot.get_entity_slot_id() as usize
+                };
+                if policy.locked_slots(player) & ((1 << source) | (1 << destination)) != 0 {
+                    player.sync_inventory_to_client();
+                    return;
+                }
+            }
             if !crate::item::hooks::allow(
                 player,
                 &crate::item::hooks::ItemAction::Equip(slot.clone()),

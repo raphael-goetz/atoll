@@ -7,6 +7,11 @@ use pumpkin_util::{Hand, math::position::BlockPos};
 /// Installed once before admission. Calls are synchronous. Implementations
 /// must only consult local data, never invoke guest code or wait on I/O.
 pub trait PlayerPolicy: Send + Sync {
+    /// One bit per player-inventory index, independent of the current window.
+    fn locked_slots(&self, _player: &Player) -> u64 {
+        0
+    }
+
     /// Called with the authoritative hand after the item hook and reach
     /// checks. A host may consume a click and suppress its vanilla result.
     fn use_item(
