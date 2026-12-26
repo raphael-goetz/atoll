@@ -80,7 +80,19 @@ fn row(label: &str, value: String) -> Element {
 }
 
 fn elapsed(seconds: Option<u64>) -> String {
-    seconds.map_or_else(|| "No sample".into(), duration)
+    // Preserve histogram upper bounds when dropping smaller units.
+    match seconds {
+        None => "No sample".into(),
+        Some(s) if s >= 86_400 => {
+            let hours = s.div_ceil(3600);
+            format!("{}d {}h", format_number(hours / 24), hours % 24)
+        }
+        Some(s) if s >= 3600 => {
+            let minutes = s.div_ceil(60);
+            format!("{}h {}m", minutes / 60, minutes % 60)
+        }
+        Some(s) => duration(s),
+    }
 }
 
 fn timing(label: &str, measure: &str, data: &Timing) -> Element {
@@ -160,4 +172,12 @@ pub(super) fn oversight(data: &Oversight, period: Period) -> Element {
             }
         }
     }
+}
+
+#[test]
+fn insights_durations_never_round_down() {
+    assert_eq!(elapsed(Some(3601)), "1h 1m");
+    assert_eq!(elapsed(Some(7199)), "2h 0m");
+    assert_eq!(elapsed(Some(86_400)), "1d 0h");
+    assert_eq!(elapsed(Some(2_592_001)), "30d 1h");
 }
