@@ -485,6 +485,115 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     assert_eq!(writer["revision"], current);
 }
 
+#[tokio::test]
+async fn a_restore_retries_only_the_worlds_that_failed_or_did_not_fit() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    // The host has 1024 MiB. A startup reserves 512 MiB and a serving
+    // writer reserves 256 MiB, so all three can serve but cannot boot at once.
+    let (f, from) = writable_group(&host, 2).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    op.change("group.scale", f.scale(3)).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let to = publish(&host, &f.template, b"upgrade").await;
+    let mut request = begin(&f.group, from, to, settings(1, 1));
+    request["settings"]["migration"] = json!("restore_required");
+    let mut state = op.change(BEGIN, request).await;
+    for batch in 0..3 {
+        assert_eq!(state["rollout"]["batch"], batch);
+        checkpoint_drained(&host, &f.node).await;
+        op.change(ADVANCE, f.group.clone()).await;
+        serve(&host, &f.node, &f.group, 100_000, None).await;
+        state = op.change(ADVANCE, f.group.clone()).await;
+    }
+    assert_eq!(state["rollout"]["status"], "completed");
+    op.change(ROLLBACK, f.group.clone()).await;
+    checkpoint_drained(&host, &f.node).await;
+
+    let restore = async || {
+        let plan = op.plan(ROLLBACK, &f.group).await;
+        assert!(
+            plan.impact
+                .approvals
+                .iter()
+                .any(|grant| grant == "ops.production")
+        );
+        let result = op.apply(ROLLBACK, f.group.clone(), &plan).await.unwrap();
+        assert_eq!(result["rollout"]["status"], "restoring");
+        result["rollout"]["slots"].clone()
+    };
+    let first = restore().await;
+    assert_eq!(first[0]["state"], "restoring");
+    assert_eq!(first[1]["state"], "restoring");
+    assert_eq!(first[2]["state"], "waiting_for_capacity");
+    assert!(first[2].get("restore").is_none());
+    let snapshot = f.node.poll(&host).await;
+    let writers = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(writers.len(), 2);
+    let failed = writers
+        .iter()
+        .find(|a| a["id"] == first[0]["restore"]["instance"])
+        .unwrap();
+    f.node.report(&host, failed, "failed").await;
+    // The peer still has a live restore assignment. An early retry must
+    // neither replace it nor release the group's scaling fence.
+    assert_eq!(
+        op.preview(ROLLBACK, f.group.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let halted = op.read("group.get", f.group.clone()).await;
+    assert_eq!(halted["rollout"]["status"], "halted");
+    assert_eq!(halted["rollout"]["slots"][0]["state"], "restore_failed");
+    assert_eq!(halted["rollout"]["slots"][1]["state"], "restored");
+
+    let retry = restore().await;
+    assert_eq!(retry[0]["state"], "restoring");
+    assert_ne!(retry[0]["restore"], first[0]["restore"]);
+    assert_eq!(retry[1]["restore"], first[1]["restore"]);
+    assert_eq!(retry[1]["state"], "restored");
+    assert_eq!(retry[2]["state"], "waiting_for_capacity");
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let waiting = op.read("group.get", f.group.clone()).await;
+    assert_eq!(waiting["rollout"]["status"], "halted");
+    assert!(
+        waiting["rollout"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains(ROLLBACK)
+    );
+    assert_eq!(
+        op.preview("group.reconcile", f.group.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+
+    let last = restore().await;
+    assert_eq!(last[0]["restore"], retry[0]["restore"]);
+    assert_eq!(last[1]["restore"], first[1]["restore"]);
+    assert_eq!(last[2]["state"], "restoring");
+    let snapshot = f.node.poll(&host).await;
+    let restores: Vec<_> = snapshot["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a.get("world_change").is_some())
+        .collect();
+    assert_eq!(restores.len(), 1);
+    assert_eq!(restores[0]["id"], last[2]["restore"]["instance"]);
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let done = op.read("group.get", f.group.clone()).await;
+    assert_eq!(done["rollout"]["status"], "rolled_back");
+    assert_eq!(done["revision"], from);
+    assert_eq!(admitting(&host, &f.group).await.len(), 3);
+}
+
 async fn upgrade_writer(migration: &str) {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

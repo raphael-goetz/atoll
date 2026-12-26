@@ -126,6 +126,12 @@ pub enum SlotState {
     Restarting,
     /// Upgraded.
     Done,
+    /// The original host or network lacks room for this startup peak.
+    WaitingForCapacity,
+    /// The node is putting back the recorded save and launching its writer.
+    Restoring,
+    /// The previous template did not report ready. A retry needs approval.
+    RestoreFailed,
     /// The previous template started from the restored checkpoint.
     Restored,
 }
@@ -636,11 +642,20 @@ fn restart_writer(
         ..old.clone()
     };
     if !can_restart(tx, now, &s.desired, &s.observed, &next)? {
-        s.blocked = true;
-        effects
-            .impact
-            .warnings
-            .push("The writer's host lacks room for the next generation".into());
+        if restore {
+            // A restore can span many forward batches. Reserve what fits
+            // now and leave the rest fenced for a later reviewed step.
+            slot.state = SlotState::WaitingForCapacity;
+            effects
+                .events
+                .push(json!({"waiting_for_capacity": previous, "node_id": slot.node_id}));
+        } else {
+            s.blocked = true;
+            effects
+                .impact
+                .warnings
+                .push("The writer's host lacks room for the next generation".into());
+        }
         return Ok(());
     }
     for (phase, reason) in [
@@ -675,10 +690,11 @@ fn restart_writer(
     }
     if restore {
         slot.restore = Some(Lifetime::of(&next));
+        slot.state = SlotState::Restoring;
     } else {
         slot.new = Some(Lifetime::of(&next));
+        slot.state = SlotState::Restarting;
     }
-    slot.state = SlotState::Restarting;
     effects.events.push(json!({
         "restart": Lifetime::of(&next), "after": previous, "checkpoint": slot.checkpoint,
         "restore": restore,
@@ -1488,6 +1504,11 @@ impl Change for RollbackRollout {
             }
             Some(r) if r.status == RolloutStatus::Halted => {
                 worlds::restore(&mut s, &Env { tx, store, now }, &group, r, &mut effects)?;
+            }
+            Some(r) if r.status == RolloutStatus::Restoring => {
+                return Err(conflict(
+                    "Wait for the current restore attempts to finish, then check group.get",
+                ));
             }
             Some(r) if r.status == RolloutStatus::Completed => {
                 return Err(conflict(

@@ -33,7 +33,7 @@ impl Rollout {
             self.status,
             RolloutStatus::Halted | RolloutStatus::Restoring
         ) && self.slots.iter().any(|slot| {
-            slot.state != SlotState::Restored && slot.restore.is_some_and(|r| r.matches(a))
+            slot.state == SlotState::Restoring && slot.restore.is_some_and(|r| r.matches(a))
         })
     }
 
@@ -136,16 +136,31 @@ pub(super) fn restore(
         }
         restart_writer(s, env, rollout.from, slot, true, effects)?;
     }
+    if effects.starts.is_empty() {
+        return Err(conflict(
+            "No writer can start on its original host. Check the node, port and startup budget before planning group.rollout.rollback again",
+        ));
+    }
     effects.reserve_maps(s, env)?;
-    effects.impact.warnings.push(
-        "This replaces the affected worlds. All changes since the listed checkpoints will be lost"
-            .into(),
-    );
+    effects
+        .impact
+        .warnings
+        .push("Each world marked restoring loses all changes since its listed checkpoint".into());
+    let waiting = rollout
+        .slots
+        .iter()
+        .filter(|s| s.state == SlotState::WaitingForCapacity)
+        .count();
+    if waiting > 0 {
+        effects.impact.warnings.push(format!(
+            "{waiting} writers still need capacity. After this batch starts, review group.rollout.rollback again for the remaining worlds"
+        ));
+    }
     if effects.impact.approvals.is_empty() {
         effects.impact.approvals.push("ops.production".into());
     }
     rollout.status = RolloutStatus::Restoring;
-    rollout.recovery = Some("Check instance.list for the previous template and group.get for rolled_back. If a restore fails, correct the reported problem and plan group.rollout.rollback again.".into());
+    rollout.recovery = Some("Check instance.list for the previous template and group.get for rolled_back. If the rollout halts again, follow rollout.recovery for the remaining worlds.".into());
     group_mut(s, group.id)?.rollout = Some(rollout);
     s.dirty = true;
     Ok(())
@@ -168,25 +183,30 @@ pub(super) fn check_restore(
     else {
         return Ok(None);
     };
-    if phase == Phase::Ready {
-        if let Some(slot) = rollout
-            .slots
-            .iter_mut()
-            .find(|slot| slot.restore.is_some_and(|r| r.matches(a)))
-        {
-            slot.state = SlotState::Restored;
-        }
-        if rollout
-            .slots
-            .iter()
-            .all(|slot| slot.new.is_none() || slot.state == SlotState::Restored)
-        {
+    let slot = rollout
+        .slots
+        .iter_mut()
+        .find(|slot| slot.restore.is_some_and(|r| r.matches(a)))
+        .ok_or_else(|| conflict("Missing restore assignment"))?;
+    slot.state = if phase == Phase::Ready {
+        SlotState::Restored
+    } else {
+        SlotState::RestoreFailed
+    };
+    // Let every start in this reviewed batch settle before offering another
+    // plan. Only failed and deferred writers can be selected by the next one.
+    let has = |state| rollout.slots.iter().any(|slot| slot.state == state);
+    if !has(SlotState::Restoring) {
+        if has(SlotState::RestoreFailed) {
+            rollout.status = RolloutStatus::Halted;
+            rollout.recovery = Some("Restore failed. Check the last transition in instance.list, correct the problem on the owning node and plan group.rollout.rollback again with this network_id and group_id. It retries only the worlds that did not start.".into());
+        } else if has(SlotState::WaitingForCapacity) {
+            rollout.status = RolloutStatus::Halted;
+            rollout.recovery = Some("Some writers still need capacity on their original hosts. Review group.rollout.rollback again with this network_id and group_id to restore the remaining worlds.".into());
+        } else {
             rollout.status = RolloutStatus::RolledBack;
             rollout.recovery = None;
         }
-    } else {
-        rollout.status = RolloutStatus::Halted;
-        rollout.recovery = Some("Restore failed. Check the last transition in instance.list, correct the problem on the owning node and plan group.rollout.rollback again with this network_id and group_id. It retries only the worlds that did not start.".into());
     }
     let summary =
         json!({"status": rollout.status, "restore": Lifetime::of(a), "recovery": rollout.recovery});
