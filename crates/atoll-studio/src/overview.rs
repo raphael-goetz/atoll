@@ -36,6 +36,9 @@ pub(super) fn OverviewScreen() -> Element {
     let state = live.read();
     let operations = listing(&catalog.read());
     rsx! {
+        if network.is_none() && catalog.read().iter().any(|op| op.name == "backup.status") {
+            BackupNotice {}
+        }
         OverviewPanel {
             data: state.visible().clone(), connection: state.connection(&topics), topics, operations,
             paused: state.paused.is_some(), pending: state.pending(), on_pause: move |_| live.write().toggle(),
@@ -47,6 +50,47 @@ pub(super) fn OverviewScreen() -> Element {
         div { class: "ui-row",
             Button { label: "Open operations console", variant: ButtonVariant::Primary, icon: Glyph::Terminal,
                 shell_link: true, href: Route::operations(network, String::new()).to_string() }
+        }
+    }
+}
+
+#[component]
+fn BackupNotice() -> Element {
+    let Session {
+        client, catalog, ..
+    } = use_context::<Session>();
+    let mut status = use_resource(move || async move {
+        client()
+            .read::<serde_json::Value>("backup.status", &serde_json::json!({}))
+            .await
+    });
+    let view = status.read();
+    let manage = catalog
+        .read()
+        .iter()
+        .any(|op| op.name == "backup.configure");
+    rsx! {
+        match &*view {
+            Some(Ok(response)) if response.output["suspended"] == true => rsx! {
+                Alert {
+                    tone: AlertTone::Warning,
+                    title: "Backups suspended after restore",
+                    body: "This installation will not write backups, prune generations or expire erased data until an owner reviews and applies the backup settings.",
+                    actions: rsx! {
+                        if manage {
+                            Button { label: "Review backup settings", shell_link: true,
+                                href: Route::operations(None, "backup.configure".into()).to_string() }
+                        }
+                    }
+                }
+            },
+            Some(Err(_)) => rsx! {
+                Alert { title: "Backup status unavailable", tone: AlertTone::Warning,
+                    body: "Check the connection and try again.",
+                    actions: rsx! { Button { label: "Retry", on_press: move |_| status.restart() } }
+                }
+            },
+            _ => rsx! {},
         }
     }
 }

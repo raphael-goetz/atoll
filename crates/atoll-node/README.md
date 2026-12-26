@@ -146,8 +146,13 @@ replacing failed children.
   release and limits, at least two completed ticks and a successful TCP
   probe of the assigned Java endpoint. Logs have no effect on readiness.
   Losing the probe, connection or tick progress withdraws local readiness.
-  Five seconds without a healthy probe or the startup deadline terminates
-  the child. Combine the current assignment and fresh node health with
+  After startup, five seconds without a healthy probe normally ends the
+  process. When an updated writable server announces a periodic checkpoint
+  to an updated monitor, stalled ticks withdraw readiness after two seconds
+  but the monitor allows up to 60 seconds from the last advancing tick.
+  Repeated reports of the same tick cannot extend that deadline. A lost
+  connection gets no extra time. Startup and shutdown keep their own
+  deadlines. Combine the current assignment and fresh node health with
   [the routing check](../atoll-control/src/health.rs) before offering seats.
 - Drain and stop withdraw capacity and return a drain instruction on the
   runtime link. The child closes admission, allows connected players to

@@ -150,6 +150,65 @@ fn modes_are_mutually_exclusive() {
 }
 
 #[test]
+fn offline_restore_lists_recovery_candidates_without_a_key_or_host() -> anyhow::Result<()> {
+    use atoll_store::{
+        Store,
+        backup::{BackupOptions, RecoveryKey, Repository},
+    };
+
+    let data = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path(), &key.recipient())?;
+    let mut options = BackupOptions {
+        dedup_key: [7; 32].into(),
+        max_bytes: None,
+        created_at: Some(1_000),
+    };
+    let first = store.backup(&repo, &options)?;
+    options.created_at = Some(2_000);
+    let damaged = store.backup(&repo, &options)?;
+    drop(store);
+    data.close()?;
+    let broken = format!("{}.json", damaged.id);
+    std::fs::write(root.path().join("generations").join(&broken), b"{")?;
+    let restore = |args: &[&str]| {
+        command()
+            .args(["--json", "restore", "--repository"])
+            .arg(root.path())
+            .args(args)
+            .output()
+    };
+    let listed = restore(&["--list"])?;
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout)?,
+        json!({"generations": [first], "unreadable": [broken]})
+    );
+    assert_eq!(
+        restore(&["--list", "--verify-only"])?.status.code(),
+        Some(2)
+    );
+    assert_eq!(restore(&["--verify-only"])?.status.code(), Some(2));
+    let key_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(key_file.path(), key.encode().as_bytes())?;
+    let check = restore(&[
+        "--verify-only",
+        "--recovery-key",
+        key_file.path().to_str().unwrap(),
+    ])?;
+    assert!(!check.status.success());
+    let message = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        message.contains(&broken) && message.contains(&first.id),
+        "{check:?}"
+    );
+    assert_eq!(restore(&["--target", "unused"])?.status.code(), Some(2));
+    Ok(())
+}
+
+#[test]
 fn owner_bootstrap_is_local_single_use_and_redacts_credentials() {
     let data = tempfile::tempdir().unwrap();
     let bootstrap = |handle: &str| {
