@@ -310,6 +310,7 @@ fn private(part: &str) -> bool {
                 | "playerdata"
                 | "stats"
                 | "advancements"
+                | "entities"
                 | "atoll-furniture.json"
                 | ".atoll"
                 | ".atoll-privacy"
@@ -634,6 +635,8 @@ mod tests {
         let ws = dir.path();
         for name in [
             "world/players/data/save.dat",
+            "world/entities/r.0.0.pump",
+            "world/entities/c.0.0.mcc",
             "world/.atoll/checkpoints/copy/save.dat",
             "world/atoll-furniture.json",
             "world/.tmpUnpublished",
