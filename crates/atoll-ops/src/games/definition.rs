@@ -429,6 +429,8 @@ pub(super) fn collect(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// Process requirement from the tested definition, independent of guest permissions.
+    pub(super) dynamic_light: bool,
     pub(super) guest: GuestManifest,
     pub(super) scenario: Scenario,
     pub(super) suite: SuiteBy,
@@ -522,6 +524,9 @@ fn derive(
         let settings = game
             .typed_settings()
             .map_err(|p| at_game(Issue::new(p.path, p.message)))?;
+        // Legacy definitions have no switch. Only a declared Boolean can opt in.
+        let dynamic_light = settings.get(atoll_control::DYNAMIC_LIGHT_CAPABILITY)
+            == Some(&SettingValue::Boolean(true));
         for (name, value) in settings {
             let (Some(team), SettingValue::Reference(target)) = (name.strip_prefix("kit_"), value)
             else {
@@ -540,9 +545,9 @@ fn derive(
             })?;
             kits.insert(team.to_owned(), spec);
         }
-        Ok((game, map, kits))
+        Ok((game, map, kits, dynamic_light))
     };
-    let (game, map, kits) = match parts() {
+    let (game, map, kits, dynamic_light) = match parts() {
         Ok(parts) => parts,
         Err(issue) => return Ok(Err(issue)),
     };
@@ -583,6 +588,7 @@ fn derive(
         seed: record.seed,
     };
     Ok(Ok(Definition {
+        dynamic_light,
         digest: hash(&candidate)?,
         guest,
         suite: SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref())),
