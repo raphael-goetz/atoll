@@ -395,12 +395,23 @@ async fn a_missing_key_blocks_writes_without_replacing_the_key_or_ciphertext() {
     let key = host.store.data_dir().join("secrets.key");
     let saved = dir.path().join("saved.key");
     std::fs::rename(&key, &saved).unwrap();
-    let mut another = input;
+    let mut another = input.clone();
     another["name"] = json!("other");
     let plan = admin.plan("secret.set", &another).await;
     let failed = admin.apply("secret.set", another, &plan).await.unwrap_err();
     assert_eq!(failed.code, ErrorCode::Unavailable);
     assert!(!key.exists());
+    let foreign = tempfile::tempdir().unwrap();
+    let other = Host::open(&foreign);
+    manager(&other).change("secret.set", input.clone()).await;
+    std::fs::copy(other.store.data_dir().join("secrets.key"), &key).unwrap();
+    let mut rotate = input;
+    rotate["value"] = json!("synthetic-replacement");
+    let plan = admin.plan("secret.set", &rotate).await;
+    let err = admin.apply("secret.set", rotate, &plan).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert!(err.message.contains("matching secrets.key"));
+    std::fs::remove_file(&key).unwrap();
     std::fs::rename(saved, key).unwrap();
     let scope = atoll_ops::secrets::SecretScope {
         environment: "dev".into(),

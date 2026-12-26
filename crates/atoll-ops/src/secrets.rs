@@ -411,20 +411,23 @@ impl Mutation for Set {
         let current = tx.get(SECRETS, &key)?;
         let version = next_version(current.as_ref())?;
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir();
-        // A restore without the separate key must not mix two sets of
-        // ciphertext under different keys in the same store.
-        let node = match sealing::existing(data_dir, KEY_FILE) {
-            Ok(node) => node,
-            Err(_) => {
-                if tx
-                    .scan(SECRETS)?
-                    .iter()
-                    .any(|(_, row)| row.value.sealed.is_some())
-                {
-                    return Err(unavailable());
-                }
-                sealing::open_or_create(data_dir, KEY_FILE).map_err(|_| unavailable())?
-            }
+        // A correctly sized key from another installation must not split
+        // the store across two keys. Authenticate one live entry under the
+        // same writer and with the same key used to seal the new value.
+        let sample = tx.scan(SECRETS)?.into_iter().find_map(|(key, row)| {
+            row.value
+                .sealed
+                .map(|sealed| (key.aad(row.value.version), sealed))
+        });
+        let node = if let Some((aad, sealed)) = sample {
+            let node = sealing::existing(data_dir, KEY_FILE).map_err(|_| unavailable())?;
+            sealing::open(&node, &aad, &sealed).map_err(|_| {
+                ApiError::new(ErrorCode::Unavailable,
+                    "The secret key cannot open stored secrets. Restore the matching secrets.key before writing.")
+            })?;
+            node
+        } else {
+            sealing::open_or_create(data_dir, KEY_FILE).map_err(|_| unavailable())?
         };
         let sealed = sealing::seal(&node, &key.aad(version), input.value.expose().as_bytes())
             .map_err(|_| unavailable())?;
