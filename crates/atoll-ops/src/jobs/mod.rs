@@ -476,42 +476,58 @@ pub(crate) fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize
     Ok(expired.len())
 }
 
+pub(crate) fn erasure_jobs(
+    tx: &impl ReadTransaction,
+    ids: &crate::privacy::Identities,
+    current: Option<JobId>,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    let mut removed = Vec::new();
+    for actor in ids.actors() {
+        removed.extend(recorded_jobs(tx, actor)?);
+    }
+    let mut cancelled = Vec::new();
+    for slot in queue(tx)? {
+        let id = slot.id;
+        if Some(id) == current {
+            continue;
+        }
+        if ids.matches(&slot.subject) {
+            removed.push(id);
+        } else if let Some(stage) = tx.get(STAGING, &id)?
+            && (ids.referenced(&stage.value.input) || ids.referenced(&stage.value.checkpoint))
+        {
+            cancelled.push(id);
+        }
+    }
+    removed.retain(|id| Some(*id) != current);
+    removed.sort_unstable();
+    removed.dedup();
+    cancelled.sort_unstable();
+    Ok((removed, cancelled))
+}
+
 pub(crate) fn erase_derived(
     tx: &mut WriteTx,
     ids: &crate::privacy::Identities,
     current: JobId,
 ) -> Result<(), ApiError> {
+    let (removed, cancel) = erasure_jobs(tx, ids, Some(current))?;
+    for id in removed {
+        tx.delete(STAGING, &id, None)?;
+        tx.delete(JOBS, &id, None)?;
+    }
     for actor in ids.actors() {
-        for id in recorded_jobs(tx, actor)? {
-            if id != current {
-                tx.delete(JOBS, &id, None)?;
-            }
-        }
         tx.delete(HISTORY, actor, None)?;
     }
-
     let mut active = queue(tx)?;
-    let mut cancel = Vec::new();
-    for slot in &active {
-        let id = slot.id;
-        if ids.matches(&slot.subject) {
-            tx.delete(STAGING, &id, None)?;
-            if id == current {
-                // Keep the terminal outcome in a bounded anonymous history.
-                // No principal may read or replay notifications for it.
-                let mut row = tx.get(JOBS, &id)?.ok_or_else(internal)?;
-                row.value.owner = JobOwner::from(&Principal::anonymous());
-                tx.put(JOBS, &id, &row.value, Some(row.version))?;
-            } else {
-                // Removing the record also fences any in-flight worker.
-                tx.delete(JOBS, &id, None)?;
-            }
-        } else if id != current
-            && let Some(stage) = tx.get(STAGING, &id)?
-            && (ids.referenced(&stage.value.input) || ids.referenced(&stage.value.checkpoint))
-        {
-            cancel.push(id);
-        }
+    if active
+        .iter()
+        .any(|slot| slot.id == current && ids.matches(&slot.subject))
+    {
+        tx.delete(STAGING, &current, None)?;
+        let mut row = tx.get(JOBS, &current)?.ok_or_else(internal)?;
+        row.value.owner = JobOwner::from(&Principal::anonymous());
+        tx.put(JOBS, &current, &row.value, Some(row.version))?;
     }
     active.retain(|slot| !ids.matches(&slot.subject));
     tx.put(ACTIVE, &(), &active, None)?;

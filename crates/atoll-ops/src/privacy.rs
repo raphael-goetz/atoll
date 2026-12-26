@@ -123,6 +123,17 @@ pub fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiEr
     Ok(crate::jobs::prune_history(tx, cutoff)? + crate::mutation::prune_receipts(tx, cutoff)?)
 }
 
+/// Jobs removed and other people's jobs cancelled by erasure. Only expose
+/// totals in the plan. Bind the identifiers to its private preconditions.
+pub fn affected_jobs(
+    tx: &impl ReadTransaction,
+    player: PlayerRef,
+    account: Option<AccountId>,
+    current: Option<JobId>,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    crate::jobs::erasure_jobs(tx, &Identities::new(player, account), current)
+}
+
 /// Remove private operation state in the final, audited erasure transaction.
 /// The caller supplies the verified identities and the current fenced job.
 /// A staff requester erasing another account keeps their own job receipt.

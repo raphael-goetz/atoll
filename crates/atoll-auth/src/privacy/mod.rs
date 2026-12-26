@@ -243,6 +243,46 @@ fn target(
     Ok(who)
 }
 
+fn erasure_impact(
+    tx: &impl ReadTransaction,
+    who: Target,
+    current: Option<JobId>,
+    preview: &mut Preview,
+) -> Result<(), ApiError> {
+    use crate::credentials::privacy::Class;
+
+    let (removed, cancelled) = privacy::affected_jobs(tx, who.reference, who.account, current)?;
+    let (account, sessions, tokens, drafts) = match who.account {
+        Some(id) => (
+            tx.get(accounts::ACCOUNTS, &id)?.map(|row| row.value),
+            Class::Sessions.affected(tx, id)?,
+            Class::Delegations.affected(tx, id)?,
+            atoll_kraken::privacy::discarded_drafts(tx, id)?,
+        ),
+        None => (None, vec![], vec![], vec![]),
+    };
+    preview.impact.changes["all_networks"] = json!({
+        "delete_installation_account": account.is_some(),
+        "remove_role_assignments": account.as_ref().map_or(0, |a| a.assignments.len()),
+        "delete_sessions": sessions.len(),
+        "delete_delegated_credentials": tokens.len(),
+        "discard_unfinished_drafts": drafts.len(),
+        "delete_jobs": removed.len(),
+        "cancel_other_jobs": cancelled.len(),
+    });
+    let access = account.map(|a| (a.state, a.assignments));
+    preview.observed = json!([
+        preview.observed,
+        access,
+        sessions,
+        tokens,
+        drafts,
+        removed,
+        cancelled
+    ]);
+    Ok(())
+}
+
 impl privacy::Service for Engine {
     fn prepare(&self, ctx: &Context) -> Result<Context, ApiError> {
         let network = ctx
@@ -293,6 +333,14 @@ impl privacy::Service for Engine {
                 "linked_account":target.account.is_some(),"revoke_sessions":erase,
                 "backup_days":policy.backups,"export_hours":policy.export_hours}),
         );
+        if erase {
+            erasure_impact(
+                tx,
+                target,
+                ctx.service::<JobRef>().ok().map(|job| job.job_id),
+                &mut result,
+            )?;
+        }
         result.impact.affected_players = Some(1);
         Ok(result)
     }

@@ -641,6 +641,39 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     );
 }
 
+#[tokio::test]
+async fn erasure_discloses_installation_losses_and_rejects_changed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let admin = host.staff(&f.owner, Some(network));
+    let player = host.linked(&f.account, network);
+    Kraken::new(host.store.clone(), NetworkId::generate())
+        .create_draft("dev", "Another draft", f.account.account_id)
+        .unwrap();
+    let request = json!({"reference": f.reference, "reason":"subject_request"});
+    let plan = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    let impact = &plan.impact.changes["all_networks"];
+    assert_eq!(impact["delete_installation_account"], true);
+    assert_eq!(impact["remove_role_assignments"], 1);
+    assert_eq!(impact["delete_sessions"], 1);
+    assert_eq!(impact["delete_delegated_credentials"], 2);
+    assert_eq!(impact["delete_jobs"], 0);
+    assert_eq!(impact["discard_unfinished_drafts"], 2);
+    host.change(&player, "privacy.export", json!({})).await;
+    let approved = admin.fresh().with_approval(&plan, &admin.principal);
+    let error = host
+        .registry
+        .dispatch(&approved, "privacy.erase", apply(&plan, request.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let revised = host.plan(&admin, "privacy.erase", &request).await.unwrap();
+    assert_eq!(revised.impact.changes["all_networks"]["delete_jobs"], 1);
+    assert!(host.auth.player_context(&f.game).is_ok());
+}
+
 mod checkpoints;
 #[cfg(unix)]
 mod mounted;
