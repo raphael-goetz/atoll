@@ -134,6 +134,46 @@ async fn a_private_scene_rechecks_every_seat_and_queues_one_reviewed_line() {
 }
 
 #[tokio::test]
+async fn console_acknowledgement_forgets_only_delivered_lines() {
+    use atoll_ops::instances::{CONSOLE, NODE_ACCESS};
+
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let replica = f.ready_replica(&host).await;
+    let sender = host.client(Principal::new("tester", [CONSOLE_GRANT]));
+    let node = f.node.client(&host);
+    let mut request = f.group.clone();
+    request["instance_id"] = json!(replica.replica);
+    request["generation"] = json!(replica.generation);
+    for line in ["say first", "say second"] {
+        request["command"] = json!(line);
+        sender.change(CONSOLE, request.clone()).await;
+    }
+    let poll = async |generation: u64, after: u64| {
+        let mut exchange = f.node.reference();
+        exchange["console"] = json!([{
+            "instance_id": replica.replica, "generation": generation, "after": after,
+        }]);
+        node.read(NODE_ACCESS, exchange).await["console"].clone()
+    };
+    let generation = replica.generation;
+    assert_eq!(poll(generation + 1, 2).await, json!([]));
+    let original = poll(generation, 0).await;
+    assert_eq!(original[0]["command"], "say first");
+    assert_eq!(poll(generation, 0).await, original, "lost reply must retry");
+    assert_eq!(poll(generation, 1).await, json!([original[1]]));
+    assert_eq!(
+        poll(generation, 0).await,
+        json!([original[1]]),
+        "stale cursor replayed text"
+    );
+    assert_eq!(poll(generation, 2).await, json!([]));
+    request["command"] = json!("list");
+    assert_eq!(sender.change(CONSOLE, request).await["sequence"], 3);
+}
+
+#[tokio::test]
 async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
