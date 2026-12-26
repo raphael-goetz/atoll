@@ -82475,6 +82475,259 @@
         "title": "SanctionPage",
         "type": "object"
       },
+      "scene.play.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/NetworkId"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/scene.play.Input/$defs/ContentId",
+            "description": "Permanent scene ID in the instance's release."
+          },
+          "viewers": {
+            "description": "Distinct online players on this instance. One command fits four viewers.",
+            "items": {
+              "$ref": "#/components/schemas/scene.play.Input/$defs/PlayerId"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "viewers",
+          "scene"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "scene.play.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/scene.play.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at",
+          "state",
+          "rejection"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "scene.stop.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "description": "Expected process lifetime from instance.list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/scene.stop.Input/$defs/NetworkId"
+          },
+          "viewers": {
+            "description": "Distinct online players on this instance. One command fits four viewers.",
+            "items": {
+              "$ref": "#/components/schemas/scene.stop.Input/$defs/PlayerId"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "viewers"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "scene.stop.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
+        "properties": {
+          "accepted_at": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/Timestamp",
+            "description": "Time the control host queued the command."
+          },
+          "generation": {
+            "description": "Target process lifetime.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/InstanceId",
+            "description": "Target instance."
+          },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
+          "sequence": {
+            "description": "Per-instance delivery order.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/scene.stop.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
+          }
+        },
+        "required": [
+          "instance_id",
+          "generation",
+          "sequence",
+          "accepted_at",
+          "state",
+          "rejection"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
       "secret.delete.Input": {
         "additionalProperties": false,
         "properties": {
@@ -107819,7 +108072,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -107939,7 +108192,7 @@
             "session": []
           }
         ],
-        "summary": "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them",
+        "summary": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -122121,6 +122374,272 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/scene.play": {
+      "post": {
+        "description": "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection",
+        "operationId": "scene.play",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/scene.play.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/scene.play.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue a private scene from the instance's release for one to four online viewers. Replaces each viewer's current scene. Check instance.logs for a later rejection",
+        "x-capability": "instance.console",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/scene.stop": {
+      "post": {
+        "description": "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected",
+        "operationId": "scene.stop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/scene.stop.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/scene.stop.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue an end to the current scene for one to four online viewers on one instance. Viewers without a scene are unaffected",
+        "x-capability": "instance.console",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
