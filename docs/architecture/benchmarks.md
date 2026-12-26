@@ -28,8 +28,8 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 |---|---|---|
 | 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
 | p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
-| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 220 MiB after five minutes without a game server: `control` 130, node 90 | **Met**, in one run |
-| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Not decided.** The steps last two minutes, the tick p95 is not checked, and the CPU is no rented one |
+| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 255 MiB after five minutes without a game server at `371c2d5e`: `control` 149, node 106. The earlier `70c0289c` had 220 and 230 | **Met by 1 MiB**, in one run |
+| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Not decided.** Shown: two runs of 30 minutes with 100 bots, [one of them without a loss](#thirty-minutes). They had four groups instead of ten, the bots on the same machine, and a desktop processor limited to 4 threads. Missing: three such runs, the tick p95, parties, packs, a rollout, a failed replica, saturation in the same fixture, and a rented server |
 | Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 | Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 
@@ -39,7 +39,7 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 | CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
 | Memory | 24 GB available to the system under test |
 | System | Ubuntu 24.04 under WSL 2 |
-| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged. The network on one host is `70c0289c` |
+| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged. The network on one host is `70c0289c`, its second run of 30 minutes `371c2d5e` |
 
 This is a desktop processor, not a rented server. Its threads are probably faster
 than the virtual CPUs of a small VPS.
@@ -132,6 +132,11 @@ is one run, and the figure stands in [its records](benchmarks/host.jsonl) under 
 One second after the start of the later run it was 236 MiB. The load steps in the older file are not used,
 because a crowd on one block killed bots over and over in them.
 
+Measured again in the evening, the same version used 230 MiB after five minutes and the later `371c2d5e` 255:
+149 in `control` and 106 in the node ([both records](benchmarks/host-idle.jsonl)). Only their value without
+game servers counts, because other work ran on the machine. 493 commits lie between the two versions. Which of them
+need the additional 25 MiB is not known.
+
 Then bots joined in steps, to the same processes. Each step was measured once, for two minutes
 ([5 records](benchmarks/host-max.jsonl)). The bots ran on the same machine, on other CPUs.
 
@@ -170,15 +175,72 @@ By process:
 | Node and four monitors, one per server | 0.02 | 0.02 | 0.02 | 0.02 | 461 | 461 | 461 | 461 |
 
 - **`control` is the largest part**, with 2.8 to 3.7 CPU ms per player-second. Its memory grew from step to
-  step. Whether players or time cause that is not known, because the steps ran one after the other.
+  step. Both time and players can cause that here, because the steps ran one after the other. See [Thirty minutes](#thirty-minutes).
 - **What the bots do.** 32 fight in the arenas, two wait for a match, and the others start two thirds in the lobby
   and one third in survival. In the lobby they walk, sprint, jump and chat, in survival they stand. About every five
   minutes they change between the two. Fighters die and come back by design. Deaths also rose with the
   number of bots while the attacks stayed at about 6,400, so bots died outside the arenas too. Why is not known.
 - The run checks lost bots, the waiting room, 20 ticks per second, late ticks and 8 GiB of
   memory. It cannot check the tick p95.
-- An endurance run is not published here yet. What else is missing is listed under
-  [A network on one host](#a-network-on-one-host).
+- What else is missing is listed under [A network on one host](#a-network-on-one-host).
+
+#### Thirty minutes
+
+The same network ran twice for 30 minutes with 100 bots, on 26 December 2026
+([both records](benchmarks/host-long.jsonl)). **The first run lost two bots, the second, with repairs, none.**
+
+| | First run, `70c0289c` | Second run, `371c2d5e` |
+|---|---:|---:|
+| Bots that joined, of 100 | 100 | 100 |
+| Refused joins | 0 | 0 |
+| Lost connections, target 0 | **2** | 0 |
+| Reconnects to change the server | 373 | 364 |
+| Deaths | 6,980 | 6,909 |
+| In the waiting room, median and most | 0, 0 | 0, 0 |
+| Ticks per second, every server | 20.0 | 20.0 |
+| Late ticks | 0 | 4 in survival (0.01 %), 0 elsewhere |
+| CPU threads of 4 | 0.66 | 0.91 |
+| CPU ms per player-second | 6.6 | 9.1 |
+| Memory at the end, all processes, MiB | 1,587 | 1,581 |
+| Clock against the hardware clock | 0.21 % off | 0.000 % off |
+
+**What broke.** The first run missed its target, and its record is also refused for its clock.
+Two faults were found afterwards. Both are proven, and they are the likely cause of the two losses. That they
+caused these two is not proven, because the log of the run is gone.
+
+- A player who died in the moment of arriving was never confirmed. After 30 seconds the connection
+  ended. The server now remembers that the world was loaded, and the proxy passes the respawn on.
+- The login limit kept running while a seat waited for a slow control store. A player who already stands in the world is
+  now kept.
+
+A third fault showed in a run beside other work on the same disk: all game servers ended at once, because
+the answers of their monitors waited more than two seconds for the disk. A server in play now waits up to 30 seconds
+for its monitor, and the monitor answers while the disk is blocked. The limits are in
+[Upgrades and backups](../guide/upgrades.md).
+
+The second version contains the repairs of all three. It also contains everything else that was merged between
+the two versions, such as live content updates and data erasure. Later changes to logins and the waiting room are not in it.
+
+**CPU.** The second run used 39 % more CPU for the same load, and the bots' own program needed 28 % more. The
+machine was probably slower in that half hour, so the difference does not show whether the new version costs more or less.
+
+**Memory after 30 minutes**, against the [step of two minutes](benchmarks/host-max.jsonl) with 100 bots, in MiB:
+
+| Process | 2 minutes, `70c0289c` | 30 minutes, `70c0289c` | 30 minutes, `371c2d5e` | Peak of that run |
+|---|---:|---:|---:|---:|
+| `control` | 367 | 455 | 458 | 458 |
+| Survival | 171 | 239 | 248 | 248 |
+| Lobby | 107 | 114 | 117 | 117 |
+| Arenas | 157 and 159 | 159 and 159 | 146 and 166 | 147 and 166 |
+| Node | 100 | 100 | 86 | 110 |
+| Monitors, each | 90 to 91 | 90 to 91 | 74 to 96 | 93 to 99 |
+
+`control` and survival were larger after 30 minutes than after two, with the same number of bots and the same version.
+So time adds to their memory, and both ended at their peak. Whether they stop growing is not known. Players add
+to it as well: `control` had 908 MiB in the step with 400 bots, which came minutes after the one with 100.
+
+Ten seconds after its start and without a game server, the second version used 261 MiB, the first 237. The target of
+256 MiB applies after five minutes. By then the second version used [255 MiB](#the-network).
 
 ## Scenarios
 
