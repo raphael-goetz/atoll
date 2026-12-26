@@ -287,6 +287,9 @@ pub enum Grounds {
 pub struct Exception {
     /// Opaque review handle.
     pub id: ExceptionId,
+    /// Revision to present when releasing this hold.
+    #[serde(default)]
+    pub revision: u64,
     /// Registered data owner.
     pub source: String,
     /// Recorded basis for continued retention.
@@ -318,6 +321,8 @@ pub enum Change {
     Release {
         /// Exception under review.
         id: ExceptionId,
+        /// Hold revision shown on the review page.
+        expected_revision: u64,
     },
     /// Confirm ongoing protection and set the next review.
     Renew {

@@ -550,7 +550,8 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     assert_eq!(holds[0]["until"], json!(end));
     let review: Timestamp = serde_json::from_value(holds[0]["review_at"].clone()).unwrap();
     assert!(Timestamp::now() < review && review <= end);
-    let release = json!({"release": {"id": holds[0]["id"]}});
+    let release =
+        json!({"release": {"id": holds[0]["id"], "expected_revision":holds[0]["revision"]}});
     assert!(matches!(
         host.plan(&admin, "privacy.retention.change", &release).await,
         Err(error) if error.code == ErrorCode::InvalidInput

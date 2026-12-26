@@ -424,7 +424,9 @@ An erasure preserves unexpired security audit rows under finite exceptions
 with a review within 30 days or earlier at expiry. A review date is a staff
 obligation. It does not silently release an indefinite legal hold. Inspect
 `protected` in the preview, ordered by next review. Use `renew` with `id`,
-`reason` and a future `review_at` within a year, or `release` with `id`.
+`reason` and a future `review_at` within a year, or `release` with `id` and
+`expected_revision` from the displayed hold. Review the current grounds and
+dates in the plan. A renewal requires a fresh review before release.
 The next sweep deletes the deferred record after release or finite expiry.
 Repeating an identical active hold returns the same review ID. A conflicting
 decision or an attempt to revive a released hold fails.

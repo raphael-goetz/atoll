@@ -482,7 +482,15 @@ fn hashed_audit_targets_have_scoped_exports_and_reviewable_holds() -> atoll_stor
         );
         Ok((holds[0].id, tx.get(audit::ROWS, &2)?.unwrap()))
     })?;
-    store.write(|tx| Ok(retention::change(tx, Change::Release { id })?))?;
+    store.write(|tx| {
+        Ok(retention::change(
+            tx,
+            Change::Release {
+                id,
+                expected_revision: 1,
+            },
+        )?)
+    })?;
     assert_eq!(export(now)?.unwrap().as_array().unwrap().len(), 2);
     registry.maintain(&store, end)?;
     assert!(export(end)?.is_none());

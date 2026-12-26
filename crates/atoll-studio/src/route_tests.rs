@@ -1779,7 +1779,12 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     assert_eq!(policy().await["protected"][0]["reason"], "legal_obligation");
     interact(&mut dom, &format!("retention-{id}-release"), None);
     settle(&mut dom, "the release warning", |html| {
-        html.contains("Release hold") && html.contains("permanently delete")
+        html.contains("Release hold")
+            && html.contains("permanently delete")
+            && html.contains("Current grounds")
+            && html.contains("Legal obligation")
+            && html.contains(&format!("{next}T00:00:00Z"))
+            && html.contains("When released")
     })
     .await;
     interact(&mut dom, "retention-apply", None);

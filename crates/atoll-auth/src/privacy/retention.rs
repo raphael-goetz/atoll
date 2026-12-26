@@ -204,6 +204,7 @@ impl Retention {
         let id = ExceptionId::generate();
         let exception = Exception {
             id,
+            revision: 1,
             source: source.into(),
             reason,
             review_at,
@@ -256,6 +257,7 @@ pub(super) fn review(
     now: Timestamp,
 ) -> Result<Preview, ApiError> {
     let (version, before) = policy(tx)?;
+    let mut changes = json!({"policy":before,"change":change});
     let observed = match change {
         Change::Configure(p) => {
             if [
@@ -281,8 +283,17 @@ pub(super) fn review(
             }
             json!(version)
         }
-        Change::Release { id } => {
+        Change::Release {
+            id,
+            expected_revision,
+        } => {
             let (index, current) = hold(tx, *id, now)?;
+            if current.value.exception.revision != *expected_revision {
+                return Err(crate::conflict(
+                    "This hold changed. Refresh the list and review it again.",
+                ));
+            }
+            changes["hold"] = json!(current.value.exception);
             if index.0 == world::NAME {
                 return Err(invalid(
                     "End the restriction on the server. Its hold clears at the next sweep.",
@@ -323,11 +334,7 @@ pub(super) fn review(
             json!([version, current.version])
         }
     };
-    Ok(preview(
-        "privacy.retention",
-        observed,
-        json!({"policy":before,"change":change}),
-    ))
+    Ok(preview("privacy.retention", observed, changes))
 }
 
 pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
@@ -341,7 +348,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
             }
             tx.put(POLICY, &(), &policy, None)?;
         }
-        Change::Release { id } => {
+        Change::Release { id, .. } => {
             let (key, mut item) = hold(tx, id, now)?;
             item.value.released = true;
             tx.put(HOLDS, &key, &item.value, Some(item.version))?;
@@ -353,6 +360,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
         } => {
             let (key, mut item) = hold(tx, id, now)?;
             let exception = &mut item.value.exception;
+            exception.revision = exception.revision.checked_add(1).ok_or_else(unavailable)?;
             exception.review_at = review_at;
             exception.reason = reason;
             // Do not unintentionally release a reviewed hold at its old deadline.

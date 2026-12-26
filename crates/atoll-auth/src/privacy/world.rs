@@ -296,7 +296,17 @@ mod tests {
                 hold.review_at,
                 now.checked_add(retention::days(30)).unwrap()
             );
-            assert!(retention::review(tx, &Change::Release { id: hold.id }, now).is_err());
+            assert!(
+                retention::review(
+                    tx,
+                    &Change::Release {
+                        id: hold.id,
+                        expected_revision: hold.revision
+                    },
+                    now
+                )
+                .is_err()
+            );
             Ok(hold.id)
         })?;
         let next = now.checked_add(retention::days(1)).unwrap();
