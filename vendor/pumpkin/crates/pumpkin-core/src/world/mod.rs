@@ -5148,7 +5148,7 @@ impl World {
                     .into(), //  TODO: view distance
                 server.simulation_distance().into(),
                 false,
-                true,
+                self.player_policy.get().is_none(), // Arenas use immediate respawn.
                 false,
                 PlayerSpawnData::new(
                     self.dimension.clone(),

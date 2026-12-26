@@ -127,17 +127,22 @@ struct Observed {
 
 impl Bot {
     async fn click_respawn(&mut self, server: &Arc<Server>) -> Result {
-        use pumpkin_data::packet::serverbound::play::{CLIENT_COMMAND, PLAYER_LOADED};
-        use pumpkin_protocol::{
-            MultiVersionJavaPacket, VarInt,
-            java::server::play::{SClientCommand, SConfirmTeleport, SPlayerLoaded},
-        };
-
+        use pumpkin_data::packet::serverbound::play::CLIENT_COMMAND;
+        use pumpkin_protocol::{VarInt, java::server::play::SClientCommand};
         self.input(
             server,
             CLIENT_COMMAND,
             SClientCommand::new(VarInt(SClientCommand::PERFORM_RESPAWN)),
         )?;
+        self.ack_respawn(server).await
+    }
+
+    async fn ack_respawn(&mut self, server: &Arc<Server>) -> Result {
+        use pumpkin_data::packet::serverbound::play::PLAYER_LOADED;
+        use pumpkin_protocol::{
+            MultiVersionJavaPacket, VarInt,
+            java::server::play::{SConfirmTeleport, SPlayerLoaded},
+        };
         let sync = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let frame = atoll_wire::read_frame(&mut self.peer, None).await?;
@@ -454,7 +459,7 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_deaths_in_and_between_rounds_wait_for_the_respawn_click() -> Result {
+async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
     for owner in [Some((1, 0)), None] {
         let mut bot = f.bot(4.)?;
@@ -464,11 +469,6 @@ async fn real_deaths_in_and_between_rounds_wait_for_the_respawn_click() -> Resul
         assert!(bot.read().await?.killed);
         assert!(f.game.pending_downs().is_empty());
         assert!(!f.game.may_interact(&bot.player));
-        let inputs = f.game.tick(&f.world, owner);
-        assert_eq!(
-            inputs.iter().any(|e| matches!(e, MatchInput::Down { .. })),
-            owner.is_some()
-        );
         for action in [
             PlayerAction::Watch {
                 player,
@@ -489,7 +489,30 @@ async fn real_deaths_in_and_between_rounds_wait_for_the_respawn_click() -> Resul
         }
         assert_eq!(bot.player.living_entity.health.load(), 0.);
         assert!(!bot.player.is_spectator());
-        bot.click_respawn(&f.server).await?;
+        let inputs = f.game.tick(&f.world, owner);
+        assert_eq!(
+            inputs.iter().any(|e| matches!(e, MatchInput::Down { .. })),
+            owner.is_some()
+        );
+        if owner.is_some() {
+            f.game.clear(&f.world, None);
+        }
+        // An immediate next round may queue its start while the engine is
+        // still finding a spawn. No respawn command is sent by this client.
+        if owner.is_some() {
+            assert!(f.game.teleport(&f.world, player, [7., 65., 7.]));
+        }
+        bot.ack_respawn(&f.server).await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while bot.player.is_respawning() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        f.game.tick(&f.world, Some((2, 0)));
+        if owner.is_some() {
+            assert_eq!(bot.player.position(), Vector3::new(7., 65., 7.));
+        }
         assert!(f.game.may_interact(&bot.player));
         assert_eq!(bot.player.living_entity.health.load(), 20.);
     }

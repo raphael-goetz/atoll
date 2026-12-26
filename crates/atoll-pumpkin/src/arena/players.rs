@@ -50,6 +50,7 @@ impl Session {
 #[derive(Default)]
 struct Actor {
     connection: Weak<Player>,
+    start: Option<Vector3<f64>>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -404,13 +405,63 @@ impl GamePlayers {
         }
         for player in world.players.load().iter() {
             self.expire(player);
+            if owner.is_none() && !player.is_observing() && player.living_entity.is_dead_or_dying()
+            {
+                player.request_respawn();
+            }
+            if player.has_client_loaded()
+                && !player.living_entity.is_dead_or_dying()
+                && !player.is_respawning()
+            {
+                let start = self
+                    .state()
+                    .get_mut(player)
+                    .and_then(|actor| actor.start.take());
+                if let Some(at) = start {
+                    player.request_teleport(at, 0., 0.);
+                }
+            }
         }
         self.state().inputs.drain(owner)
     }
 
     pub(crate) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
-        let _guard = lock(&self.retired);
+        let retired = lock(&self.retired);
         self.release(world, player);
+        if player.is_none() && !*retired {
+            for p in world.players.load().iter() {
+                if !p.is_observing() && p.living_entity.is_dead_or_dying() {
+                    p.request_respawn();
+                }
+            }
+        }
+    }
+
+    /// Retain the latest round start through an asynchronous real respawn.
+    /// Departure or another release also discards the queued move.
+    pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
+        let retired = lock(&self.retired);
+        let Some(player) = world.get_player_by_uuid(id).filter(|p| !p.is_observing()) else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        let [x, y, z] = at;
+        let at = Vector3::new(x, y, z);
+        if player.living_entity.is_dead_or_dying()
+            || player.is_respawning()
+            || (!player.has_client_loaded() && player.is_awaiting_teleport())
+        {
+            self.state().actor(&player).start = Some(at);
+            player.request_respawn();
+        } else {
+            if let Some(actor) = self.state().get_mut(&player) {
+                actor.start = None;
+            }
+            player.request_teleport(at, 0., 0.);
+        }
+        true
     }
 
     pub(crate) fn retire(&self, world: &Arc<World>) {

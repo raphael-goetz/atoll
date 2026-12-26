@@ -265,6 +265,11 @@ impl MatchActions<'_> {
         self.players.pending_downs()
     }
 
+    /// Position a participant, including one still completing a real respawn.
+    pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
+        self.players.teleport(&self.world, player, at)
+    }
+
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
         self.players.apply(&self.world, action)

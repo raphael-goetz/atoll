@@ -897,7 +897,7 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
                     true
                 }
                 Effect::Message { player, text } => ctx.message_match_player(id, player, &text),
-                Effect::Teleport { player, to } => ctx.teleport_in_match(id, player, to),
+                Effect::Teleport { player, to } => actions.teleport(player, to),
                 Effect::SetBlock { pos, state } => ctx.set_block_in_match(id, pos, state).is_some(),
                 Effect::Equip { player, slots, .. } => {
                     let stacks: Vec<_> = slots
