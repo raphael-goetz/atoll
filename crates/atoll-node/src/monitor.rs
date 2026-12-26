@@ -1052,6 +1052,34 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_late_status_keeps_the_server_ready_for_30_seconds() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let lease = File::create_new(dir.join("monitor.lock"))?;
+        lease.lock()?;
+        // This process stands in for the server and its parent for the monitor.
+        let mut state = Status::new(&launch()?);
+        state.monitor_pid = std::os::unix::process::parent_id();
+        state.pid = Some(process::id());
+        state.started_at = Some(start_time()?);
+        state.ready = true;
+        state.runtime = Some(RuntimeReport {
+            phase: RuntimePhase::Serving,
+            ..Default::default()
+        });
+        state.publish(dir)?;
+        let file = File::options().write(true).open(dir.join("status.json"))?;
+        let mut ready = Vec::new();
+        for age in [0, 20, 31] {
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age))?;
+            ready.push(status(dir)?.is_some_and(|s| s.ready && s.pid.is_some()));
+        }
+        assert_eq!(ready, [true, true, false]);
+        Ok(())
+    }
+
     #[test]
     fn a_stall_of_the_monitor_does_not_count_against_the_server() {
         let start = Instant::now();
