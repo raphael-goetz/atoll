@@ -314,7 +314,10 @@ A refused record names its reason; repeat only that round with `--rounds`.
     2 % of the switches of the session failed;
   - one packet that a bot answers or acts on did not decode since the session
     began, such as a keep-alive, a death or a changed block. Others, such as the
-    movement of other players, are reported with their share and kinds;
+    movement of other players, are reported with their share and kinds.
+    A record of an older driver has no kinds. It is refused above 0.1 %, unless
+    `--kinds-from` names the results of a later run of the same programs that
+    found no packet a bot acts on;
   - a server ran fewer than 19.5 ticks per second. Atoll counts its ticks in the
     window. Paper is asked for `tps` over RCON at the end of the window, and its
     average over the last minute counts. The driver therefore refuses a window
