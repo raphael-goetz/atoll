@@ -329,10 +329,6 @@ impl Arena {
             .ok_or(ArenaError::UnknownMatch)
     }
 
-    pub(crate) fn match_of(&self, world: Uuid) -> Option<MatchId> {
-        self.match_round(world).map(|(slot, _)| slot)
-    }
-
     pub(crate) fn match_round(&self, world: Uuid) -> Option<(MatchId, u64)> {
         lock(&self.matches)
             .iter()
