@@ -515,8 +515,31 @@ impl Log {
     }
 }
 
+// The simulation looks along each walk. A position-only packet leaves
+// the server's view pointing along the previous corridor.
+fn walk_view([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> Option<(f32, f32)> {
+    let (dx, dy, dz) = (x - a, y - b, z - c);
+    let horizontal = dx.hypot(dz);
+    (horizontal > 0.0 || dy != 0.0).then(|| {
+        (
+            -dx.atan2(dz).to_degrees() as f32,
+            -dy.atan2(horizontal).to_degrees() as f32,
+        )
+    })
+}
+
+#[test]
+fn a_short_approach_faces_the_wall_and_a_stop_preserves_aim() {
+    let at = [0.5, 64.0, 0.5];
+    assert_eq!(walk_view(at, at), None);
+    assert_eq!(walk_view(at, [0.625, 64.0, 0.5]), Some((-90.0, 0.0)));
+    assert_eq!(walk_view(at, [0.5, 64.0, 0.625]), Some((0.0, 0.0)));
+    assert_eq!(walk_view(at, [0.5, 65.0, 1.5]), Some((0.0, -45.0)));
+}
+
 struct Player {
     bot: Bot,
+    facing: (f32, f32),
     ears: Arc<Mutex<Ears>>,
     listener: tokio::task::JoinHandle<()>,
 }
@@ -558,6 +581,7 @@ impl Player {
         });
         Self {
             bot,
+            facing: (0.0, 0.0),
             ears,
             listener,
         }
@@ -574,6 +598,10 @@ impl Player {
                 let Some([x, y, z]) = to.position(&manifest.settings) else {
                     return Ok(());
                 };
+                if let Some(view) = walk_view(self.bot.position(), [x, y, z]) {
+                    self.facing = view;
+                    self.bot.look(self.facing.0, self.facing.1).await?;
+                }
                 let started = Instant::now();
                 loop {
                     match self.bot.move_to(x, y, z).await {
