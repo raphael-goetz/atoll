@@ -1142,6 +1142,7 @@ dependencies = [
  "flate2",
  "jsonschema",
  "lz4_flex",
+ "png",
  "schemars",
  "serde",
  "serde_json",
