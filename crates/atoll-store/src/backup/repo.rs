@@ -1659,7 +1659,10 @@ impl Store {
             .tempfile_in(data)
             // About the data directory, not about space in the repository.
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
-        let store = self.export_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
+        let store = self.export_filtered_snapshot(
+            io::BufWriter::new(dump.as_file_mut()),
+            super::erasures::generation_row,
+        )?;
         let mut entries = vec![writer.entry(
             STORE_ENTRY.into(),
             Kind::Store,

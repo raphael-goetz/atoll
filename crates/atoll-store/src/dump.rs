@@ -75,7 +75,15 @@ fn write_line(out: &mut impl Write, line: &Line) -> Result<()> {
 
 impl Store {
     /// Write a consistent logical snapshot without blocking writers.
-    pub fn export_snapshot(&self, mut out: impl Write) -> Result<DumpSummary> {
+    pub fn export_snapshot(&self, out: impl Write) -> Result<DumpSummary> {
+        self.export_filtered_snapshot(out, |_, value| Ok(Some(value)))
+    }
+
+    pub(crate) fn export_filtered_snapshot(
+        &self,
+        mut out: impl Write,
+        mut filter: impl FnMut(&str, String) -> Result<Option<String>>,
+    ) -> Result<DumpSummary> {
         let tx = self.db.begin_read()?;
         let mut summary = DumpSummary::default();
         write_line(
@@ -109,13 +117,16 @@ impl Store {
             for row in rows.iter()? {
                 let (key, row) = row?;
                 let (version, bytes) = row.value();
+                let Some(value) = filter(&name, text(bytes)?)? else {
+                    continue;
+                };
                 write_line(
                     &mut out,
                     &Line::Row {
                         table: name.clone(),
                         key: text(key.value())?,
                         version,
-                        value: text(bytes)?,
+                        value,
                     },
                 )?;
                 summary.rows += 1;

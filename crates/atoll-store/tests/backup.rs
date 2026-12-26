@@ -648,6 +648,15 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
             ));
         } else {
             assert!(pending.is_empty());
+            let deadline = restored
+                .read(|tx| tx.get(EXPIRY, "fixture"))?
+                .unwrap()
+                .value;
+            assert_eq!(deadline.expire_at, decision.expire_at);
+            assert!(
+                deadline.replay.is_none(),
+                "clean generations do not renew selectors"
+            );
         }
     }
     Ok(())
@@ -752,6 +761,9 @@ fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() 
     assert!(repo.verify(&generation.id, Some(&key))?.problems.is_empty());
     let target = tempfile::tempdir()?;
     repo.restore(None, &key, target.path())?;
+    let restored = Store::open(target.path())?;
+    assert!(restored.read(|tx| tx.scan(FILE_ERASURES))?.is_empty());
+    assert_eq!(store.read(|tx| tx.scan(FILE_ERASURES))?.len(), 1);
     let relative = "node/dev/instances/ins_survival/world";
     let original = source.path().join(relative);
     let copy = target.path().join(relative);

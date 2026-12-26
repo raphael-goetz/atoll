@@ -55,6 +55,21 @@ pub struct Erasure {
     pub replay: Option<serde_json::Value>,
 }
 
+// A new generation is already sanitized. Preserve the deadlines it must
+// enforce, but never extend the life of old selectors by backing them up
+// again. The repository has the sealed instructions for older generations.
+pub(super) fn generation_row(name: &str, value: String) -> crate::Result<Option<String>> {
+    if name == FILE_ERASURES.name {
+        return Ok(None);
+    }
+    if name == EXPIRY.name {
+        let mut deadline: Erasure = serde_json::from_str(&value)?;
+        deadline.replay = None;
+        return Ok(Some(serde_json::to_string(&deadline)?));
+    }
+    Ok(Some(value))
+}
+
 /// Host secret for matching opaque references and authenticating the list.
 /// Its recovery copy is inside the sealed generation body.
 pub struct ErasureKey(SecretKey);
