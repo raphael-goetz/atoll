@@ -1,6 +1,7 @@
 # Game host
 
-Step 91 runs games as WebAssembly components inside the arena server. The
+Games run as WebAssembly components inside an arena or a disposable `dev`
+server. The
 match is the unit of execution: every arena match that has a game owns one
 Wasmtime store and one component instance. The design follows
 [ADR-0009](../adr/0009-game-authoring.md) and
@@ -139,6 +140,33 @@ next safe point:
 
 The server process never restarts for a reload.
 
+### Development sessions
+
+`game.reload` queues one generation-bound change through the node link. A
+game key selects the build from `game.build.push` along with its settings.
+If necessary, the same transaction publishes the corresponding template
+revision without rolling the group. This pins the bytes for collection and
+lets the node report results for the new build. A revision number instead
+selects an existing pair of pins on the same template. The world and runtime
+must stay compatible. See [Try a build](../guide/make-a-game.md#try-a-build-without-restarting-the-server).
+
+The node fetches the two command pins through `node.artifact` into the
+generation's private directory. Both the node and server verify each digest
+and bound the component to 8 MiB and its manifest to 1 MiB. The server
+compiles the replacement outside the roster lock. It starts a probe match,
+starts a round and delivers one tick without forwarding effects or results.
+New matches assigned the template pin use the active build. Running matches
+remain pinned even if the replacement manifest requests a between-round swap.
+
+With an explicit `match_id`, the server also instantiates the candidate on a
+copy of the match data and replays its roster. If a round is active, it
+starts a new round on the candidate. A failure during these callbacks leaves
+both the old guest and the default for new matches intact. Only after success
+does the host seal the old round as aborted and switch guests. The world,
+players, handles and host clock survive. No guest memory or timers migrate.
+Check the sequence, acceptance and active digest in `runtime.dev` of
+`instance.list`. The override ends with the server process.
+
 ## Arena integration
 
 `MatchGames` maps arena match IDs to game matches. `attach` runs the active
@@ -149,9 +177,9 @@ reset is a safe point.
 
 The managed arena runtime (`crates/atoll-server/src/runtime.rs`) loads every
 `<name>.wasm` with its `<name>.json` manifest from `games/` under the instance
-data directory at startup. Only an arena with at least one valid staged build
-creates the Wasmtime engine and the per-tick driver; lobbies and arenas without
-staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
+data directory at startup. An arena or disposable development server with at
+least one valid staged build creates the Wasmtime engine and the per-tick
+driver. Servers without staged builds run no game host code. The runtime forwards `start`, `reset` and `close` commands
 to `MatchGames`. The control plane assigns a build to one match with the
 `arena.match.game` operation (`network.scale`): it checks that the component
 digest is in the blob store and queues `ArenaAction::Game`. The server
@@ -203,7 +231,7 @@ player grants are removed from every delegated credential. Because the records
 live in control, a best time survives restarts of the arena that played it.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
-game host and its driver start only on arena servers, which own matches,
+game host and its driver require an arena configuration, which owns matches,
 rosters and per-match worlds; a lobby has none of these. A parkour arena
 match holds up to 21 players, each on their own timed run. A finished run
 costs three effects and the host allows 64 per callback, so more players could
@@ -307,7 +335,7 @@ or if a kept report for exactly this candidate passed. `game.test` with a
 change to a kit in another draft.
 
 `game.scaffold` and `game.build.push` approve and publish a map release, and
-`game.deploy` and `game.rollback` start a component. The plan of a token for
+`game.deploy`, `game.reload` and `game.rollback` start a component. The plan of a token for
 any of them waits for the confirmation of a staff session, whose account is
 then the reviewer of the map. The same holds for `template.publish` and
 `map.template.publish` with a `game` in the manifest, so no token alone brings
