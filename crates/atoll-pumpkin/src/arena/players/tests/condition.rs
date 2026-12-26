@@ -59,6 +59,45 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revival_mid_fall_clears_momentum_fire_and_frost_but_keeps_effects() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Intercept { enabled: true });
+    f.apply(PlayerAction::Effect {
+        player,
+        kind: Status::Speed,
+        ticks: 200,
+        level: 2,
+    });
+    let living = &bot.player.living_entity;
+    let body = &living.entity;
+    body.fall_distance.store(32.);
+    body.fire_ticks.store(200, Relaxed);
+    body.set_on_fire(true);
+    body.set_frozen_ticks(100);
+    body.is_in_powder_snow.store(true, Relaxed);
+    body.velocity.store(Vector3::new(1., -2., 0.));
+    body.movement.store(Vector3::new(0., -2., 0.));
+    assert!(bot.player.damage_generic(32.));
+    f.apply(PlayerAction::Revive {
+        player,
+        at: [3., 80., 5.],
+    });
+    assert_eq!(bot.player.position(), Vector3::new(3., 80., 5.));
+    assert_eq!(body.fall_distance.load(), 0.);
+    assert!(!body.is_on_fire());
+    assert!(!body.has_visual_fire.load(Relaxed));
+    assert_eq!(body.get_frozen_ticks(), 0);
+    assert!(!body.is_in_powder_snow());
+    assert_eq!(body.velocity.load(), Vector3::default());
+    assert_eq!(body.movement.load(), Vector3::default());
+    assert!(bot.player.has_effect(&StatusEffect::SPEED));
+    assert_eq!(living.health.load(), living.get_max_health());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cleanup_refills_only_eliminated_players_after_restoring_their_maximum() -> Result {
     let f = Fixture::new().await?;
     let down = f.bot(4.)?;

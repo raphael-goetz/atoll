@@ -53,10 +53,11 @@ impl Watching {
             player.set_tab_list_listed(true);
         }
         if place && spectator {
-            let (at, yaw, pitch) = self
-                .origin
-                .unwrap_or_else(|| crate::tick::spawn_pose(&player.world()));
-            player.request_teleport(at, yaw, pitch);
+            if let Some((at, yaw, pitch)) = self.origin {
+                player.request_teleport(at, yaw, pitch);
+            } else {
+                return_to_spawn(&player.world(), player);
+            }
         }
         true
     }
@@ -64,6 +65,7 @@ impl Watching {
 
 pub(super) fn return_to_spawn(world: &World, player: &Arc<Player>) {
     if !player.is_observing() && Session::of(player).online(world).is_some() {
+        player.living_entity.reset_respawn_motion();
         let (at, yaw, pitch) = crate::tick::spawn_pose(world);
         player.request_teleport(at, yaw, pitch);
     }

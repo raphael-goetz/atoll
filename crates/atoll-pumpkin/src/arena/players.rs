@@ -395,6 +395,7 @@ impl GamePlayers {
                 if !self.watch(world, &player, false, false) {
                     return false;
                 }
+                player.living_entity.reset_respawn_motion();
                 let (yaw, pitch) = player.rotation();
                 player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
                 player.set_health(player.living_entity.get_max_health());
