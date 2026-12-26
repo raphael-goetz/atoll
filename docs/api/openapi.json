@@ -82245,7 +82245,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -82538,7 +82538,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -82837,7 +82837,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
