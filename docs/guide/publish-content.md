@@ -57,11 +57,11 @@ itself. See [Sounds](../development/sounds.md).
 Furniture needs an item that places it: publish both in one draft and name the
 item in the `atoll.furniture` entry. Players place it on a server with a
 writable world, such as survival. The lobby has none. Owners and
-administrators can list the placed pieces with `furniture.list` and remove
-them with `furniture.remove`. If you drop an entry from a release, its pieces
-stay as invisible solid blocks until somebody removes them. See
-[Placed furniture](../architecture/furniture.md), also for the limits per
-player, chunk and world.
+administrators can list the placed pieces with `furniture.list` and plan their
+removal with `furniture.remove`, which an owner confirms. If you drop an entry
+from a release, its pieces stay as invisible solid blocks until somebody
+removes them. See [Placed furniture](../architecture/furniture.md), also for
+the limits per player, chunk and world.
 
 ## Hand it to a player
 

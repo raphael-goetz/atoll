@@ -84,11 +84,14 @@ twice.
 - **Turn**: use the piece while sneaking with an empty hand. It turns by one
   step of its rotation rule if the new cells are free. The player, also the
   owner, needs the right to build in every block that the solid boxes newly
-  reach. A `free` rule turns by 15 degrees, a `fixed` one not at all.
+  reach. A `free` rule turns by 15 degrees, a `fixed` one not at all. A client
+  reports one press up to four times, so further uses of the same piece within
+  a quarter of a second do not count.
 - **Use**: any other use sits the player down if the entry has seats, and runs
   the entry's `on_use` action. Actions are those of menus and pass the same
   checks, see [Menu actions](../guide/menu-actions.md). If every seat is
-  taken, the player reads that, and no action runs.
+  taken, the player reads that, and no action runs. The same holds if a block
+  fills every free seat or stands between it and the player.
 
 A click counts only if it passes the checks for [clickable
 boxes](actor-runtime.md) and no block stands between the player and the piece.
@@ -115,16 +118,20 @@ administrators have.
 | Operation | Input beside the instance and its generation | Effect |
 |---|---|---|
 | `furniture.list` | Optional `page` | Lists the pieces in the overworld of a running server: ID, kind, block, UUID of the owner and what is in progress. A page has 200 pieces, and the answer says how many pages there are. The server writes the list a few seconds after a change |
-| `furniture.remove` | `target`: `{"piece": "<id>"}` or `{"kind": "<entry>"}` | Queues the removal of one piece or of all pieces of one kind |
+| `furniture.remove` | `target`: `{"piece": "<id>"}` or `{"kind": "<entry>"}` | Queues the removal of one piece or of all pieces of one kind. The plan cannot say how many pieces a kind has; look with `furniture.list` first |
 
-A person has to confirm every removal. An API token or an assistant can plan
-one but cannot apply it without that. An owner who is on this server and not
-in creative mode gets the item back, in whatever dimension they are. If their
-inventory is full, the piece stays; repeat the removal later. For everybody
-else the piece is gone for good, because a player on another server or offline
-cannot be given anything. If the item no longer exists, nobody gets one. The
-server log says how many pieces it removed, how many items it returned and how
-many pieces it kept, and names the reason for each of those.
+A removal is final, so a person who also has `ops.production` has to confirm
+it. By default that is an owner of the network; administrators plan one and
+ask an owner to confirm it with `plan.approve`. An API token or an assistant
+cannot apply one without that.
+
+The player who owns the piece gets the item back if they are on this server
+and not in creative mode, in whatever dimension they are. If their inventory
+is full, the piece stays; repeat the removal later. For everybody else the
+piece is gone for good, because a player on another server or offline cannot
+be given anything. If the item no longer exists, nobody gets one. The server
+log says how many pieces it removed, how many items it returned and how many
+pieces it kept, and names the reason for each of those.
 
 ## Maps
 
@@ -183,13 +190,18 @@ opens and saves as before.
 - Players place furniture only in the overworld of a server with writable
   terrain. Matches show the pieces of their map, but have no seats and no
   actions. The lobby has none.
-- In a build world, `/build undo` does not take back a placed piece, and
-  copied areas do not contain any. Bulk edits leave the cells of a piece alone.
+- In a build world, `/build undo` does not take back a placed piece. A copied
+  area has air where a piece is solid, because a copy cannot hold the piece.
+  Bulk edits leave the cells of a piece alone.
 - Build worlds do not send the resource pack. A builder who joins from a server
   that runs the content sees the models.
 - If a new release no longer has an entry, its pieces keep their cells and
   become invisible. They can still be hit, and staff can remove them by hand
-  or with `furniture.remove`. The server logs how many there are.
+  or with `furniture.remove`. The server logs how many there are. The same
+  holds for every piece of a server that runs without a release.
+- A review warns about two entries that are valid but hard to use: one with a
+  solid box that starts below 0, which can never stand on a block, and one
+  whose item also places a block, which then nobody can place.
 - Entries of `atoll.furniture` version 1, which Studio could make before the
   type was built in, have no item. A release with one can be published, but
   nobody can place it. The server logs how many there are. Such an entry
