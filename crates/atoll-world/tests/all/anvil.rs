@@ -50,6 +50,12 @@ fn gzip(bytes: &[u8]) -> io::Result<Vec<u8>> {
     encoder.finish()
 }
 
+fn gzip_default(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(bytes)?;
+    encoder.finish()
+}
+
 fn zlib(bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(bytes)?;
@@ -227,6 +233,103 @@ fn rejects_bad_sector_ranges_lengths_codecs_and_sidecars_with_paths() -> Result 
         Err(WorldError::Nbt {path, source: ChunkError::Invalid { path: field, .. }})
             if path.starts_with(REGION) && field == "xPos"
     ));
+    Ok(())
+}
+
+/// A named list with one stack in a bundle, both with the identity of a custom
+/// item. Without it, only the plain item and its other data stay.
+fn stacks(name: &str, identity: bool) -> Vec<u8> {
+    fn stack(inner: &[u8], identity: bool) -> Vec<u8> {
+        let mut out = b"\x08\0\x02id\0\x10minecraft:bundle\x0a\0\x0acomponents".to_vec();
+        out.extend(b"\x0a\0\x15minecraft:custom_data");
+        if identity {
+            out.extend(b"\x03\0\x14atoll:schema_version\0\0\0\x01");
+        }
+        out.extend(b"\x08\0\x05owner\0\x04kept");
+        if identity {
+            out.extend(b"\x08\0\x08atoll:id\0\x03any");
+        }
+        out.push(0);
+        out.extend(inner);
+        out.extend([0; 2]); // Components and stack
+        out
+    }
+    let mut inner = b"\x09\0\x19minecraft:bundle_contents\x0a\0\0\0\x01".to_vec();
+    inner.extend(stack(&[], identity));
+    let mut out = vec![9];
+    out.extend((name.len() as u16).to_be_bytes());
+    out.extend(name.as_bytes());
+    out.extend(b"\x0a\0\0\0\x01");
+    out.extend(stack(&inner, identity));
+    out
+}
+
+#[test]
+fn custom_items_of_an_imported_world_become_plain_items() -> Result {
+    use atoll_world::SkipReason;
+    let temp = tempfile::tempdir()?;
+    let maps = world(temp.path())?;
+    let source = temp.path().join("source");
+    let with = |mut doc: Vec<u8>, name: &str, identity| {
+        doc.pop();
+        doc.extend(stacks(name, identity));
+        doc.push(0);
+        doc
+    };
+    let entities =
+        b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\x0b\0\x08Position\0\0\0\x02\0\0\0\0\0\0\0\0\0";
+    let documents = |identity| {
+        [
+            with(LEVEL.to_vec(), "Items", identity),
+            with(LEVEL.to_vec(), "contents", identity),
+            with(terrain(0, 0), "Items", identity),
+            with(entities.to_vec(), "Entities", identity),
+        ]
+    };
+    let write = |[level, storage, chunk, entities]: &[Vec<u8>; 4]| -> Result {
+        fs::create_dir_all(source.join("data"))?;
+        fs::create_dir_all(source.join("entities"))?;
+        fs::write(source.join("level.dat"), gzip(level)?)?;
+        fs::write(source.join("data/storage.dat"), gzip(storage)?)?;
+        fs::write(
+            source.join("region/r.0.0.mca"),
+            region(0, 4, &java_lz4(chunk)),
+        )?;
+        fs::write(source.join("entities/r.0.0.mca"), region(0, 3, entities))?;
+        Ok(())
+    };
+    let plain = documents(false);
+    write(&documents(true))?;
+    let staged = maps.stage_directory(&source)?;
+    assert_eq!(
+        staged
+            .skipped()
+            .iter()
+            .map(|skipped| (skipped.path.as_str(), skipped.reason))
+            .collect::<Vec<_>>(),
+        [
+            ("level.dat", SkipReason::ItemIdentity),
+            ("data/storage.dat", SkipReason::ItemIdentity),
+            ("entities/r.0.0.mca", SkipReason::ItemIdentity),
+            ("region/r.0.0.mca", SkipReason::ItemIdentity),
+        ]
+    );
+    for (kind, doc) in [
+        (ChunkKind::Terrain, &plain[2]),
+        (ChunkKind::Entities, &plain[3]),
+    ] {
+        let chunk = maps.chunk(staged.id(), "minecraft:overworld", kind, 0, 0)?;
+        assert_eq!(&chunk.into_data()?.nbt, doc);
+    }
+    let restored = temp.path().join("restored");
+    maps.export(staged.id(), &restored)?;
+    for (path, doc) in [("level.dat", &plain[0]), ("data/storage.dat", &plain[1])] {
+        assert_eq!(fs::read(restored.join(path))?, gzip_default(doc)?);
+    }
+    // What is left has nothing more to remove, and plain items keep every byte.
+    assert!(maps.stage_directory(&restored)?.skipped().is_empty());
+    write(&plain)?;
+    assert!(maps.stage_directory(&source)?.skipped().is_empty());
     Ok(())
 }
 

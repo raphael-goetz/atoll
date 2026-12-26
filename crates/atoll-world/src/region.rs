@@ -9,13 +9,15 @@ use std::{
 };
 
 use atoll_store::{BlobId, BlobStore};
-use flate2::{Decompress, FlushDecompress, Status, bufread::GzDecoder};
+use flate2::{
+    Compression, Decompress, FlushDecompress, Status, bufread::GzDecoder, write::ZlibEncoder,
+};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
 
 use crate::{
     Result, WorldError,
-    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES},
+    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES, without_identities},
     invalid,
 };
 
@@ -160,6 +162,9 @@ impl RegionIndex {
         Ok([x * 32 + i32::from(slot % 32), z * 32 + i32::from(slot / 32)])
     }
 
+    /// Read and check every chunk of a region file. In a `foreign` file, custom
+    /// items lose their identity. Returns whether there were any.
+    #[expect(clippy::too_many_arguments, reason = "one caller, all distinct")]
     pub(crate) fn read(
         &mut self,
         root: &Path,
@@ -168,7 +173,8 @@ impl RegionIndex {
         blobs: &BlobStore,
         remaining: &mut u64,
         sidecars: &mut BTreeSet<String>,
-    ) -> Result<()> {
+        foreign: bool,
+    ) -> Result<bool> {
         self.coordinates(0)?;
         let mut file = File::open(root.join(path))?;
         let size = file.metadata()?.len();
@@ -178,7 +184,7 @@ impl RegionIndex {
             (HEADER, SECTOR)
         };
         if self.native && size == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if size < header_size as u64 || !size.is_multiple_of(sector as u64) {
             return Err(invalid(path, "invalid or truncated region"));
@@ -225,6 +231,7 @@ impl RegionIndex {
         }
         ranges.sort_unstable();
         let mut end = 0;
+        let mut reduced = false;
         for (start, length, slot) in ranges {
             let [x, z] = self.coordinates(slot)?;
             let label = format!("{path}[{x},{z}]");
@@ -234,7 +241,7 @@ impl RegionIndex {
             end = start + length as u64;
             file.seek(SeekFrom::Start(start))?;
             let mut payload = Vec::new();
-            let (compression, external, timestamp) = if self.native {
+            let (mut compression, mut external, timestamp) = if self.native {
                 payload.resize(length, 0);
                 file.read_exact(&mut payload)?;
                 (0, false, 0)
@@ -276,10 +283,28 @@ impl RegionIndex {
                     be(&header[SECTOR + usize::from(slot) * 4..]),
                 )
             };
-            let nbt = expand(&label, compression, &payload)?;
+            let mut nbt = expand(&label, compression, &payload)?;
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
                 .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
+            if foreign {
+                // Entity documents may have a root without a name.
+                let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
+                let clean = without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
+                    path: label.clone(),
+                    source,
+                })?;
+                if let Some(clean) = clean {
+                    let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
+                    out.write_all(&clean)?;
+                    payload = out.finish()?;
+                    compression = 2;
+                    // Another compressor may need more than a region can hold.
+                    external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
+                    nbt = clean;
+                    reduced = true;
+                }
+            }
             if self.native && nbt.starts_with(b"PCHK") {
                 if self.kind != ChunkKind::Terrain
                     // Fixed header, heightmap count, four table counts,
@@ -316,7 +341,7 @@ impl RegionIndex {
                 },
             );
         }
-        Ok(())
+        Ok(reduced)
     }
 
     pub(crate) fn export(&self, blobs: &BlobStore, path: &Path) -> Result<()> {

@@ -67,6 +67,16 @@ pub fn validate_nbt(nbt: &[u8]) -> Result<()> {
     nbt::root(nbt).map(drop)
 }
 
+/// Names under which a server records which item definition a stack belongs to.
+const IDENTITY: &[u8] = b"atoll:";
+
+/// A document from outside without the identities of custom items, or `None` if
+/// it has none. A server turns every stack with such an identity into the real
+/// item, so only a world that our own servers saved may bring them along.
+pub(crate) fn without_identities(nbt: &[u8], named: bool) -> Result<Option<Vec<u8>>> {
+    nbt::without(nbt, named, IDENTITY)
+}
+
 // Step 22 refuses native payloads requiring a data fix. Unlike historical
 // Anvil, an omitted version in a native record cannot inherit the level's.
 pub(crate) fn check_native_nbt(nbt: &[u8]) -> Result<()> {

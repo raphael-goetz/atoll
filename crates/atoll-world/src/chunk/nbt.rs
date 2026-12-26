@@ -80,6 +80,53 @@ impl<'a> Tag<'a> {
     }
 }
 
+/// Take every field out whose name starts with `prefix`, at any depth.
+/// `None` if there is none. All other bytes stay as they are, because a
+/// compound carries no length.
+pub(super) fn without(data: &[u8], named: bool, prefix: &[u8]) -> Result<Option<Vec<u8>>> {
+    fn collect(tag: &Tag<'_>, prefix: &[u8], cuts: &mut Vec<Range<usize>>) {
+        match tag {
+            Tag::Compound(compound) => fields(compound, prefix, cuts),
+            Tag::List(_, entries) => {
+                for entry in entries {
+                    collect(entry, prefix, cuts);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn fields(compound: &Compound<'_>, prefix: &[u8], cuts: &mut Vec<Range<usize>>) {
+        for (name, field) in &compound.fields {
+            if name.starts_with(prefix) {
+                // The type, the length of the name and the name come first.
+                let head = name.len() + 3;
+                cuts.push(field.span.start.saturating_sub(head)..field.span.end);
+            } else {
+                collect(&field.value, prefix, cuts);
+            }
+        }
+    }
+    // Most documents have none, and a search costs less than reading them.
+    if !data.windows(prefix.len()).any(|part| part == prefix) {
+        return Ok(None);
+    }
+    let mut cuts = Vec::new();
+    fields(&document(data, named)?, prefix, &mut cuts);
+    if cuts.is_empty() {
+        return Ok(None);
+    }
+    // Fields are read in name order, the document has its own.
+    cuts.sort_unstable_by_key(|cut| cut.start);
+    let mut out = Vec::with_capacity(data.len());
+    let mut kept = 0;
+    for cut in cuts {
+        out.extend(&data[kept..cut.start]);
+        kept = cut.end;
+    }
+    out.extend(&data[kept..]);
+    Ok(Some(out))
+}
+
 pub(super) fn root(data: &[u8]) -> Result<Compound<'_>> {
     document(data, true)
 }
