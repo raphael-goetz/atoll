@@ -539,6 +539,113 @@ async fn bearer_audiences_are_distinct_and_secrets_never_reach_a_receipt() {
 }
 
 #[tokio::test]
+async fn rotating_node_and_agent_credentials_fences_old_connections_and_preserves_bindings() {
+    let f = Fixture::new();
+    let capacity = json!({"cpu_millis":1000,"memory_mib":1024});
+    let network = f
+        .change(
+            &f.owner,
+            "network.create",
+            json!({"name":"test","budget":capacity}),
+        )
+        .await
+        .unwrap();
+    let network = &network["id"];
+    let scope = Scope::Network(serde_json::from_value(network.clone()).unwrap());
+    for (kind, grant) in [
+        (PrincipalKind::Node, "node.assignments"),
+        (PrincipalKind::Agent, "system.read"),
+    ] {
+        let delegated = json!({
+            "kind":kind, "label":"test", "scope":scope, "expires_at":future(),
+            "capabilities":[grant],
+        });
+        let issued = f.change(&f.owner, "token.create", delegated).await.unwrap();
+        let (operation, input) = if kind == PrincipalKind::Node {
+            let node = f
+                .change(
+                    &f.owner,
+                    "node.register",
+                    json!({
+                        "network_id":network, "name":"test", "credential_id":issued["id"],
+                        "capacity":capacity, "ports":[{"first":23400,"last":23401}],
+                    }),
+                )
+                .await
+                .unwrap();
+            (
+                "node.assignments",
+                json!({"network_id":network,"node_id":node["id"]}),
+            )
+        } else {
+            ("system.info", json!({}))
+        };
+        let authenticate = |token: &str| {
+            if kind == PrincipalKind::Agent {
+                f.auth.authenticate_agent(token, scope.clone())
+            } else {
+                f.auth.authenticate(token, kind, Some(scope.clone()))
+            }
+        };
+        let read = async |ctx: &Context| {
+            let call = Call {
+                input: input.clone(),
+                ..Call::default()
+            };
+            f.registry.dispatch(&ctx.fresh(), operation, call).await
+        };
+        let target = json!({"token_id":issued["id"]});
+        let plan = f.plan(&f.owner, "token.rotate", &target).await.unwrap();
+        let racing = f.plan(&f.owner, "token.rotate", &target).await.unwrap();
+        let old = issued["token"].as_str().unwrap();
+        let before = f.auth.context(authenticate(old).unwrap());
+        read(&before).await.unwrap();
+        let call = apply_call(&plan, target.clone());
+        let approved = f.owner.fresh().with_approval(&plan, &f.owner.principal);
+        let rotated = f
+            .registry
+            .dispatch(&approved, "token.rotate", call.clone())
+            .await
+            .unwrap();
+        let new = rotated["token"].as_str().unwrap();
+        assert_eq!(rotated["id"], issued["id"]);
+        assert_eq!(rotated["expires_at"], issued["expires_at"]);
+        assert!(authenticate(old).is_err());
+        assert!(!before.principal.allows(grant));
+        assert!(read(&before).await.is_err());
+
+        // A lost response cannot be replayed and a competing plan cannot
+        // overwrite the new bearer. Neither attempt breaks the new session.
+        let other = f.owner.fresh().with_approval(&racing, &f.owner.principal);
+        for (ctx, call) in [
+            (approved, call),
+            (other, apply_call(&racing, target.clone())),
+        ] {
+            let error = f
+                .registry
+                .dispatch(&ctx, "token.rotate", call)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+        }
+        let after = f.auth.context(authenticate(new).unwrap());
+        read(&after).await.unwrap();
+        let elsewhere = Scope::Network(atoll_types::NetworkId::generate());
+        assert!(f.auth.authenticate(new, kind, Some(elsewhere)).is_err());
+        let audit = f
+            .read("audit.query", json!({"operation":"token.rotate"}))
+            .await;
+        let visible = json!([plan, audit, f.read("token.list", json!({})).await]).to_string();
+        assert!(!visible.contains(old) && !visible.contains(new));
+        f.change(&f.owner, "token.revoke", target.clone())
+            .await
+            .unwrap();
+        assert!(f.plan(&f.owner, "token.rotate", &target).await.is_err());
+        assert!(authenticate(new).is_err());
+    }
+}
+
+#[tokio::test]
 async fn staff_who_may_see_who_built_what_list_it_inside_the_network() {
     let f = Fixture::new();
     let network = Scope::Network(atoll_types::NetworkId::generate());
@@ -616,9 +723,11 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
     assert!(agent.allows("content.write"));
     let other = json!({"token_id":issued["id"]});
     assert!(f.plan(&f.owner, "token.revoke", &other).await.is_err());
+    assert!(f.plan(&f.owner, "token.rotate", &other).await.is_err());
     assignment["remove"] = json!(true);
     f.change(&f.owner, "role.assign", assignment).await.unwrap();
     assert!(!agent.allows("content.write"));
+    assert!(f.plan(&staff, "token.rotate", &other).await.is_err());
     let current = f
         .auth
         .authenticate(token, PrincipalKind::Agent, Some(scope))

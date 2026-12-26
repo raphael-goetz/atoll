@@ -188,6 +188,14 @@ pub struct RevokeToken {
     pub token_id: TokenId,
 }
 
+/// Replace the bearer of an active delegation without changing its identity.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RotateToken {
+    /// Non-secret credential reference from the issuer's token list.
+    pub token_id: TokenId,
+}
+
 /// Inspect the installation's or a single scope's agent capability ceiling.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -363,6 +371,17 @@ contract!(
     CONFIRM
 );
 contract!(
+    RotateToken,
+    Issued,
+    "token.rotate",
+    "auth.tokens",
+    Write,
+    "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
+    PRIVATE_EVENTS,
+    ONE_TIME,
+    CONFIRM
+);
+contract!(
     AuditQuery,
     Page<AuditRow>,
     "audit.query",
@@ -481,6 +500,7 @@ where
         + Change<AssignRole>
         + Change<Role>
         + Change<CreateToken>
+        + Change<RotateToken>
         + Change<RevokeToken>,
 {
     registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
@@ -494,6 +514,7 @@ where
     registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;
     registry.register_mutation(Handler::<S, CreateToken>(PhantomData))?;
+    registry.register_mutation(Handler::<S, RotateToken>(PhantomData))?;
     registry.register_mutation(Handler::<S, RevokeToken>(PhantomData))
 }
 

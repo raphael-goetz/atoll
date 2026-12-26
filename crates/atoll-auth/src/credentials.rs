@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use atoll_ops::{
     Authority, Context, Preview, Principal, PrincipalKind,
-    auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken},
+    auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken, RotateToken},
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
@@ -857,6 +857,22 @@ fn revoke(tx: &mut WriteTx, id: TokenId) -> Result<TokenId, ApiError> {
     Ok(id)
 }
 
+// Lookup hashes are independent of verification hashes, so operations by
+// credential ID must find the matching entries without the old bearer.
+fn remove_lookups(tx: &mut WriteTx, selected: impl Fn(&TokenId) -> bool) -> Result<(), ApiError> {
+    let mut hashes = Vec::new();
+    tx.visit(BY_HASH, |hash, row| {
+        if selected(&row.value) {
+            hashes.push((hash, row.version));
+        }
+        Ok(())
+    })?;
+    for (hash, version) in hashes {
+        tx.delete(BY_HASH, &hash, Some(version))?;
+    }
+    Ok(())
+}
+
 impl Change<CreateToken> for Service {
     fn preview(
         &self,
@@ -959,6 +975,59 @@ impl Query<ListTokens> for Service {
                     .collect()
             })
             .map_err(Into::into)
+    }
+}
+
+impl Change<RotateToken> for Service {
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &RotateToken,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let issuer = global_staff(ctx)?;
+        let token = state
+            .get(CREDENTIALS, &input.token_id)?
+            .filter(|row| row.value.issuer == issuer)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown token"))?
+            .value;
+        let delegation = token
+            .delegation
+            .as_ref()
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown token"))?;
+        let now = Timestamp::now();
+        if token.revoked_at.is_some() || token.expires_at <= now {
+            return Err(crate::conflict("Only active tokens can be rotated"));
+        }
+        let (grants, policy) = token.grants(state, delegation.scope.as_ref(), now, false)?;
+        if !delegation.capabilities.is_subset(&grants) {
+            return Err(forbidden());
+        }
+        // A live node keeps polling between plan and apply. Pin the bearer
+        // generation, which changes on rotation but stays stable on use.
+        let mut plan = preview(
+            token.id,
+            json!({"generation":generation(&token.verifier), "agent_policy":policy}),
+            json!({
+                "kind":delegation.kind, "scope":delegation.scope,
+                "capabilities":delegation.capabilities, "expires_at":token.expires_at,
+            }),
+        );
+        plan.impact.warnings.push(
+            "The old token stops working immediately. Reconnect with the replacement.".into(),
+        );
+        Ok(plan)
+    }
+
+    fn apply(&self, _: &Context, input: RotateToken, tx: &mut WriteTx) -> Result<Issued, ApiError> {
+        let mut row = tx.get(CREDENTIALS, &input.token_id)?.ok_or_else(denied)?;
+        remove_lookups(tx, |id| *id == input.token_id)?;
+        row.value.last_used = None;
+        row.value.issue(tx, row.version)
+    }
+
+    fn target(output: &Issued) -> String {
+        output.id.to_string()
     }
 }
 
