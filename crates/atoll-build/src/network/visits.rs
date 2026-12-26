@@ -309,6 +309,7 @@ impl BuildNetwork {
             return Err("The project is open, but you could not be moved there. Try again".into());
         }
         let may_build = visit.begin_edit().is_ok();
+        let notice = visit.notice().map(|text| format!("\n{text}"));
         let mut guests = locked(&self.guests);
         let guest = guests.get_mut(&player).ok_or(OUTSIDE)?;
         guest.visit = Some(Arc::new(visit));
@@ -318,7 +319,8 @@ impl BuildNetwork {
         Ok((
             if may_build {
                 format!(
-                    "You are in {name}. /build wand selects an area, /build help lists the rest"
+                    "You are in {name}. /build wand selects an area, /build help lists the rest{}",
+                    notice.unwrap_or_default()
                 )
             } else {
                 format!("You are in {name} as a visitor")

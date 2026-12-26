@@ -226,6 +226,7 @@ impl Project {
             roster: session.roster.clone(),
             access,
             bulk: session.bulk.clone(),
+            furniture: session.furniture.clone(),
         })
     }
 

@@ -30,6 +30,8 @@ pub(crate) struct Furniture {
     /// Placed models that no builder could have placed as a piece. They stay
     /// in the map as they are, and the build world does not show them.
     others: BTreeMap<String, Placement>,
+    /// Those of them whose model changed since they were placed.
+    outdated: Vec<String>,
 }
 
 impl Furniture {
@@ -78,6 +80,7 @@ impl Furniture {
             pieces: Vec::new(),
             names: HashMap::new(),
             others: BTreeMap::new(),
+            outdated: Vec::new(),
         };
         for (name, placement) in maps.metadata(revision)?.placements {
             match furniture.piece(&name, &placement) {
@@ -86,11 +89,40 @@ impl Furniture {
                     furniture.pieces.push(piece);
                 }
                 None => {
+                    if furniture.kinds.get(&placement.asset).is_some_and(|kind| {
+                        placement.revision.to_string() != kind.shape.model.hash.to_string()
+                    }) {
+                        furniture.outdated.push(name.clone());
+                    }
                     furniture.others.insert(name, placement);
                 }
             }
         }
+        if !furniture.others.is_empty() {
+            tracing::warn!(
+                %revision,
+                hidden = furniture.others.len(),
+                outdated = furniture.outdated.len(),
+                "a build world does not show some models of its map"
+            );
+        }
         Ok(Some(furniture))
+    }
+
+    /// What a builder should know about models they cannot see.
+    pub(crate) fn notice(&self) -> Option<String> {
+        const NAMED: usize = 5;
+        let count = self.outdated.len();
+        if count == 0 {
+            return None;
+        }
+        let mut names = self.outdated[..count.min(NAMED)].join(", ");
+        if count > NAMED {
+            names.push_str(&format!(" and {} more", count - NAMED));
+        }
+        Some(format!(
+            "Not shown here, because the model changed after it was placed: {names}. Saving keeps them in the map"
+        ))
     }
 
     fn piece(&self, name: &str, placement: &Placement) -> Option<FurnitureRecord> {

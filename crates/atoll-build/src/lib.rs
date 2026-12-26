@@ -204,9 +204,15 @@ pub struct Visit {
     id: Uuid,
     access: Arc<Access>,
     bulk: Arc<bulk::Bulk>,
+    furniture: Option<Arc<furniture::Furniture>>,
 }
 
 impl Visit {
+    /// What a builder should know about the furniture of this map.
+    pub(crate) fn notice(&self) -> Option<String> {
+        self.furniture.as_ref()?.notice()
+    }
+
     /// Loopback Java listener after the spawn chunk became available.
     pub fn address(&self) -> SocketAddr {
         self.engine.local_addr()

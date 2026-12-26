@@ -50,6 +50,12 @@ fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
     };
     let mut metadata = MapMetadata::default();
     metadata.placements.insert("sign".into(), tilted.clone());
+    // Placed when the stool still had another model.
+    let old = Placement {
+        revision: blobs.put(br#"{"parent":"minecraft:block/dirt"}"#)?,
+        ..tilted.clone()
+    };
+    metadata.placements.insert("old stool".into(), old);
     let initial = maps.stage_new(Generator::Flat)?;
     let initial = maps.stage_dependencies(
         initial.id(),
@@ -94,7 +100,11 @@ async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
     let stage = Stage::on(fixture).await?;
     let builder = stage.crowd.join("Creator", writer());
     stage
-        .say(builder, "open Harbor", "You are in Harbor.")
+        .say(
+            builder,
+            "open Harbor",
+            "because the model changed after it was placed: old stool.",
+        )
         .await?;
     stage
         .say(builder, "item demo:chair", "no item with that key")
@@ -114,7 +124,8 @@ async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
     stage.say(builder, "save", "Saved.").await?;
 
     let saved = placements(&stage.fixture, map)?;
-    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.len(), 3);
+    assert!(saved.contains_key("old stool"));
     assert_eq!(saved["sign"], tilted, "a model that is no piece stays");
     let piece = &saved[&placed.id.to_string()];
     assert_eq!((piece.asset, piece.item), (content(2)?, content(1)?));
@@ -159,9 +170,6 @@ async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
     drop(edit);
     stage.say(builder, "save", "Saved.").await?;
     let left = placements(&stage.fixture, map)?;
-    assert_eq!(
-        left.into_iter().collect::<Vec<_>>(),
-        [("sign".into(), tilted)]
-    );
+    assert_eq!(left.keys().collect::<Vec<_>>(), ["old stool", "sign"]);
     stage.close().await
 }
