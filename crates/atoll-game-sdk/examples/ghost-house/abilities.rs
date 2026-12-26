@@ -350,6 +350,42 @@ pub(super) fn end(ctx: &Ctx, seats: &mut [Seat]) {
     }
 }
 
+pub(super) fn concealed(seat: &Seat, now: u64) -> bool {
+    seat.kind == Some(Kind::Shade) && seat.power.visibility.is_some_and(|(until, _)| now < until)
+}
+
+// Consume overlapping snares together, with the same warning for either hunter.
+fn snare_at(seats: &mut [Seat], pos: Vec3, radius: f64, until: u64) -> bool {
+    let mut caught = false;
+    for owner in seats.iter_mut() {
+        if owner.active()
+            && owner
+                .power
+                .trap
+                .is_some_and(|p| distance2(pos, p) <= radius * radius)
+        {
+            owner.power.trap = None;
+            caught = true;
+        }
+    }
+    if caught {
+        for ally in seats.iter_mut().filter(|s| !s.ghost && s.active()) {
+            ally.power.alert = Some((until, pos));
+        }
+    }
+    caught
+}
+
+pub(super) fn snare_house(ctx: &Ctx, seats: &mut [Seat], pos: Vec3) -> u64 {
+    let radius = blocks(ctx, "trap_radius", 1, 4);
+    let ticks = u64::from(duration(ctx, "trap_seconds", 3));
+    if snare_at(seats, pos, radius, ctx.tick() + ticks) {
+        ticks
+    } else {
+        0
+    }
+}
+
 fn snares(ctx: &Ctx, seats: &mut [Seat]) -> usize {
     if !seats.iter().any(|s| s.power.trap.is_some() && s.active()) {
         return 0;
@@ -363,26 +399,10 @@ fn snares(ctx: &Ctx, seats: &mut [Seat]) -> usize {
             continue;
         }
         let pos = seats[i].pos;
-        let mut caught = false;
-        // A pile of overlapping traps produces one slowdown and one alert.
-        for owner in seats.iter_mut() {
-            if owner.active()
-                && owner
-                    .power
-                    .trap
-                    .is_some_and(|p| distance2(pos, p) <= radius * radius)
-            {
-                owner.power.trap = None;
-                caught = true;
-            }
-        }
-        if caught {
+        if snare_at(seats, pos, radius, until) {
             seats[i].power.hindered_until = until;
             hinder(ctx, &seats[i], ticks);
             hits += 1;
-            for ally in seats.iter_mut().filter(|s| !s.ghost && s.active()) {
-                ally.power.alert = Some((until, pos));
-            }
         }
     }
     hits
@@ -426,7 +446,7 @@ fn trail(seat: &Seat) -> Dust {
 /// Reserve 12 effects in the main tick. Traps come first. Overlapping heal
 /// pulses carry forward, while a skipped trail gets a fresh segment next time.
 /// Three wisps and three private trails together cost 48 dust samples.
-pub(super) fn tick(ctx: &Ctx, seats: &mut [Seat]) {
+pub(super) fn tick(ctx: &Ctx, seats: &mut [Seat], house: Option<Vec3>) {
     let now = ctx.tick();
     let mut left = 12 - snares(ctx, seats);
     for seat in seats.iter_mut() {
@@ -461,7 +481,7 @@ pub(super) fn tick(ctx: &Ctx, seats: &mut [Seat]) {
                     .filter(|s| s.ghost && s.active())
                     .map(|s| s.pos)
                     .min_by(|a, b| distance2(seat.pos, *a).total_cmp(&distance2(seat.pos, *b)));
-                seats[i].power.sensed = nearest;
+                seats[i].power.sensed = nearest.or(house);
             } else if !seat.opened && now % 5 == i as u64 % 5 && left > 0 && samples >= 12 {
                 check(ctx, ctx.particles(Some(seat.id), trail(seat)));
                 samples -= 12;

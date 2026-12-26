@@ -1222,3 +1222,177 @@ fn death_keeps_completed_turns_but_removes_unreachable_ones() {
     down(&mut g, 1, 0);
     assert_eq!(state(&g).locks(), (2, 4));
 }
+
+#[test]
+fn solo_starts_in_five_seconds_with_one_real_seat_and_three_turns() {
+    let mut g = Game::create(info(&[("turns", "0")])).unwrap();
+    g.player_joined(Player {
+        id: 1,
+        name: "First".into(),
+    });
+    g.round_started(1);
+    g.tick(99);
+    assert!(g.game().round.is_none());
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Message(Some(1), line) if line.contains("5 seconds")))
+    );
+    g.tick(100);
+    g.tick(101);
+    let r = state(&g);
+    assert_eq!(r.seats.len(), 1);
+    assert!(r.hunter.is_some() && !r.seats[0].ghost);
+    assert_eq!(r.locks(), (0, 3));
+    let calls = g.mock().take();
+    let first = calls
+        .iter()
+        .find_map(|a| match a {
+            Action::Title(_, Some(card)) => Some(card),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first.text, "You are alone");
+    assert_eq!(first.subtitle, "The house is not");
+    g.player_joined(Player {
+        id: 2,
+        name: "Late".into(),
+    });
+    assert!(g.mock().take().contains(&Action::Watch(2, true)));
+    g.player_left(1);
+    g.tick(120);
+    g.player_joined(Player {
+        id: 3,
+        name: "First".into(),
+    });
+    assert_eq!(state(&g).seat(3), Some(0));
+    assert!(state(&g).hunter.is_some());
+}
+
+#[test]
+fn the_host_can_require_a_human_or_let_all_sixteen_work_together() {
+    let mut g = just_started(1, &[("house", "0")]);
+    g.tick(201);
+    assert!(g.game().round.is_none());
+    g.player_joined(Player {
+        id: 2,
+        name: "Second".into(),
+    });
+    g.tick(202);
+    assert!(state(&g).hunter.is_none());
+    assert!(state(&g).seats[0].ghost);
+
+    let mut g = with_options(16, &[("house", "2"), ("turns", "0")]);
+    assert!(state(&g).seats.iter().all(|s| !s.ghost && s.equipped));
+    assert_eq!(state(&g).locks(), (0, 13));
+    begin_hunt(&mut g);
+    for now in 901..=1040 {
+        g.tick(now);
+        let calls = g.mock().take();
+        let samples = calls
+            .iter()
+            .filter_map(|a| match a {
+                Action::Particles(_, d) => Some(d.count),
+                _ => None,
+            })
+            .sum::<u16>();
+        assert!(samples <= 128 && calls.len() <= 64, "{now}: {calls:?}");
+    }
+    g.tick(8100);
+    won(&mut g, Verdict::HuntOver, "ghost");
+}
+
+fn house_hunt(kind: Kind) -> Game {
+    let mut g = just_started(1, &[]);
+    g.tick(100);
+    let start = state(&g).seats[0].pos;
+    move_to(&mut g, 0, start);
+    g.tick(101);
+    use_item(&mut g, 0, kind.item(), kind as u8);
+    g.tick(1000);
+    g.tick(1001);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    g.mock().take();
+    g
+}
+
+fn presence(g: &Game) -> Option<Vec3> {
+    state(g).hunter.as_ref().and_then(|h| h.at)
+}
+
+#[test]
+fn three_touches_use_the_same_catch_without_a_killer() {
+    let mut g = house_hunt(Kind::Runner);
+    let mut now = 1200;
+    for damage in 1..=3 {
+        let at = presence(&g).unwrap();
+        move_to(&mut g, 0, at);
+        for t in now..now + 8 {
+            g.tick(t);
+        }
+        let calls = g.mock().take();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|a| matches!(a,Action::Sound(Some(1),clip) if clip.name==assets::SCREAM))
+                .count(),
+            1
+        );
+        assert!(presence(&g).is_none());
+        if damage == 3 {
+            assert!(calls.contains(&Action::Watch(1, true)));
+            assert!(
+                calls
+                    .iter()
+                    .any(|a| matches!(a, Action::Picture(Some(1), ..)))
+            );
+            assert_eq!(state(&g).verdict, Some(Verdict::HauntedDead));
+            assert_eq!(state(&g).seats[0].kills, 0);
+        } else {
+            assert_eq!(state(&g).seats[0].hp.current, (20 - damage * 7) as f32);
+            assert!(calls.contains(&Action::Effect(1, atoll_game_sdk::Status::Darkness, 40, 1)));
+            assert!(calls.iter().any(|a| matches!(a, Action::Push(1, _))));
+            move_to(
+                &mut g,
+                0,
+                Vec3 {
+                    x: 48.,
+                    y: 64.,
+                    z: 10.,
+                },
+            );
+            now += 247;
+            g.tick(now - 1);
+            assert!(presence(&g).is_none());
+            g.tick(now);
+            now += 1;
+        }
+    }
+}
+
+#[test]
+fn the_wall_knocks_privately_and_occludes_the_dust() {
+    let mut g = house_hunt(Kind::Medium);
+    let at = presence(&g).unwrap();
+    move_to(&mut g, 0, Vec3 { x: at.x + 3., ..at });
+    g.mock().obstructed = true;
+    g.tick(1020);
+    let calls = g.mock().take();
+    assert!(calls.iter().any(|a| matches!(a, Action::Sound(Some(1), sound) if sound.name == assets::RAP && sound.at.is_some())));
+    assert!(
+        !calls
+            .iter()
+            .any(|a| matches!(a, Action::Particles(_, d) if d.color == 0xd4eff2))
+    );
+    g.mock().obstructed = false;
+    use_item(&mut g, 0, Kind::Medium.item(), 0);
+    g.tick(1023);
+    let calls = g.mock().take();
+    assert!(
+        calls
+            .iter()
+            .any(|a| matches!(a, Action::Particles(Some(1), d) if d.color == 0xd4eff2))
+    );
+    assert!(super::abilities::status(&state(&g).seats[0], 1023).contains("blocks"));
+}

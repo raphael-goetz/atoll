@@ -8,7 +8,9 @@ use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard};
 
 pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
     if phase == Phase::Hiding {
-        let (text, subtitle) = if s.ghost {
+        let (text, subtitle) = if s.alone {
+            ("You are alone".into(), "The house is not")
+        } else if s.ghost {
             ("Ghost".into(), "Wait for the hunt. Strike with slot 1.")
         } else {
             let colour = COLOURS[s.colour].0;
@@ -86,6 +88,10 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
     let (text, subtitle) = match round.phase {
         // The private role cards arrive with the kits in the next few ticks.
         Phase::Hiding => return clock(ctx, round),
+        Phase::Hunt if round.hunter.is_some() => (
+            "The hunt begins",
+            "Sneak out of sight. A knock means it’s in the wall.",
+        ),
         Phase::Hunt if round.seats.iter().any(Seat::has_key) => {
             ("The hunt begins", "The ghosts are loose. Watch the locks.")
         }
@@ -93,13 +99,19 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
             "The hunt begins",
             "Find your key. Turn it in the matching lock.",
         ),
+        Phase::Escape if round.hunter.is_some() => (
+            "Lights on",
+            "Run for an exit. Hit the shape or shoot through it!",
+        ),
         Phase::Escape => ("Lights on", "Run for the garden gate or the cellar tunnel!"),
         Phase::End => {
             let Some(v) = round.verdict else {
                 return;
             };
             (
-                if v.ghost_won() {
+                if v.ghost_won() && round.hunter.is_some() {
+                    "The house wins"
+                } else if v.ghost_won() {
                     "The ghosts win"
                 } else {
                     "The haunted win"

@@ -1,4 +1,4 @@
-//! Ghost House, a seeded hunt for two to sixteen players.
+//! Ghost House, a seeded hunt for one to sixteen players.
 //! The round owns decisions. These callbacks translate them into effects.
 
 mod abilities;
@@ -6,11 +6,14 @@ mod assets;
 mod combat;
 mod gear;
 mod haunting;
+mod house;
 mod manor;
 mod objectives;
+mod pursuit;
 mod route;
 mod rules;
 mod screen;
+mod tuning;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -32,6 +35,8 @@ struct House {
     haunting: Option<Haunting>,
     present: Vec<Presence>,
     waiting: bool,
+    alone: Option<(PlayerId, u64)>,
+    signals: Vec<house::Person>,
 }
 
 fn check(ctx: &Ctx, result: Result<(), HostError>) {
@@ -179,18 +184,39 @@ impl Game for House {
             history: History::default(),
             round: None,
             haunting: None,
-            present: Vec::with_capacity(16),
+            present: Vec::with_capacity(17),
+            signals: Vec::with_capacity(16),
+            alone: None,
             waiting: false,
         })
     }
 
     fn round_started(&mut self, ctx: &Ctx) {
-        self.waiting = ctx.player_count() < 2;
-        if self.waiting {
+        self.waiting = true;
+        if ctx.player_count() == 0 {
+            self.alone = None;
             return;
         }
+        if ctx.player_count() == 1
+            && let Some(id) = ctx.players().next()
+        {
+            if self.alone.is_none_or(|(waiting, _)| waiting != id) {
+                self.alone = Some((id, ctx.tick() + 5 * SECOND));
+                let line = if self.settings.house == 0 {
+                    "Waiting for a second player to be the ghost."
+                } else {
+                    "Waiting up to 5 seconds for others. Then the house hunts."
+                };
+                check(ctx, ctx.send(id, line));
+            }
+            if self.settings.house == 0 || self.alone.is_some_and(|(_, due)| ctx.tick() < due) {
+                return;
+            }
+        }
+        self.waiting = false;
+        self.alone = None;
         if ctx.player_count() > 16 {
-            check(ctx, ctx.broadcast("Ghost House needs 2 to 16 players."));
+            check(ctx, ctx.broadcast("Ghost House allows up to 16 players."));
             check(ctx, ctx.finish_round());
             return;
         }
@@ -259,7 +285,7 @@ impl Game for House {
         // A server can start the round before its first roster sample.
         // Let it deliver the whole batch before drawing roles. Starting on
         // the second join would leave everyone else in that batch watching.
-        if self.waiting && ctx.player_count() >= 2 {
+        if self.waiting {
             self.round_started(ctx);
             return;
         }
@@ -295,6 +321,16 @@ impl Game for House {
             return;
         }
         observe(ctx, r, &self.gear);
+        if r.hunter.is_some() && matches!(r.phase, Phase::Hunt | Phase::Escape) {
+            pursuit::tick(
+                ctx,
+                r,
+                &self.manor,
+                &self.gear,
+                &mut self.signals,
+                self.settings.face,
+            );
+        }
         let changed = objectives::progress(ctx, r, &self.manor);
         if changed != 0 && r.phase == Phase::Hunt {
             // Confirm even simultaneous locks once, before the clock strikes.
@@ -348,7 +384,7 @@ impl Game for House {
         }
 
         if r.phase != Phase::Hiding {
-            abilities::tick(ctx, &mut r.seats);
+            abilities::tick(ctx, &mut r.seats, r.hunter.as_ref().and_then(|h| h.at));
         }
         // A temporary kit refusal must not stop the clock or lose a key.
         // Retry one inventory at a time, including after a phase change.
@@ -384,6 +420,17 @@ impl Game for House {
                 knock(ctx, s, haunting, self.settings.knock);
             }
         }
+        if let Some(at) = r.hunter.as_ref().and_then(|h| h.at) {
+            // The host allocates handles from one. Zero is only a local
+            // sound and distance source, never the subject of a host call.
+            self.present.push(Presence {
+                id: 0,
+                at,
+                ghost: true,
+                medium: false,
+                frenzy: false,
+            });
+        }
         if r.lights {
             haunting.tick_lights(ctx, 16);
         } else {
@@ -413,10 +460,7 @@ impl Game for House {
                 }
             }
             InputEvent::Down(down) => {
-                let player = down.player;
-                if combat::down(ctx, r, &self.gear, down) && self.settings.face {
-                    haunting::caught(ctx, player, self.gear.released());
-                }
+                combat::catch(ctx, r, &self.gear, down, self.settings.face);
             }
         }
     }
@@ -432,6 +476,7 @@ impl Game for House {
             abilities::end(ctx, &mut round.seats);
         }
         self.waiting = false;
+        self.alone = None;
         self.haunting = None;
     }
 }

@@ -85,6 +85,8 @@ pub(super) struct Settings {
     pub(super) colours: usize,
     pub(super) quota: usize,
     pub(super) turns: usize,
+    pub(super) house: u8,
+    pub(super) tuning: super::tuning::Tuning,
     pub(super) carried: bool,
     pub(super) face: bool,
     pub(super) base: u32,
@@ -116,6 +118,8 @@ impl Settings {
             ghosts: ctx.setting_or("ghosts", 0_usize).min(3),
             colours: ctx.setting_or("colours", 4_usize).clamp(2, 4),
             turns: ctx.setting_or("turns", 0_usize),
+            house: ctx.setting_or("house", 1_u8).min(2),
+            tuning: super::tuning::Tuning::read(|key| ctx.setting(key)),
             quota: ctx.setting_or("quota", 80_usize).clamp(50, 100),
             carried: ctx.setting("keys") != Some("hidden"),
             face: ctx.setting_or("face", true),
@@ -142,6 +146,10 @@ pub(super) struct Seat {
     pub(super) kind: Option<Kind>,
     pub(super) power: Power,
     pub(super) pos: Vec3,
+    pub(super) previous: Vec3,
+    pub(super) swings: Option<u32>,
+    pub(super) dark_until: u64,
+    pub(super) alone: bool,
     // On rejoin the current engine sample still shows the arrival tile.
     // The teleport back to this seat applies at the next boundary.
     pub(super) resume_at: u64,
@@ -271,6 +279,7 @@ pub(super) struct Round {
     pub(super) rng: Rng,
     target: usize,
     pub(super) route: Route,
+    pub(super) hunter: Option<super::house::Hunter>,
 }
 
 pub(super) struct Route {
@@ -308,7 +317,10 @@ impl Round {
             .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
             .collect();
         let n = roster.len();
-        let ghosts = if settings.ghosts == 0 {
+        let house = settings.house == 2 || (n == 1 && settings.house == 1);
+        let ghosts = if house {
+            0
+        } else if settings.ghosts == 0 {
             n.div_ceil(8)
         } else {
             settings.ghosts.min(n / 2)
@@ -354,6 +366,10 @@ impl Round {
                     kind: None,
                     power: Power::default(),
                     pos,
+                    previous: pos,
+                    swings: None,
+                    dark_until: 0,
+                    alone: n == 1,
                     resume_at: 0,
                     hp: Vitality {
                         current: maximum,
@@ -380,7 +396,11 @@ impl Round {
             })
             .collect();
         let now = ctx.tick();
+        let hunter = house.then(|| {
+            super::house::Hunter::new(settings.tuning, rng.next_u64(), now + settings.hide)
+        });
         Self {
+            hunter,
             seats,
             phase: Phase::Hiding,
             started: now,
@@ -432,6 +452,8 @@ impl Round {
         self.seats[i].id = id;
         self.seats[i].until = None;
         self.seats[i].resume_at = now + 1;
+        self.seats[i].previous = self.seats[i].pos;
+        self.seats[i].swings = None;
         Some(i)
     }
 
@@ -467,7 +489,7 @@ impl Round {
                 .any(|s| s.ghost == ghost && s.life == Life::Left)
         };
         let escaped = self.seats.iter().any(|s| s.life == Life::Escaped);
-        if !living(true) {
+        if self.hunter.is_none() && !living(true) {
             return Some(if left(true) {
                 Verdict::GhostsGone
             } else {

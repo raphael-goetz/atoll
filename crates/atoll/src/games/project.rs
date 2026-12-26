@@ -37,12 +37,16 @@ const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
     "haunting.rs",
     "haunting/fixtures.rs",
     "haunting/tests.rs",
+    "house.rs",
+    "house/tests.rs",
     "manor.rs",
     "objectives.rs",
+    "pursuit.rs",
     "route.rs",
     "rules.rs",
     "screen.rs",
     "tests.rs",
+    "tuning.rs",
 ];
 
 /// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.

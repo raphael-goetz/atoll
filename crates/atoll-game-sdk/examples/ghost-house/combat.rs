@@ -57,6 +57,13 @@ pub(super) fn spawn(ctx: &Ctx, s: &Seat, round: &Round) {
                 ),
             );
         }
+    } else if round.hunter.is_some() {
+        if ctx.tick() < s.dark_until {
+            check(
+                ctx,
+                ctx.effect(id, Status::Darkness, (s.dark_until - ctx.tick()) as u32, 1),
+            );
+        }
     } else if matches!(round.phase, Phase::Hiding | Phase::Hunt) {
         check(ctx, ctx.effect(id, Status::Darkness, 72_000, 1));
     }
@@ -81,7 +88,14 @@ pub(super) fn conceal(ctx: &Ctx, round: &Round, i: usize) {
     }
 }
 
-pub(super) fn down(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool {
+pub(super) fn catch(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo, face: bool) {
+    let player = down.player;
+    if eliminate(ctx, round, gear, down) && face {
+        super::haunting::caught(ctx, player, gear.released());
+    }
+}
+
+fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool {
     let Some(i) = round.seat(down.player) else {
         return false;
     };
