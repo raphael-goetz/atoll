@@ -973,7 +973,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use atoll_kraken::{
-        ContentRevision, DraftEdit, Schema,
+        ContentRevision, DraftEdit, ReleaseManifest, Schema,
         builtin::{BLOCK, ITEM},
     };
     use atoll_types::{AccountId, NetworkId};
@@ -1070,6 +1070,21 @@ mod tests {
                 .save_draft(draft.id, draft.edit_version, edits)
                 .unwrap();
             self.publish(draft)
+        }
+
+        /// A release like those from before files were bound.
+        fn unbound(&self, environment: &str, row: &ContentRevision) -> ReleaseManifest {
+            let author = AccountId::generate();
+            let cms = Kraken::new(self.store.clone(), self.network);
+            let draft = cms.create_draft(environment, "Old", author).unwrap();
+            let edits = [DraftEdit::Pin(row.reference())];
+            let draft = cms
+                .save_draft(draft.id, draft.edit_version, &edits)
+                .unwrap();
+            let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+            let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+            assert!(release.artifacts.is_empty());
+            release
         }
 
         fn restore(&self, release: ReleaseId) -> ReleaseId {
@@ -1373,17 +1388,7 @@ mod tests {
         let first = f.release(&[DraftEdit::Pin(coin.reference())]);
         let content = f.cms.release(first).unwrap().content;
         crate::assets::bind(&f.store, &f.scope(), path, b"not a picture");
-        // Releases from before files were bound look like this one.
-        let author = AccountId::generate();
-        let old = Kraken::new(f.store.clone(), f.network);
-        let draft = old.create_draft("staging", "Old", author).unwrap();
-        let edits = [DraftEdit::Pin(coin.reference())];
-        let draft = old
-            .save_draft(draft.id, draft.edit_version, &edits)
-            .unwrap();
-        let candidate = old.submit_draft(draft.id, draft.edit_version).unwrap();
-        let unbound = old.publish(draft.id, candidate.digest, author).unwrap();
-        assert!(unbound.artifacts.is_empty());
+        let unbound = f.unbound("staging", &coin);
 
         let review = |content, parent| {
             let proposed = ProposedRelease {
@@ -1472,6 +1477,49 @@ mod tests {
             old["hash"]
         );
         f.follow(restored.release);
+    }
+
+    #[test]
+    fn a_partial_restore_keeps_the_current_picture_that_other_entries_share() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        let blue = crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(BLUE).unwrap());
+        let mut payload = coin.payload.clone();
+        payload["display_name"] = json!([{"text": "Blue coin"}]);
+        let changed = f.cms.update(coin.id, 1, 1, payload).unwrap();
+        let gem = f.item("gem");
+        f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
+        let author = AccountId::generate();
+        let draft = f
+            .cms
+            .restore_entries(first, &[coin.id].into(), author)
+            .unwrap();
+        let restored = f.cms.release(f.publish(draft)).unwrap();
+        assert_eq!(restored.content[&coin.id].revision, 1);
+        assert_eq!(restored.artifacts["file:demo:textures/coin.png"], blue);
+        f.follow(restored.release);
+    }
+
+    #[test]
+    fn a_promoted_release_without_files_stays_so_until_the_pack_changes() {
+        let f = Fixture::new();
+        let path = "demo:textures/coin.png";
+        let red = crate::assets::bind(&f.store, &f.scope(), path, &STANDARD.decode(RED).unwrap());
+        let old = f.unbound("dev", &f.item("coin"));
+        let author = AccountId::generate();
+        let promoted = f.publish(f.cms.promote(old.release, "staging", author).unwrap());
+        let manifest = f.cms.release(promoted).unwrap();
+        assert_eq!(
+            (manifest.digest, manifest.artifacts),
+            (old.digest, old.artifacts)
+        );
+        f.follow(promoted);
+        let next = f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let next = f.cms.release(next).unwrap();
+        assert_eq!(next.artifacts["file:demo:textures/coin.png"], red);
     }
 
     #[test]
