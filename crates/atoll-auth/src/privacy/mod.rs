@@ -6,6 +6,7 @@
 //! Owners check [Retention::disposition] in erasure, preview and enforcement,
 //! including for indexes and derived data. See `docs/architecture/privacy.md`.
 
+mod admission;
 mod appeals;
 mod cases;
 mod chat;
@@ -89,6 +90,7 @@ impl Default for Registry {
             atoll_chat::privacy::TABLES,
             atoll_social::privacy::TABLES,
             atoll_control::privacy::TABLES,
+            atoll_control::admission_privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
             privacy::webhooks::TABLES,
@@ -225,6 +227,7 @@ fn target(
         account,
     };
     if erase {
+        admission::erasable(tx, who)?;
         maps::erasable(tx, who)?;
     }
     Ok(who)

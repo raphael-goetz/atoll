@@ -6,6 +6,7 @@
 
 mod access;
 pub mod admission;
+pub mod admission_privacy;
 mod arena;
 mod commands;
 mod content;
