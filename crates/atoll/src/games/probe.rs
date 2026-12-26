@@ -190,8 +190,19 @@ fn fault<T>(detail: impl Into<String>) -> Result<T, Fault> {
 
 /// Whether the winner is the one the scenario expects.
 fn expected(expect: &Expect, winner: Option<&str>) -> bool {
-    let Expect::Winner { name } = expect;
-    winner.is_some_and(|winner| name.as_deref().is_none_or(|name| name == winner))
+    match expect {
+        Expect::Winner { name } => {
+            winner.is_some_and(|winner| name.as_deref().is_none_or(|name| name == winner))
+        }
+        Expect::Opponents { winner: name, .. } => winner == Some(name.as_str()),
+    }
+}
+
+fn failure_winner(expect: &Expect) -> Option<&str> {
+    match expect {
+        Expect::Winner { .. } => None,
+        Expect::Opponents { opponent, .. } => Some(opponent),
+    }
 }
 
 fn proved(round: &Round, scenario: &Scenario, objective: bool) -> Result<(), Fault> {
@@ -210,13 +221,51 @@ fn proved(round: &Round, scenario: &Scenario, objective: bool) -> Result<(), Fau
             None => fault(format!("{ended} instead of the expected winner")),
         };
     }
-    if !objective && let Some(winner) = winner {
-        return fault(format!("{winner} won on the failure path"));
+    let opponent = failure_winner(&scenario.expect);
+    if !objective && winner != opponent {
+        return fault(format!(
+            "{} won on the failure path, expected {}",
+            winner.unwrap_or("nobody"),
+            opponent.unwrap_or("nobody")
+        ));
     }
     if let Some(step) = round.stuck {
         return fault(format!("the round ended with the bots at {path}/{step}"));
     }
     Ok(())
+}
+
+#[test]
+fn each_side_must_win_its_own_script() {
+    let mut scenario = Scenario {
+        players: 2,
+        steps: Vec::new(),
+        expect: Expect::Opponents {
+            winner: "inside".into(),
+            opponent: "outside".into(),
+        },
+        failure: Vec::new(),
+    };
+    let round = |winner: Option<&str>| Round {
+        winner: winner.map(str::to_owned),
+        ticks: 1,
+        stuck: None,
+        timers: 0,
+        digest: blake3::hash(&[]),
+    };
+    let inside = round(Some("inside"));
+    let outside = round(Some("outside"));
+    let draw = round(None);
+    assert!(proved(&inside, &scenario, true).is_ok());
+    assert!(proved(&inside, &scenario, false).is_err());
+    assert!(proved(&outside, &scenario, true).is_err());
+    assert!(proved(&outside, &scenario, false).is_ok());
+    assert!(proved(&draw, &scenario, false).is_err());
+    scenario.expect = Expect::Winner {
+        name: Some("inside".into()),
+    };
+    assert!(proved(&draw, &scenario, false).is_ok());
+    assert!(proved(&outside, &scenario, false).is_err());
 }
 
 fn same(first: &Round, again: &Round, what: &str) -> Result<(), Fault> {
@@ -252,9 +301,10 @@ async fn test(
         (Err(fault), _) => (Check::fail(fault.detail), fault.limit),
         (Ok(round), Some(Ok(()))) => (
             Check::pass(format!(
-                "{} won after {} ticks and on a server, the failure path had no winner, replays agree",
+                "{} won after {} ticks and on a server, {} won on the failure path, replays agree",
                 round.winner.as_deref().unwrap_or("nobody"),
-                round.ticks
+                round.ticks,
+                failure_winner(&scenario.expect).unwrap_or("nobody")
             )),
             None,
         ),

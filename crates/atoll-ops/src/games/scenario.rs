@@ -113,10 +113,17 @@ pub enum Expect {
         #[serde(default)]
         name: Option<String>,
     },
+    /// Two opposing sides. Each has to win its own script.
+    Opponents {
+        /// Winner when the bots complete the objective.
+        winner: String,
+        /// Winner when the bots prevent it.
+        opponent: String,
+    },
 }
 
-/// The suite of one game. The round has to end by itself after `steps` with
-/// `expect`, and after `failure` without a winner. Both runs are repeated with
+/// The round ends by itself after each script. Unless an opponent is named,
+/// the failure path must end without a winner. Both runs are repeated with
 /// the same seed and must give the same effects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +151,17 @@ impl Scenario {
             issues.push(Issue::new(
                 "/scenario/steps",
                 "tell the bots how the objective is reached",
+            ));
+        }
+        if let Expect::Opponents { winner, opponent } = &self.expect
+            && (winner == opponent
+                || [winner, opponent].iter().any(|name| {
+                    name.trim().is_empty() || name.len() > 32 || name.chars().any(char::is_control)
+                }))
+        {
+            issues.push(Issue::new(
+                "/scenario/expect",
+                "name two different sides of 1 to 32 bytes",
             ));
         }
         for (part, steps) in [("steps", &self.steps), ("failure", &self.failure)] {
