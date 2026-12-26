@@ -164,6 +164,74 @@ async fn illuminate(server: &RunningEngine, id: MatchId) -> Result<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manor_votive_leaves_a_dark_patch_while_the_hall_stays_lit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = MapStore::new(Store::open(root.path().join("maps"))?);
+    let manor = atoll_world::manor::generate(1);
+    let prepared = store.stage_platform(&manor)?;
+    let snapshot = root.path().join("manor");
+    store.export(prepared.id(), &snapshot)?;
+    let server = arena(root.path()).await?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "manor".into(),
+            revision: 1,
+            map_id: None,
+            snapshot: Some(snapshot),
+        })
+        .await?
+        .id;
+    server.start_match(id)?;
+    server.place_player(player("Visitor"), id)?;
+    let mut viewer = Bot::connect(
+        server.local_addr(),
+        BotOptions {
+            observe_chunks: true,
+            ..BotOptions::named("Visitor")
+        },
+    )
+    .await?;
+    // Sample the first terrain a player sees, without any potion effects.
+    let porch = [5, 65, 22];
+    let mut sections = vec![([0, 1], porch, 8), ([-1, -1], [-6, 65, -5], 10)];
+    while !sections.is_empty() {
+        let chunk = viewer
+            .wait_for(
+                |event| {
+                    matches!(event, BotEvent::Chunk { position, .. }
+            if sections.iter().any(|(chunk, _, _)| chunk == position))
+                },
+                WAIT,
+            )
+            .await?;
+        if let BotEvent::Chunk { position, .. } = chunk {
+            let i = sections
+                .iter()
+                .position(|(p, _, _)| *p == position)
+                .context("manor chunk")?;
+            let (_, at, expected) = sections.swap_remove(i);
+            ensure!(chunk.light_at(at, -64)?.block == Some(expected));
+        }
+    }
+    for (lit, expected) in [(false, 0), (true, 8)] {
+        let state = game_block_state(&format!(
+            "minecraft:orange_candle[candles=3,lit={lit},waterlogged=false]"
+        ))
+        .context("manor candle")?;
+        let (_, previous) = server
+            .commands()
+            .try_enqueue(move |ctx| ctx.set_block_in_match(id, [5, 65, 21], state))?
+            .wait()
+            .await?;
+        ensure!(previous.is_some_and(|old| old != state));
+        update(&mut viewer, &[porch], expected).await?;
+    }
+    drop(viewer);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() -> Result<()> {
     let root = tempfile::tempdir()?;
     let template = room(root.path())?;

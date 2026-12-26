@@ -34,12 +34,13 @@ pub(super) fn build(b: &mut Build) {
         b.fixture("candle", [x, 64, 22], [x, 65, 21]);
     }
 
-    // Table lights and votives. The indicated side is free for a player.
+    // Keep a soul lantern on each floor even when the ghost passes.
+    // The indicated side is free for a player.
     for ([x, y, z], [dx, dz], state) in [
-        ([-19, 61, -14], [0, -1], TAPER),
+        ([-19, 61, -14], [0, -1], LANTERN),
         ([12, 61, -11], [0, 1], WARNING),
         ([9, 61, -13], [-1, 0], PAIR),
-        ([-6, 65, -5], [1, 0], TAPER),
+        ([-6, 65, -5], [1, 0], LANTERN),
         ([5, 65, 12], [-1, 0], PAIR),
         ([-5, 65, 12], [1, 0], PAIR),
         ([-21, 65, 7], [1, 0], PAIR),
@@ -50,11 +51,11 @@ pub(super) fn build(b: &mut Build) {
         ([17, 65, 2], [0, 1], VOTIVE),
         ([16, 65, 2], [0, 1], PAIR),
         ([18, 65, 2], [0, 1], TAPER),
-        ([-1, 71, -15], [0, 1], TAPER),
+        ([-1, 71, -15], [0, 1], LANTERN),
         ([-21, 71, -8], [1, 0], PAIR),
         ([-17, 71, -1], [0, -1], WARNING),
         ([21, 71, 7], [-1, 0], PAIR),
-        ([0, 75, -12], [0, 1], TAPER),
+        ([0, 75, -12], [0, 1], LANTERN),
         ([-22, 65, -27], [0, -1], LANTERN),
         ([14, 65, 30], [0, 1], PAIR),
         ([-5, 65, 25], [0, -1], TAPER),
