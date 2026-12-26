@@ -58,6 +58,7 @@ archive for the host in `target/dist`.
 - [Roadmap](docs/ROADMAP.md) lists the steps, dependencies and acceptance checks.
 - [Status](docs/STATUS.md) records what is done, what is under construction and what comes next.
 - [Vision](docs/vision.md) explains who Atoll serves and how we will measure cost.
+- [Pitch deck](pitch/README.md) presents Atoll to people who run a network, as slides and as a PDF.
 - [Architecture](docs/architecture/) and the [crate map](docs/architecture/crate-map.md) identify where each feature belongs.
 - [Architecture decisions](docs/adr/README.md) record the reasons behind the design.
 - [Studio style guide](docs/style-guide/README.md) covers the interface and design tokens.
