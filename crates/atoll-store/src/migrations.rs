@@ -65,6 +65,12 @@ struct Progress {
     rollback_to: Option<Vec<String>>,
 }
 
+fn matches_plan(ids: &[String], plan: &[StoreMigration]) -> bool {
+    ids.iter()
+        .map(String::as_str)
+        .eq(plan.iter().map(|step| step.id))
+}
+
 fn history(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     plan: &[StoreMigration],
@@ -82,9 +88,16 @@ fn history(
     // Only an exact, completed prefix can be a rollback target. In
     // particular, never run new batches from a different branch on top.
     let mut complete = true;
-    for step in plan {
+    for (index, step) in plan.iter().enumerate() {
         if let Some(progress) = recorded.get(step.id) {
-            if !complete || progress.reversibility != step.reversibility {
+            if !complete
+                || progress.reversibility != step.reversibility
+                || progress.rollback_to.as_ref().is_some_and(|ids| {
+                    !progress.done
+                        || step.reversibility != Reversibility::Rollback
+                        || !matches_plan(ids, &plan[..index])
+                })
+            {
                 return Err(Error::Corrupt("inconsistent migration history"));
             }
             complete = progress.done;
@@ -100,11 +113,10 @@ fn history(
             || recorded.len() != plan.len() + 1
             || !progress.done
             || progress.reversibility != Reversibility::Rollback
-            || !progress.rollback_to.as_ref().is_some_and(|ids| {
-                ids.iter()
-                    .map(String::as_str)
-                    .eq(plan.iter().map(|step| step.id))
-            })
+            || !progress
+                .rollback_to
+                .as_ref()
+                .is_some_and(|ids| matches_plan(ids, plan))
         {
             return Err(Error::UnknownMigration(id.clone()));
         }

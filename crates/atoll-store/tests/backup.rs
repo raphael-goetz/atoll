@@ -577,7 +577,38 @@ const PREVIOUS: &[StoreMigration] = &[StoreMigration {
 
 #[test]
 fn rollback_accepts_only_the_declared_previous_plan() -> TestResult {
-    exercise_upgrade(PREVIOUS, STEP)
+    exercise_upgrade(PREVIOUS, STEP)?;
+    let (_dir, store) = seeded()?;
+    store.run_migrations(&[PREVIOUS[0], STEP])?;
+    assert!(matches!(
+        store.run_migrations(&[STEP, PREVIOUS[0]]),
+        Err(Error::Corrupt("inconsistent migration history"))
+    ));
+    Ok(())
+}
+
+#[test]
+fn concurrent_migrators_cannot_replay_a_finished_batch() -> TestResult {
+    let (_dir, store) = seeded()?;
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let run = || {
+            start.wait();
+            store.run_migrations(&[STEP])
+        };
+        let other = scope.spawn(run);
+        run()?;
+        other.join().unwrap()?;
+        atoll_store::Result::Ok(())
+    })?;
+    let (_clean_dir, clean) = seeded()?;
+    clean.run_migrations(&[STEP])?;
+    assert_eq!(
+        store.read(|tx| tx.scan(ROWS))?,
+        clean.read(|tx| tx.scan(ROWS))?
+    );
+    assert!(store.run_migrations(&[])?.is_empty());
+    Ok(())
 }
 
 #[test]
