@@ -1,6 +1,8 @@
 //! Drive the public callbacks with a virtual clock. No tests mutate a round
 //! behind the game's back. Positions, hands and damage come from the mock.
 
+mod balance;
+
 use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
 use atoll_game_sdk::{
     BlockPos, BlockUse, DownInfo, HitInfo, HostError, InputEvent, ItemUse, MatchInfo, Player,
