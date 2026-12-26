@@ -16,24 +16,29 @@ use std::{
 };
 
 use atoll_control::{
-    ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
+    ARENA_CAPABILITY, ArenaCommand, MAX_SECRET_BYTES, MAX_SERVICE_SECRETS, RuntimePhase,
+    RuntimeReport, RuntimeRequirements, ServiceSecrets,
 };
 use atoll_types::{
     InstanceId, TemplateId,
     instances::{MAX_COMMAND, console_command},
 };
 use atoll_world::MapId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
+use zeroize::Zeroizing;
 
 use crate::monitor::Launch;
 
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 8192;
+// The two one-shot stdin messages may carry JSON-escaped values (up to
+// six bytes per byte), names, and punctuation. Report frames stay small.
+const MAX_BOOTSTRAP: usize = MAX_FRAME + MAX_SERVICE_SECRETS * (6 * MAX_SECRET_BYTES + 128);
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
 const CONSOLE: u8 = 3;
@@ -71,6 +76,43 @@ struct Bootstrap {
     endpoint: u16,
     key: [u8; 32],
     requirements: RuntimeRequirements,
+    #[serde(default, skip_serializing_if = "ServiceSecrets::is_empty")]
+    secrets: ServiceSecrets,
+}
+
+pub(crate) fn complete(names: &[String], values: &ServiceSecrets) -> bool {
+    names.len() <= MAX_SERVICE_SECRETS
+        && names.len() == values.len()
+        && values.iter().all(|(name, value)| {
+            names.contains(name) && (1..=MAX_SECRET_BYTES).contains(&value.expose().len())
+        })
+}
+
+// Neither the agent's other assignments nor a monitor's startup deadline
+// may block on a message larger than the OS pipe buffer. The receiving end
+// requires a complete message and EOF before it can proceed.
+pub(crate) fn start_pipe(value: &impl Serialize) -> io::Result<io::PipeReader> {
+    let bytes = Zeroizing::new(encode(value)?);
+    if bytes.len() > MAX_BOOTSTRAP {
+        return Err(refused());
+    }
+    let (reader, mut writer) = io::pipe()?;
+    std::thread::Builder::new().spawn(move || {
+        if writer.write_all(&bytes).is_err() {
+            tracing::warn!("process closed its startup pipe early");
+        }
+    })?;
+    Ok(reader)
+}
+
+pub(crate) fn read_start<T: DeserializeOwned>(pipe: impl Read) -> io::Result<T> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    pipe.take(MAX_BOOTSTRAP as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BOOTSTRAP {
+        return Err(refused());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| refused())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +149,7 @@ pub struct RuntimeLink {
     template: Option<TemplateId>,
     map: Option<MapId>,
     requirements: RuntimeRequirements,
+    secrets: ServiceSecrets,
     draining: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
@@ -119,9 +162,7 @@ impl RuntimeLink {
         if env::var_os("ATOLL_RUNTIME_LINK").is_none() {
             return Ok(None);
         }
-        let bootstrap: Bootstrap =
-            serde_json::from_reader(io::stdin().lock().take(MAX_FRAME as u64))
-                .map_err(|_| refused())?;
+        let bootstrap: Bootstrap = read_start(io::stdin().lock())?;
         let identity = |name| env::var(name).map_err(|_| refused());
         let registration = Register {
             version: VERSION,
@@ -147,6 +188,7 @@ impl RuntimeLink {
             template,
             map,
             requirements: bootstrap.requirements,
+            secrets: bootstrap.secrets,
             draining: false,
             console: VecDeque::new(),
             arena: None,
@@ -174,6 +216,12 @@ impl RuntimeLink {
     /// The immutable requirements of this exact generation.
     pub fn requirements(&self) -> &RuntimeRequirements {
         &self.requirements
+    }
+
+    /// Move this generation's credentials to the server once. They never
+    /// enter the runtime requirements, reports, or reconnect records.
+    pub fn take_secrets(&mut self) -> ServiceSecrets {
+        std::mem::take(&mut self.secrets)
     }
 
     /// A shutdown request is sticky for the remainder of this process.
@@ -317,18 +365,19 @@ impl MonitorLink {
         })
     }
 
-    pub(crate) fn bootstrap(&self, mut pipe: impl Write, launch: &Launch) -> io::Result<()> {
+    pub(crate) fn bootstrap(
+        &self,
+        launch: &Launch,
+        secrets: ServiceSecrets,
+    ) -> io::Result<io::PipeReader> {
         let pending = self.pending.as_ref().ok_or_else(refused)?;
         let grant = Bootstrap {
             endpoint: pending.listener.local_addr()?.port(),
             key: pending.key,
             requirements: launch.requirements.clone().ok_or_else(refused)?,
+            secrets,
         };
-        let bytes = serde_json::to_vec(&grant).map_err(|_| refused())?;
-        if bytes.len() >= MAX_FRAME {
-            return Err(refused());
-        }
-        pipe.write_all(&bytes)
+        start_pipe(&grant)
     }
 
     pub(crate) fn fresh(&self, now: Instant) -> bool {
@@ -496,10 +545,47 @@ mod tests {
     use super::*;
     use crate::monitor::tests::launch;
 
+    #[test]
+    fn both_start_pipes_carry_the_largest_escaped_grant() -> io::Result<()> {
+        let mut launch = launch()?;
+        launch.secret_names = (0..MAX_SERVICE_SECRETS)
+            .map(|i| format!("{i:064}"))
+            .collect();
+        let value = "\0".repeat(MAX_SECRET_BYTES);
+        let secrets: ServiceSecrets = launch
+            .secret_names
+            .iter()
+            .map(|name| (name.clone(), atoll_control::SecretValue::new(value.clone())))
+            .collect();
+        let handoff: ServiceSecrets = read_start(start_pipe(&secrets)?)?;
+        assert!(complete(&launch.secret_names, &handoff));
+        let link = MonitorLink::bind(&launch)?;
+        let grant: Bootstrap = read_start(link.bootstrap(&launch, handoff)?)?;
+        assert!(complete(&launch.secret_names, &grant.secrets));
+        assert!(
+            grant
+                .secrets
+                .values()
+                .all(|secret| secret.expose() == value)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_or_mismatched_secret_handoff_fails_closed() {
+        let names = ["assigned".into()];
+        let unexpected = ServiceSecrets::from([(
+            "other".into(),
+            atoll_control::SecretValue::new("synthetic".into()),
+        )]);
+        assert!(!complete(&names, &unexpected));
+        assert!(!complete(&names, &ServiceSecrets::new()));
+        assert!(read_start::<ServiceSecrets>(&b"{\"assigned\":\"unfinished"[..]).is_err());
+        assert!(read_start::<ServiceSecrets>(io::repeat(b' ')).is_err());
+    }
+
     fn register(launch: &Launch, link: &MonitorLink) -> io::Result<(u16, Register)> {
-        let mut bytes = vec![];
-        link.bootstrap(&mut bytes, launch)?;
-        let grant: Bootstrap = serde_json::from_slice(&bytes)?;
+        let grant: Bootstrap = read_start(link.bootstrap(launch, ServiceSecrets::new())?)?;
         Ok((
             grant.endpoint,
             Register {
@@ -755,6 +841,7 @@ mod tests {
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,
+            secrets: ServiceSecrets::new(),
             draining: false,
             console: VecDeque::new(),
             arena: None,

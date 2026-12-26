@@ -739,9 +739,24 @@ async fn slow_transfer(
     Ok(())
 }
 
+fn no_plaintext(directory: &Path, values: &[&str]) -> Result {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            no_plaintext(&entry.path(), values)?;
+        } else if entry.file_type()?.is_file() {
+            let bytes = fs::read(entry.path())?;
+            let content = String::from_utf8_lossy(&bytes);
+            assert!(values.iter().all(|&value| !content.contains(value)));
+        }
+    }
+    Ok(())
+}
+
 // Simulate the parent pipe closing while the desired assignment is still Run.
 // The test executable doubles as the integrated runtime just as it does for
-// the standalone test above, this time without a cached executable.
+// the standalone test above, this time without a cached executable. Verify
+// the credential given to each process, including the automatic replacement.
 async fn local_recovery(
     previous: &Host,
     store: &Store,
@@ -772,6 +787,11 @@ async fn local_recovery(
     )
     .await?;
     let runtime = store.blobs().put(atoll_node::LOCAL_RUNTIME)?;
+    let template_id = serde_json::from_value(template["id"].clone())?;
+    let first_value = fixture::synthetic(template_id, 1);
+    let second_value = fixture::synthetic(template_id, 2);
+    let input = |value: &str| json!({"environment":"dev", "service":"integrated", "name":"database", "value":value});
+    change(owner, "secret.set", input(&first_value)).await?;
     let configuration = store
         .blobs()
         .put(b"[server.forwarding]\ntrusted_proxies = ['localhost']")?;
@@ -782,7 +802,7 @@ async fn local_recovery(
         json!({
             "network_id":network,"template_id":template["id"],
             "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
-                "distro":"lobby","capacity":{"players":10},
+                "distro":"lobby","capacity":{"players":10},"secrets":["database"],
                 "resources":{"steady":budget,"startup":budget}}
         }),
     )
@@ -803,7 +823,22 @@ async fn local_recovery(
         root: root.path().to_owned(),
     };
     let ready = |items: &[Instance]| items.len() == 1 && items[0].phase == Phase::Ready;
+    let initial = host.instances().await?;
+    let data = host.dir(&initial[0]).with_file_name("data");
+    fs::create_dir_all(&data)?;
+    fs::write(data.join("expect-secrets"), [])?;
     let first = host.until(&mut agent, ready).await?;
+    change(owner, "secret.set", input(&second_value)).await?;
+    let filter = json!({"environment":"dev","service":"integrated"});
+    let listed = owner.read::<Value>("secret.list", &filter).await?.output;
+    assert_eq!(listed[0]["version"], 2);
+    assert_eq!(
+        listed[0]["stale_generations"],
+        json!([{
+            "network_id": network, "instance_id": first[0].assignment.id,
+            "generation": 1, "version": 1
+        }])
+    );
     agent.shutdown().await?;
     drop(agent);
     assert_eq!(status(&host.dir(&first[0]))?["exit"], "graceful_stop");
@@ -815,12 +850,56 @@ async fn local_recovery(
         })
         .await?;
     assert_eq!(next[0].assignment.restarts, 1);
+    let listed = owner.read::<Value>("secret.list", &filter).await?.output;
+    assert_eq!(listed[0]["stale_generations"], json!([]));
     host.scale(0).await?;
     let stopped = host
         .until(&mut agent, |items| items[0].phase == Phase::Stopped)
         .await?;
     assert_eq!(stopped[0].assignment.restarts, 1);
+    for instance in [&first[0], &next[0]] {
+        let log = fs::read_to_string(host.dir(instance).join("stdout.log"))?;
+        assert!(log.contains("[redacted]"));
+    }
+    no_plaintext(&host.root, &[&first_value, &second_value])?;
+
+    // Delete after scheduling but before the node asks for its grant.
+    host.scale(1).await?;
+    host.until(&mut agent, |items| {
+        items.iter().any(|i| i.phase == Phase::Preparing)
+    })
+    .await?;
+    change(
+        owner,
+        "secret.delete",
+        json!({"environment":"dev", "service":"integrated", "name":"database"}),
+    )
+    .await?;
+    let failed = host
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Failed)
+        })
+        .await?;
+    let failed = failed
+        .iter()
+        .find(|i| i.phase == Phase::Failed)
+        .ok_or("missing failure")?;
+    let reason = &failed
+        .transitions
+        .last()
+        .ok_or("missing transition")?
+        .reason;
+    assert!(reason.contains("database") && reason.contains("integrated"));
+    let dir = host.dir(failed);
+    for file in ["launch.json", "monitor.lock", "server.lock", "status.json"] {
+        assert!(!dir.join(file).try_exists()?);
+    }
     agent.shutdown().await?;
+    no_plaintext(&host.root, &[&first_value, &second_value])?;
+    let mut snapshot = Vec::new();
+    store.export_snapshot(&mut snapshot)?;
+    let dump = String::from_utf8(snapshot)?;
+    assert!(!dump.contains(&first_value) && !dump.contains(&second_value));
     Ok(())
 }
 

@@ -8,13 +8,14 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use atoll_control::{Intent, Phase, Work};
+use atoll_control::{Intent, Phase, ServiceSecrets, Work};
 use atoll_types::InstanceId;
 use serde::Serialize;
 
 use crate::{
     Config, Error, Orphan,
     monitor::{self, Launch, Status, Survivor},
+    runtime,
 };
 
 type Key = (InstanceId, u64);
@@ -158,6 +159,7 @@ impl Processes {
                 || launch.port != a.port
                 || launch.startup != work.manifest.resources.startup
                 || launch.steady != work.manifest.resources.steady
+                || launch.secret_names != work.manifest.secrets
             {
                 return Err(Error::Assignment);
             }
@@ -183,7 +185,11 @@ impl Processes {
         work: &Work,
         executable: PathBuf,
         config: &Config,
+        secrets: ServiceSecrets,
     ) -> Result<(), Error> {
+        if !runtime::complete(&work.manifest.secrets, &secrets) {
+            return Err(Error::Assignment);
+        }
         let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
         self.prune(key)?;
@@ -199,7 +205,7 @@ impl Processes {
             }
         }
         self.active.insert(key);
-        self.ensure_monitor(key)?;
+        self.ensure_monitor(key, secrets)?;
         Ok(())
     }
 
@@ -226,10 +232,19 @@ impl Processes {
         Ok(())
     }
 
-    fn ensure_monitor(&mut self, key: Key) -> io::Result<()> {
+    pub(super) fn handing_off(&self, key: Key) -> bool {
+        self.helpers.contains_key(&key)
+    }
+
+    fn ensure_monitor(&mut self, key: Key, secrets: ServiceSecrets) -> io::Result<()> {
         if self.helpers.contains_key(&key) {
             return Ok(());
         }
+        let input = if secrets.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::from(runtime::start_pipe(&secrets)?)
+        };
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(unix)]
         {
@@ -241,7 +256,7 @@ impl Processes {
             .env("TOKIO_WORKER_THREADS", "1")
             .args(["node", "supervise", "--directory"])
             .arg(self.path(key))
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let child = monitor::spawn(&mut command, None)?;
@@ -273,7 +288,7 @@ impl Processes {
         }
         if !claimed {
             // Complete an interrupted handoff. The monitor sees stop before spawn.
-            self.ensure_monitor(key)?;
+            self.ensure_monitor(key, ServiceSecrets::new())?;
         }
         Ok(())
     }
@@ -399,6 +414,7 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
         generation: a.generation,
         port: a.port,
         requirements: Some((&work.manifest).into()),
+        secret_names: work.manifest.secrets.clone(),
         executable,
         startup: work.manifest.resources.startup,
         steady: work.manifest.resources.steady,
@@ -589,7 +605,7 @@ mod tests {
         let ended = processes.status(&started)?.ok_or("no receipt")?;
         assert_eq!(ended.exit.as_deref(), Some(monitor::MONITOR_LOST));
         fs::create_dir_all(&directory)?;
-        processes.start(&again, executable, &config)?;
+        processes.start(&again, executable, &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
         Ok(())
     }
@@ -650,7 +666,7 @@ mod tests {
         let directory = processes.directory(&work);
         fs::create_dir_all(&directory)?;
         let executable = std::env::current_exe()?;
-        processes.start(&work, executable.clone(), &config)?;
+        processes.start(&work, executable.clone(), &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
 
         // The node before the upgrade wrote the same record without the IDs.
@@ -663,13 +679,13 @@ mod tests {
             Some(json!(work.assignment.template_id))
         );
         fs::write(&path, serde_json::to_vec(&record)?)?;
-        processes.start(&work, executable.clone(), &config)?;
+        processes.start(&work, executable.clone(), &config, ServiceSecrets::new())?;
         settle(&mut processes)?;
 
         let mut moved = work.clone();
         moved.assignment.port += 1;
         assert!(matches!(
-            processes.start(&moved, executable, &config),
+            processes.start(&moved, executable, &config, ServiceSecrets::new()),
             Err(Error::Assignment)
         ));
         assert!(processes.reaped());

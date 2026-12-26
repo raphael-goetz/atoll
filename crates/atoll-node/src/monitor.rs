@@ -22,13 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_control::{Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
+use atoll_control::{
+    Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, ServiceSecrets,
+};
 use atoll_types::{InstanceId, TemplateId};
 use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::runtime::{CONSOLE_CAPABILITY, MonitorLink};
+use crate::runtime::{self, CONSOLE_CAPABILITY, MonitorLink};
 use limits::Limits;
 use logs::Capture;
 
@@ -63,6 +65,9 @@ pub(crate) struct Launch {
     pub map: Option<MapId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
+    /// Only references are durable. A retry must fetch fresh values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_names: Vec<String>,
     pub startup: Resources,
     pub steady: Resources,
     pub grace_ms: u64,
@@ -331,7 +336,12 @@ impl Launch {
         command
     }
 
-    fn spawn(&self, directory: &Path, lease: Option<&File>) -> io::Result<Child> {
+    fn spawn(
+        &self,
+        directory: &Path,
+        lease: Option<&File>,
+        input: io::PipeReader,
+    ) -> io::Result<Child> {
         let mut command = if self.cgroup_root.is_some() {
             let mut helper = Command::new(std::env::current_exe()?);
             helper
@@ -343,7 +353,7 @@ impl Launch {
             self.server(directory)
         };
         command
-            .stdin(Stdio::piped())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         spawn(&mut command, lease)
@@ -413,29 +423,42 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("stop").exists() {
         return state.finish(directory, "cancelled");
     }
+    // A monitor started to finish a cancellation needs no values. For a
+    // real start, even an interrupted handoff must fail before server spawn.
+    let secrets = if launch.secret_names.is_empty() {
+        ServiceSecrets::new()
+    } else {
+        match runtime::read_start(io::stdin().lock()) {
+            Ok(values) if runtime::complete(&launch.secret_names, &values) => values,
+            _ => return state.finish(directory, "secret_handoff_failed"),
+        }
+    };
+    let Ok(capture) = Capture::new(&secrets) else {
+        return state.finish(directory, "log_setup_failed");
+    };
     let Ok(probe) = TcpListener::bind((Ipv4Addr::LOCALHOST, launch.port)) else {
         return state.finish(directory, "port_busy");
     };
     let Ok(mut link) = MonitorLink::bind(&launch) else {
         return state.finish(directory, "link_setup_failed");
     };
+    let Ok(input) = link.bootstrap(&launch, secrets) else {
+        return state.finish(directory, "link_setup_failed");
+    };
+    if directory.join("stop").exists() {
+        return state.finish(directory, "cancelled");
+    }
     drop(probe);
-    let Ok(mut child) = launch.spawn(directory, server_lease.as_ref()) else {
+    let Ok(mut child) = launch.spawn(directory, server_lease.as_ref(), input) else {
         return state.finish(directory, "spawn_failed");
     };
     // The child holds its inherited copy from the moment it exists.
     drop(server_lease);
     state.pid = Some(child.id());
     state.limits_enforced = limits.is_some();
-    let capture = Arc::new(Capture::default());
+    let capture = Arc::new(capture);
     let readers = start_logs(directory, &mut child, &capture, launch.log_bytes);
-    let result = if !child
-        .stdin
-        .take()
-        .is_some_and(|pipe| link.bootstrap(pipe, &launch).is_ok())
-    {
-        Ok("link_setup_failed")
-    } else if readers.is_ok() {
+    let result = if readers.is_ok() {
         Watch {
             launch: &launch,
             directory,
@@ -701,6 +724,7 @@ pub(crate) mod tests {
             map: Some(MapId::generate()),
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
+            secret_names: Vec::new(),
             startup: Resources::default(),
             steady: Resources::default(),
             grace_ms: 100,

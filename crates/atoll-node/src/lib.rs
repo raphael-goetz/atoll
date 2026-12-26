@@ -31,10 +31,12 @@ use std::{
 use atoll_client::Client;
 use atoll_control::{
     Assignments, Enroll, Intent, MAX_RESTARTS, Node, Phase, Poll, Report, ReportResults,
-    ResultsReceipt, RuntimeOutcome, RuntimePhase, Transition, Work,
+    ResultsReceipt, RuntimeOutcome, RuntimePhase, SecretRequest, ServiceSecrets, Transition, Work,
 };
 use atoll_ops::{
-    control::{NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS},
+    control::{
+        NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS, NODE_SECRETS,
+    },
     instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
@@ -718,6 +720,7 @@ impl Agent {
                                 | "startup_timeout"
                                 | "health_timeout"
                                 | "spawn_failed"
+                                | "secret_handoff_failed"
                                 | "port_busy"
                                 | MONITOR_LOST
                         ));
@@ -787,9 +790,14 @@ impl Agent {
         if self.processes.retiring() {
             return Ok(false);
         }
+        let key = (a.id, a.generation);
+        // The monitor may have started without publishing its claim yet.
+        // Never fetch a second set of values for it.
+        if self.processes.handing_off(key) {
+            return Ok(false);
+        }
         // Transfers run beside this loop. Only a fresh one gets a moment, so
         // that a lifetime with everything in the cache starts in this tick.
-        let key = (a.id, a.generation);
         let policy = &self.config.supervision;
         let mut wait = Duration::ZERO;
         if !self.transfers.contains_key(&key) {
@@ -824,9 +832,38 @@ impl Agent {
         };
         // A transfer can outlast the original instruction. Recheck the
         // generation, intent and pins before handing off to the monitor.
+        if !self.current(work).await? {
+            return Ok(false);
+        }
+        // Fetch last. A completed transfer can sit through a control outage,
+        // by which time a credential could have been rotated or deleted.
+        let secrets = if work.manifest.secrets.is_empty() {
+            ServiceSecrets::new()
+        } else {
+            let request = SecretRequest {
+                network_id: self.config.network_id,
+                node_id: a.node_id,
+                instance_id: a.id,
+                generation: a.generation,
+            };
+            match self
+                .client
+                .read::<ServiceSecrets>(NODE_SECRETS, &request)
+                .await
+            {
+                Ok(reply) => reply.output,
+                Err(error) => return self.secret_failure(work, error).await,
+            }
+        };
+        self.processes
+            .start(work, executable, &self.config, secrets)?;
+        Ok(false)
+    }
+
+    async fn current(&self, work: &Work) -> Result<bool, Error> {
         let poll = Poll {
             network_id: self.config.network_id,
-            node_id: a.node_id,
+            node_id: work.assignment.node_id,
             after: 0,
         };
         let current = self
@@ -835,11 +872,42 @@ impl Agent {
             .await?
             .output;
         self.validate(&current)?;
-        if current.generation >= self.processes.last_cursor() && current.assignments.contains(work)
-        {
-            self.processes.start(work, executable, &self.config)?;
+        Ok(
+            current.generation >= self.processes.last_cursor()
+                && current.assignments.contains(work),
+        )
+    }
+
+    async fn secret_failure(&self, work: &Work, error: ApiError) -> Result<bool, Error> {
+        // A stop or replacement during the request is not a failed start.
+        if !self.current(work).await? {
+            return Ok(false);
         }
-        Ok(false)
+        let (reason, retry) = match error.code {
+            ErrorCode::NotFound => {
+                // Only an index crosses the bounded report field. Control
+                // renders both names from the immutable template revision.
+                let index = error.details["secret"].as_str().and_then(|missing| {
+                    work.manifest
+                        .secrets
+                        .iter()
+                        .position(|name| name == missing)
+                });
+                let reason = index.map_or_else(
+                    || "secret_unavailable".into(),
+                    |i| format!("missing_secret_{i}"),
+                );
+                (reason, false)
+            }
+            ErrorCode::Conflict if error.details["reason"] == "secret_rotated" => {
+                ("secret_rotated".into(), true)
+            }
+            ErrorCode::Forbidden => ("secret_access_denied".into(), false),
+            ErrorCode::Unavailable | ErrorCode::Internal => ("secret_unavailable".into(), true),
+            _ => return Err(error.into()),
+        };
+        let retry = retry && work.assignment.restarts < self.config.supervision.restart_limit;
+        self.report(work, Phase::Failed, &reason, retry, None).await
     }
 
     async fn report(
