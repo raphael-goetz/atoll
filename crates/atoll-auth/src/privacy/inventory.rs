@@ -104,7 +104,18 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ),
     ("atoll-store/src/dump.rs", 2, "private restore"),
     ("atoll-store/src/blob.rs", 1, "private and public blobs"),
+    (
+        "atoll-testkit/src/bin/atoll-bench/figures.rs",
+        2,
+        "benchmark",
+    ),
+    ("atoll-testkit/src/bin/atoll-bench/host.rs", 3, "benchmark"),
     ("atoll-testkit/src/bin/atoll-bench/main.rs", 3, "benchmark"),
+    (
+        "atoll-testkit/src/bin/atoll-bench/prepared.rs",
+        2,
+        "benchmark",
+    ),
     ("atoll-testkit/src/bin/atoll-bench/procs.rs", 1, "benchmark"),
     ("atoll-world/src/archive.rs", 1, "map import"),
     ("atoll-world/src/player_files.rs", 4, "world"),
@@ -132,7 +143,7 @@ const KINDS: &str = "
     content.json manifest.json registry.json game.json job.json crate.json
     data.json README.txt Thumbs.db ehthumbs.db default.json materials.json
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json
-    results.jsonl {digest}.json {name}.log profile-{scenario}-{bots}-{}.txt
+    results.jsonl {digest}.json {name}.log profile-{scenario}-{bots}-{}.{extension}
     {component}.json {id}.json {name}.json {}.json {sequence:020}.cmd {sequence:020}.json
     .atoll .atoll-base .atoll-matches .atoll-static .atoll.lock .lock
     agent.lock monitor.lock server.lock CURRENT checkpoints generations generation
@@ -154,6 +165,9 @@ const KINDS: &str = "
     kraken-live-v1 reload.json game-reload.wasm game-reload.json dev.json isolation_failed
     atoll-edit restored PENDING .backup-restore-incomplete
     atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
+    {scenario}-{label} atoll floor home host index.html studio server-data
+    paper velocity server.prom server.properties velocity.toml
+    control.log lobby.log paper.log velocity.log
 ";
 
 #[derive(Default)]
