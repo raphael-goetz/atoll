@@ -446,15 +446,19 @@ impl Operation for Template {
 }
 
 impl Mutation for Template {
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &Self::Input,
         tx: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        let mut grants = vec!["maps.release".into()];
-        if !input.secret_grants(tx)?.is_empty() {
-            grants.push("secrets.manage".into());
+    ) -> Result<crate::ReviewRules, ApiError> {
+        let mut related_grants = vec!["maps.release".into()];
+        if !input.secret_grants(tx, boundary(ctx)?)?.is_empty() {
+            related_grants.push("secrets.manage".into());
         }
-        Ok(grants)
+        Ok(crate::ReviewRules {
+            related_grants,
+            ..Default::default()
+        })
     }
 
     fn prepare(&self, ctx: &Context, input: &Self::Input) -> Result<Context, ApiError> {
@@ -477,7 +481,7 @@ impl Mutation for Template {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         ctx.principal.authorize("maps.release", None)?;
-        let grants_secrets = !input.secret_grants(tx)?.is_empty();
+        let grants_secrets = !input.secret_grants(tx, boundary(ctx)?)?.is_empty();
         if grants_secrets {
             ctx.principal.authorize("secrets.manage", None)?;
         }
@@ -510,7 +514,7 @@ impl Mutation for Template {
         input: Self::Input,
         tx: &mut WriteTx,
     ) -> Result<MapTemplate, ApiError> {
-        if input.component() || !input.secret_grants(tx)?.is_empty() {
+        if input.component() || !input.secret_grants(tx, boundary(ctx)?)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         ctx.service::<TemplateDecision>()?

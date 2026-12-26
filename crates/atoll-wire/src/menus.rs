@@ -3,7 +3,7 @@
 
 use pumpkin_data::{
     data_component_impl::CustomNameImpl,
-    packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
+    packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id, serverbound},
 };
 use pumpkin_protocol::{
     VarInt,
@@ -12,7 +12,7 @@ use pumpkin_protocol::{
     ser::NetworkReadExt,
 };
 
-use crate::{WireError, encode, play::component, read_varint};
+use crate::{WireError, encode, play::component, read_varint, write_varint};
 
 /// One stack as sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +139,15 @@ pub fn close(window: i32) -> Result<Vec<u8>, WireError> {
     encode(&SCloseContainer {
         window_id: VarInt(window),
     })
+}
+
+/// Press a button of an open window, such as an offer of an enchanting table.
+pub fn press(window: i32, button: i32) -> Result<Vec<u8>, WireError> {
+    let mut packet = Vec::new();
+    write_varint(&mut packet, serverbound::play::CONTAINER_BUTTON_CLICK.0)?;
+    write_varint(&mut packet, window)?;
+    write_varint(&mut packet, button)?;
+    Ok(packet)
 }
 
 /// Click a slot against the state ID last received. The client predicts

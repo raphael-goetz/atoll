@@ -106,7 +106,8 @@ impl Host {
                     let dir = self.dir(instance);
                     let record = status(&dir).unwrap_or_default();
                     eprintln!(
-                        "generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        "group {:?}, generation {}, phase {:?}, intent {:?}, last reason {:?}, ready {}, exit {}, runtime {}",
+                        instance.group_kind,
                         instance.assignment.generation,
                         instance.phase,
                         instance.assignment.intent,
@@ -139,6 +140,20 @@ impl Host {
 
 fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
+}
+
+/// Everything the fixture server said about its end, for a failed assertion.
+fn server_errors(dir: &Path) -> String {
+    match fs::read(dir.join("stderr.log")) {
+        Ok(log) => format!("stderr.log:\n{}", String::from_utf8_lossy(&log)),
+        Err(error) => format!("stderr.log cannot be read: {error}"),
+    }
+}
+
+fn assert_exit(dir: &Path, expected: &str) -> Result {
+    let state = status(dir)?;
+    assert_eq!(state["exit"], expected, "{state}\n{}", server_errors(dir));
+    Ok(())
 }
 
 /// Repeat a fixture launch with an assigned map. The development run also
@@ -196,20 +211,19 @@ async fn launch_with_a_map(running: &Path, development: bool, announce: bool) ->
         }
         sleep(Duration::from_millis(35)).await;
     };
-    assert_eq!(state["ready"], true, "{state}");
+    assert_eq!(state["ready"], true, "{state}\n{}", server_errors(&dir));
     if !announce {
         // The same stalled ticks without a checkpoint announcement are the
         // old wire behavior. A real hang must still cost the process.
         fs::write(dir.join("legacy-report"), [])?;
         fs::write(dir.join("checkpoint"), [])?;
         tokio::time::timeout(Duration::from_secs(30), monitor).await???;
-        assert_eq!(status(&dir)?["exit"], "health_timeout");
-        return Ok(());
+        return assert_exit(&dir, "health_timeout");
     }
     slow_checkpoint(&dir).await?;
     fs::File::create_new(dir.join("stop"))?;
     monitor.await??;
-    assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    assert_exit(&dir, "graceful_stop")?;
     if development {
         assert_eq!(fs::read(dir.join("../data/probe"))?, b"local");
         assert_eq!(
@@ -773,6 +787,26 @@ fn publish_release(store: &Store, network: NetworkId, name: &str) -> Result<Rele
     Ok(cms.publish(draft.id, candidate.digest, author)?.release)
 }
 
+/// Advance a rollout until it is complete, as control's scheduler would. A
+/// step can find that the server has switched but is not ready for players yet.
+/// The agent does not poll after the step that completes the rollout.
+async fn complete_rollout(host: &Host, agent: &mut Agent) -> Result {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let group = change(&host.owner, "group.rollout.advance", host.group.clone()).await?;
+        if group["rollout"]["status"] == "completed" {
+            return Ok(());
+        }
+        assert_eq!(group["rollout"]["status"], "running", "{group}");
+        assert!(
+            Instant::now() < deadline,
+            "rollout never completed: {group}"
+        );
+        agent.tick().await?;
+        sleep(Duration::from_millis(35)).await;
+    }
+}
+
 // One server process gets a game build and a release: first one after the
 // other, then both in the same poll. Each must arrive whole.
 async fn dev_updates(
@@ -899,8 +933,7 @@ async fn dev_updates(
     let second = publish_release(store, network, "second")?;
     roll(second, &mut serving).await?;
     dev.until(agent, settled(second, 1, builds[0].0)).await?;
-    let group = change(owner, "group.rollout.advance", dev.group.clone()).await?;
-    assert_eq!(group["rollout"]["status"], "completed", "{group}");
+    complete_rollout(&dev, agent).await?;
 
     // Nothing polls between these two changes.
     let third = publish_release(store, network, "third")?;

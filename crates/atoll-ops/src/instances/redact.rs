@@ -4,6 +4,7 @@
 //! It masks values of credential-like keys (`password=…`, `"token": "…"`,
 //! `rcon.password = …`), bearer credentials, long opaque tokens, e-mail
 //! addresses, IP addresses, chat lines, player UUIDs and account references.
+//! A content digest in the field `digest=` stays readable.
 //! Over-masking an operator log is preferred to disclosing a secret.
 
 use atoll_types::{
@@ -105,14 +106,32 @@ fn email(word: &str) -> bool {
     !local.is_empty() && domain.contains('.') && !domain.starts_with('.')
 }
 
+// Measure a field name and its value apart, so that a short ID does not become
+// a token through the name in front of it. Base64 can end in `=`. Such padding
+// counts towards the text before it, which may be the secret itself.
 fn opaque(word: &str) -> bool {
     let core = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
-    core.len() >= 32
+    let at = core.find('=').unwrap_or(core.len());
+    let after = core[at..].trim_start_matches('=');
+    let name = &core[..core.len() - after.len()];
+    let value = core.get(at + 1..).unwrap_or_default();
+    (name.len() >= 32 || value.len() >= 32)
         && core
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-+/=.".contains(&b))
         && core.bytes().any(|b| b.is_ascii_digit())
         && core.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+// Operators compare the digest that a server logs for a checkpoint or a game
+// build with the files. It names content, unlike a bare or renamed hex value.
+fn content_digest(word: &str) -> bool {
+    word.strip_prefix("digest=").is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 // Split `key=value` or `"key":"value"` at the first separator after the key.
@@ -223,7 +242,7 @@ pub fn redact(text: &str) -> (String, bool) {
             Some("[redacted]".to_owned())
         } else if let Some(masked) = mask_uuids(word) {
             Some(masked)
-        } else if opaque(word) {
+        } else if opaque(word) && !content_digest(word) {
             Some("[token]".to_owned())
         } else {
             None
@@ -308,6 +327,54 @@ mod tests {
             redact("secret=\"several words\"\nnext"),
             ("secret=[redacted]\nnext".into(), true)
         );
+    }
+
+    #[test]
+    fn a_logged_content_digest_stays_readable() {
+        let hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let line = format!("INFO world checkpoint published digest={hex} elapsed_ms=12");
+        assert_eq!(redact(&line), (line.clone(), false));
+        // Only the exact field with an exact digest is exempt.
+        for word in [
+            format!("key={hex}"),
+            format!("digest={hex}0"),
+            format!("digest={}", hex.to_uppercase()),
+            format!("digest={}", &hex[1..]),
+        ] {
+            assert_eq!(redact(&word), ("[token]".into(), true), "{word}");
+        }
+        let (masked, _) = redact(&format!("player=203.0.113.7 digest={hex} token={hex}"));
+        assert_eq!(masked, format!("[ip] digest={hex} token=[redacted]"));
+    }
+
+    #[test]
+    fn a_logged_release_id_stays_readable_and_a_token_does_not() {
+        let [previous, release] = [(); 2].map(|()| atoll_types::ReleaseId::generate());
+        for line in [
+            format!("INFO live content applied tick=12 previous={previous} release={release}"),
+            format!("WARN content update refused release={release} error=\"too late\""),
+        ] {
+            assert_eq!(redact(&line), (line.clone(), false));
+        }
+
+        // 32 characters each, the padding of the last two included.
+        let token = "x1Y2".repeat(8);
+        let one = format!("{}=", &token[..31]);
+        let two = format!("{}==", &token[..30]);
+        for secret in [&token, &one, &two] {
+            for word in [
+                secret.clone(),
+                format!("key={secret}"),
+                format!("{secret}."),
+                format!("\"{secret}\""),
+                format!("'key={secret}',"),
+            ] {
+                assert_eq!(redact(&word), ("[token]".into(), true), "{word}");
+            }
+        }
+        // The name can supply the only letters of the word.
+        let digits = format!("id={}", "12345678".repeat(5));
+        assert_eq!(redact(&digits), ("[token]".into(), true));
     }
 
     #[test]

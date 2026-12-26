@@ -234,6 +234,8 @@ pub(super) async fn server() -> io::Result<()> {
                 .extend(["java", "velocity", atoll_control::RELOAD_CAPABILITY].map(str::to_owned));
             report.metrics.tps_milli = 20_000;
             report.metrics.tick_ns = 100_000;
+            // Without a memory sample, control never completes a rollout.
+            report.metrics.rss_bytes = 64 << 20;
             report.dev = Some(atoll_control::DevReport {
                 build: Some(atoll_store::BlobId::digest(b"first build").to_string()),
                 ..Default::default()

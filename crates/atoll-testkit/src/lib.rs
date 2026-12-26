@@ -661,6 +661,12 @@ impl Bot {
             .await
     }
 
+    /// Press a button of an open window, see [`atoll_wire::menus::press`].
+    pub async fn press_button(&self, window: i32, button: i32) -> Result<(), BotError> {
+        self.send(atoll_wire::menus::press(window, button)?, Change::None)
+            .await
+    }
+
     /// Click a slot of an open window against a state ID, see
     /// [`atoll_wire::menus::click`].
     pub async fn click_window(

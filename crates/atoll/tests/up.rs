@@ -2902,7 +2902,7 @@ async fn travel(
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = menu.clone();
-    change(staff, "menu.open", open).await?;
+    on_arrival(staff, "menu.open", open).await?;
     let (window, state, _) = page(bot).await?;
     // The proxy learns about a ready server a moment later than the staff API.
     let deadline = Instant::now() + WAIT;
@@ -3870,6 +3870,8 @@ fn digests(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// Wait for the first backup, and until the scheduler that prunes after it no
+/// longer holds the repository.
 async fn backup_status(owner: &Client) -> Result<Value> {
     timeout(WAIT, async {
         loop {
@@ -3878,7 +3880,13 @@ async fn backup_status(owner: &Client) -> Result<Value> {
                 .await?
                 .output;
             ensure!(status["last_failure"].is_null(), "backup failed: {status}");
-            if !status["last_success"].is_null() {
+            let busy = status["unsatisfied"].as_array().is_some_and(|problems| {
+                problems
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|problem| problem.starts_with("The backup repository is busy"))
+            });
+            if !status["last_success"].is_null() && !busy {
                 return Ok(status);
             }
             sleep(Duration::from_millis(250)).await;
@@ -3886,6 +3894,25 @@ async fn backup_status(owner: &Client) -> Result<Value> {
     })
     .await
     .context("waiting for the scheduled backup")?
+}
+
+/// Verify the newest generation. The scheduler can start to prune after a
+/// status that found the repository free.
+async fn verify_backup(owner: &Client) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            match owner.read::<Value>("backup.verify", &json!({})).await {
+                Ok(verified) => return Ok(verified.output),
+                Err(error)
+                    if error.code == ErrorCode::Unavailable
+                        && error.message.contains("another backup or prune is running") => {}
+                Err(error) => return Err(error.into()),
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting to verify the backup")?
 }
 
 // Open only a stopped installation. Verification follows each release back
@@ -4014,10 +4041,7 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
             .as_u64()
             .is_some_and(|n| n > 0)
     );
-    let verified = owner
-        .read::<Value>("backup.verify", &json!({}))
-        .await?
-        .output;
+    let verified = verify_backup(&owner).await?;
     ensure!(
         verified["worlds"] == 1 && verified["problems"] == json!([]),
         "{verified}"
@@ -4104,6 +4128,12 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
         "Kraken mutation history changed during restore"
     );
     recovery::check_files(&restored.join(&world))?;
+    // Unfinished transfers start again after a restore. Check before the
+    // restored host can accept new ones.
+    ensure!(
+        !restored.join("blobs/uploads").exists(),
+        "the backup brought temporary uploads back"
+    );
     let (network, again) = Network::start_with_args(&restored, true, &args).await?;
     ensure!(again.network_id == ready.network_id && again.owner_exists);
 
@@ -4137,7 +4167,12 @@ async fn restore_drill_recovers_a_playable_survival_world() -> Result<()> {
     );
     ensure!(restored_accounts == accounts);
     let restored_blobs = digests(&restored.join("blobs"))?;
-    for (path, digest) in &blobs {
+    let published: Vec<_> = blobs
+        .iter()
+        .filter(|(path, _)| !path.starts_with("uploads/"))
+        .collect();
+    ensure!(!published.is_empty(), "no published blob to compare");
+    for (path, digest) in published {
         ensure!(
             restored_blobs.get(path) == Some(digest),
             "blob {path} differs"

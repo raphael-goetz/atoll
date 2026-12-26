@@ -23,6 +23,7 @@ use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
 use atoll_wire::{
     effects::Effect,
     items::{Click, ItemPacket},
+    menus::{ClickMode, WindowPacket},
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -1140,6 +1141,155 @@ async fn a_custom_stack_in_the_crafting_grid_crafts_nothing() -> Result<()> {
     .await
 }
 
+/// Place a block next to the actor and open its window.
+async fn open_block(stage: &mut Stage<'_>, block: &str) -> Result<i32> {
+    let [x, y, z] = stage.stone().await?;
+    let place = format!("setblock {x} {} {z} {block}", y + 1);
+    stage.engine.run_console_command(&place).await?;
+    let client = &mut stage.actor;
+    client.use_on([x, y + 1, z]).await?;
+    let opened = client
+        .bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Window(WindowPacket::Open { .. })),
+            LIMIT,
+        )
+        .await
+        .with_context(|| format!("{block} did not open"))?;
+    let BotEvent::Window(WindowPacket::Open { window, .. }) = opened else {
+        unreachable!()
+    };
+    Ok(window)
+}
+
+/// Click in an open window and return all its slots afterwards. The outdated
+/// state ID makes the server answer with the whole window.
+async fn click_open(
+    client: &mut Client,
+    id: i32,
+    (slot, button, mode): (i16, i8, ClickMode),
+) -> Result<Vec<Option<SlotStack>>> {
+    client.bot.click_window(id, -1, slot, button, mode).await?;
+    client
+        .fence()
+        .await?
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            BotEvent::Item(ItemPacket::Content { window, slots }) if window == id => Some(slots),
+            _ => None,
+        })
+        .context("the click was not answered")
+}
+
+/// The anvil would take the book and the levels, and the next refresh of the
+/// item would remove what was paid for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_anvil_keeps_a_custom_item_its_book_and_the_levels() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let anvil = open_block(&mut stage, "minecraft:anvil").await?;
+        let blade = stage.give(BLADE, 1).await?;
+        stage
+            .give_vanilla(
+                "minecraft:enchanted_book[minecraft:stored_enchantments={\"minecraft:sharpness\":1}]",
+                1,
+            )
+            .await?;
+        stage
+            .give_vanilla("minecraft:iron_pickaxe[minecraft:damage=100]", 1)
+            .await?;
+        stage.give_vanilla("minecraft:iron_ingot", 2).await?;
+        // Exactly what the vanilla repair below costs, one level per ingot.
+        engine
+            .run_console_command("experience set Actor 2 levels")
+            .await?;
+        let given = stage.step().await?.slots;
+        assert_eq!(given.len(), 4, "{given:?}");
+        let (book, worn) = (&given[&1], &given[&2]);
+
+        let client = &mut stage.actor;
+        click_open(client, anvil, (0, 0, ClickMode::Swap)).await?;
+        let slots = click_open(client, anvil, (1, 1, ClickMode::Swap)).await?;
+        assert_eq!(slots[0].as_ref(), Some(&blade));
+        assert_eq!(slots[1].as_ref(), Some(book));
+        ensure!(slots[2].is_some(), "the anvil offers nothing to take");
+        let rest = engine.inventory(client.bot.uuid())?;
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        for (button, mode) in [
+            (0, ClickMode::Pickup),
+            (0, ClickMode::QuickMove),
+            (8, ClickMode::Swap),
+            (1, ClickMode::Throw),
+            (0, ClickMode::PickupAll),
+        ] {
+            let slots = click_open(client, anvil, (2, button, mode)).await?;
+            assert_eq!(slots[0].as_ref(), Some(&blade), "{mode:?}");
+            assert_eq!(slots[1].as_ref(), Some(book), "{mode:?}");
+            assert_eq!(engine.inventory(client.bot.uuid())?, rest, "{mode:?}");
+            assert!(engine.item_entities().is_empty(), "{mode:?}");
+        }
+
+        // The same window repairs a vanilla tool. It could not if any click
+        // above had taken a level.
+        for (slot, button) in [(0, 0), (1, 1), (0, 2), (1, 3)] {
+            click_open(client, anvil, (slot, button, ClickMode::Swap)).await?;
+        }
+        let slots = click_open(client, anvil, (2, 0, ClickMode::QuickMove)).await?;
+        assert_eq!((&slots[0], &slots[1]), (&None, &None));
+        let after = engine.inventory(client.bot.uuid())?;
+        assert_eq!(after.len(), 3, "{after:?}");
+        assert_eq!((&after[&0], &after[&1]), (&blade, book));
+        let repaired = after
+            .values()
+            .find(|stack| stack.material == "minecraft:iron_pickaxe")
+            .context("the repaired tool is gone")?;
+        assert_ne!(
+            repaired.component("minecraft:damage"),
+            worn.component("minecraft:damage")
+        );
+        stage.finish().await
+    })
+    .await
+}
+
+/// The button takes levels and lapis at once, and the next refresh of the item
+/// would remove the enchantment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enchanting_table_takes_no_payment_for_a_custom_item() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let table = open_block(&mut stage, "minecraft:enchanting_table").await?;
+        let blade = stage.give(BLADE, 1).await?;
+        stage.give_vanilla("minecraft:lapis_lazuli", 3).await?;
+        stage.give_vanilla("minecraft:iron_pickaxe", 1).await?;
+        engine
+            .run_console_command("experience set Actor 30 levels")
+            .await?;
+        let given = stage.step().await?.slots;
+        assert_eq!(given.len(), 3, "{given:?}");
+
+        let client = &mut stage.actor;
+        click_open(client, table, (0, 0, ClickMode::Swap)).await?;
+        click_open(client, table, (1, 1, ClickMode::Swap)).await?;
+        client.bot.press_button(table, 0).await?;
+        // Take the item back out. Nothing was spent and nothing added.
+        let slots = click_open(client, table, (0, 0, ClickMode::Swap)).await?;
+        vanilla(slots[1].as_ref(), "minecraft:lapis_lazuli", 3)?;
+        assert_eq!(engine.inventory(client.bot.uuid())?.get(&0), Some(&blade));
+
+        // A vanilla tool is enchanted for one piece of lapis.
+        click_open(client, table, (0, 2, ClickMode::Swap)).await?;
+        client.bot.press_button(table, 0).await?;
+        let slots = click_open(client, table, (0, 2, ClickMode::Swap)).await?;
+        vanilla(slots[1].as_ref(), "minecraft:lapis_lazuli", 2)?;
+        let after = engine.inventory(client.bot.uuid())?;
+        assert_ne!(after.get(&2), given.get(&2));
+        stage.finish().await
+    })
+    .await
+}
+
 /// Known limit: a client is shown the result of the plain carrier, which it
 /// can never take. `ResultSlot::match_recipe` in pumpkin-inventory finds the
 /// recipe by material. A hook there would ask the host whether any stack in
@@ -1162,55 +1312,38 @@ async fn a_custom_stack_in_the_crafting_grid_shows_no_result() -> Result<()> {
 }
 
 /// A forged stack can only exist through an operator command or a damaged
-/// save, because creative input is refused. It cannot be moved at all.
+/// save, because creative input is refused.
+fn forged_fang(components: &str) -> String {
+    format!("minecraft:bone[{components}]")
+}
+
+/// The identity that the server writes on a fang.
+fn fang_identity() -> Result<String> {
+    Ok(format!(
+        "minecraft:custom_data={{\"atoll:id\":\"{}\",\"atoll:schema_version\":1}}",
+        id(FANG)?
+    ))
+}
+
+/// A stack that names no real item cannot be moved at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forged_stack_never_enters_the_crafting_grid() -> Result<()> {
     run_scenario(async |engine: &RunningEngine| {
         let mut stage = Stage::new(engine).await?;
-        let real = id(FANG)?.to_string();
-        let identity =
-            format!("minecraft:custom_data={{\"atoll:id\":\"{real}\",\"atoll:schema_version\":1}}");
-        // Everything the server writes on a real fang.
-        let complete = format!(
-            "{identity},minecraft:item_model=\"port:fang\",minecraft:max_stack_size=64,\
-             minecraft:custom_name={{text:\"\",extra:[{{text:\"fang\",bold:false,italic:false}}]}}"
-        );
         let forgeries = [
-            // The real identity without its name and model.
-            identity,
             // The real model without an identity.
-            "minecraft:item_model=\"port:fang\"".to_owned(),
+            "minecraft:item_model=\"port:fang\"",
             // An identity nobody can read.
-            "minecraft:custom_data={\"atoll:id\":\"nobody\"}".to_owned(),
-            // The real item, made edible.
-            format!(
-                "{complete},minecraft:food={{nutrition:20,saturation:20.0f,can_always_eat:true}}"
-            ),
+            "minecraft:custom_data={\"atoll:id\":\"nobody\"}",
         ];
-        for components in &forgeries {
-            stage
-                .give_vanilla(&format!("minecraft:bone[{components}]"), 1)
-                .await?;
+        for components in forgeries {
+            stage.give_vanilla(&forged_fang(components), 1).await?;
         }
-        // The real item, but more than a stack holds. "give" would split it.
-        engine
-            .run_console_command(&format!(
-                "item replace entity Actor container.4 with minecraft:bone[{complete}] 65"
-            ))
-            .await?;
         let forged = stage.step().await?.slots;
-        assert_eq!(forged.len(), forgeries.len() + 1, "{forged:?}");
-        // The last two differ from the real item in nothing else.
-        let real = engine.describe_item(id(FANG)?, 1)?;
-        let mut edible = forged[&3].clone();
-        ensure!(edible.components.remove("minecraft:food").is_some());
-        assert_eq!(edible, real);
-        let mut many = forged[&4].clone();
-        assert_eq!(std::mem::replace(&mut many.count, 1), 65);
-        assert_eq!(many, real);
+        assert_eq!(forged.len(), forgeries.len(), "{forged:?}");
 
         let client = &mut stage.actor;
-        for index in 0..5i16 {
+        for index in 0..2i16 {
             // By cursor, by shift-click and by number key into the grid.
             let clicks = [
                 (36 + index, 0, Click::Pickup),
@@ -1228,6 +1361,70 @@ async fn a_forged_stack_never_enters_the_crafting_grid() -> Result<()> {
                 assert_eq!(engine.inventory(client.bot.uuid())?, forged);
             }
         }
+        assert!(engine.item_entities().is_empty());
+        stage.finish().await
+    })
+    .await
+}
+
+/// A stack with the identity of a real item looks like one from an older
+/// release, whatever else it carries. The first click on it makes it the
+/// current item, with nothing left of the other components. From then on it
+/// is a real item, which `a_custom_stack_in_the_crafting_grid_crafts_nothing`
+/// covers. More pieces than a stack holds become the inert fallback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_turns_a_stack_with_a_real_identity_into_the_current_item() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let identity = fang_identity()?;
+        // Everything the server writes on a real fang.
+        let complete = format!(
+            "{identity},minecraft:item_model=\"port:fang\",minecraft:max_stack_size=64,\
+             minecraft:custom_name={{text:\"\",extra:[{{text:\"fang\",bold:false,italic:false}}]}}"
+        );
+        // The real identity without its name and model.
+        stage.give_vanilla(&forged_fang(&identity), 1).await?;
+        // The real item, made edible.
+        let edible = format!(
+            "{complete},minecraft:food={{nutrition:20,saturation:20.0f,can_always_eat:true}}"
+        );
+        stage.give_vanilla(&forged_fang(&edible), 1).await?;
+        // The real item, but more than a stack holds. "give" would split it.
+        engine
+            .run_console_command(&format!(
+                "item replace entity Actor container.2 with {} 65",
+                forged_fang(&complete)
+            ))
+            .await?;
+        let forged = stage.step().await?.slots;
+        assert_eq!(forged.len(), 3, "{forged:?}");
+        // The last two differ from the real item in nothing else.
+        let real = engine.describe_item(id(FANG)?, 1)?;
+        assert_ne!(forged[&0], real);
+        let mut edible = forged[&1].clone();
+        ensure!(edible.components.remove("minecraft:food").is_some());
+        assert_eq!(edible, real);
+        let mut many = forged[&2].clone();
+        assert_eq!(std::mem::replace(&mut many.count, 1), 65);
+        assert_eq!(many, real);
+
+        // A middle click in survival refreshes the stack and moves nothing.
+        let client = &mut stage.actor;
+        for slot in 36..39 {
+            client.bot.click(slot, 0, Click::Clone).await?;
+            window(client).await?;
+        }
+        let slots = engine.inventory(client.bot.uuid())?;
+        assert_eq!(slots.len(), 3, "{slots:?}");
+        assert_eq!((&slots[&0], &slots[&1]), (&real, &real));
+        let inert = &slots[&2];
+        assert_eq!(inert.count, 65);
+        ensure!(
+            inert
+                .component("minecraft:custom_data")
+                .is_some_and(|data| data.contains("atoll:inert")),
+            "{inert:?}"
+        );
         assert!(engine.item_entities().is_empty());
         stage.finish().await
     })

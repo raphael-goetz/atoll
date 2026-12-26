@@ -192,6 +192,22 @@ async fn a_batch_preserves_order_and_reports_partial_commits_and_recovery() {
     );
     let mut restricted = ctx.fresh();
     restricted.principal = Principal::new("builder", ["plans.batch", "plans.read"]);
+    let dry = |plans: Value| Call {
+        input: json!({"plans":plans}),
+        ..Default::default()
+    };
+    // A plan without its grant looks like an unknown one. A batch with too few
+    // plans is invalid, whoever may see them.
+    for (plans, code) in [
+        (json!([first.plan_id, second.plan_id]), ErrorCode::NotFound),
+        (json!([first.plan_id]), ErrorCode::InvalidInput),
+    ] {
+        let error = registry
+            .dispatch(&restricted.fresh(), "plan.batch", dry(plans))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code);
+    }
     let read = Call {
         input: json!({"plan_id":batch.plan_id}),
         ..Default::default()

@@ -36,7 +36,8 @@ The controller builds and publishes the Java pack when needed. It then
 publishes a template revision and rolls it out to the group. The first
 release replaces the vanilla server. For your next edit, try changing the
 item's name or model while somebody holds it. Keep the same base material
-and cooldown group.
+and cooldown group. Do not build a custom item on a bundle, because the
+contents are not kept.
 
 ## What players see during a live update
 

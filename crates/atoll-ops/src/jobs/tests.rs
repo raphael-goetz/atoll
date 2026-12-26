@@ -399,6 +399,16 @@ async fn known_job_and_replayed_event_are_hidden_without_all_live_grants() {
             );
         }
     }
+    // The same answer as for a job that never existed.
+    let unknown = Call {
+        input: json!({"job_id": JobId::generate()}),
+        ..Default::default()
+    };
+    let error = registry
+        .dispatch(&ctx, "job.cancel", unknown)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
     registry.run_job_step(&store, |_| Ok(revoked)).unwrap();
     let failed = get(&registry, &ctx, job).await;
     assert_eq!(failed.diagnostic.unwrap().code, ErrorCode::Forbidden);

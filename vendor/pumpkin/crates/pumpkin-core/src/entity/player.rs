@@ -9298,7 +9298,23 @@ impl Player {
                 }
                 Some((lectern.controller(), book))
             } else {
-                screen_handler.on_button_click(self, packet.button_id.0);
+                // Refuse to enchant a host's item before levels and lapis are
+                // paid. The host's next refresh would drop the enchantment.
+                let reserved = screen_handler.window_type() == Some(WindowType::Enchantment)
+                    && self.world().server.upgrade().is_some_and(|server| {
+                        server.item_hook.get().is_some_and(|hook| {
+                            screen_handler
+                                .get_behaviour()
+                                .slots
+                                .first()
+                                .is_some_and(|slot| hook.reserved(&slot.get_cloned_stack()))
+                        })
+                    });
+                if reserved {
+                    screen_handler.cancel();
+                } else {
+                    screen_handler.on_button_click(self, packet.button_id.0);
+                }
                 return;
             }
         };

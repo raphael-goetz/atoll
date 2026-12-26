@@ -104,17 +104,18 @@ fn inspect(
 impl Mutation for Seal {
     const PRIVATE_EVENTS: bool = true;
 
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &Order,
         state: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        let mut grants = BTreeSet::new();
-        for id in &input.plans {
-            let child = state.get(REVIEWS, id)?.ok_or_else(missing)?.value;
-            grants.insert(child.capability);
-            grants.extend(child.related_grants);
-        }
-        Ok(grants.into_iter().collect())
+    ) -> Result<crate::ReviewRules, ApiError> {
+        // A plan that the caller may not see must look like an unknown one,
+        // and its grants must not be named.
+        let (_, grants) = inspect(ctx, input, state)?;
+        Ok(crate::ReviewRules {
+            related_grants: grants.into_iter().collect(),
+            ..Default::default()
+        })
     }
 
     fn preview(

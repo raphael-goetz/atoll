@@ -81,8 +81,12 @@ impl BeginRollout {
 impl domain::Change for BeginRollout {
     type Output = domain::Group;
 
-    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        self.0.secret_grants(tx)
+    fn secret_grants(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<String>, ApiError> {
+        self.0.secret_grants(tx, scope)
     }
 
     fn prepare_apply(&self, store: &Store, scope: Boundary) {

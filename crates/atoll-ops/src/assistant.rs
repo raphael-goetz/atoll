@@ -440,19 +440,20 @@ impl Mutation for Configure {
         }))
     }
 
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &ConfigureInput,
         _: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        let private = input
-            .provider
-            .as_ref()
-            .and_then(|provider| Some((provider, provider.validate().ok()?)))
-            .is_some_and(|(provider, url)| private_target(provider, &url).unwrap_or(true));
-        Ok(if private {
-            vec![PRIVATE.into()]
-        } else {
-            Vec::new()
+    ) -> Result<crate::ReviewRules, ApiError> {
+        // An address that nobody may use is invalid for everybody. For a
+        // private one, `endpoint` says who may use it.
+        let private = match &input.provider {
+            Some(provider) => endpoint(ctx, provider)?.1,
+            None => false,
+        };
+        Ok(crate::ReviewRules {
+            related_grants: private.then(|| PRIVATE.into()).into_iter().collect(),
+            ..Default::default()
         })
     }
 

@@ -392,7 +392,10 @@ async fn a_server_drained_for_an_erasure_ends_the_update_and_is_not_started_by_i
     let ended = op.change("group.rollout.advance", f.group.clone()).await;
     assert_eq!(ended["rollout"]["status"], "rolling_back");
     assert_eq!(ended["rollout"]["failure"]["gate"], "interrupted");
-    f.node.report(&host, drained, "stopped").await;
+    // A node replays the phases of a clean stop in order.
+    for phase in ["draining", "saving", "stopped"] {
+        f.node.report(&host, drained, phase).await;
+    }
     let ended = op.change("group.rollout.advance", f.group.clone()).await;
     assert_eq!(ended["rollout"]["status"], "rolled_back");
 

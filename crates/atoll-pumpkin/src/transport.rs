@@ -173,6 +173,8 @@ async fn confirm(
             if !observing && player.is_spectator() != seat.spectator {
                 let mode = if seat.spectator {
                     GameMode::Spectator
+                } else if seat.slot.is_some() {
+                    crate::arena::PARTICIPANT_MODE
                 } else {
                     server.basic_config.default_gamemode
                 };

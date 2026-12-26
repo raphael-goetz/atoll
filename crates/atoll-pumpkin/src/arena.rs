@@ -8,20 +8,29 @@
 //! spawn area so players spawn without waiting for terrain. A reset opens a
 //! fresh world from the same snapshot and discards the old one with its changed
 //! chunks, entities, scheduled ticks, scoreboard and players. Unplaced players
-//! wait in the empty primary world, which is isolated as well.
+//! wait in the primary world, which is isolated as well.
+//!
+//! A match plays by the same rules on every profile that hosts one: its players
+//! arrive in Survival, and its world changes only through players and the game.
 
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
     num::NonZeroU16,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
-use pumpkin_core::{server::Server, world::World};
+use pumpkin_core::{
+    entity::player::Player,
+    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    server::Server,
+    world::World,
+};
 use pumpkin_data::{Block, BlockStateId, entity::EntityType};
 use pumpkin_util::{
+    GameMode,
     math::{position::BlockPos, vector3::Vector3},
     text::TextComponent,
 };
@@ -293,6 +302,42 @@ impl Arena {
     }
 }
 
+/// Mode of every match participant, whatever the hosting profile's default is.
+pub(crate) const PARTICIPANT_MODE: GameMode = GameMode::Survival;
+
+/// Gives placed players the participant mode once per login. Later changes, such
+/// as an operator's `/gamemode`, stay until the player connects again.
+struct EntryMode(Weak<Arena>);
+
+impl EventRwHandler<PlayerLoginEvent> for EntryMode {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        let player = &event.player;
+        let placed = self
+            .0
+            .upgrade()
+            .is_some_and(|arena| lock(&arena.placements).contains_key(&player.gameprofile.id));
+        // A staff observer stays hidden. A spectator seat changes on arrival.
+        if placed && !player.is_observing() {
+            enter_as_participant(player);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// The client has not received its play login yet, which carries the mode. So
+/// this sets the state without the packets of a mode change.
+fn enter_as_participant(player: &Player) {
+    player.gamemode.store(PARTICIPANT_MODE);
+    lock(&player.abilities).set_for_gamemode(PARTICIPANT_MODE);
+    let entity = &player.living_entity.entity;
+    entity.invulnerable.store(false, Relaxed);
+    entity.no_physics.store(false, Relaxed);
+}
+
 impl Arena {
     /// Install match placement before the listener accepts players.
     pub(crate) fn install(server: &Server, config: ArenaConfig, root: PathBuf) -> Arc<Self> {
@@ -319,6 +364,11 @@ impl Arena {
                 })
                 .map(|entry| entry.world.uuid)
         }));
+        server.plugin_manager.register_blocking(
+            Arc::new(EntryMode(Arc::downgrade(&arena))),
+            EventPriority::Highest,
+            None,
+        );
         arena
     }
 
@@ -422,6 +472,22 @@ fn spawn_area(world: &World, radius: u8) -> Vec<ChunkPos> {
     area
 }
 
+/// Stop everything that would change a match without its players or its game.
+/// The arena profile lacks these subsystems. Dev has them for its own overworld.
+fn apply_match_rules(world: &World) {
+    world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        let rules = &mut info.game_rules;
+        rules.spawn_mobs = false;
+        rules.spawner_blocks_work = false;
+        rules.raids = false;
+        rules.advance_weather = false;
+        rules.advance_time = false;
+        rules.random_tick_speed = 0;
+        info
+    });
+}
+
 /// Open a world for `template` and wait until its pinned area is loaded.
 async fn open(
     server: &Arc<Server>,
@@ -435,6 +501,8 @@ async fn open(
         .await
         .map_err(EngineError::from)?
         .map_err(ArenaError::World)?;
+    // Before the first chunk loads and long before a player can enter.
+    apply_match_rules(&world);
     let area = spawn_area(&world, radius);
     {
         let mut loading = lock(&world.level.chunk_loading);
@@ -909,6 +977,190 @@ mod tests {
         assert!(lock(board(b)?.as_ref()).get_objective("kills").is_none());
         server.reset_match(a).await?;
         assert!(lock(board(a)?.as_ref()).get_objective("kills").is_none());
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    /// Dev as a managed server runs it when its template has match slots.
+    #[cfg(feature = "full")]
+    fn dev(data_dir: PathBuf) -> crate::EngineConfig {
+        let mut config = Distro::Dev.settings();
+        config.data_dir = data_dir;
+        config.port = 0;
+        config.online_mode = false;
+        config.arena = Some(ArenaConfig::default());
+        config.storage.mode = crate::StorageMode::ReadOnly;
+        config.storage.missing_chunks = crate::MissingChunkPolicy::Empty;
+        config.workers.generation = 0;
+        config.capabilities.chunk_saving = false;
+        config.player_data = false;
+        config
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_matches_admit_participants_in_survival() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let server = Engine::start(dev(root.path().join("dev"))).await?;
+        let template = MatchTemplate {
+            map: "duel".to_owned(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        };
+        let id = server.create_match(template).await?.id;
+        let overworld = Arc::clone(&server.server.worlds.load()[0]);
+        let fight = server.arena()?.world(id)?;
+        let at = Vector3::new(0.5, 64.0, 0.5);
+        // The mode passed here is what the profile or saved data would restore.
+        let join = async |world: &Arc<World>, saved| {
+            server
+                .server
+                .spawn_simulated_player_with_persistence(world, "Fighter", at, saved, true)
+                .await
+        };
+
+        let waiting = join(&overworld, GameMode::Creative).await?;
+        assert_eq!(waiting.gamemode(), GameMode::Creative);
+        assert!(lock(&waiting.player().abilities).allow_flying);
+        // Simulated players have a stable ID per name. Learn it, then place it.
+        let uuid = waiting.player().gameprofile.id;
+        server.place_player(uuid, id)?;
+        waiting.disconnect().await?;
+        drop(waiting);
+
+        for saved in [GameMode::Creative, GameMode::Spectator] {
+            let fighter = join(&fight, saved).await?;
+            assert_eq!(fighter.gamemode(), GameMode::Survival, "saved as {saved:?}");
+            let player = fighter.player();
+            {
+                let abilities = lock(&player.abilities);
+                assert!(!abilities.allow_flying && !abilities.flying);
+                assert!(!abilities.creative && !abilities.invulnerable);
+            }
+            let entity = &player.living_entity.entity;
+            assert!(!entity.invulnerable.load(Relaxed) && !entity.no_physics.load(Relaxed));
+
+            // An operator's choice holds until the next login.
+            server
+                .run_console_command("gamemode creative Fighter")
+                .await?;
+            for _ in 0..5 {
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            assert_eq!(fighter.gamemode(), GameMode::Creative);
+            fighter.disconnect().await?;
+        }
+
+        // Without a match the profile's own mode applies again.
+        server.unplace_player(uuid)?;
+        let waiting = join(&overworld, GameMode::Creative).await?;
+        assert_eq!(waiting.gamemode(), GameMode::Creative);
+        waiting.disconnect().await?;
+        drop((waiting, overworld, fight));
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_match_worlds_change_only_through_the_game()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+
+        let root = tempfile::tempdir()?;
+        let server = Engine::start(dev(root.path().join("dev"))).await?;
+        let template = MatchTemplate {
+            map: "duel".to_owned(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        };
+        let id = server.create_match(template).await?.id;
+        let overworld = Arc::clone(&server.server.worlds.load()[0]);
+        let fight = server.arena()?.world(id)?;
+
+        // Learn the stable ID of this name, then place it.
+        let at = Vector3::new(0.5, 64.0, 0.5);
+        let known = server
+            .server
+            .spawn_simulated_player_with_persistence(
+                &overworld,
+                "Fighter",
+                at,
+                GameMode::Creative,
+                true,
+            )
+            .await?;
+        server.place_player(known.player().gameprofile.id, id)?;
+        known.disconnect().await?;
+        let fighter = server
+            .server
+            .spawn_simulated_player_with_persistence(
+                &fight,
+                "Fighter",
+                at,
+                GameMode::Creative,
+                true,
+            )
+            .await?;
+
+        let sample = || {
+            let worlds = [Arc::clone(&fight), Arc::clone(&overworld)];
+            server.commands().try_enqueue(move |_| {
+                worlds.map(|world| (world.get_time_of_day(), lock(&world.weather).rain_time))
+            })
+        };
+        let (_, [fight_before, overworld_before]) = sample()?.wait().await?;
+        let (_, [fight_after, overworld_after]) = sample()?.wait().await?;
+        assert_eq!(fight_after, fight_before, "time and weather stand still");
+        assert!(overworld_after.0 > overworld_before.0);
+        assert_ne!(overworld_after.1, overworld_before.1);
+
+        // A census precedes every natural spawn. The participant makes this
+        // world eligible, so only the rule holds it back.
+        let world = Arc::clone(&fight);
+        let (_, counts) = server
+            .commands()
+            .try_enqueue(move |_| {
+                let count = || {
+                    world.update_active_chunks();
+                    world.level.work.spawn_censuses.load(Relaxed)
+                };
+                let held = count();
+                world.set_game_rule(&GameRule::SpawnMobs, GameRuleValue::Bool(true));
+                let allowed = count();
+                world.set_game_rule(&GameRule::SpawnMobs, GameRuleValue::Bool(false));
+                [held, allowed]
+            })?
+            .wait()
+            .await?;
+        assert_eq!(counts, [0, 1]);
+        assert_eq!(server.match_info(id)?.entities, 0);
+
+        // The game's own mob still appears.
+        let mob = server
+            .spawn_match_entity(id, "zombie", [0.5, 64.0, 0.5])
+            .await?;
+        assert!(server.match_has_entity(id, mob)?);
+
+        fighter.disconnect().await?;
+        server.reset_match(id).await?;
+        let fresh = server.arena()?.world(id)?;
+        assert!(!Arc::ptr_eq(&fresh, &fight));
+        for world in [&fight, &fresh] {
+            let info = world.level_info.load();
+            let rules = &info.game_rules;
+            assert!(!rules.spawn_mobs && !rules.spawner_blocks_work && !rules.raids);
+            assert!(!rules.advance_time && !rules.advance_weather);
+            assert_eq!(rules.random_tick_speed, 0);
+        }
+        let info = overworld.level_info.load();
+        assert!(info.game_rules.spawn_mobs && info.game_rules.advance_time);
+        assert!(info.game_rules.advance_weather && info.game_rules.random_tick_speed > 0);
+        drop(info);
+        drop((known, fighter, fresh, fight, overworld));
         server.shutdown().await?;
         Ok(())
     }

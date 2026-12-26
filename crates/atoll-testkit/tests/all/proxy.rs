@@ -995,3 +995,102 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
     timeout(Duration::from_secs(10), server.shutdown()).await??;
     Ok(())
 }
+
+// A development server is a creative sandbox. A match on it is not, and a
+// spectator seat stays one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_arrivals_on_a_dev_server_get_the_mode_of_their_seat() -> Result {
+    use atoll_moderation::observe::GameMode;
+    use atoll_pumpkin::{
+        ArenaConfig, Distro, ManagedArrival, MatchId, MatchTemplate, MissingChunkPolicy,
+        StorageMode,
+    };
+    use atoll_types::{InstanceId, PlayerId, Timestamp};
+    use std::sync::Mutex;
+
+    type Seat = (Option<(MatchId, u64)>, bool);
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let mut config = Distro::Dev.settings();
+    config.data_dir = dir.path().join("dev");
+    config.forwarding = forwarded_config(dir.path(), &key, Ipv4Addr::LOCALHOST.into())?.forwarding;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.port = 0;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    // What the server derives for a disposable template with match slots.
+    config.arena = Some(ArenaConfig::default());
+    config.storage.mode = StorageMode::ReadOnly;
+    config.storage.missing_chunks = MissingChunkPolicy::Empty;
+    config.workers.generation = 0;
+    config.capabilities.chunk_saving = false;
+    config.player_data = false;
+
+    let (loaded, mut confirmations) = tokio::sync::mpsc::channel(1);
+    let offer = Arc::new(Mutex::<Seat>::new((None, false)));
+    let offered = offer.clone();
+    let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
+        let loaded = loaded.clone();
+        let (slot, spectator) = *offered.lock().unwrap();
+        Box::pin(async move {
+            Ok(ManagedArrival {
+                slot,
+                player: PlayerId(Profile::offline("Entrant").id),
+                spectator,
+                expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
+                confirm: Box::pin(
+                    async move { loaded.try_send(()).map_err(std::io::Error::other) },
+                ),
+            })
+        })
+    });
+    let server = Engine::start_managed(config, gate).await?;
+    let mut slots = Vec::new();
+    for _ in 0..2 {
+        let template = MatchTemplate {
+            map: "empty".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: None,
+        };
+        slots.push(server.create_match(template).await?.id);
+    }
+    let edge = start(server.local_addr(), key, offline(), Arc::default()).await?;
+    let [first, second] = [slots[0], slots[1]].map(|id| Some((id, 0)));
+    for (slot, spectator, wanted) in [
+        (first, false, GameMode::Survival),
+        // The same match again, then the next one.
+        (first, false, GameMode::Survival),
+        (second, false, GameMode::Survival),
+        (second, true, GameMode::Spectator),
+        (None, false, GameMode::Creative),
+    ] {
+        *offer.lock().unwrap() = (slot, spectator);
+        let bot = Bot::connect(edge.addr, BotOptions::named("Entrant")).await?;
+        assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+        let (player, instance) = (bot.uuid(), InstanceId::generate());
+        let (_, seen) = server
+            .commands()
+            .try_enqueue(move |ctx| ctx.observer_snapshot(player, instance))?
+            .wait()
+            .await?;
+        let mode = seen.ok_or("the player is missing")?.game_mode;
+        assert_eq!(mode, wanted, "slot {slot:?}, spectator {spectator}");
+        bot.disconnect().await?;
+        // The seat ends with the connection. The next login needs a free one.
+        timeout(WAIT, async {
+            while !server.online_players().is_empty()
+                || server
+                    .matches()
+                    .is_ok_and(|all| all.iter().any(|m| m.placed > 0))
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+    }
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    Ok(())
+}

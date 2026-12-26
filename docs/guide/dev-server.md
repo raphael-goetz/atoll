@@ -83,7 +83,9 @@ The next capture replaces this one.
 To try a pushed game on a match server, see
 [Reload a game](make-a-game.md#try-a-build-without-restarting-the-server).
 Use `group.scale` with zero replicas to close a fixed session, or leave
-it empty for 30 minutes. Set `dev_idle_seconds` in `group.create` or
+it empty for 30 minutes. `group.scale` closes an empty session at once. One
+with players, a reserved seat or a waiting match command stays until it has
+been empty that long. Set `dev_idle_seconds` in `group.create` or
 `group.scaling.set` to choose 1–86,400 seconds. Check `group.scaling.plan`
 for the reason and target. Capacity returns after the node confirms exit.
 Set the fixed count back to one to start again.

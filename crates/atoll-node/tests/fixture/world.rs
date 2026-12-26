@@ -61,11 +61,20 @@ pub(super) fn open(schema: Option<i64>, assignment: u64) -> io::Result<fs::File>
     }
 }
 
+/// Save from inside the world folder. The safe checkpoint reader refuses `..`
+/// and opens every folder of an absolute path from `/` on, which a confined
+/// development server may not. The fixture runs on one thread, so nothing else
+/// sees the other working directory.
 pub(super) fn save() -> io::Result<RuntimeOutcome> {
-    // The safe checkpoint reader walks each component without following
-    // links or accepting parent traversal. Resolve the fixture's ../data.
-    let directory = Path::new(WORLD).canonicalize()?;
-    let root = directory.as_path();
+    let generation_folder = env::current_dir()?;
+    env::set_current_dir(WORLD)?;
+    let saved = save_here();
+    env::set_current_dir(generation_folder)?;
+    saved
+}
+
+fn save_here() -> io::Result<RuntimeOutcome> {
+    let root = Path::new(".");
     let generation = generation(root)?;
     let digest = live_world_digest(root).map_err(io::Error::other)?;
     let snapshot = root.join(".atoll/checkpoints").join(&digest);
