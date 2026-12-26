@@ -144,12 +144,25 @@ credentials have different audiences. A staff session travels in the
 `{"namespace":"build"}`. Omit it for global administration. An unrecognized
 or out-of-scope credential never falls back to local access.
 
-The agent operations `node.enroll`, `node.assignments`, `node.artifact`,
+The agent operations `node.enroll`, `node.assignments`, `node.artifact`, `node.secrets`,
 `node.report` and `node.heartbeat` require a dedicated node bearer and the
 exact network in `X-Atoll-Scope`. Bind the non-secret credential IDs with
 `node.register` as described in the [node guide](../../crates/atoll-node/README.md).
 The host rejects node bearers on all other HTTP routes, including discovery.
 Operators inspect samples with `node.health` under `network.read`.
+
+`node.secrets` uses the `node.assignments` grant. It accepts only the network,
+node, instance and generation of a preparing assignment. Control resolves
+the pinned template, group and deployment environment, audits the handoff
+and sends the values once per request over the private node connection.
+A retry across a rotation requires a fresh generation. The operation is
+unavailable to MCP and Tern. `secret.set`, `secret.delete` and `secret.list`
+return only metadata. See [service secrets](../guide/make-a-game.md#give-a-game-a-service-secret).
+
+Use `token.list` to find the ID of an active delegation you issued.
+From an installation-wide staff session with `auth.tokens`, plan and confirm
+`token.rotate` with `token_id`. Capture the replacement bearer on apply.
+The old bearer immediately stops working. A retry cannot recover the new one.
 
 Only `POST /v1/operations/auth.login` accepts an anonymous management invocation.
 Plan with the handle, password and optional second factor in `input`, then

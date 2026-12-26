@@ -275,6 +275,18 @@ approvals given before the upgrade. Look through them with
 `menu.actions.list` and take back with `menu.actions.revoke` what players
 should not start there.
 
+### After the upgrade: bind old service secrets to a network
+
+An installation-wide `secret.list` shows `network_id` as `null` for older
+credentials and ones set before the first network existed. No server gets
+these entries. [Set the credential again](make-a-game.md#give-a-game-a-service-secret)
+in its intended network, then remove the old entry with `secret.delete`
+from the installation scope using `"unbound": true` and no `network_id`.
+When several networks exist, select one for each change.
+
+The store holds ciphertext. Keep the control host's separate `secrets.key`
+with the protected backup. Restoring the store alone leaves values unreadable.
+
 ### Store versions and migrations
 
 | Check | What happens |
