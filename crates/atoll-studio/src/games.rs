@@ -292,6 +292,14 @@ fn lines(changes: &Value) -> Vec<String> {
         match value {
             // The manifest is for machines. Its digest stands for it.
             _ if name == "manifest" => {}
+            Value::Bool(on) if name == "dynamic_light" => lines.push(
+                if *on {
+                    "Arena uses the map’s light"
+                } else {
+                    "Arena stays bright"
+                }
+                .into(),
+            ),
             Value::Array(rows) => {
                 lines.extend(rows.iter().map(|row| format!("{name}: {}", text(row))))
             }
@@ -478,6 +486,12 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                     TextField { id: "game-name", label: "Name", value: current.name.clone(), required: true,
                         error: form::error_at(&problems.read(), "/name"),
                         on_edit: move |value| form.write().name = value }
+                    Select { id: "game-light-kind", label: "Light",
+                        value: if current.dynamic_light() { "map" } else { "bright" },
+                        options: vec![Choice::new("bright", "Always bright"), Choice::new("map", "As on the map")],
+                        hint: "This sets the light on Arena. Dev always uses the map’s light.".to_string(),
+                        on_select: move |value: String| form.write().set_dynamic_light(value == "map"),
+                    }
                     for section in current.sections(template.as_ref()) {
                         fieldset { key: "{section.title}", class: "ui-fieldset",
                             legend { "{section.title}" }

@@ -95,8 +95,13 @@ Map a host name to the group with `queue.settings.set`, as described in
 
 New development groups run the `dev` distro. Players in a match are in Survival
 there, as on an `arena` server, and nothing spawns unless the game does it.
-Outside a match they are in Creative. Redstone, water and light still
+Outside a match they are in Creative. Redstone, water and light can
 [differ from an arena](../architecture/distros.md#development-sessions).
+
+For dark rooms and lamps that light up when the game changes a block, choose
+**Light → As on the map** in Studio or set `"dynamic_light": true` in the
+`values` of `game.scaffold`. Test and deploy the game again. Arena defaults
+to **Always bright**. Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
 
 The scaffolder refuses to deploy when the environment `dev` is marked as
 production. An idle server stops after 30 minutes by default. To try the game again, use `group.scale` with

@@ -16105,6 +16105,11 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "default": false,
+                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {
@@ -17713,6 +17718,11 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "default": false,
+                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {
@@ -17804,6 +17814,7 @@
           "values": {
             "$ref": "#/components/schemas/game.scaffold.Input/$defs/Values",
             "default": {
+              "dynamic_light": false,
               "kits": {},
               "markers": {},
               "numbers": {},
@@ -18562,6 +18573,11 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "default": false,
+                "description": "Use the map's light and follow block changes. Arena defaults to full brightness.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {

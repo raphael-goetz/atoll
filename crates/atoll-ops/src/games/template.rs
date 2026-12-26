@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use atoll_control::DYNAMIC_LIGHT_CAPABILITY;
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
@@ -90,6 +91,8 @@ pub enum Marker {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Values {
+    /// Use the map's light and follow block changes. Arena defaults to full brightness.
+    pub dynamic_light: bool,
     /// Most players of a game without teams.
     pub players: Option<u32>,
     /// Seats of each team.
@@ -451,6 +454,7 @@ impl Template {
     pub fn resolve(self, input: &Values) -> Result<Values, Vec<Issue>> {
         let info = self.info();
         let mut values = info.values;
+        values.dynamic_light = input.dynamic_light;
         let mut issues = Vec::new();
 
         if let Some(players) = input.players {
@@ -585,13 +589,24 @@ impl Template {
         )
     }
 
-    /// Declared integer settings of the definition and their chosen values.
+    /// Declared settings of the definition and their chosen values.
     pub(super) fn settings(
         self,
         values: &Values,
     ) -> (BTreeMap<String, Setting>, BTreeMap<String, SettingInput>) {
         let mut schema = BTreeMap::new();
         let mut chosen = BTreeMap::new();
+        // A default makes the addition compatible with existing game definitions.
+        schema.insert(
+            DYNAMIC_LIGHT_CAPABILITY.into(),
+            Setting::Boolean {
+                default: Some(false),
+            },
+        );
+        chosen.insert(
+            DYNAMIC_LIGHT_CAPABILITY.into(),
+            SettingInput::Boolean(values.dynamic_light),
+        );
         for n in self.numbers() {
             schema.insert(
                 n.name.to_owned(),

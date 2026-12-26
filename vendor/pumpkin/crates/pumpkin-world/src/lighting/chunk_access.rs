@@ -7,6 +7,8 @@ use crate::level::Level;
 #[cfg(feature = "dynamic-light")]
 use crate::lighting::engine::LightProvider;
 #[cfg(feature = "dynamic-light")]
+use crate::lighting::runtime::LightUpdates;
+#[cfg(feature = "dynamic-light")]
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -50,6 +52,8 @@ pub(super) struct ChunkCursor<'a> {
     /// Vanilla `LightEngine.getChunk` keeps the last two chunks: a flood along a border
     /// alternates between two, and a single slot would miss on every step. Most recent first.
     memo: [ChunkMemo; 2],
+    #[cfg(feature = "dynamic-light")]
+    pub(super) changes: LightUpdates,
 }
 
 impl<'a> ChunkCursor<'a> {
@@ -57,6 +61,8 @@ impl<'a> ChunkCursor<'a> {
         Self {
             level,
             memo: [None, None],
+            #[cfg(feature = "dynamic-light")]
+            changes: LightUpdates::with_hasher(rustc_hash::FxBuildHasher),
         }
     }
 
@@ -109,13 +115,35 @@ impl<'a> ChunkCursor<'a> {
     }
 
     pub(super) fn set_sky_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.resolve(pos)
-            .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, false))
+        self.set_light(pos, light_level, false)
     }
 
     pub(super) fn set_block_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.resolve(pos)
-            .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, true))
+        self.set_light(pos, light_level, true)
+    }
+
+    fn set_light(&mut self, pos: &BlockPos, light_level: u8, block_light: bool) -> bool {
+        let Some((chunk, cell)) = self.resolve(pos) else {
+            return false;
+        };
+        if !Self::write_light_at(chunk, cell, light_level, block_light) {
+            return false;
+        }
+        #[cfg(feature = "dynamic-light")]
+        self.record_change(pos, cell, block_light);
+        true
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    pub(super) fn record_change(&mut self, pos: &BlockPos, cell: VerticalInChunk, block: bool) {
+        if let VerticalInChunk::Inside { section_index, .. } = cell {
+            let sections = self.changes.entry(pos.chunk_position()).or_default();
+            if block {
+                sections.block.insert(section_index);
+            } else {
+                sections.sky.insert(section_index);
+            }
+        }
     }
 
     #[cfg(feature = "dynamic-light")]

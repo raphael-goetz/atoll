@@ -92,6 +92,15 @@ fn capabilities(
 // exact placeholder for static profiles. Explicit maps and other paths keep
 // their normal validation, as do requests to generate or persist terrain.
 fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequirements) {
+    // The deployment pins lighting for the life of this process. Standalone
+    // servers can make the same choice in [server.capabilities].
+    if config.arena.is_some()
+        && required
+            .required_capabilities
+            .contains(atoll_control::DYNAMIC_LIGHT_CAPABILITY)
+    {
+        config.capabilities.dynamic_light = true;
+    }
     let storage = &mut config.storage;
     if (matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
         || (config.distro == Some(Distro::Dev) && config.arena.is_some()))
@@ -861,6 +870,27 @@ mod tests {
             config.validate()?;
             let enabled = capabilities(&config, &required, false)?;
             assert!(!enabled.contains("generation") && !enabled.contains("saving"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn managed_arena_light_is_an_opt_in_even_without_a_game() -> Result<()> {
+        let required = RuntimeRequirements {
+            required_capabilities: [atoll_control::DYNAMIC_LIGHT_CAPABILITY.into()].into(),
+            ..Default::default()
+        };
+        let mut config = rendered_static(Distro::Arena);
+        assert!(!config.capabilities.dynamic_light);
+        resolve_disposable_world(&mut config, &required);
+        assert!(config.capabilities.dynamic_light);
+        assert_eq!(config.workers.generation, 0);
+        if atoll_pumpkin::compiled_capabilities().contains("dynamic_light") {
+            config.validate()?;
+            assert!(capabilities(&config, &required, false)?.contains("dynamic_light"));
+        } else {
+            let message = config.validate().unwrap_err().to_string();
+            assert!(message.contains("map lighting"), "{message}");
         }
         Ok(())
     }

@@ -564,6 +564,7 @@ impl Mutation for Scaffold {
                 changes: json!({
                     "game": input.key,
                     "new": known.is_none(),
+                    "dynamic_light": staged.values.dynamic_light,
                     "install_schemas": install,
                     "entries": manifest.entries.keys()
                         .cloned()

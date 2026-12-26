@@ -11,6 +11,7 @@ use crate::{Bot, BotError, BotEvent, PROTOCOL_VERSION, session::Change};
 const _: () = assert!(PROTOCOL_VERSION == 779);
 const BLOCK_CHANGED_ACK: i32 = 5;
 const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
+const LIGHT_UPDATE: i32 = atoll_wire::blocks::LIGHT_UPDATE;
 const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
 const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
 const SOUND: i32 = 120;
@@ -40,6 +41,10 @@ pub(super) fn observe(
                 packet: bytes.into(),
             })
         }
+        LIGHT_UPDATE if chunks => Some(BotEvent::LightUpdate {
+            position: [read_varint(&mut body)?, read_varint(&mut body)?],
+            packet: bytes.into(),
+        }),
         BLOCK_UPDATE if blocks => {
             let (position, state) = atoll_wire::blocks::decode_block_update(body)?;
             Some(BotEvent::BlocksChanged {
@@ -107,6 +112,24 @@ fn target([x, y, z]: [i32; 3]) -> Result<[u8; 8], WireError> {
     )
 }
 
+impl BotEvent {
+    /// Sample an absolute overworld position in this event, given the bottom Y
+    /// (normally -64). A missing value leaves the previous level unchanged.
+    /// Events for other chunks and events without light yield two missing values.
+    pub fn light_at(
+        &self,
+        position: [i32; 3],
+        min_y: i32,
+    ) -> Result<crate::LightSample, WireError> {
+        match self {
+            Self::Chunk { packet, .. } | Self::LightUpdate { packet, .. } => {
+                crate::LightSample::decode(packet, position, min_y)
+            }
+            _ => Ok(crate::LightSample::default()),
+        }
+    }
+}
+
 impl Bot {
     /// Start and finish mining the top face using two consecutive action sequences.
     /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2,
@@ -166,5 +189,32 @@ impl Bot {
             Change::Move { from, to },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_updates_follow_chunk_observation() -> Result<(), WireError> {
+        let mut packet = vec![];
+        for value in [LIGHT_UPDATE, -1, 2] {
+            write_varint(&mut packet, value)?;
+        }
+        // No arrays, explicit empty sky below the first 16-block boundary.
+        packet.extend([0, 0, 1, 2, 0, 0, 0]);
+        assert!(observe(&packet, false, true)?.is_none());
+        let event = observe(&packet, true, true)?.unwrap();
+        assert!(matches!(
+            event,
+            BotEvent::LightUpdate {
+                position: [-1, 2],
+                ..
+            }
+        ));
+        let sample = event.light_at([-1, -64, 32], -64)?;
+        assert_eq!((sample.sky, sample.block), (Some(0), None));
+        Ok(())
     }
 }

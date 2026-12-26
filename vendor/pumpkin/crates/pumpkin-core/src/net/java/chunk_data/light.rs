@@ -35,6 +35,39 @@ pub fn light_data_from_chunk(
     Ok(light_data(&light, has_skylight))
 }
 
+/// A client already holding this chunk retains every layer omitted from the update.
+/// In particular a section that became open sky needs an explicit array of 15s here.
+#[cfg(feature = "dynamic-light")]
+pub(crate) fn changed_light_packet(
+    chunk: &ChunkData,
+    changed: &pumpkin_world::lighting::runtime::ChangedLightSections,
+) -> Result<CLightUpdate, WritingError> {
+    let light = chunk
+        .light_engine
+        .lock()
+        .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
+    let mut sky = LayerMasks::default();
+    let mut block = LayerMasks::default();
+    for &index in &changed.sky {
+        let section = light
+            .sky_light
+            .get(index)
+            .ok_or_else(|| WritingError::Message("Updated sky light section is missing".into()))?;
+        sky.section(index + 1, section);
+    }
+    for &index in &changed.block {
+        let section = light.block_light.get(index).ok_or_else(|| {
+            WritingError::Message("Updated block light section is missing".into())
+        })?;
+        block.section(index + 1, section);
+    }
+    Ok(CLightUpdate::new(
+        VarInt(chunk.x),
+        VarInt(chunk.z),
+        light_layers(sky, block),
+    ))
+}
+
 /// Chunk packets can write the light arrays directly while the light engine is locked.
 pub(super) fn write_chunk_light(
     chunk: &ChunkData,
@@ -53,6 +86,10 @@ pub(super) fn write_chunk_light(
 fn light_data<'a, A: From<&'a [u8]>>(light: &'a ChunkLight, has_skylight: bool) -> LightData<A> {
     let sky = sky_light_masks(&light.sky_light, has_skylight);
     let block = block_light_masks(&light.block_light);
+    light_layers(sky, block)
+}
+
+fn light_layers<'a, A: From<&'a [u8]>>(sky: LayerMasks<'a>, block: LayerMasks<'a>) -> LightData<A> {
     LightData {
         trust_edges: true,
         sky_light_mask: sky.mask,
@@ -223,6 +260,32 @@ mod tests {
         assert_eq!(masks.mask.as_u64(), 1 << 2);
         assert_eq!(masks.empty_mask.as_u64(), ((1u64 << 26) - 1) & !(1 << 2));
         assert!(masks.arrays[0].iter().all(|&b| b == 0x99));
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[test]
+    fn update_replaces_only_the_changed_layers_in_section_order() -> Result<(), WritingError> {
+        let chunk = ChunkData::empty(-1, 2);
+        let mut light = chunk.light_engine.lock().unwrap();
+        light.sky_light = vec![LightContainer::Empty(15); 4].into_boxed_slice();
+        light.block_light = [3, 9, 0, 15].map(LightContainer::Empty).into();
+        drop(light);
+        let mut changed = pumpkin_world::lighting::runtime::ChangedLightSections::default();
+        changed.sky.insert(0);
+        changed.block.extend([3, 2, 0, 3]);
+        let packet = changed_light_packet(&chunk, &changed)?;
+        assert_eq!((packet.chunk_x.0, packet.chunk_z.0), (-1, 2));
+        let data = packet.light_data;
+        assert_eq!(data.sky_light_mask.as_u64(), 0b10);
+        assert_eq!(data.empty_sky_light_mask.as_u64(), 0);
+        assert_eq!(data.sky_light_arrays, [vec![0xff; 2048]]);
+        assert_eq!(data.block_light_mask.as_u64(), 0b10010);
+        assert_eq!(data.empty_block_light_mask.as_u64(), 0b1000);
+        assert_eq!(
+            data.block_light_arrays,
+            [vec![0x33; 2048], vec![0xff; 2048]]
+        );
+        Ok(())
     }
 
     #[test]

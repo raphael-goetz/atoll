@@ -277,6 +277,71 @@ pub(crate) mod fixture {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg(feature = "dynamic-light")]
+    async fn arena_reuses_complete_light_and_repairs_partial_layers_before_ready()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        for (case, expected) in [
+            ("complete", 0),
+            ("block-only", 1),
+            ("missing-block", 2),
+            ("gaps", 3),
+        ] {
+            let source = directory.path().join(case);
+            let mut chunk = terrain();
+            let light = chunk
+                .light_engine
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            match case {
+                "block-only" => {
+                    // A generator supplied a nonuniform, approximate block layer.
+                    light.sky_light.fill(LightContainer::Empty(0));
+                    light.block_light[9].set(9, 0, 8, 2);
+                    chunk.light_populated.store(false, Ordering::Relaxed);
+                }
+                "missing-block" => {
+                    // An import retained the completion flag but lost the emitter's layer.
+                    light.block_light.fill(LightContainer::Empty(0));
+                }
+                "gaps" => {
+                    // Both layers survived around the emitter, but the section
+                    // below it was dropped during export.
+                    light.block_light[8] = LightContainer::Empty(0);
+                    light.sky_light[8] = LightContainer::Empty(0);
+                }
+                _ => {}
+            }
+            write_snapshot(&source, &chunk)?;
+            let id = server
+                .create_match(crate::MatchTemplate {
+                    map: case.into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot: Some(source),
+                })
+                .await?
+                .id;
+            let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+            let pos = pumpkin_util::math::position::BlockPos::new(9, 80, 8);
+            assert_eq!(world.get_block_light_level(&pos), Some(14), "{case}");
+            assert_eq!(world.get_sky_light_level(&pos), 15, "{case}");
+            let below = pumpkin_util::math::position::BlockPos::new(9, 79, 8);
+            assert_eq!(world.get_block_light_level(&below), Some(13), "{case}");
+            assert_eq!(world.get_sky_light_level(&below), 15, "{case}");
+            assert_eq!(server.subsystem_work().stored_relights, expected, "{case}");
+        }
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn refuse_unlit_snapshot_before_startup() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("published");

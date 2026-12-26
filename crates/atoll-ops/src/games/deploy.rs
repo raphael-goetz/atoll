@@ -213,6 +213,7 @@ impl Mutation for Deploy {
                     "game": input.key,
                     "group": format!("game-{}", input.key),
                     "environment": ENVIRONMENT,
+                    "dynamic_light": now.dynamic_light,
                     "requested_secrets": now.guest.secrets,
                     "secrets": input.secrets,
                     "component": {
@@ -282,8 +283,11 @@ impl Mutation for Deploy {
                 pack: None,
                 map: None,
                 world: WorldPolicy::ReadOnly,
-                // `game` already asks for a runtime with a game host.
-                required_capabilities: Default::default(),
+                required_capabilities: if now.dynamic_light {
+                    [atoll_control::DYNAMIC_LIGHT_CAPABILITY.into()].into()
+                } else {
+                    Default::default()
+                },
                 resources: ResourceProfile {
                     steady: resources(500, 512),
                     startup: resources(1_000, 1_024),

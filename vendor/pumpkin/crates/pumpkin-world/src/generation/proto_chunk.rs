@@ -645,7 +645,7 @@ impl ProtoChunk {
     }
 
     /// Copies block states and biomes of every section below `height`.
-    fn copy_sections_from(&mut self, section_data: &ChunkSections) {
+    pub(crate) fn copy_sections_from(&mut self, section_data: &ChunkSections) {
         let block_sections_guard = section_data
             .block_sections
             .read()

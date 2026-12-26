@@ -397,6 +397,7 @@ async fn every_template_makes_a_definition_without_problems() {
 
         let game = f.read("game.get", json!({"key": template})).await;
         assert_eq!(game["problems"], json!([]));
+        assert_eq!(game["values"]["dynamic_light"], false);
         assert_eq!(game["releasable"], false);
         assert_eq!(game["blocked_by"], "This game has not been tested");
 
@@ -500,6 +501,49 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     );
     let map = f.read("game.get", json!({"key":"manor"})).await;
     assert_eq!(map["problems"], json!([]));
+}
+
+#[tokio::test]
+async fn deployment_pins_the_light_of_the_tested_game_definition() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let hill = json!({"key": "hill"});
+    let written = f
+        .change("game.scaffold", capture(json!({"dynamic_light": true})))
+        .await;
+    let draft = &written["draft_id"];
+    let id = id_of(&written, "games:hill/game");
+    let entry = f.entry(draft, &id).await;
+    assert_eq!(entry["payload"]["settings"]["dynamic_light"], true);
+    assert_eq!(
+        entry["payload"]["settings_schema"]["dynamic_light"],
+        json!({"kind": "boolean", "default": false})
+    );
+    let game = f.read("game.get", hill.clone()).await;
+    assert_eq!(game["values"]["dynamic_light"], true);
+    f.test("hill").await;
+    let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
+    assert_eq!(plan["changes"]["dynamic_light"], true);
+    f.change("game.deploy", hill.clone()).await;
+    let game = f.read("game.get", hill.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+
+    // A Kraken edit supersedes the scaffold form and needs fresh evidence.
+    f.patch(draft, &id, "/settings/dynamic_light", json!(false))
+        .await;
+    let error = f.refused("game.deploy", hill.clone()).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    f.test("hill").await;
+    f.change("game.deploy", hill).await;
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    let revisions = &templates[0]["revisions"];
+    assert_eq!(
+        revisions["1"]["required_capabilities"],
+        json!(["dynamic_light"])
+    );
+    assert_eq!(revisions["2"]["required_capabilities"], json!([]));
 }
 
 #[tokio::test]

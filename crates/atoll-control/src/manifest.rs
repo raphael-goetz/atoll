@@ -16,6 +16,9 @@ use crate::invalid;
 /// Java 26.4.1, the engine pin in ADR-0003.
 pub const JAVA_PROTOCOL: u32 = 779;
 
+/// Match lighting that follows the map and subsequent block changes.
+pub const DYNAMIC_LIGHT_CAPABILITY: &str = "dynamic_light";
+
 /// Maximum number of credentials in one process bootstrap.
 pub const MAX_SERVICE_SECRETS: usize = 16;
 
@@ -212,6 +215,7 @@ impl GroupKind {
                 !matches!(self, Self::Proxy | Self::Limbo)
             }
             "games" => matches!(self, Self::Game | Self::Arena | Self::Dev),
+            DYNAMIC_LIGHT_CAPABILITY => matches!(self, Self::Arena | Self::Dev),
             "saving" | "generation" | "redstone" => {
                 matches!(self, Self::Build | Self::Survival | Self::Dev)
             }
@@ -225,7 +229,6 @@ impl GroupKind {
             | "items"
             | "block_ticks"
             | "fluids"
-            | "dynamic_light"
             | "daylight_cycle"
             | "weather_cycle" => self == Self::Dev,
             _ => false,
@@ -237,8 +240,16 @@ impl GroupKind {
         required: &BTreeSet<String>,
         path: &'static str,
     ) -> Result<(), ApiError> {
-        if let Some(index) = required.iter().position(|name| !self.supports(name)) {
+        if let Some((index, name)) = required
+            .iter()
+            .enumerate()
+            .find(|(_, name)| !self.supports(name))
+        {
             let mut error = ManifestError::MissingCapability.at(path);
+            if name == DYNAMIC_LIGHT_CAPABILITY {
+                error.message =
+                    "Choose Arena or Dev for match lighting that follows the map".into();
+            }
             error.details["index"] = json!(index);
             return Err(error);
         }
@@ -489,6 +500,29 @@ mod tests {
             "capacity": {"players": 16, "custom": {"teams": 4}}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_arena_without_a_game_can_request_map_lighting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        template
+            .required_capabilities
+            .insert(DYNAMIC_LIGHT_CAPABILITY.into());
+        let error = template.check_profile().unwrap_err();
+        assert!(error.message.contains("match lighting"));
+        assert_eq!(error.field_paths(), ["manifest.required_capabilities"]);
+        template.distro = "arena".into();
+        template.capacity.matches = 1;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Arena);
+        let runtime = crate::RuntimeRequirements::from(&template);
+        assert!(!runtime.game);
+        assert!(
+            runtime
+                .required_capabilities
+                .contains(DYNAMIC_LIGHT_CAPABILITY)
+        );
     }
 
     #[test]

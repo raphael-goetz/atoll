@@ -45,17 +45,20 @@ impl DynamicLightEngine {
         let Some((light_level, from_id)) = Self::increase_source(cursor, pos, entry, true) else {
             return;
         };
-        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
-            if let Some(new_light) = ChunkCursor::raise_light::<BlockLightProvider>(
+        Self::for_each_neighbor(cursor, pos, true, |chunk, cell, neighbor_pos, dir| {
+            let Some(new_light) = ChunkCursor::raise_light::<BlockLightProvider>(
                 chunk,
                 cell,
                 from_id,
                 dir,
                 light_level,
-            ) && new_light > 1
-            {
+            ) else {
+                return false;
+            };
+            if new_light > 1 {
                 self.queue_block_light_increase(neighbor_pos, new_light);
             }
+            true
         });
     }
 
@@ -75,7 +78,7 @@ impl DynamicLightEngine {
         // This prevents positions that were intentionally set to 0 from propagating light
         if current_level == 0 && removed_light_level > 0 {
             // This position was already darkened, so propagate the darkness to neighbors
-            Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+            Self::for_each_neighbor(cursor, pos, true, |chunk, cell, neighbor_pos, dir| {
                 ChunkCursor::lower_light::<BlockLightProvider, _>(
                     chunk,
                     cell,
@@ -100,7 +103,8 @@ impl DynamicLightEngine {
                         }
                         (Some(0), ())
                     },
-                );
+                )
+                .is_some_and(|(_, written)| written)
             });
         }
     }

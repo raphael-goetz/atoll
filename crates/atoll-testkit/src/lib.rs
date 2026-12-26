@@ -53,7 +53,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub use atoll_wire::{PROTOCOL_VERSION, serverbound::ChatMode};
+pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
@@ -88,7 +88,7 @@ pub struct BotOptions {
     pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
-    /// Include decoded chunk coordinates and the original packet in the event stream.
+    /// Include chunk and light update packets. Read levels with [`BotEvent::light_at`].
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
     /// Include block changes in the event stream without the terrain packets.
@@ -269,6 +269,13 @@ pub enum BotEvent {
     ChunkBatchFinished,
     /// A complete terrain and lighting packet, when requested in the bot options.
     Chunk {
+        /// Chunk coordinates in the dimension.
+        position: [i32; 2],
+        /// Packet ID and payload, without framing or compression.
+        packet: std::sync::Arc<[u8]>,
+    },
+    /// Changed light layers, when chunk observation is enabled.
+    LightUpdate {
         /// Chunk coordinates in the dimension.
         position: [i32; 2],
         /// Packet ID and payload, without framing or compression.

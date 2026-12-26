@@ -42,7 +42,7 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Redstone | `redstone` | Absent | Absent | Off | On | On | Restart |
 | Scheduled, random and block entity ticks | `block-ticks` | Absent | Absent | Off | On | On | Restart |
 | Flowing fluids | `fluids` | Absent | Absent | Off | On | On | Restart |
-| Dynamic lighting | `dynamic-light` | Absent | Absent | On | On | On | Restart |
+| Dynamic lighting | `dynamic-light` | Absent | Off | On | On | On | Restart |
 | Built-in commands and datapack functions | Always | Off | Off | On | On | On | Restart |
 | View distance in chunks | Always | 6 | 6 | 10 | 8 | 6 | Restart |
 | Simulation distance in chunks | Always | 3 | 4 | 4 | 6 | 4 | **Live** |
@@ -57,8 +57,9 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Game components with explicit host imports | Managed match host | Absent | Supported | Absent | Absent | Supported | Dev can reload |
 | Private outlines and tick profiling | Managed Dev | Absent | Absent | Absent | Absent | On request | Live |
 
-Lobby reads baked light from the published map. Arena retains uniform
-full brightness and hosts several matches, see [Hosting arena matches](#hosting-arena-matches). Automatic spawning controls natural,
+Lobby reads baked light from the published map. Arena hosts several matches
+and defaults to full brightness. Games can [use the map's light](#dynamic-lighting).
+Automatic spawning controls natural,
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
@@ -67,13 +68,14 @@ available when game commands are disabled. The
 answers `list` and `say`.
 
 The [server features](../../crates/atoll-server/Cargo.toml) select the
-[adapter features](../../crates/atoll-pumpkin/Cargo.toml). The static build
+[adapter features](../../crates/atoll-pumpkin/Cargo.toml). The Lobby build
 omits generation dispatch and its pools, the AI driver and goal registration,
 automatic spawners, optional redstone and fluid behaviors, tick dispatch,
 light propagation and the region write worker. It retains shared entity and
 chunk types, generator metadata, collision, region readers and temporary
-level initialization. Build includes the three optional environmental systems
-so builders can enable them independently, subject to the dependencies below.
+level initialization. Arena also includes light propagation. Build includes
+the three optional environmental systems so builders can enable them
+independently, subject to the dependencies below.
 All Atoll artifacts omit Pumpkin's native loader and watcher dependencies.
 Velocity forwarding replaces direct authentication when configured. The
 listener, authentication policy, MOTD and data directory require a restart.
@@ -178,8 +180,8 @@ overworld keeps the creative mode and the cycles of Dev.
 Some differences from Arena remain, because they are fixed per server.
 Redstone, scheduled block ticks and flowing fluids run on Dev, so a lamp
 switches, sand falls and water spreads where Arena leaves them still. Vanilla
-mobs that a game spawns have AI on Dev and stand still on Arena. Dark places
-are dark, while Arena is fully bright. The built-in commands work on Dev only.
+mobs that a game spawns have AI on Dev and stand still on Arena. Dev uses
+the map's light by default. The built-in commands work on Dev only.
 Neither profile saves players of a server with match slots. Test a game that
 depends on one of these on an `arena` server before you publish it.
 
@@ -356,7 +358,7 @@ Kept chunks cost memory until the match resets or closes. Each holds its block
 sections: about 4 KiB for every 16-block section that mixes block types, or
 8 KiB past 256 states, and almost nothing for a uniform section. Heightmaps
 add about 1 KiB, and block entities, scheduled ticks and entity records add
-their own data. The arena's full-bright light is dropped when a chunk unloads
+their own data. The default full-bright light is dropped when a chunk unloads
 and applied again when it loads. A chunk with four mixed sections therefore
 costs about 17 KiB, and 1,000 changed chunks about 17 MiB. Loaded chunks cost
 about 96 KiB more each for their full-bright light. No limit applies yet, so
@@ -450,6 +452,30 @@ same players. Bots see only their own bar, and a reset clears it in one
 match while the other can still remove its bar. A second test changes a
 block 40 chunks from spawn and schedules a tick in another untouched chunk.
 Both changes survive unloading and reloading until reset.
+
+### Dynamic lighting
+
+In Studio choose **Light → As on the map** for a game with dark rooms or
+working lamps. The default is **Always bright**. In `game.scaffold` set
+`values.dynamic_light` to `true`. The Boolean setting `dynamic_light` in the
+tested game definition makes `game.deploy` add `"dynamic_light"` to the
+manifest's `required_capabilities`. An Arena group without a game can add
+the same requirement directly. For a standalone Arena set `dynamic_light = true`
+under `[server.capabilities]`. Restart to change the setting for all match slots.
+
+With the default, Arena sends uniform level 15 in both layers and schedules
+no lighting work. With map lighting, the loader reuses populated sky and
+block light. When a layer is incomplete, it computes both layers from the
+chunk and its neighbours before players see it. This runs on the existing
+compute pool and leaves the snapshot alone. The client applies the game's
+time and weather to sky light. A roof blocks the sky even at noon.
+
+Each match propagates block changes on its own tick budget. Players watching
+the affected chunks receive changed light sections after the block updates.
+Large changes can take several ticks. Kept chunks retain their light, about
+2 KiB per nonuniform section per layer. Reset opens the original map again.
+See [P210–P212](../../vendor/PATCHES.md) and the
+[Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
 
@@ -711,6 +737,9 @@ with line tables. Use the results for comparison on this host. Release builds
 under load are measured in [Benchmarks per distro](benchmarks.md#server-distros).
 
 ### Specialized binaries
+
+The Arena measurement in this table predates the addition of `dynamic-light`
+to the specialized binary.
 
 | Distro | Disk size (MiB) | First launch (ms) | Warm startup (ms) | Idle RSS (MiB) |
 |---|---:|---:|---:|---:|

@@ -124,6 +124,14 @@ impl Form {
         *self = Self { key, ..next };
     }
 
+    pub(super) fn dynamic_light(&self) -> bool {
+        self.values["dynamic_light"] == true
+    }
+
+    pub(super) fn set_dynamic_light(&mut self, enabled: bool) {
+        self.values["dynamic_light"] = Value::Bool(enabled);
+    }
+
     fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
         let kind = if path.ends_with("/item") {
             Kind::Text
@@ -446,6 +454,17 @@ mod tests {
             form.input().unwrap()["values"]["numbers"]["hide_seconds"],
             60
         );
+    }
+
+    #[test]
+    fn older_games_start_bright_and_light_is_saved_as_a_switch() {
+        let mut form = form();
+        assert!(!form.dynamic_light());
+        form.set_dynamic_light(true);
+        assert!(form.dynamic_light());
+        assert_eq!(form.input().unwrap()["values"]["dynamic_light"], true);
+        form.set_dynamic_light(false);
+        assert_eq!(form.input().unwrap()["values"]["dynamic_light"], false);
     }
 
     #[test]

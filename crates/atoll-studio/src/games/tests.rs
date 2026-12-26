@@ -45,6 +45,10 @@ async fn the_form_shows_the_template_and_leads_to_a_field_that_needs_repair() {
     }
     assert!(html.contains("Add an item to the kit of red"));
     assert!(html.contains("Remove the last item of the kit of blue"));
+    assert!(html.contains("Always bright") && html.contains("As on the map"));
+    interact(&mut dom, "game-light-kind", Some("map"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("value=\"map\" selected"), "{html}");
 
     interact(&mut dom, "game-key", Some("hill"));
     interact(&mut dom, "game-values-numbers-target", Some("many"));
