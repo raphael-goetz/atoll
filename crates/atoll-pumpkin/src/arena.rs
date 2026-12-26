@@ -185,6 +185,9 @@ pub enum ArenaError {
     /// Another reset of this match is still in progress.
     #[error("match is resetting")]
     Busy,
+    /// The assigned game could not start a round.
+    #[error("the match game could not start a round")]
+    StartRefused,
     /// A signed admission owns this player's placement until the socket closes.
     #[error("player has a managed placement")]
     Managed,
@@ -373,9 +376,13 @@ impl Arena {
     }
 
     pub(crate) fn world(&self, id: MatchId) -> Result<Arc<World>, ArenaError> {
+        self.world_generation(id).map(|(_, world)| world)
+    }
+
+    pub(crate) fn world_generation(&self, id: MatchId) -> Result<(u64, Arc<World>), ArenaError> {
         lock(&self.matches)
             .get(&id)
-            .map(|entry| Arc::clone(&entry.world))
+            .map(|entry| (entry.resets, Arc::clone(&entry.world)))
             .ok_or(ArenaError::UnknownMatch)
     }
 
@@ -724,13 +731,26 @@ impl RunningEngine {
 
     /// Mark a ready match as running. The host owns the round from here.
     pub fn start_match(&self, id: MatchId) -> Result<MatchInfo, ArenaError> {
+        self.start_match_if(id, |_| true)
+    }
+
+    /// Start only if the host accepts this world generation. The callback
+    /// runs with the arena locked and must not call back into the arena.
+    pub fn start_match_if(
+        &self,
+        id: MatchId,
+        start: impl FnOnce(u64) -> bool,
+    ) -> Result<MatchInfo, ArenaError> {
         let arena = self.arena()?;
         let mut matches = lock(&arena.matches);
         let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
-        match entry.state {
-            MatchState::Resetting => return Err(ArenaError::Busy),
-            MatchState::Ready | MatchState::Running => entry.state = MatchState::Running,
+        if entry.state == MatchState::Resetting {
+            return Err(ArenaError::Busy);
         }
+        if !start(entry.resets) {
+            return Err(ArenaError::StartRefused);
+        }
+        entry.state = MatchState::Running;
         Ok(arena.info(id, entry))
     }
 

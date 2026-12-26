@@ -389,10 +389,11 @@ async fn host_round(
             let limit = (expected * 2 + Duration::from_secs(60)).min(PLAY);
             let deadline = Instant::now() + limit;
             let steps = play(&mut players, scenario, manifest, deadline).await;
-            // The last message can arrive before the round is sealed.
+            // The last message can arrive before the round is sealed and saved.
             while steps.is_ok()
                 && status() == MatchStatus::Running
-                && games.with(id, |game| game.round_active()) == Some(true)
+                && (games.with(id, |game| game.round_active()) == Some(true)
+                    || games.pending_results() != 0)
                 && Instant::now() < deadline
             {
                 sleep(POLL).await;
@@ -432,6 +433,9 @@ fn verdict(results: &Path, scenario: &Scenario, limit: Duration, log: &Log) -> R
             limit: Some(format!("time: {} seconds", limit.as_secs())),
         });
     };
+    if record.outcome != atoll_control::RoundEnd::Finished {
+        return fault("the objective round was aborted");
+    }
     let winner = record.winner.as_deref();
     let shown = winner.unwrap_or("nobody");
     log.note(MomentKind::Transition, &format!("round ended, {shown} won"));
@@ -602,4 +606,50 @@ async fn play(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_game_host::{RoundOutcome, RoundRecord, RoundResult};
+    use atoll_server::games::ResultFiles;
+
+    #[test]
+    fn an_aborted_objective_cannot_pass_with_the_expected_winner() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let scenario = Scenario {
+            players: 1,
+            steps: vec![],
+            expect: Expect::Winner {
+                name: Some("red".into()),
+            },
+            failure: vec![],
+        };
+        let mut round = RoundRecord {
+            sealed_at: None,
+            result_at: None,
+            sessions: vec![],
+            match_id: 1,
+            game: "fixture".into(),
+            version: "1".into(),
+            digest: "ab".repeat(32),
+            round: 1,
+            outcome: RoundOutcome::Aborted,
+            result: Some(RoundResult {
+                winner: Some("red".into()),
+                winner_player: None,
+                placements: vec![],
+                summary: String::new(),
+            }),
+            stats: Default::default(),
+        };
+        for outcome in [RoundOutcome::Aborted, RoundOutcome::Finished] {
+            round.outcome = outcome;
+            let record = ResultFiles::record(&round, (InstanceId::generate(), 1));
+            fs::write(dir.path().join("round.json"), serde_json::to_vec(&record)?)?;
+            let result = verdict(dir.path(), &scenario, PLAY, &Log::new());
+            assert_eq!(result.is_ok(), outcome == RoundOutcome::Finished);
+        }
+        Ok(())
+    }
 }

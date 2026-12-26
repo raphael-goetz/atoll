@@ -29,7 +29,25 @@ pub struct MatchPlayer {
 }
 
 impl TickContext<'_> {
-    fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+    /// Read the completed reset count and pin all match actions to that world.
+    /// A concurrent reset cannot redirect the rest of a batch.
+    pub fn pin_match(&self, id: MatchId) -> Option<(u64, Self)> {
+        let (generation, world) = self.arena?.world_generation(id).ok()?;
+        Some((
+            generation,
+            Self {
+                server: self.server,
+                arena: None,
+                pinned: Some((id, world)),
+                tick: self.tick,
+            },
+        ))
+    }
+
+    pub(super) fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+        if let Some((slot, world)) = &self.pinned {
+            return (*slot == id).then(|| Arc::clone(world));
+        }
         self.arena?.world(id).ok()
     }
 
