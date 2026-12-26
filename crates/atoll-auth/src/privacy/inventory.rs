@@ -17,7 +17,7 @@ const OTHER: &str = "
     __atoll.catalog __atoll.meta __atoll.migrations __atoll.outbox
     auth.audit_head auth.audit_pruned auth.audit_pruned_through
     auth.roles auth.role_names auth.agent_policy
-    privacy.policy privacy.next_sweep privacy.holds
+    privacy.policy privacy.next_sweep privacy.holds privacy.erasure_sequence
     backup.config backup.status backup.binding backup.suspended backup.unverified
     assistant.settings assistant.ledger moderation.assist.settings
     secrets.values discord.applications webhooks.cursor

@@ -28,10 +28,13 @@ mod tests;
 // but before sweeping expired exceptions and collecting private export files.
 pub(super) const CLEANUP: Table<(), ()> = Table::new("privacy.replay_cleanup", 1);
 
+const SEQUENCE: Table<(), u64> = Table::new("privacy.erasure_sequence", 1);
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
     version: u8,
+    sequence: u64,
     key_check: String,
     network: NetworkId,
     player: String,
@@ -51,7 +54,7 @@ fn player_digest(key: &ErasureKey, network: NetworkId, player: PlayerId) -> Stri
 fn decision(
     registry: &Registry,
     key: &ErasureKey,
-    tx: &impl ReadTransaction,
+    tx: &mut WriteTx,
     who: Target,
     job: JobId,
     limits: &Retention,
@@ -62,7 +65,15 @@ fn decision(
         .now
         .checked_add(days(limits.policy.backups))
         .ok_or_else(unavailable)?;
+    // Allocate and authenticate the order in the same commit as the erasure.
+    let sequence = tx
+        .get(SEQUENCE, &())?
+        .map_or(0, |row| row.value)
+        .checked_add(1)
+        .ok_or_else(unavailable)?;
+    tx.put(SEQUENCE, &(), &sequence, None)?;
     let mut rules = Rules {
+        sequence,
         version: 1,
         key_check: String::new(),
         network,
@@ -117,6 +128,7 @@ impl Rules {
     ) -> Result<String, ApiError> {
         let material = serde_json::to_string(&(
             self.version,
+            self.sequence,
             job,
             erased_at,
             expire_at,
@@ -235,7 +247,14 @@ impl Registry {
         let (mut pending, cleanup) = store.read(|tx| {
             let mut work = Vec::new();
             tx.visit(REPLAY, |id, row| {
-                work.push((row.value.erased_at, id));
+                let sequence = row
+                    .value
+                    .replay
+                    .as_ref()
+                    .and_then(|rules| rules.get("sequence"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                work.push((sequence, id));
                 Ok(())
             })?;
             Ok((work, tx.get(CLEANUP, &())?.is_some()))
@@ -249,7 +268,7 @@ impl Registry {
             .erasure_key()
             .map_err(|_| failed("the erasure key", 0, total))?;
         let mut applied = 0;
-        for (_, id) in pending {
+        for (sequence, id) in pending {
             let mut owner = "the decision";
             let committed = store
                 .write(|tx| {
@@ -261,6 +280,8 @@ impl Registry {
                     let rules: Rules =
                         serde_json::from_value(entry.replay.clone().ok_or_else(unavailable)?)?;
                     if rules.version != 1
+                        || rules.sequence != sequence
+                        || sequence <= tx.get(SEQUENCE, &())?.map_or(0, |r| r.value)
                         || rules.key_check
                             != rules.check(&key, job, entry.erased_at, entry.expire_at)?
                     {
@@ -306,6 +327,7 @@ impl Registry {
                     owner = "the audit log";
                     audit_replay(tx, job, rules.network, rules.reason)?;
                     owner = "the store commit";
+                    tx.put(SEQUENCE, &(), &sequence, None)?;
                     tx.put(CLEANUP, &(), &(), None)?;
                     tx.delete(REPLAY, &id, Some(row.version))?;
                     Ok(true)

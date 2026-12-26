@@ -175,8 +175,14 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
     let (_, elsewhere) = login(&source, NetworkId::generate(), 2, "Second");
     let restored = snapshot(&source, &root);
     let now = Timestamp::now();
-    let a = stage(&source, &restored, first, now.checked_sub(days(1)).unwrap());
-    let b = stage(&source, &restored, second, now);
+    // A backwards clock must not reverse the committed decisions.
+    let a = stage(&source, &restored, first, now);
+    let b = stage(
+        &source,
+        &restored,
+        second,
+        now.checked_sub(days(1)).unwrap(),
+    );
     let mut interrupted = Registry::default();
     // Fail after player and session deletion, just before publication.
     let last = interrupted
