@@ -326,6 +326,22 @@ struct PendingPortalTeleport {
     transition: portal::TeleportTransition,
 }
 
+/// Entities of the running world whose records a save put into a chunk that is not live.
+#[derive(Default)]
+struct Lent {
+    entities: FxHashSet<uuid::Uuid>,
+    /// Written by the save under way, which still has to flush them.
+    current: bool,
+}
+
+impl Lent {
+    fn holds(&self, record: &NbtCompound) -> bool {
+        record
+            .get_uuid("UUID")
+            .is_some_and(|id| self.entities.contains(&id))
+    }
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -409,7 +425,10 @@ pub struct World {
     /// Entities of the running world that a save wrote into a chunk that is not live. The
     /// world owns them, so their records only count until the next save or activation.
     /// Locked after the records of the chunk.
-    lent_records: std::sync::Mutex<FxHashMap<Vector2<i32>, FxHashSet<uuid::Uuid>>>,
+    lent_records: std::sync::Mutex<FxHashMap<Vector2<i32>, Lent>>,
+    /// Set before the last save. A chunk that hands its records to the world later would be
+    /// written without them.
+    closing: std::sync::atomic::AtomicBool,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -662,6 +681,7 @@ impl World {
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             lent_records: std::sync::Mutex::default(),
+            closing: std::sync::atomic::AtomicBool::new(false),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -1456,11 +1476,15 @@ impl World {
             if let Some(gone) = self.lent_records().remove(&pos)
                 && !live
             {
-                data.retain(|record| record.get_uuid("UUID").is_none_or(|id| !gone.contains(&id)));
+                data.retain(|record| !gone.holds(record));
             }
             if !live && !unloading && !records.is_empty() {
                 let ids = records.iter().filter_map(|record| record.get_uuid("UUID"));
-                self.lent_records().insert(pos, ids.collect());
+                let lent = Lent {
+                    entities: ids.collect(),
+                    current: true,
+                };
+                self.lent_records().insert(pos, lent);
             }
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
@@ -1472,9 +1496,7 @@ impl World {
         unsaved
     }
 
-    fn lent_records(
-        &self,
-    ) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, FxHashSet<uuid::Uuid>>> {
+    fn lent_records(&self) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, Lent>> {
         self.lent_records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6257,7 +6279,7 @@ impl World {
             return None;
         }
 
-        let entity_nbts = std::mem::take(&mut *data);
+        let mut entity_nbts = std::mem::take(&mut *data);
         // The world has these already, or somebody picked them up since they were saved.
         let lent = self
             .lent_records()
@@ -6265,10 +6287,7 @@ impl World {
             .unwrap_or_default();
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
-            if entity_nbt
-                .get_uuid("UUID")
-                .is_some_and(|id| lent.contains(&id))
-            {
+            if lent.holds(entity_nbt) {
                 continue;
             }
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
@@ -6304,6 +6323,11 @@ impl World {
         chunk.live.store(true, Ordering::Release);
         // An in-flight save may still need the dormant records or be flushing them.
         if self.dimension_data_save_lock.try_lock().is_err() {
+            // What an earlier save lent is out of date. If this save still finds these
+            // entities in the world, it writes them itself.
+            if !lent.current {
+                entity_nbts.retain(|record| !lent.holds(record));
+            }
             *data = entity_nbts;
         }
         Some(entities)
@@ -10508,6 +10532,9 @@ impl World {
         if !save_all_entities && arena.is_empty() {
             return Ok(());
         }
+        for lent in self.lent_records().values_mut() {
+            lent.current = false;
+        }
         let positions: FxHashSet<_> = arena.iter().copied().collect();
         let live_chunks = || -> FxHashSet<_> {
             if save_all_entities {
@@ -13178,6 +13205,58 @@ mod tests {
             matches!(&world.entities.load()[..], [entity] if entity.get_entity().entity_uuid == uuid)
         );
         assert!(world.activate_entity_chunk(&chunk).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// The next save has begun and has not reached the chunk when somebody comes near.
+    #[tokio::test]
+    async fn a_chunk_that_wakes_up_during_a_save_does_not_bring_back_an_entity_that_left()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = |world: &std::sync::Arc<super::World>| {
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::COW,
+            ));
+            world.spawn_entity_non_save(cow.clone());
+            cow
+        };
+        let (gone, stays) = (cow(&world), cow(&world));
+        let pos = gone.get_entity().chunk_pos.load();
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.level.spawn_entity_generation(pos);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let records = || chunk.data.lock().map_or(0, |records| records.len());
+
+        world.snapshot_entities(true, &[]).await?;
+        assert_eq!(records(), 2);
+        world.remove_entity(gone.as_ref());
+        {
+            let _next = world.dimension_data_save_lock.lock().await;
+            for lent in world.lent_records().values_mut() {
+                lent.current = false;
+            }
+            assert!(world.activate_entity_chunk(&chunk).is_some());
+            assert_eq!(records(), 0);
+            world.snapshot_entities(true, &[]).await?;
+        }
+        let saved: Vec<_> = chunk
+            .data
+            .lock()
+            .map_err(|_| "records")?
+            .iter()
+            .filter_map(|record| record.get_uuid("UUID"))
+            .collect();
+        assert_eq!(saved, [stays.get_entity().entity_uuid]);
         world.level.shutdown().await;
         Ok(())
     }
