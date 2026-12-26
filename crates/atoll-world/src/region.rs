@@ -9,13 +9,15 @@ use std::{
 };
 
 use atoll_store::{BlobId, BlobStore};
-use flate2::{Decompress, FlushDecompress, Status, bufread::GzDecoder};
+use flate2::{
+    Compression, Decompress, FlushDecompress, Status, bufread::GzDecoder, write::ZlibEncoder,
+};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::{xxh32::xxh32, xxh64::xxh64};
 
 use crate::{
     Result, WorldError,
-    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES},
+    chunk::{Chunk, ChunkKind, MAX_NBT_BYTES, without_identities},
     invalid,
 };
 
@@ -151,6 +153,16 @@ pub(crate) fn expand(path: &str, codec: u8, mut bytes: &[u8]) -> Result<Vec<u8>>
     decoded.ok_or_else(|| invalid(path, "corrupt or oversized compressed stream"))
 }
 
+mod privacy;
+
+struct Frame {
+    slot: u16,
+    compression: u8,
+    external: bool,
+    timestamp: u32,
+    payload: Vec<u8>,
+}
+
 impl RegionIndex {
     pub(crate) fn coordinates(&self, slot: u16) -> Result<[i32; 2]> {
         let [x, z] = self.region;
@@ -160,6 +172,9 @@ impl RegionIndex {
         Ok([x * 32 + i32::from(slot % 32), z * 32 + i32::from(slot / 32)])
     }
 
+    /// Read and check every chunk of a region file. In a `foreign` file, custom
+    /// items lose their identity. Returns whether there were any.
+    #[expect(clippy::too_many_arguments, reason = "one caller, all distinct")]
     pub(crate) fn read(
         &mut self,
         root: &Path,
@@ -168,6 +183,91 @@ impl RegionIndex {
         blobs: &BlobStore,
         remaining: &mut u64,
         sidecars: &mut BTreeSet<String>,
+        foreign: bool,
+    ) -> Result<bool> {
+        let mut slots = BTreeMap::new();
+        let mut reduced = false;
+        self.frames(root, path, sidecars, |frame| {
+            let Frame {
+                slot,
+                mut compression,
+                mut external,
+                timestamp,
+                mut payload,
+            } = frame;
+            let [x, z] = self.coordinates(slot)?;
+            let label = format!("{path}[{x},{z}]");
+            let mut nbt = expand(&label, compression, &payload)?;
+            *remaining = remaining
+                .checked_sub(nbt.len() as u64)
+                .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
+            if foreign {
+                // Entity documents may have a root without a name.
+                let named = self.kind != ChunkKind::Entities || nbt.starts_with(&[10, 0, 0]);
+                let clean = without_identities(&nbt, named).map_err(|source| WorldError::Nbt {
+                    path: label.clone(),
+                    source,
+                })?;
+                if let Some(clean) = clean {
+                    let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
+                    out.write_all(&clean)?;
+                    payload = out.finish()?;
+                    compression = 2;
+                    // Another compressor may need more than a region can hold.
+                    external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
+                    nbt = clean;
+                    reduced = true;
+                }
+            }
+            if self.native && nbt.starts_with(b"PCHK") {
+                if self.kind != ChunkKind::Terrain
+                    // Fixed header, heightmap count, four table counts,
+                    // section count and three trailing tick/entity counts.
+                    || nbt.len() < 54
+                    || nbt[4] != 4
+                    || be(&nbt[5..]) as i32 != crate::DATA_VERSION
+                    || be(&nbt[9..]) as i32 != x
+                    || be(&nbt[13..]) as i32 != z
+                {
+                    return Err(invalid(label, "incompatible native terrain record"));
+                }
+            } else {
+                if self.native {
+                    crate::chunk::check_native_nbt(&nbt).map_err(|source| WorldError::Nbt {
+                        path: label.clone(),
+                        source,
+                    })?;
+                }
+                Chunk::decode(nbt, x, z, version, self.kind)
+                    .into_data()
+                    .map_err(|source| WorldError::Nbt {
+                        path: label,
+                        source,
+                    })?;
+            }
+            slots.insert(
+                slot,
+                ChunkObject {
+                    blob: blobs.put(&payload)?,
+                    compression,
+                    external,
+                    timestamp,
+                },
+            );
+            Ok(())
+        })?;
+        self.slots.extend(slots);
+        Ok(reduced)
+    }
+
+    // Shared framing checks for map intake and private entity edits. The
+    // latter must never put an original private frame in the public blob store.
+    fn frames(
+        &self,
+        root: &Path,
+        path: &str,
+        sidecars: &mut BTreeSet<String>,
+        mut visit: impl FnMut(Frame) -> Result<()>,
     ) -> Result<()> {
         self.coordinates(0)?;
         let mut file = File::open(root.join(path))?;
@@ -260,6 +360,7 @@ impl RegionIndex {
                     if !sidecars.remove(&sidecar) {
                         return Err(invalid(sidecar, "missing external chunk"));
                     }
+                    crate::tree::regular(&root.join(&sidecar))?;
                     File::open(root.join(&sidecar))?
                         .take(MAX_NBT_BYTES as u64 + 1)
                         .read_to_end(&mut payload)?;
@@ -276,99 +377,109 @@ impl RegionIndex {
                     be(&header[SECTOR + usize::from(slot) * 4..]),
                 )
             };
-            let nbt = expand(&label, compression, &payload)?;
-            *remaining = remaining
-                .checked_sub(nbt.len() as u64)
-                .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
-            if self.native && nbt.starts_with(b"PCHK") {
-                if self.kind != ChunkKind::Terrain
-                    // Fixed header, heightmap count, four table counts,
-                    // section count and three trailing tick/entity counts.
-                    || nbt.len() < 54
-                    || nbt[4] != 4
-                    || be(&nbt[5..]) as i32 != crate::DATA_VERSION
-                    || be(&nbt[9..]) as i32 != x
-                    || be(&nbt[13..]) as i32 != z
-                {
-                    return Err(invalid(label, "incompatible native terrain record"));
-                }
-            } else {
-                if self.native {
-                    crate::chunk::check_native_nbt(&nbt).map_err(|source| WorldError::Nbt {
-                        path: label.clone(),
-                        source,
-                    })?;
-                }
-                Chunk::decode(nbt, x, z, version, self.kind)
-                    .into_data()
-                    .map_err(|source| WorldError::Nbt {
-                        path: label,
-                        source,
-                    })?;
-            }
-            self.slots.insert(
+            visit(Frame {
                 slot,
-                ChunkObject {
-                    blob: blobs.put(&payload)?,
-                    compression,
-                    external,
-                    timestamp,
-                },
-            );
+                compression,
+                external,
+                timestamp,
+                payload,
+            })?;
         }
         Ok(())
     }
 
     pub(crate) fn export(&self, blobs: &BlobStore, path: &Path) -> Result<()> {
         let mut file = File::create_new(path)?;
-        let mut header = if self.native {
+        let mut writer = RegionWriter::new(self, &mut file)?;
+        for (&slot, object) in &self.slots {
+            let frame = Frame {
+                slot,
+                compression: object.compression,
+                external: object.external,
+                timestamp: object.timestamp,
+                payload: blobs.get(object.blob)?,
+            };
+            let [x, z] = self.coordinates(slot)?;
+            if frame.external {
+                let sidecar = path.with_file_name(format!("c.{x}.{z}.mcc"));
+                File::create_new(sidecar)?.write_all(&frame.payload)?;
+            }
+            writer.append(&frame)?;
+        }
+        writer.finish()
+    }
+}
+
+// One slot at a time, shared by map export and the private region rewriter.
+struct RegionWriter<'a> {
+    file: &'a mut File,
+    header: Vec<u8>,
+    native: bool,
+    offset: usize,
+}
+
+impl<'a> RegionWriter<'a> {
+    fn new(index: &RegionIndex, file: &'a mut File) -> Result<Self> {
+        let header = if index.native {
             let mut h = vec![0; PUMP_HEADER];
             h[..8].copy_from_slice(PUMP_MAGIC);
-            h[8..12].copy_from_slice(&self.region[0].to_be_bytes());
-            h[12..16].copy_from_slice(&self.region[1].to_be_bytes());
+            h[8..12].copy_from_slice(&index.region[0].to_be_bytes());
+            h[12..16].copy_from_slice(&index.region[1].to_be_bytes());
             h
         } else {
             vec![0; HEADER]
         };
-        let sector = if self.native { PUMP_SECTOR } else { SECTOR };
-        let mut offset = header.len() / sector;
+        let sector = if index.native { PUMP_SECTOR } else { SECTOR };
+        let offset = header.len() / sector;
         file.seek(SeekFrom::Start(header.len() as u64))?;
-        for (&slot, object) in &self.slots {
-            let [x, z] = self.coordinates(slot)?;
-            let i = usize::from(slot);
-            let payload = blobs.get(object.blob)?;
-            let length = if self.native {
-                let j = PUMP_SECTOR + 8 * i;
-                header[j..j + 4].copy_from_slice(&(offset as u32).to_be_bytes());
-                header[j + 4..j + 8].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-                file.write_all(&payload)?;
-                payload.len()
+        Ok(Self {
+            file,
+            header,
+            native: index.native,
+            offset,
+        })
+    }
+
+    fn append(&mut self, frame: &Frame) -> Result<()> {
+        let i = usize::from(frame.slot);
+        let sector = if self.native { PUMP_SECTOR } else { SECTOR };
+        let length = if self.native {
+            let j = PUMP_SECTOR + 8 * i;
+            self.header[j..j + 4].copy_from_slice(&(self.offset as u32).to_be_bytes());
+            self.header[j + 4..j + 8].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+            self.file.write_all(&frame.payload)?;
+            frame.payload.len()
+        } else {
+            let size = if frame.external {
+                0
             } else {
-                let size = if object.external { 0 } else { payload.len() };
-                let sectors = (size + 5).div_ceil(SECTOR);
-                if sectors > 255 {
-                    return Err(invalid("region", "inline chunk too large"));
-                }
-                let location = ((offset as u32) << 8) | sectors as u32;
-                header[4 * i..4 * i + 4].copy_from_slice(&location.to_be_bytes());
-                header[SECTOR + 4 * i..SECTOR + 4 * i + 4]
-                    .copy_from_slice(&object.timestamp.to_be_bytes());
-                file.write_all(&(1 + size as u32).to_be_bytes())?;
-                file.write_all(&[object.compression | if object.external { 128 } else { 0 }])?;
-                if object.external {
-                    let sidecar = path.with_file_name(format!("c.{x}.{z}.mcc"));
-                    File::create_new(sidecar)?.write_all(&payload)?;
-                } else {
-                    file.write_all(&payload)?;
-                }
-                size + 5
+                frame.payload.len()
             };
-            let padding = length.next_multiple_of(sector) - length;
-            file.write_all(&[0; SECTOR][..padding])?;
-            offset += length.div_ceil(sector);
-        }
-        file.rewind()?;
-        file.write_all(&header)?;
+            let sectors = (size + 5).div_ceil(SECTOR);
+            if sectors > 255 {
+                return Err(invalid("region", "inline chunk too large"));
+            }
+            let location = ((self.offset as u32) << 8) | sectors as u32;
+            self.header[4 * i..4 * i + 4].copy_from_slice(&location.to_be_bytes());
+            self.header[SECTOR + 4 * i..SECTOR + 4 * i + 4]
+                .copy_from_slice(&frame.timestamp.to_be_bytes());
+            self.file.write_all(&(1 + size as u32).to_be_bytes())?;
+            self.file
+                .write_all(&[frame.compression | if frame.external { 128 } else { 0 }])?;
+            if !frame.external {
+                self.file.write_all(&frame.payload)?;
+            }
+            size + 5
+        };
+        let padding = length.next_multiple_of(sector) - length;
+        self.file.write_all(&[0; SECTOR][..padding])?;
+        self.offset += length.div_ceil(sector);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        self.file.rewind()?;
+        self.file.write_all(&self.header)?;
         Ok(())
     }
 }

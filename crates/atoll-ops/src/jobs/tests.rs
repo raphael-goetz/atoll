@@ -178,6 +178,27 @@ fn expire(store: &Store, id: JobId, staging: bool) {
 }
 
 #[tokio::test]
+async fn privacy_lease_renewal_never_extends_staging_or_revives_a_lost_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let job = submit(&registry(), &context(&store)).await;
+    let first = claim(&store).unwrap().unwrap();
+    let slot = || store.read(|tx| Ok(queue(tx)?.remove(0))).unwrap();
+    let before = slot();
+    let later = before.available_at.checked_sub(LEASE / 2).unwrap();
+    assert!(first.renew(&store, later).unwrap());
+    assert!(slot().available_at > before.available_at);
+    assert_eq!(slot().expires_at, before.expires_at);
+    expire(&store, job.job_id, false);
+    assert!(!first.renew(&store, Timestamp::now()).unwrap());
+    let replacement = claim(&store).unwrap().unwrap();
+    assert!(!first.renew(&store, Timestamp::now()).unwrap());
+    assert!(replacement.renew(&store, Timestamp::now()).unwrap());
+    expire(&store, job.job_id, true);
+    assert!(!replacement.renew(&store, Timestamp::now()).unwrap());
+}
+
+#[tokio::test]
 async fn progress_survives_reopening_and_abandoned_lease_is_fenced() {
     let dir = tempfile::tempdir().unwrap();
     let (job, abandoned) = {
@@ -303,7 +324,16 @@ async fn erasure_fences_other_work_and_does_not_restore_the_removed_owner() {
     claim
         .update(&store, |record, tx| {
             assert_eq!(expired_derived(tx, future)?, 2);
-            erase_derived(tx, player, Some(account), current.job_id)?;
+            erase_derived(
+                tx,
+                (
+                    atoll_types::NetworkId::generate(),
+                    atoll_types::PlayerId(Default::default()),
+                ),
+                player,
+                Some(account),
+                current.job_id,
+            )?;
             assert_eq!(expired_derived(tx, future)?, 1);
             assert_eq!(prune_derived(tx, future)?, 1);
             assert_eq!(prune_derived(tx, future)?, 0);
@@ -449,4 +479,43 @@ async fn stale_revision_or_failed_audit_cannot_publish() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn history_sweep_expires_private_replay_and_jobs_but_not_running_work() {
+    use crate::{Applied, jobs::HISTORY, privacy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = registry();
+    let ctx = context(&store);
+    let mut events = store.subscribe_from(0);
+    let job = submit(&registry, &ctx).await;
+    let applied = loop {
+        let event = events.recv().await.unwrap().unwrap();
+        if event.topic == Applied::TOPIC {
+            assert!(!event.payload.to_string().contains(&ctx.principal.id));
+            break serde_json::from_value::<Applied>(event.payload).unwrap();
+        }
+    };
+    assert!(applied.visible(&store, &ctx.principal).unwrap());
+    assert!(step(&registry, &store));
+    assert!(step(&registry, &store));
+    let cutoff = get(&registry, &ctx, job).await.updated_at;
+    let active = submit(&registry, &ctx).await;
+    store
+        .write(|tx| {
+            let count = privacy::expired_history(tx, cutoff)?;
+            // Both the completed job and its receipt are due.
+            assert!(count >= 2);
+            assert_eq!(privacy::prune_history(tx, cutoff)?, count);
+            assert_eq!(privacy::prune_history(tx, cutoff)?, 0);
+            assert!(tx.get(JOBS, &job.job_id)?.is_none());
+            assert!(tx.get(HISTORY, ctx.principal.id.as_str())?.is_none());
+            assert!(tx.get(STAGING, &active.job_id)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!applied.visible(&store, &ctx.principal).unwrap());
+    assert_eq!(get(&registry, &ctx, active).await.state, State::Queued);
 }

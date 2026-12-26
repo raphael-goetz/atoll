@@ -3,11 +3,16 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use atoll_store::{ReadTransaction, Store, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, players::PlayerRef};
+use atoll_store::{ReadTransaction, Store, Table, WriteTx};
+use atoll_types::{
+    AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp, players::PlayerRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use crate::hooks::privacy as webhooks;
+pub use atoll_world::privacy as maps;
 
 use crate::{
     Context, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
@@ -32,6 +37,16 @@ pub const DERIVED_TABLES: &[&str] = &[
 
 pub(crate) const ERASE_JOB: &str = "privacy.erase";
 pub(crate) const EXPORT_JOB: &str = "privacy.export";
+
+/// Durable handoff from a published erasure to the managed world writers.
+/// The receipt stays in progress while any server has not yet acknowledged it.
+pub const WORLD_ERASURES: Table<JobId, atoll_control::server_privacy::Erasure> =
+    Table::new("privacy.world_erasure", 1);
+
+/// Complete a published erasure after the last server has removed its data.
+pub fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<(), ApiError> {
+    crate::jobs::world_erased(tx, id, version)
+}
 
 pub(crate) struct Identities(Vec<String>);
 
@@ -68,10 +83,14 @@ impl Identities {
 /// Discover active or historic operations for the verified identities.
 pub fn has_activity(
     tx: &impl ReadTransaction,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
 ) -> Result<bool, ApiError> {
-    crate::jobs::has_activity(tx, &Identities::new(player, account))
+    let ids = Identities::new(player, account);
+    Ok(crate::jobs::has_activity(tx, &ids)?
+        || crate::mutation::has_receipt(tx, &ids)?
+        || crate::plans::has_activity(tx, &ids, game)?)
 }
 
 /// Return the subject's own job activity without private inputs, references,
@@ -95,17 +114,41 @@ pub fn prune_derived(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError
     crate::plans::expired(tx, now)?.prune(tx)
 }
 
+/// Count expired retry receipts and terminal jobs. Active leases have
+/// their own deadline and never expire via the history sweep.
+pub fn expired_history(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
+    Ok(crate::jobs::expired_history(tx, cutoff)?.len()
+        + crate::mutation::expired_receipts(tx, cutoff)?.len())
+}
+
+/// Remove old receipts, private event audiences and terminal job indexes.
+pub fn prune_history(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
+    Ok(crate::jobs::prune_history(tx, cutoff)? + crate::mutation::prune_receipts(tx, cutoff)?)
+}
+
+/// Jobs removed and other people's jobs cancelled by erasure. Only expose
+/// totals in the plan. Bind the identifiers to its private preconditions.
+pub fn affected_jobs(
+    tx: &impl ReadTransaction,
+    player: PlayerRef,
+    account: Option<AccountId>,
+    current: Option<JobId>,
+) -> Result<(Vec<JobId>, Vec<JobId>), ApiError> {
+    crate::jobs::erasure_jobs(tx, &Identities::new(player, account), current)
+}
+
 /// Remove private operation state in the final, audited erasure transaction.
 /// The caller supplies the verified identities and the current fenced job.
 /// A staff requester erasing another account keeps their own job receipt.
 pub fn erase_derived(
     tx: &mut WriteTx,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
     current: JobId,
 ) -> Result<(), ApiError> {
     let ids = Identities::new(player, account);
-    crate::plans::erase_derived(tx, &ids)?;
+    crate::plans::erase_derived(tx, &ids, game)?;
     crate::mutation::erase_receipts(tx, &ids)?;
     crate::jobs::erase_derived(tx, &ids, current)
 }
@@ -152,7 +195,13 @@ pub struct Download {
     pub archive_base64: String,
     /// Exclusive deadline, checked before each delivery.
     pub expires_at: Timestamp,
+    /// Trusted final check for this exact archive. Never sent to a client.
+    #[serde(skip)]
+    pub recheck: crate::ReadCheck,
 }
+
+/// The installation retention policy shared by the coordinator and chat operations.
+pub const POLICY: Table<(), Policy> = Table::new("privacy.policy", 1);
 
 /// Retention periods in whole days, except for short-lived downloads.
 /// These are operator settings, not a statement of legal requirements.
@@ -161,7 +210,16 @@ pub struct Download {
 pub struct Policy {
     /// Ordinary conversation history.
     pub messages: u32,
-    /// Separately captured private messages.
+    /// Support conversations after closure or inactivity.
+    #[serde(default = "support_days")]
+    pub support: u32,
+    /// Player statistics, placements and winner attribution.
+    #[serde(default = "result_days")]
+    pub game_results: u32,
+    /// Completed, cancelled and failed webhook deliveries.
+    #[serde(default = "delivery_days")]
+    pub webhooks: u32,
+    /// Separately captured private messages. Zero disables capture on all networks.
     pub private_messages: u32,
     /// Preserved evidence.
     pub evidence: u32,
@@ -179,10 +237,25 @@ pub struct Policy {
     pub backups: u32,
 }
 
+fn support_days() -> u32 {
+    180
+}
+
+fn result_days() -> u32 {
+    90
+}
+
+fn delivery_days() -> u32 {
+    30
+}
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             messages: 30,
+            support: support_days(),
+            game_results: result_days(),
+            webhooks: delivery_days(),
             private_messages: 7,
             evidence: 180,
             staff_notes: 90,
@@ -214,6 +287,9 @@ pub enum Grounds {
 pub struct Exception {
     /// Opaque review handle.
     pub id: ExceptionId,
+    /// Revision to present when releasing this hold.
+    #[serde(default)]
+    pub revision: u64,
     /// Registered data owner.
     pub source: String,
     /// Recorded basis for continued retention.
@@ -245,6 +321,8 @@ pub enum Change {
     Release {
         /// Exception under review.
         id: ExceptionId,
+        /// Hold revision shown on the review page.
+        expected_revision: u64,
     },
     /// Confirm ongoing protection and set the next review.
     Renew {
@@ -264,6 +342,8 @@ pub struct Inspect {}
 
 /// Trusted callbacks installed by the authority that owns the data inventory.
 pub trait Service: Send + Sync + 'static {
+    /// Lease the reviewed installation before entering a writer.
+    fn prepare(&self, ctx: &Context) -> Result<Context, ApiError>;
     /// Validate ownership, policy and the scope of the requested job.
     fn preview(
         &self,
@@ -337,6 +417,10 @@ impl<S: Service, const ERASE: bool> Operation for Job<S, ERASE> {
 impl<S: Service, const ERASE: bool> JobOperation for Job<S, ERASE> {
     const PRIVATE_REVIEW: bool = !ERASE;
 
+    fn prepare_review(&self, ctx: &Context, _: &Request) -> Result<Context, ApiError> {
+        self.0.prepare(ctx).map_err(retry_storage)
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -368,7 +452,8 @@ impl<S: Service, const ERASE: bool> JobOperation for Job<S, ERASE> {
 }
 
 macro_rules! query {
-    ($name:ident, $op:literal, $grant:literal, $summary:literal, $method:ident, $input:ty, $output:ty) => {
+    ($name:ident, $op:literal, $grant:literal, $summary:literal, $method:ident, $input:ty, $output:ty
+     $(, $check:item)?) => {
         struct $name<S>(Arc<S>);
         impl<S: Service> Operation for $name<S> {
             type Input = $input;
@@ -381,6 +466,8 @@ macro_rules! query {
             const IDEMPOTENT: bool = true;
         }
         impl<S: Service> ReadOperation for $name<S> {
+            $($check)?
+
             async fn execute(&self, ctx: &Context, input: $input) -> Result<$output, ApiError> {
                 let (service, ctx) = (self.0.clone(), ctx.clone());
                 tokio::task::spawn_blocking(move || service.$method(&ctx, input))
@@ -398,7 +485,10 @@ query!(
     "Download your unexpired export by job reference",
     download,
     JobRef,
-    Download
+    Download,
+    fn read_check(download: &Download) -> Option<crate::ReadCheck> {
+        Some(download.recheck.clone())
+    }
 );
 query!(
     Retention,

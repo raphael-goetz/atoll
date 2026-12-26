@@ -35,6 +35,17 @@ pub(crate) async fn provision_with_artifacts(
     capabilities: &[&str],
     artifacts: BTreeMap<String, BlobId>,
 ) -> Result<Pin> {
+    provision_for(store, network, data, capabilities, artifacts, "hub").await
+}
+
+pub(crate) async fn provision_for(
+    store: Store,
+    network: NetworkId,
+    data: &Path,
+    capabilities: &[&str],
+    artifacts: BTreeMap<String, BlobId>,
+    consumer: &str,
+) -> Result<Pin> {
     let cms = Kraken::new(store, network);
     cms.register_builtins(&BindingCatalog::default())?;
     let entry = cms.create(
@@ -54,7 +65,7 @@ pub(crate) async fn provision_with_artifacts(
         draft.edit_version,
         &[DraftEdit::Pin(entry.reference())],
     )?;
-    let mut grant = Grant::new("hub", ConsumerKind::Server, "dev").allow_schema(MESSAGE);
+    let mut grant = Grant::new(consumer, ConsumerKind::Server, "dev").allow_schema(MESSAGE);
     for name in artifacts.keys() {
         grant = grant.allow_artifact(name);
     }

@@ -173,6 +173,13 @@ fn expired(delivery: &Delivery, now: Timestamp) -> bool {
         .is_some_and(|age| age >= MAX_AGE)
 }
 
+// An inactive destination does not run through claim(), even when the
+// retry window has ended. A clock jump past the durable lease must never
+// discard a POST that is still live in this process.
+pub(super) fn abandoned(key: &DeliveryKey, delivery: &Delivery, now: Timestamp) -> bool {
+    expired(delivery, now) && LIVE.lock().is_ok_and(|live| !live.contains(key))
+}
+
 fn alert(
     tx: &mut WriteTx,
     audit: &dyn AuditSink,

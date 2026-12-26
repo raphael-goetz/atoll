@@ -154,7 +154,7 @@ async fn admins_run_backups_and_only_owners_change_where_they_go() {
             tx.put(
                 ERASURES,
                 "job_fixture",
-                &json!({"subject": "00", "erased_at": at(7300), "expire_at": at(7300 + 3600)}),
+                &json!({"subject": atoll_store::BlobId::digest(b"fixture"), "erased_at": at(7300), "expire_at": at(7300 + 3600)}),
                 Some(0),
             )
             .map(drop)
@@ -280,7 +280,7 @@ fn erased(store: &Store, at: u64, deadline: u64) {
             tx.put(
                 ERASURES,
                 "job_fixture",
-                &json!({"subject": "00", "erased_at": instant(at), "expire_at": instant(deadline)}),
+                &json!({"subject": atoll_store::BlobId::digest(b"fixture"), "erased_at": instant(at), "expire_at": instant(deadline)}),
                 Some(0),
             )
             .map(drop)
@@ -1080,5 +1080,115 @@ async fn backups_can_be_switched_off_while_the_repository_is_missing() {
     assert_eq!(after, before);
 }
 
+#[tokio::test]
+async fn expiry_uses_the_generations_present_at_erasure_and_records_a_failed_deadline() {
+    use atoll_ops::backups::{erasure_settled, prepare_erasure, tick};
+    use atoll_store::backup::Erasure;
+    const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
+
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    host.change(
+        &owner,
+        "backup.configure",
+        json!({
+            "repository":path, "recipient":key.recipient().to_string(), "enabled":false
+        }),
+    )
+    .await
+    .unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let now = unix_now();
+    let backup = |created_at| {
+        host.store
+            .backup(
+                &repo,
+                &BackupOptions {
+                    dedup_key: [1; 32].into(),
+                    max_bytes: None,
+                    created_at: Some(created_at),
+                },
+            )
+            .unwrap()
+    };
+    let old = backup(now + 3600);
+    let id = "fixture";
+    let at = instant(now);
+    let mut entry = Erasure {
+        subject: None,
+        erased_at: at,
+        expire_at: instant(now + 3600),
+        repository: None,
+        generations: None,
+        replay: Some(json!({"selector":"opaque"})),
+    };
+    let erasure_key = host.store.erasure_key().unwrap();
+    let lease = repo.read_lock().unwrap();
+    assert!(
+        prepare_erasure(&host.store, &erasure_key, id, &mut entry)
+            .unwrap()
+            .is_none()
+    );
+    drop(lease);
+    let publication = prepare_erasure(&host.store, &erasure_key, id, &mut entry)
+        .unwrap()
+        .unwrap();
+    host.store
+        .write(|tx| {
+            publication.check(tx)?;
+            tx.put(EXPIRY, id, &entry, Some(0)).map(drop)
+        })
+        .unwrap();
+    publication.finish().unwrap();
+    drop(publication);
+    let fresh = backup(now);
+    let away = root.path().join("offline");
+    std::fs::rename(&path, &away).unwrap();
+    assert!(tick(&host.store, now + 3600).unwrap());
+    let status = async || host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status().await["unsatisfied"]
+            .to_string()
+            .contains("Retention failed")
+    );
+    let settled = || {
+        host.store
+            .read(|tx| Ok(erasure_settled(tx, id, at)?))
+            .unwrap()
+    };
+    assert!(!settled());
+    // An empty repository at exactly the same path, even with the same
+    // recipient, cannot issue receipts for generations on another disk.
+    Repository::init(&path, &key.recipient()).unwrap();
+    assert!(tick(&host.store, now + 3660).unwrap());
+    assert!(!settled());
+    assert!(
+        status().await["unsatisfied"]
+            .to_string()
+            .contains("unavailable or has changed")
+    );
+    std::fs::rename(&path, root.path().join("replacement")).unwrap();
+    std::fs::rename(away, &path).unwrap();
+    assert!(tick(&host.store, now + 7260).unwrap());
+    assert!(settled());
+    assert_eq!(repo.generations().unwrap(), [fresh]);
+    assert!(
+        !path
+            .join("generations")
+            .join(format!("{}.json", old.id))
+            .exists()
+    );
+    assert!(
+        !status().await["unsatisfied"]
+            .to_string()
+            .contains("Retention failed")
+    );
+    let list: Value =
+        serde_json::from_slice(&std::fs::read(path.join("erasures.json")).unwrap()).unwrap();
+    assert_eq!(list["list"]["entries"], json!({}));
+}
 mod safety;
 mod sources;

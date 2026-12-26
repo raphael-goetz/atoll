@@ -19,7 +19,7 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
 
-use crate::{Api, Failure, access, internal, invalid, trace_header};
+use crate::{Api, access, internal, invalid, trace_header};
 
 pub(super) struct Listener {
     tls: bool,
@@ -77,6 +77,7 @@ impl Api {
 
 pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) -> Response {
     let trace = OperationId::generate();
+    let mut attempt = access::Attempt::Anonymous;
     let result = async {
         let listener = api.mcp.as_ref().ok_or_else(|| access::denied("MCP is off on this host. Start it with atoll up or atoll api serve --mcp."))?;
         if !listener.tls
@@ -115,10 +116,11 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         let auth = api.auth.clone();
         let registry = api.registry.clone();
         let network_post = matches!(scope, Scope::Network(_)) && request.method() == Method::POST;
+        attempt = access::Attempt::Credential;
         let (mut context, usage) = tokio::task::spawn_blocking(move || {
             if network_post {
                 let principal =
-                    auth.authenticate_snapshot(&secret, PrincipalKind::Agent, Some(scope.clone()))?;
+                    auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope.clone()), trace, true)?;
                 if registry
                     .all_descriptors()
                     .any(|op| registry.write_free_scan(op.name) && principal.allows(op.capability))
@@ -126,21 +128,24 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
                     return Ok((auth.context(principal), Some((auth, secret, scope))));
                 }
             }
-            auth.authenticate_agent(&secret, scope)
+            auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope), trace, false)
                 .map(|p| (auth.context(p), None))
         })
         .await
         .map_err(|_| internal())??;
+        attempt = access::Attempt::Identified(context.principal.clone());
         let _permit = api.quotas.enter(&context.principal.id, &api)?;
         if let Some((auth, secret, scope)) = usage
             && !write_free_scan(&api, &mut request).await?
         {
+            attempt = access::Attempt::Credential;
             context = tokio::task::spawn_blocking(move || {
-                auth.authenticate_agent(&secret, scope)
+                auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope), trace, false)
                     .map(|p| auth.context(p))
             })
             .await
             .map_err(|_| internal())??;
+            attempt = access::Attempt::Identified(context.principal.clone());
         }
         let context = api.operation_context(context);
         let registry = api.registry.clone();
@@ -154,10 +159,12 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
             Arc::new(NeverSessionManager::default()),
             config,
         );
-        Ok::<_, ApiError>(service.handle(request).await.into_response())
+        let response = service.handle(request).await.into_response();
+        attempt.status(&api, "mcp.authorize", trace, response.status()).await?;
+        Ok::<_, ApiError>(response)
     }
     .await;
-    let mut response = result.unwrap_or_else(|error| Failure::new(trace, error).into_response());
+    let mut response = attempt.finish(&api, "mcp.authorize", trace, result).await;
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

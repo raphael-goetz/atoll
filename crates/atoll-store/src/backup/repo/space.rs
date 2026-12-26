@@ -81,20 +81,17 @@ impl Writer<'_> {
     }
 
     fn reclaim(&self, policy: &Retention, at: u64, needed: u64) -> Result<bool, BackupError> {
-        let inventory = self.repo.inventory_locked()?;
+        let inventory = self
+            .repo
+            .listed(self.repo.candidates(policy, None, Some(at), None)?)?;
         let plan = inventory.plan_for(policy, None, Some(at), &self.referenced);
         if plan.removed.is_empty() || !plan.unreadable.is_empty() || plan.bytes_freed < needed {
             return Ok(false);
         }
-        let report = self
-            .repo
-            .delete_locked(policy, &self.referenced, |manifests| {
-                manifests
-                    .iter()
-                    .filter(|m| !plan.removed.iter().any(|g| g.id == m.id))
-                    .map(|m| m.id.as_str())
-                    .collect()
-            })?;
+        let approved = plan.removed.into_iter().map(|g| g.id).collect();
+        let report =
+            self.repo
+                .delete_locked(policy, None, Some(at), &self.referenced, Some(&approved))?;
         Ok(report.bytes_freed >= needed)
     }
 }

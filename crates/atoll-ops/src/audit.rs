@@ -12,12 +12,21 @@ pub const REDACTED: &str = "[redacted]";
 const MAX_ITEMS: usize = 8;
 const MAX_DEPTH: usize = 8;
 const MAX_BYTES: usize = 2048;
-// Prefixes of typed identifiers that refer to a player or a player session.
-const PERSONAL_IDS: [&str; 3] = ["pref_", "epoch_", "link_"];
+
+/// Redacted target of the resources in a plan or denied access. The privacy
+/// owner uses the same encoding when locating events about a known subject.
+pub fn resource_target(resources: &[String]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for resource in resources {
+        hash.update(&(resource.len() as u64).to_le_bytes());
+        hash.update(resource.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
 
 /// Redacted shape of the arguments of one call, recorded by agent surfaces.
 /// Published field names, numbers, booleans, closed-vocabulary strings and
-/// opaque Atoll references remain. Free text, credentials, player references
+/// typed infrastructure references remain. Free text, credentials, personal references
 /// and keys of free-form maps are replaced before the record is staged.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuditRequest {
@@ -87,9 +96,24 @@ fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
     if all.iter().any(|s| s["writeOnly"] == true) {
         return json!(REDACTED);
     }
+    let allows = |kind: &str| {
+        all.iter().any(|s| {
+            s["type"] == kind
+                || s["type"]
+                    .as_array()
+                    .is_some_and(|kinds| kinds.iter().any(|v| v == kind))
+        })
+    };
     match input {
-        Value::Null | Value::Bool(_) | Value::Number(_) => input.clone(),
         _ if depth > MAX_DEPTH => json!(REDACTED),
+        Value::Null => Value::Null,
+        Value::Bool(_) if allows("boolean") => input.clone(),
+        Value::Number(n)
+            if allows("number") || (allows("integer") && (n.is_i64() || n.is_u64())) =>
+        {
+            input.clone()
+        }
+        Value::Bool(_) | Value::Number(_) => json!(REDACTED),
         Value::String(text) => {
             let literal = all.iter().any(|s| {
                 s["const"] == *input
@@ -97,7 +121,7 @@ fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
                         .as_array()
                         .is_some_and(|values| values.contains(input))
             });
-            if literal || reference(text) {
+            if literal || all.iter().any(|s| reference(s, text)) {
                 input.clone()
             } else {
                 json!(REDACTED)
@@ -142,18 +166,24 @@ fn walk(root: &Value, schema: &Value, input: &Value, depth: usize) -> Value {
     }
 }
 
-// Typed Atoll identifiers are opaque references, except those of players.
-fn reference(text: &str) -> bool {
-    let Some((prefix, ulid)) = text.split_once('_') else {
-        return false;
-    };
-    (2..=6).contains(&prefix.len())
-        && prefix.bytes().all(|b| b.is_ascii_lowercase())
-        && ulid.len() == 26
-        && ulid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-        && !PERSONAL_IDS.iter().any(|p| text.starts_with(p))
+// A string shaped like an ID can still be a password, a one-time code or
+// someone's message. Require a matching ID schema as well as a canonical ID.
+fn reference(schema: &Value, text: &str) -> bool {
+    let prefix = schema["pattern"]
+        .as_str()
+        .and_then(|pattern| pattern.strip_prefix('^'))
+        .and_then(|pattern| pattern.split_once('_'))
+        .map(|(prefix, _)| prefix);
+    match prefix {
+        Some("net") => text.parse::<atoll_types::NetworkId>().is_ok(),
+        Some("nod") => text.parse::<atoll_types::NodeId>().is_ok(),
+        Some("grp") => text.parse::<atoll_types::GroupId>().is_ok(),
+        Some("tpl") => text.parse::<atoll_types::TemplateId>().is_ok(),
+        Some("ins") => text.parse::<atoll_types::InstanceId>().is_ok(),
+        Some("rel") => text.parse::<atoll_types::ReleaseId>().is_ok(),
+        Some("cnt") => text.parse::<atoll_types::ContentId>().is_ok(),
+        _ => false,
+    }
 }
 
 /// Result of an audited request.
@@ -288,8 +318,8 @@ mod tests {
             "properties": {
                 "name": {"type": "string"},
                 "kind": {"$ref": "#/$defs/Kind"},
-                "network_id": {"type": "string"},
-                "player": {"type": "string"},
+                "network_id": schemars::schema_for!(atoll_types::NetworkId),
+                "player": schemars::schema_for!(atoll_types::players::PlayerRef),
                 "count": {"type": "integer"},
                 "labels": {"type": "array", "items": {"type": "string"}},
                 "extra": {"type": "object", "additionalProperties": true},
@@ -328,5 +358,38 @@ mod tests {
         assert_eq!(bounded["truncated"], true);
         assert_eq!(bounded["fields"].as_array().unwrap().len(), 32);
         assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn malformed_and_denied_requests_cannot_pass_secret_values_as_opaque_ids() {
+        let schema = json!({
+            "properties": {
+                "message": {"type":"string"},
+                "code": {"type":"string"},
+                "account": schemars::schema_for!(atoll_types::AccountId),
+                "network": {"$ref":"#/$defs/NetworkId"},
+                "private": {"type":"array","items":{"type":"string"}},
+                "count": {"type":["integer","null"]},
+            },
+            "$defs": {"NetworkId": schemars::schema_for!(atoll_types::NetworkId)},
+        });
+        let network = atoll_types::NetworkId::generate();
+        let input = json!({
+            "message": network,
+            "code": 123456,
+            "account": atoll_types::AccountId::generate(),
+            "network": atoll_types::GroupId::generate(),
+            "private": [network, 123456, true],
+            "count": 3,
+        });
+        assert_eq!(
+            redact(&schema, &input),
+            json!({
+                "message":REDACTED, "code":REDACTED, "account":REDACTED, "network":REDACTED,
+                "private":[REDACTED, REDACTED, REDACTED], "count":3,
+            })
+        );
+        let valid = json!({"network":network});
+        assert_eq!(redact(&schema, &valid), valid);
     }
 }

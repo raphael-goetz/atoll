@@ -43,18 +43,10 @@ impl Error {
 
 type Result<T = ()> = std::result::Result<T, Error>;
 
-const STAGE_PREFIX: &str = ".tmp-rollout-v1-";
-const STAGE_SUFFIX_LEN: usize = 16;
-const RETAINED: &str = "rollout-checkpoint";
-
-/// Names reserved at the root of the instance data directory. Deny
-/// alternate case spellings on case-insensitive filesystems as well.
-pub(super) fn private_entry(name: &str) -> bool {
-    name.eq_ignore_ascii_case(RETAINED)
-        || name
-            .get(..STAGE_PREFIX.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(STAGE_PREFIX))
-}
+// An erasure finds the same names while the server is stopped.
+use atoll_world::player_files::{
+    KEPT as RETAINED, KEPT_STAGING as STAGE_PREFIX, KEPT_SUFFIX as STAGE_SUFFIX_LEN,
+};
 
 fn staging(data: &Path) -> Result<TempDir> {
     Ok(tempfile::Builder::new()
@@ -116,6 +108,19 @@ fn verify_unless(path: &Path, expected: &Checkpoint, cancelled: &dyn Fn() -> boo
     Ok(())
 }
 
+fn cleaned(data: &Path, save: &Checkpoint) -> Result<Option<Checkpoint>> {
+    let digest = save.digest.parse().map_err(|_| Error::Mismatch)?;
+    let digest =
+        atoll_world::player_files::cleaned_digest(data, digest).map_err(|error| match error {
+            atoll_world::WorldError::Io(error) => Error::Io(error),
+            _ => Error::Mismatch,
+        })?;
+    Ok(digest.map(|digest| Checkpoint {
+        generation: save.generation,
+        digest: digest.to_string(),
+    }))
+}
+
 /// Check both the saved bytes and the stopped writer's copy. In particular,
 /// a stray write after shutdown must not become the input to a migration.
 pub(super) fn prepare_unless(
@@ -161,15 +166,21 @@ pub(super) fn prepare_unless(
     {
         return Err(Error::Mismatch);
     }
+    // An erasure since that save gives its cleaned copies a new digest.
+    let cleaned = cleaned(data, expected)?;
     let retained = data.join(RETAINED);
-    let name = format!("{}-{}", expected.generation, expected.digest);
-    let saved = retained.join(&name);
     if retained.try_exists()? || retained.is_symlink() {
         directory(&retained)?;
     }
-    if matches!(change, WorldChange::Restore(_)) && (saved.try_exists()? || saved.is_symlink()) {
-        verify_unless(&saved, expected, cancelled)?;
-        return restore(data, &world, &saved, expected, generation, cancelled);
+    let kept = |save: &Checkpoint| retained.join(format!("{}-{}", save.generation, save.digest));
+    if matches!(change, WorldChange::Restore(_)) {
+        for save in cleaned.iter().chain([expected]) {
+            let saved = kept(save);
+            if saved.try_exists()? || saved.is_symlink() {
+                verify_unless(&saved, save, cancelled)?;
+                return restore(data, &world, &saved, save, generation, cancelled);
+            }
+        }
     }
 
     // The rollout can halt even before provisioning (for example if an
@@ -177,9 +188,10 @@ pub(super) fn prepare_unless(
     // current and can be restored directly.
     let current: Checkpoint =
         toml::from_str(&read(&control.join("CURRENT"))?).map_err(|_| Error::Mismatch)?;
-    if &current != expected {
+    if &current != expected && Some(&current) != cleaned.as_ref() {
         return Err(Error::Mismatch);
     }
+    let expected = &current;
     let checkpoints = control.join("checkpoints");
     directory(&checkpoints)?;
     let source = checkpoints.join(&expected.digest);
@@ -194,11 +206,12 @@ pub(super) fn prepare_unless(
     }
     reclaim(data)?;
     if matches!(change, WorldChange::Preserve(_)) {
+        let saved = kept(expected);
         if saved.try_exists()? {
             return verify_unless(&saved, expected, cancelled);
         }
         let stage = staging(data)?;
-        let copy = stage.path().join(name);
+        let copy = stage.path().join(saved.file_name().ok_or(Error::Mismatch)?);
         fs::create_dir(&copy)?;
         // The engine removes superseded checkpoints under an exclusive
         // directory lock. Pin the source until the copy is complete.
@@ -444,6 +457,73 @@ mod tests {
             &world.join(".atoll/checkpoints").join(&current.digest),
             &current,
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_erasure_cleans_the_kept_world_and_the_upgrade_can_still_go_back() -> Outcome {
+        use atoll_types::{NetworkId, PlayerId};
+        use atoll_world::player_files::{Selector, erase_only, inspect};
+
+        const PLAYER: &str = "00000000-0000-0000-0000-000000000001";
+        const PEER: &str = "00000000-0000-0000-0000-000000000002";
+        let data = tempfile::tempdir()?;
+        let root = data.path();
+        let world = root.join("world");
+        let players = world.join("players/data");
+        fs::create_dir_all(&players)?;
+        for id in [PLAYER, PEER] {
+            fs::write(players.join(format!("{id}.dat")), "items")?;
+        }
+        let checkpoint = saved(root)?;
+        let network = NetworkId::generate();
+        let who =
+            |id: &str| -> Outcome<Selector> { Ok(Selector::new(network, id.parse::<PlayerId>()?)) };
+        let gone = |id: &str| -> Outcome<bool> {
+            Ok(!inspect(root, who(id)?, atoll_types::Timestamp::now(), false)?.0)
+        };
+        // Between the last save and the upgrade: the rollout has recorded
+        // the digest of a save that no longer exists under this name.
+        assert!(!gone(PLAYER)?);
+        assert!(erase_only(root, &[who(PLAYER)?])?);
+        assert!(gone(PLAYER)?);
+        prepare(root, &WorldChange::Verify(checkpoint.clone()))?;
+        prepare(root, &WorldChange::Preserve(checkpoint.clone()))?;
+        prepare(root, &WorldChange::Preserve(checkpoint.clone()))?;
+
+        // After the upgrade: only the kept copy still names this player.
+        fs::write(world.join(".atoll/generation"), "11")?;
+        fs::write(world.join("new"), "incompatible")?;
+        fs::remove_dir_all(world.join("players"))?;
+        fs::remove_dir_all(world.join(".atoll/checkpoints"))?;
+        fs::remove_file(world.join(".atoll/CURRENT"))?;
+        assert!(!gone(PEER)?);
+        assert!(erase_only(root, &[who(PEER)?])?);
+        assert!(gone(PEER)?);
+        let restore = WorldChange::Restore(checkpoint);
+        prepare(root, &restore)?;
+        prepare(root, &restore)?;
+        assert!(gone(PLAYER)? && gone(PEER)?);
+        assert!(world.join("players/data").is_dir() && !world.join("new").exists());
+        assert_eq!(fs::read_to_string(world.join("players/items"))?, "old");
+        let current: Checkpoint = toml::from_str(&read(&world.join(".atoll/CURRENT"))?)?;
+        assert_eq!(current.generation, 7);
+        assert_eq!(live_world_digest(&world)?, current.digest);
+
+        // A damaged copy cannot be restored, and an erasure deletes it.
+        let kept = root.join(RETAINED).join(format!("7-{}", current.digest));
+        fs::write(kept.join("players/items"), "damaged")?;
+        assert!(erase_only(root, &[who(PLAYER)?])?);
+        assert!(!kept.exists());
+        fs::write(
+            world.join(".atoll/CURRENT"),
+            format!(
+                "generation = 12\ndigest = \"{}\"\n",
+                BlobId::digest(b"next")
+            ),
+        )?;
+        let refused = prepare(root, &restore).unwrap_err();
+        assert_eq!(refused.reason(), "world_checkpoint_invalid");
         Ok(())
     }
 

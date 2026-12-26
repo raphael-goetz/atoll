@@ -56,7 +56,6 @@ const RING: [f64; 2] = [3.5, 1.0];
 /// Targets of docs/vision.md.
 const IDLE_MIB: f64 = 256.0;
 const HOST_MIB: f64 = 8.0 * 1024.0;
-const TICK_P95_MS: f64 = 40.0;
 /// p99 below 50 ms: less than one in a hundred ticks may take longer.
 const LATE_SHARE: f64 = 0.01;
 
@@ -211,6 +210,16 @@ impl Control {
             .await
     }
 
+    /// Players in the waiting room who want a place on a server, without those
+    /// who queue for a match. Nobody new joins directly while one waits.
+    async fn waiting(&self) -> Result<usize> {
+        let queue = self
+            .read("queue.inspect", &json!({"network_id": self.network}))
+            .await?;
+        let tickets = queue["tickets"].as_array().context("no list of tickets")?;
+        Ok(admissions(tickets))
+    }
+
     async fn instances(&self) -> Result<Vec<Value>> {
         let rows = self
             .read("instance.list", &json!({"network_id": self.network}))
@@ -241,11 +250,28 @@ impl Control {
         }
     }
 
+    /// The server template with this name.
+    async fn template(&self, name: &str) -> Result<Value> {
+        let network = json!({"network_id": self.network});
+        let templates = self.read("template.list", &network).await?;
+        templates
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|template| template["name"] == name)
+            .cloned()
+            .with_context(|| format!("the network has no template {name}"))
+    }
+
+    async fn new_template(&self, name: &str) -> Result<Value> {
+        let named = json!({"network_id": self.network, "name": name});
+        Ok(self.change("template.create", named).await?["id"].take())
+    }
+
     /// Create a group with one server from a changed copy of the lobby's own
     /// template revision.
     async fn group(&self, name: &str, kind: &str, manifest: &Value) -> Result<Value> {
-        let named = json!({"network_id": self.network, "name": name});
-        let template = self.change("template.create", named).await?["id"].take();
+        let template = self.new_template(name).await?;
         self.change(
             "template.publish",
             json!({
@@ -253,6 +279,11 @@ impl Control {
             }),
         )
         .await?;
+        self.serve(name, kind, &template).await
+    }
+
+    /// Create a group with one server from the first revision of a template.
+    async fn serve(&self, name: &str, kind: &str, template: &Value) -> Result<Value> {
         let group = self
             .change(
                 "group.create",
@@ -266,8 +297,36 @@ impl Control {
         Ok(group["id"].clone())
     }
 
-    /// Create a game from the capture template, test it and start its server.
-    async fn arena(&self, key: &str) -> Result<Value> {
+    /// Wait until players with this request get a server.
+    async fn open(&self, request: Value) -> Result<()> {
+        let request = json!({"network_id": self.network, "request": request});
+        let start = Instant::now();
+        loop {
+            let decision = self.read("routing.simulate", &request).await?;
+            if decision["outcome"] == "selected" {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(60),
+                "no server takes {}: {}",
+                request["request"],
+                decision["rejected"]
+            );
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    async fn scale(&self, group: &Value, replicas: u32) -> Result<()> {
+        let input = json!({
+            "network_id": self.network, "group_id": group, "replicas": replicas,
+        });
+        self.change("group.scale", input).await?;
+        Ok(())
+    }
+
+    /// Create a game from the capture template, test it and start an arena
+    /// with it while `running` other servers run.
+    async fn arena(&self, key: &str, running: usize) -> Result<Value> {
         self.change(
             "game.scaffold",
             json!({
@@ -293,20 +352,35 @@ impl Control {
                 state => bail!("the test of {key} ended as {}", state.unwrap_or("nothing")),
             }
         }
+        // A deployment runs on the development profile, with creative players,
+        // mobs and weather. Players fight on the arena profile, so the same
+        // game and map are published for that and the other server stops.
         self.change("game.deploy", json!({"key": key})).await?;
-        let start = Instant::now();
-        loop {
-            let game = self.read("game.get", &json!({"key": key})).await?;
-            let servers = game["servers"].as_array().into_iter().flatten();
-            if servers.clone().any(|row| row["phase"] == "ready") {
-                return Ok(game["group_id"].clone());
-            }
-            ensure!(
-                !servers.clone().any(|row| row["phase"] == "failed") && start.elapsed() < PATIENCE,
-                "the server of {key} did not start"
-            );
-            sleep(Duration::from_secs(2)).await;
-        }
+        let game = self.read("game.get", &json!({"key": key})).await?;
+        self.scale(&game["group_id"], 0).await?;
+        self.settled(running).await?;
+        let deployed = self.template(&format!("game-{key}")).await?;
+        let first = json!({
+            "network_id": self.network, "template_id": deployed["id"], "revision": 1,
+        });
+        let deployed = self.read("map.template.get", &first).await?;
+        let mut manifest = deployed["template"]["manifest"].clone();
+        ensure!(manifest.is_object(), "the game {key} has no template");
+        manifest["distro"] = json!("arena");
+        let template = self.new_template(key).await?;
+        self.change(
+            "map.template.publish",
+            json!({
+                "template": {
+                    "network_id": self.network, "template_id": template, "manifest": manifest,
+                },
+                "sources": deployed["sources"], "roster": deployed["roster"],
+            }),
+        )
+        .await?;
+        let group = self.serve(key, "arena", &template).await?;
+        self.settled(running + 1).await?;
+        Ok(group)
     }
 }
 
@@ -532,11 +606,7 @@ impl Network {
     }
 
     async fn scale_bundled(&self, replicas: u32) -> Result<()> {
-        let input = json!({
-            "network_id": self.control.network, "group_id": self.bundled, "replicas": replicas,
-        });
-        self.control.change("group.scale", input).await?;
-        Ok(())
+        self.control.scale(&self.bundled, replicas).await
     }
 
     /// Start the servers of the scenario and send players to them by address.
@@ -544,8 +614,8 @@ impl Network {
     async fn furnish(&self, most: usize) -> Result<BTreeMap<String, String>> {
         let control = &self.control;
         let network = json!({"network_id": control.network});
-        let templates = control.read("template.list", &network).await?;
-        let mut manifest = templates[0]["revisions"]["1"].clone();
+        // `atoll up` also offers a template for development servers.
+        let mut manifest = control.template("lobby").await?["revisions"]["1"].take();
         ensure!(manifest.is_object(), "the bundled lobby has no template");
         for schemas in ["install_gameplay", "install_packs"] {
             control
@@ -557,7 +627,8 @@ impl Network {
         let mut names = Vec::new();
         for key in ARENAS {
             eprintln!("[bench] testing and starting {key}");
-            names.push((control.arena(key).await?, key));
+            let arena = control.arena(key, names.len()).await?;
+            names.push((arena, key));
         }
         let share = json!({"cpu_millis": 500, "memory_mib": 512});
         manifest["resources"] = json!({"steady": share, "startup": share});
@@ -567,8 +638,21 @@ impl Network {
         manifest["distro"] = json!("survival");
         manifest["world"] = json!("writable");
         let survival = control.group(SURVIVAL, "survival", &manifest).await?;
-        let rules = [(LOBBY, &lobby), (SURVIVAL, &survival)]
-            .map(|(name, group)| json!({"name": name, "when": {"host": name}, "group": group}));
+        // A player who comes back within the grace period is led to the old
+        // server or a lobby, whatever host they ask for. Without the period a
+        // bot that leaves for the other server gets there.
+        let mut limits = control.read("reservation.limits.get", &network).await?;
+        limits["limits"]["reconnect_seconds"] = json!(0);
+        control
+            .change(
+                "reservation.limits.set",
+                json!({
+                    "network_id": control.network, "expected_revision": limits["revision"],
+                    "limits": limits["limits"],
+                }),
+            )
+            .await?;
+        let rules = rules(&lobby, &survival);
         control
             .change(
                 "routing.policy.publish",
@@ -596,13 +680,23 @@ impl Network {
                 "queue.settings.set",
                 json!({
                     "network_id": control.network, "expected_revision": 0,
-                    "policy": {"rooms": rooms},
+                    "policy": {"rooms": rooms, "lobby": lobby},
                 }),
             )
             .await?;
         names.extend([(lobby, LOBBY), (survival, SURVIVAL)]);
         let live = control.settled(names.len()).await?;
         self.routed().await?;
+        for host in [LOBBY, SURVIVAL] {
+            control.open(json!({"host": host})).await?;
+        }
+        // What the queue asks before it places a match.
+        for (group, host) in names.iter().filter(|(_, name)| ARENAS.contains(name)) {
+            let team = json!({
+                "host": host, "group": group, "purpose": "party_move", "party_size": SEATS,
+            });
+            control.open(team).await?;
+        }
         Ok(live
             .iter()
             .filter_map(|row| {
@@ -667,23 +761,22 @@ fn mib(usage: &Usage) -> f64 {
     usage.rss_kib as f64 / 1024.0
 }
 
-/// What a server reported about its ticks. A report holds the latest tick and
-/// counters since the start, so percentiles come from one tick per report.
+/// What a server reported about its ticks: counters since its start and its
+/// recent rate. The length of single ticks is not used. A report holds one of
+/// them, always taken at the same place of the tick grid, which misses slow ones.
 #[derive(Clone, Debug, Default)]
 struct Heard {
     first: Option<(u64, u64)>,
     last: (u64, u64),
-    ticks_ms: Vec<f64>,
     rates: Vec<f64>,
 }
 
 impl Heard {
     fn hear(&mut self, metrics: &Value) {
         let number = |field: &str| metrics[field].as_u64();
-        let (Some(ticks), Some(missed), Some(time), Some(rate)) = (
+        let (Some(ticks), Some(missed), Some(rate)) = (
             number("tick_count"),
             number("missed_deadlines"),
-            number("tick_ns"),
             number("tps_milli"),
         ) else {
             return;
@@ -693,10 +786,7 @@ impl Heard {
             None => self.first = Some(now),
             // The same report as before.
             Some(_) if self.last == now => return,
-            Some(_) => {
-                self.ticks_ms.push(time as f64 / 1e6);
-                self.rates.push(rate as f64 / 1000.0);
-            }
+            Some(_) => self.rates.push(rate as f64 / 1000.0),
         }
         self.last = now;
     }
@@ -714,19 +804,10 @@ impl Heard {
         )
     }
 
-    fn sampled(&self) -> Value {
-        let mut sorted = self.ticks_ms.clone();
-        sorted.sort_by(f64::total_cmp);
-        let at = |share: f64| {
-            let rank = (share * sorted.len() as f64).ceil().max(1.0) as usize;
-            sorted.get(rank - 1).copied()
-        };
+    fn reported(&self) -> Value {
         let (ticks, missed) = self.counted();
         json!({
-            "samples": sorted.len(),
-            "p50_ms": at(0.50),
-            "p95_ms": at(0.95),
-            "longest_ms": sorted.last(),
+            "reports": self.rates.len(),
             "ticks": ticks,
             "missed_share": (ticks > 0).then(|| missed as f64 / ticks as f64),
         })
@@ -743,14 +824,25 @@ fn limits(
     idle_mib: f64,
     total_mib: f64,
     lost: usize,
+    waiting: f64,
     heard: &BTreeMap<String, Heard>,
 ) -> Vec<Value> {
-    let mut limits = vec![limit(
-        "bots that could not join or were lost".into(),
-        Some(lost as f64),
-        0.0,
-        lost > 0,
-    )];
+    let mut limits = vec![
+        limit(
+            "bots that could not join or were lost".into(),
+            Some(lost as f64),
+            0.0,
+            lost > 0,
+        ),
+        // They are connected and play nowhere. One that waits for a moment does
+        // not count, a line that stands for half of the window does.
+        limit(
+            "bots in the waiting room".into(),
+            Some(waiting),
+            0.0,
+            waiting > 0.0,
+        ),
+    ];
     for (server, heard) in heard {
         let rate = heard.rate();
         limits.push(limit(
@@ -759,15 +851,7 @@ fn limits(
             20.0,
             rate.is_some_and(|rate| rate < baseline::TICK_RATE),
         ));
-        let sampled = heard.sampled();
-        let p95 = sampled["p95_ms"].as_f64();
-        limits.push(limit(
-            format!("tick p95 of {server} in ms"),
-            p95,
-            TICK_P95_MS,
-            p95.is_some_and(|p95| p95 >= TICK_P95_MS),
-        ));
-        let late = sampled["missed_share"].as_f64();
+        let late = heard.reported()["missed_share"].as_f64();
         limits.push(limit(
             format!("share of late ticks of {server}"),
             late,
@@ -799,6 +883,29 @@ fn broken(limits: &[Value]) -> Option<&str> {
         .find(|limit| limit["broke"] == true)
         .and_then(|limit| limit["limit"].as_str())
 }
+
+/// Who asks for a host gets its server. A player in the waiting room can only go
+/// to a lobby. Without the first rule, one who asked for survival would wait
+/// there forever and hold up everybody behind. The last rule is the one of a new
+/// network. The queue needs it to place a match, whose hosts have no rule.
+fn rules(lobby: &Value, survival: &Value) -> Value {
+    json!([
+        {"name": "waiting", "when": {"purpose": "fallback"}, "group": lobby},
+        {"name": LOBBY, "when": {"host": LOBBY}, "group": lobby},
+        {"name": SURVIVAL, "when": {"host": SURVIVAL}, "group": survival},
+        {"name": "default"},
+    ])
+}
+
+/// Tickets for any server rather than for the room of a match.
+fn admissions(tickets: &[Value]) -> usize {
+    tickets
+        .iter()
+        .filter(|ticket| ticket["room"].is_null())
+        .count()
+}
+
+const FIGHTERS: usize = ARENAS.len() * SEATS;
 
 /// How long the queue may take to fill both arenas.
 const SEATING: Duration = Duration::from_secs(150);
@@ -943,7 +1050,17 @@ async fn run(
     let mut result = Ok(());
     for &count in counts {
         let joined = Instant::now();
-        for wave in (present..count).collect::<Vec<_>>().chunks(10) {
+        let mut waited = Duration::ZERO;
+        // A waiting room takes no more players until its match has started, so
+        // the fighters come first and the two who wait after them.
+        let (fighters, others): (Vec<_>, Vec<_>) =
+            (present..count).partition(|index| matches!(part(*index), Part::Arena(_)));
+        for wave in fighters.chunks(10).chain(others.chunks(10)) {
+            if present < FIGHTERS && wave.first() == others.first() {
+                let queued = Instant::now();
+                seated(network, &tally).await?;
+                waited = queued.elapsed();
+            }
             let mut logins = JoinSet::new();
             for &index in wave {
                 let (load, role) = (loads.of(part(index)).clone(), roles[index]);
@@ -983,7 +1100,7 @@ async fn run(
             scenario: SCENARIO,
             bots: count,
             round,
-            join_seconds: joined.elapsed().as_secs_f64(),
+            join_seconds: (joined.elapsed() - waited).as_secs_f64(),
         };
         let measured = Measured {
             idle: &idle,
@@ -1065,6 +1182,26 @@ struct Measured<'a> {
     roles: &'a [Role],
 }
 
+/// Wait until every fighter plays. The servers report every ten seconds, and a
+/// match takes several reports to start.
+async fn seated(network: &Network, tally: &Tally) -> Result<()> {
+    let start = Instant::now();
+    let done = || tally.seated.load(Relaxed) >= FIGHTERS;
+    if bots::settle(SEATING, done).await {
+        let seconds = start.elapsed().as_secs_f64();
+        eprintln!("[bench] all {FIGHTERS} fighters play after {seconds:.0} s");
+        return Ok(());
+    }
+    // The record is refused for the missing fights. This says why.
+    let queue = json!({"network_id": network.control.network});
+    eprintln!(
+        "[bench] only {} of {FIGHTERS} fighters play, the queue says: {}",
+        tally.seated.load(Relaxed),
+        network.control.read("queue.inspect", &queue).await?
+    );
+    Ok(())
+}
+
 async fn measure(
     args: &Args,
     step: &Step<'_>,
@@ -1072,26 +1209,22 @@ async fn measure(
     about: &Measured<'_>,
     tally: &Tally,
 ) -> Result<Value> {
-    // The servers report every ten seconds, and a match takes several reports.
-    let fighters = step.bots.min(ARENAS.len() * SEATS);
-    let queued = Instant::now();
-    bots::settle(SEATING, || {
+    bots::settle(Duration::from_secs(5), || {
         tally.online() + tally.failed.load(Relaxed) + tally.disconnected.load(Relaxed) >= step.bots
-            && tally.seated.load(Relaxed) >= fighters
     })
     .await;
-    let seated = tally.seated.load(Relaxed);
-    if seated < fighters {
-        let queue = json!({"network_id": network.control.network});
-        eprintln!(
-            "[bench] only {seated} of {fighters} fighters got into a match, the queue says: {}",
-            network.control.read("queue.inspect", &queue).await?
-        );
-    } else {
-        eprintln!(
-            "[bench] all fighters play after {:.0} s",
-            queued.elapsed().as_secs_f64()
-        );
+    // One refused bot makes everybody behind it wait too, about a second each.
+    let start = Instant::now();
+    loop {
+        let waiting = network.control.waiting().await?;
+        if waiting == 0 {
+            break;
+        }
+        if start.elapsed() > SEATING {
+            eprintln!("[bench] {waiting} bots are still in the waiting room");
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
     }
     eprintln!(
         "[bench] {} of {} bots joined in {:.1} s, warming up {} s",
@@ -1111,6 +1244,7 @@ async fn measure(
     let mut online_sum = 0;
     let mut looks = 0_u32;
     let mut fewest = usize::MAX;
+    let mut waiting = Vec::new();
     let window = Instant::now();
     let mut second = tokio::time::interval(Duration::from_secs(1));
     // A read that takes longer than a second must not be followed by a burst.
@@ -1121,8 +1255,19 @@ async fn measure(
         let online = tally.online();
         fewest = fewest.min(online);
         online_sum += online;
+        if looks.is_multiple_of(5) {
+            match network.control.waiting().await {
+                Ok(bots) => waiting.push(bots as f64),
+                Err(error) => eprintln!("[bench] skipped one look at the queue: {error:#}"),
+            }
+        }
         looks += 1;
-        for row in network.control.instances().await? {
+        // The next answer holds the same counters, so one failed read loses nothing.
+        let rows = network.control.instances().await.unwrap_or_else(|error| {
+            eprintln!("[bench] skipped one look at the servers: {error:#}");
+            Vec::new()
+        });
+        for row in rows {
             let name = row["id"].as_str().and_then(|id| about.servers.get(id));
             if let Some(heard) = name.and_then(|name| heard.get_mut(name)) {
                 heard.hear(&row["runtime"]["metrics"]);
@@ -1142,6 +1287,7 @@ async fn measure(
             ticks: heard
                 .get(&member.name)
                 .map_or(Ticks::None, |heard| Ticks::Reported(heard.rate())),
+            counters: false,
         })
         .collect();
     let (failed, lost) = (tally.failed.load(Relaxed), tally.disconnected.load(Relaxed));
@@ -1177,7 +1323,7 @@ async fn measure(
         let name = process["name"].as_str().unwrap_or_default().to_owned();
         if let Some(heard) = heard.get(&name) {
             process["missed_deadlines"] = json!(heard.counted().1);
-            process["sampled_ticks"] = heard.sampled();
+            process["reported_ticks"] = heard.reported();
         }
     }
     let total_mib = last.usage.iter().map(mib).sum::<f64>();
@@ -1185,10 +1331,16 @@ async fn measure(
         snapshot.usage.iter().map(|one| one.user + one.system).sum()
     };
     let idle_mib = about.idle["total_mib"].as_f64().unwrap_or(f64::NAN);
-    let limits = limits(idle_mib, total_mib, failed + lost, &heard);
+    let waiting = json!({
+        "median": baseline::median(&waiting),
+        "most": waiting.iter().copied().fold(0.0, f64::max),
+    });
+    let stuck = waiting["median"].as_f64().unwrap_or(0.0);
+    let limits = limits(idle_mib, total_mib, failed + lost, stuck, &heard);
     record["host"] = json!({
         "bots": parts(step.bots),
         "idle": about.idle,
+        "waiting": waiting,
         "total_rss_mib": total_mib,
         "total_cores": (busy(&last) - busy(&first)) / seconds,
         "broke": broken(&limits),
@@ -1264,53 +1416,61 @@ mod tests {
         );
     }
 
-    fn report(ticks: u64, missed: u64, ms: u64) -> Value {
-        json!({"tick_count": ticks, "missed_deadlines": missed, "tick_ns": ms * 1_000_000,
-            "tps_milli": 20_000})
+    #[test]
+    fn a_ticket_for_a_match_is_not_a_player_without_a_server() {
+        let tickets = [
+            json!({"ticket": "a", "room": "grp_a"}),
+            json!({"ticket": "b", "room": null}),
+        ];
+        assert_eq!(admissions(&tickets), 1);
+    }
+
+    fn report(ticks: u64, missed: u64) -> Value {
+        json!({"tick_count": ticks, "missed_deadlines": missed, "tps_milli": 20_000})
     }
 
     #[test]
     fn reports_count_once_and_late_ticks_exactly() {
         let mut heard = Heard::default();
         for metrics in [
-            report(1000, 7, 90),
-            report(1100, 7, 4),
-            report(1100, 7, 4),
-            report(1200, 9, 60),
+            report(1000, 7),
+            report(1100, 7),
+            report(1100, 7),
+            report(1200, 9),
             Value::Null,
         ] {
             heard.hear(&metrics);
         }
         // The first report describes a tick before the window.
-        let sampled = heard.sampled();
-        assert_eq!(sampled["samples"], 2);
+        let reported = heard.reported();
+        assert_eq!(reported["reports"], 2);
         assert_eq!((heard.rate(), heard.counted()), (Some(20.0), (200, 2)));
-        assert_eq!(sampled["p50_ms"], 4.0);
-        assert_eq!(sampled["longest_ms"], 60.0);
-        assert_eq!(sampled["missed_share"], 0.01);
+        assert_eq!(reported["missed_share"], 0.01);
         assert_eq!(Heard::default().rate(), None);
-        assert_eq!(Heard::default().sampled()["p95_ms"], Value::Null);
+        assert_eq!(Heard::default().reported()["missed_share"], Value::Null);
     }
 
     #[test]
     fn the_first_broken_target_has_a_name() {
         let mut fine = Heard::default();
-        fine.hear(&report(1000, 0, 4));
-        fine.hear(&report(1100, 0, 4));
+        fine.hear(&report(1000, 0));
+        fine.hear(&report(1100, 0));
         let mut heard = BTreeMap::from([(LOBBY.to_owned(), fine.clone())]);
-        assert_eq!(broken(&limits(200.0, 900.0, 0, &heard)), None);
+        assert_eq!(broken(&limits(200.0, 900.0, 0, 0.0, &heard)), None);
         // More memory than allowed without players is reported and does not
         // depend on the number of bots.
-        let idle = limits(300.0, 900.0, 0, &heard);
+        let idle = limits(300.0, 900.0, 0, 0.0, &heard);
         assert_eq!(broken(&idle), None);
         assert!(idle.iter().any(|limit| limit["broke"] == true));
-        fine.hear(&report(1200, 40, 45));
+        fine.hear(&report(1200, 40));
         heard.insert(SURVIVAL.to_owned(), fine);
-        let slow = limits(200.0, 9000.0, 0, &heard);
-        assert_eq!(broken(&slow), Some("tick p95 of bench-survival in ms"));
-        let lost = limits(200.0, 9000.0, 2, &heard);
+        let slow = limits(200.0, 9000.0, 0, 0.0, &heard);
+        assert_eq!(broken(&slow), Some("share of late ticks of bench-survival"));
+        let lost = limits(200.0, 9000.0, 2, 0.0, &heard);
         assert_eq!(broken(&lost), Some("bots that could not join or were lost"));
-        let memory = limits(200.0, 9000.0, 0, &BTreeMap::new());
+        let line = limits(200.0, 900.0, 0, 3.0, &heard);
+        assert_eq!(broken(&line), Some("bots in the waiting room"));
+        let memory = limits(200.0, 9000.0, 0, 0.0, &BTreeMap::new());
         assert_eq!(broken(&memory), Some("memory of all processes in MiB"));
     }
 

@@ -329,6 +329,12 @@ impl Arena {
             .ok_or(ArenaError::UnknownMatch)
     }
 
+    pub(crate) fn match_of(&self, world: Uuid) -> Option<MatchId> {
+        lock(&self.matches)
+            .iter()
+            .find_map(|(&id, entry)| (entry.world.uuid == world).then_some(id))
+    }
+
     pub(crate) fn match_round(&self, world: Uuid) -> Option<(MatchId, u64)> {
         lock(&self.matches)
             .iter()
@@ -539,6 +545,16 @@ impl RunningEngine {
         let matches = lock(&arena.matches);
         let entry = matches.get(&id).ok_or(ArenaError::UnknownMatch)?;
         Ok(arena.info(id, entry))
+    }
+
+    /// Read a slot again on a blocking worker after staging a game build.
+    pub fn match_reader(&self) -> impl Fn(MatchId) -> Option<MatchInfo> + Send + 'static {
+        let arena = self.arena.clone();
+        move |id| {
+            let arena = arena.as_ref()?;
+            let matches = lock(&arena.matches);
+            Some(arena.info(id, matches.get(&id)?))
+        }
     }
 
     /// Prove the assigned snapshot can start in a private world before

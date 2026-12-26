@@ -8,7 +8,7 @@ use std::{
 };
 
 use atoll_ops::{
-    Context, PrincipalKind,
+    Context, Principal, PrincipalKind,
     auth::{Contract, Login},
     control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
@@ -16,7 +16,7 @@ use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::{
-        HeaderMap, Method,
+        HeaderMap, Method, StatusCode,
         header::{AUTHORIZATION, CACHE_CONTROL, COOKIE, HeaderValue, ORIGIN},
     },
     middleware::Next,
@@ -146,7 +146,81 @@ pub(super) fn node_operation(name: &str) -> bool {
     )
 }
 
-async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiError> {
+// A credential lookup records its own failure. Other rejections before
+// dispatch record only the authenticated subject (if any) and a trusted name.
+pub(super) enum Attempt {
+    Anonymous,
+    Credential,
+    Identified(Principal),
+}
+
+impl Attempt {
+    pub(super) async fn audit(
+        &self,
+        api: &Api,
+        operation: &'static str,
+        trace: OperationId,
+        reason: ErrorCode,
+    ) -> Result<(), ApiError> {
+        let principal = match self {
+            Self::Anonymous => None,
+            Self::Credential => return Ok(()),
+            Self::Identified(principal) => Some(principal.clone()),
+        };
+        let auth = api.auth.clone();
+        tokio::task::spawn_blocking(move || {
+            auth.record_refusal(principal.as_ref(), operation, trace, reason)
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
+    pub(super) async fn finish(
+        &self,
+        api: &Api,
+        operation: &'static str,
+        trace: OperationId,
+        result: Result<Response, ApiError>,
+    ) -> Response {
+        match result {
+            Ok(response) => response,
+            Err(error) => {
+                let error = if matches!(error.code, ErrorCode::Internal | ErrorCode::Unavailable) {
+                    error
+                } else {
+                    self.audit(api, operation, trace, error.code)
+                        .await
+                        .err()
+                        .unwrap_or(error)
+                };
+                Failure::new(trace, error).into_response()
+            }
+        }
+    }
+
+    pub(super) async fn status(
+        &self,
+        api: &Api,
+        operation: &'static str,
+        trace: OperationId,
+        status: StatusCode,
+    ) -> Result<(), ApiError> {
+        let reason = match status {
+            StatusCode::UNAUTHORIZED => ErrorCode::Unauthorized,
+            StatusCode::FORBIDDEN => ErrorCode::Forbidden,
+            StatusCode::TOO_MANY_REQUESTS => ErrorCode::RateLimited,
+            _ => return Ok(()),
+        };
+        self.audit(api, operation, trace, reason).await
+    }
+}
+
+async fn authenticate(
+    api: &Api,
+    request: &mut Request,
+    trace: OperationId,
+    attempt: &mut Attempt,
+) -> Result<Context, ApiError> {
     let headers = request.headers();
     let post = request.method() == Method::POST;
     let operation = request
@@ -189,11 +263,13 @@ async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiEr
                     // A client whose session ended cannot obtain a proof any
                     // more. Tell it to sign in instead of asking for one.
                     let (auth, secret) = (api.auth.clone(), value.to_owned());
-                    tokio::task::spawn_blocking(move || {
-                        auth.authenticate_snapshot(&secret, PrincipalKind::Staff, None)
+                    *attempt = Attempt::Credential;
+                    let principal = tokio::task::spawn_blocking(move || {
+                        auth.authenticate_request(&secret, PrincipalKind::Staff, None, trace, true)
                     })
                     .await
                     .map_err(|_| internal())??;
+                    *attempt = Attempt::Identified(principal);
                     return Err(denied(
                         "Read a proof from GET /v1/session/csrf with the same session cookie and send it in the X-Atoll-CSRF header.",
                     ));
@@ -213,12 +289,9 @@ async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiEr
     // including a write-free scan. Leave activity tracking to the operation.
     let snapshot = operation.is_some_and(|name| api.registry.write_free_scan(name))
         || (request.method() == Method::GET && request.uri().path() == "/v1/session/csrf");
+    *attempt = Attempt::Credential;
     tokio::task::spawn_blocking(move || {
-        let principal = if snapshot {
-            auth.authenticate_snapshot(&secret, kind, scope)?
-        } else {
-            auth.authenticate(&secret, kind, scope)?
-        };
+        let principal = auth.authenticate_request(&secret, kind, scope, trace, snapshot)?;
         Ok::<_, ApiError>(auth.context(principal))
     })
     .await
@@ -231,21 +304,53 @@ pub(super) async fn guard(
     next: Next,
 ) -> Response {
     let trace = OperationId::generate();
+    let path = request.uri().path();
+    let operation = path
+        .strip_prefix("/v1/operations/")
+        .and_then(|name| api.registry.descriptor(name))
+        .map_or_else(
+            || match path {
+                "/v1/events" => "events.upgrade",
+                "/v1/events/ticket" => "events.ticket",
+                "/v1/session/csrf" => "auth.csrf",
+                "/v1/uploads" => "uploads.create",
+                _ if path.starts_with("/v1/uploads/") => "uploads.part",
+                _ => "rest.authorize",
+            },
+            |op| op.name,
+        );
+    let endpoint = matches!(
+        path,
+        "/v1/events/ticket" | "/v1/session/csrf" | "/v1/operations" | "/v1/uploads"
+    ) || path.starts_with("/v1/uploads/");
+    let mut attempt = Attempt::Anonymous;
     request.extensions_mut().insert(trace);
     let result = async {
         // The upgrade authenticates with a single-use ticket and holds its
         // own quota permit for the lifetime of the socket.
         if request.uri().path() == "/v1/events" && request.method() == Method::GET {
-            return Ok(next.run(request).await);
+            let response = next.run(request).await;
+            attempt
+                .status(&api, operation, trace, response.status())
+                .await?;
+            return Ok(response);
         }
-        let mut ctx = authenticate(&api, &mut request).await?;
+        let mut ctx = authenticate(&api, &mut request, trace, &mut attempt).await?;
         ctx.request_id = trace;
+        attempt = Attempt::Identified(ctx.principal.clone());
         let _permit = api.quotas.enter(&ctx.principal.id, &api)?;
         request.extensions_mut().insert(ctx);
-        Ok::<_, ApiError>(next.run(request).await)
+        let response = next.run(request).await;
+        // Registered operations, tiles and assets already audit in dispatch.
+        if endpoint {
+            attempt
+                .status(&api, operation, trace, response.status())
+                .await?;
+        }
+        Ok::<_, ApiError>(response)
     }
     .await;
-    let mut response = result.unwrap_or_else(|e| Failure::new(trace, e).into_response());
+    let mut response = attempt.finish(&api, operation, trace, result).await;
     // Only the authenticated immutable artifact adapter opts into private
     // caching. Errors and all other management responses remain no-store.
     let cache = if response

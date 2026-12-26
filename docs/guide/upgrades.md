@@ -117,14 +117,23 @@ A successful request queues work. Check `pending`, `last_success` and
 
 | Included | Left out |
 | --- | --- |
-| Every store record with its revision, the audit history and the outbox | `atoll.redb` itself (replaced by the snapshot) |
+| A consistent store snapshot with revisions, audit history and outbox | `atoll.redb` itself, completed erasure selectors |
 | Every published blob, including asset textures and map previews, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
+| Registered assets and staged map revisions | Temporary file uploads, their parts and resume handles. Start unfinished transfers again after restore |
 | Results already in the store and pending result files | Delivered or queued console and arena commands, live menu state and click spools |
-| Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
+| Key files and node identity, encrypted like everything else | The node's artifact cache and the proxy's sanctions cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | Live, unsaved world files and temporary terrain in a numbered instance attempt |
 | The separate checkpoint kept for an irreversible rollout on the local node | Worlds on remote nodes |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
-| Other regular files of the data directory | Temporary files beginning with `.partial-`, `.tmp` or `.backup-` |
+| Other node state | Refused game reports and world erasure journals |
+| Other files of the data directory | Lock and staging files, detached node volumes under `privacy-nodes/` |
+
+Backups continue while a world writer is finishing an erasure. Those
+generations carry the original deletion deadline. Restore finishes the
+pending cleanup before sign-in. To get a clean replacement before the
+deadline, check the [privacy job](moderation.md#data-retention-and-privacy-requests)
+and drain the affected server. Keep each detached node's original volume
+mounted until the job finishes.
 
 ### How current a world in a backup is
 
@@ -209,28 +218,48 @@ sync fails after a rename, keep the repository intact and verify it before
 retrying. The manifest may already be visible.
 
 One day before a privacy deadline, Atoll tries to expire generations whose
-snapshots predate the decision. It excludes those generations before
+snapshots predate the decision or still have a pending world cleanup for
+that decision. It excludes those generations before
 choosing the retention slots. If all usable copies would go, even an
 approved prune needs a verified replacement. If creation is disabled or
 fails, expiry remains outstanding and can miss the deadline. Enable backups,
 free space or repair the repository promptly. Keep old and offline copies
 under the same privacy policy.
 
+An approved privacy erasure needs the configured repository even when
+backups are disabled. Keep it mounted and writable.
+
 ## Restore
 
-Stop Atoll and its game servers. Preserve the old installation and a
+Stop Atoll, its local node and its game servers. Preserve the old installation and a
 separate, preferably read-only copy of the repository. Use a new or empty
 target without symbolic links. **Isolate the first start from players and
-remote nodes.** [Replay later erasures](../architecture/privacy.md) from
-current records before reopening access.
+remote nodes** until you have checked credentials and privacy holds.
 
 List the available generations offline. Replace `<id>` below with the
 chosen ID. Use the backup from before the change for a downgrade. Check
 the exact generation with its recovery key and confirm the expected number
 of local worlds. If verification fails, work backwards through the list.
+The offline inventory alone cannot verify the encrypted file list.
 
 For the quickstart, press Ctrl-C and wait for Atoll to exit. If you chose
 another repository, substitute its path below. Continue only if each command succeeds.
+
+Use the complete repository with
+its **latest** `erasures.json`, even when you choose an older generation.
+Mirror a consistent repository while the writer is stopped. Include the
+marker, objects, manifests and erasure list together. Remove expired
+generations from the mirror too. A list from before an erasure can still
+pass authentication. An offline restore cannot detect that rollback.
+
+If a copy must keep a generation longer than the original, save the latest
+list that covers it before the original prunes it. Keep the copy isolated
+and record later erasures separately. A newer list that no longer covers
+that generation blocks normal recovery. Reconcile all later decisions
+before allowing access and expire the separate copy by its deadline.
+
+Restore into an empty or new directory, then start the same or a newer
+version of Atoll that supports erasure replay.
 
 ```sh
 ./atoll restore --list --repository "$HOME/.atoll/backups"
@@ -291,11 +320,48 @@ parent after the rename can leave a complete installation in place. Inspect
 it before retrying. A later restore to the same target reclaims abandoned
 private data under an exclusive lease.
 
-Use a version that honors backup suspension. An older version may resume
-writing to the original repository. **Backup writing, retention and expiry are suspended after restore.**
+### Erasures after a restore
+
+Use `--verify-only` to check the generation and see the number of applicable
+decisions in `erasures_to_replay`. The proxy rebuilds its sanctions cache
+from the restored authority.
+
+The restore report gives the number of decisions staged in `erasures_staged`.
+Before anyone can sign in and before any restored server starts, Atoll
+applies them to the restored records and local node files. The repository
+can be offline during this step. If an
+owner cannot finish, startup stops and reports the owner and progress.
+Repair the problem and restart with the **same target**. Committed decisions
+stay complete.
+
+**If the list cannot be verified**, restore and verification stop. This
+includes generations made before erasure replay was available. Find the
+latest intact repository first. If `erasures.pending` is present and the
+original host survives, let its backup scheduler reconcile the interruption
+before retrying. Do not remove the file by hand.
+
+Only if you accept that erased data may return, add
+`--allow-missing-erasures`. The report includes `erasure_warning` when Atoll
+uses this override. It still stages decisions it can verify from the last
+published list. Keep the installation isolated until you have reconciled
+missing decisions and checked retained evidence. An override restore cannot
+update or prune its source repository. Restore again with a verified list
+or configure a new repository and handle the old deadlines manually.
+
+### Backups after a restore
+
+**Backup writing, retention and expiry are suspended after restore.**
 Studio and `backup.status` show this state. Once this installation should
 own backups, review and apply a fresh `backup.configure` plan. A separate
 destination keeps the original recovery points out of its retention policy.
+
+The first start prints a deadline **24 hours later** for reviewing privacy
+holds. Replay applies approved deletions immediately. It does not expire
+records by age. Before the deadline, use `privacy.retention.preview` to
+compare the restored holds with later releases and renewals. The list
+includes expired holds during this review period. Apply any extensions
+with `privacy.retention.change`. The first privacy sweep can run at the
+deadline. Restarting Atoll does not extend it.
 
 ### Credentials after a restore
 
@@ -316,8 +382,8 @@ newer than the records of the control plane. On the first start the node's
 records of its servers follow the control plane: every ended generation goes,
 with its logs, except those that the control plane lists as started. The copy
 in the backup stays. Worlds and other files in the `data` folder of a server
-stay as the backup read them and can be newer. A node on another host is not
-part of the backup. It keeps what it saw last and refuses a control plane that
+can be newer too. Erasure replay also checks these files. A node on another
+host is not part of the backup. It keeps what it saw last and refuses a control plane that
 went back behind that.
 
 A restored network starts without running servers. `atoll up` brings back
@@ -342,6 +408,9 @@ atoll ops call group.reconcile --review \
   --input '{"network_id":"<network>","group_id":"<group>"}'
 ```
 
+Never open the restored directory with a version that predates erasure
+replay. It can allow sign-in before the staged decisions run and resume
+writing to the original backup repository.
 
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
@@ -364,8 +433,9 @@ cargo test -p atoll --test up restore_drill_recovers_a_playable_survival_world -
 
 A bot changes a survival world before and after a scheduled backup. The
 test kills the network, removes its data, restores into an empty folder
-and rejoins. It checks accounts, audit history and blobs, then checks a
-block, the whole chest, the player's inventory and a placed piece of
+and rejoins. It checks accounts, audit history and blobs, and compares two
+Kraken releases, the schemas and the mutation history with the source. It
+then checks a block, the whole chest, the player's inventory and a placed piece of
 furniture. It prints the seconds from the last recovered change to the
 crash and from starting recovery to playing again. The drill uses short
 checkpoint intervals and checks consistency without a time threshold.
@@ -560,7 +630,7 @@ Each migration declares how to go back. Stop the new version first.
 | Declaration | Going back to the previous version |
 | --- | --- |
 | `rollback` | After the migration finishes, start the previous executable on the same data directory. The data stays in place. Upgrading again skips the completed migration. |
-| `requires_restore` | Use the untouched pre-upgrade installation and matching executable. If only a backup remains, [restore](#restore) the verified generation from step 2 with a version that honors backup suspension. Keep the old program isolated from the original repository. Changes since the backup are lost. |
+| `requires_restore` | Recover into a new directory with a version that supports the repository's erasure list. Follow the rollback limits below. Changes since the backup are lost. |
 
 The final batch of a `rollback` migration records the exact ordered list of
 migrations the previous reader must know. Only that reader can open the
@@ -569,14 +639,30 @@ the declaration is missing, the old executable predates this check or the
 format or table checks fail, use the backup. You can also restore if the
 new version cannot finish the upgrade.
 
-This version records two store migrations. Even if Discord links were
-already removed, the previous controller refuses the new recovery records.
-To downgrade, restore the verified generation from step 2.
+This version runs the following store migrations in this order. Even if
+Discord links were already removed, the previous version refuses the store
+afterwards.
 
 | Migration | Declaration | Effect |
 | --- | --- | --- |
 | `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 | `control.world-recovery-v1` | `requires_restore` | Protects restored writer states and the history of incompatible server revisions from older controllers. |
+| `privacy.private-event-audiences` | `requires_restore` | Removes actor identifiers from private events. Replay requires the original live receipt. Case and appeal retries no longer keep a second copy of the conversation. |
+| `privacy.erasure-replay` | `requires_restore` | Prevents older hosts from opening a store that needs erasure replay and review. Restore records this marker before publishing the directory, also for a backup from before the upgrade. |
+
+Upgrade game nodes before they submit delayed results. A node now stamps
+each round when it ends. After the controller retires its first set of
+erasure records, it refuses older reports with no timestamp.
+
+Before a rollback, stop Atoll and follow [Restore](#restore) in isolation.
+Use a release that honors backup suspension and understands the repository
+and every recorded migration.
+Initializing the erasure list upgrades the repository marker to format 2.
+An older program cannot replay later deletions. Never give it the repository
+or a restored data directory, even for the backup taken before the upgrade.
+If no compatible release can run the store, keep it offline and repair the
+current installation. Reconcile later deletions and holds before admitting
+players or staff.
 
 ### Go back after a world upgrade
 
@@ -594,6 +680,10 @@ environment and group, then plan `group.rollout.rollback` again. The saved
 checkpoint stays in place. If the original
 writer failed during its final save, the plan asks to use its last verified
 local checkpoint instead. **Later changes to those worlds are lost.**
+
+Going back does not undo the erasure of a player. Atoll also removes erased
+players from the kept checkpoint. If that copy is damaged, the erasure
+deletes it and the rollback stops with `world_checkpoint_invalid`.
 
 If a checkpoint or its host is lost, or the next rollout has already begun,
 recover from the backups taken [before the upgrade](#before-an-irreversible-upgrade).

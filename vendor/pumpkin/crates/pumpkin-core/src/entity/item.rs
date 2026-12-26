@@ -854,8 +854,11 @@ impl EntityBase for ItemEntity {
             }
             let server = player.world().server.upgrade();
             let hook = server.as_ref().and_then(|server| server.item_hook.get());
-            if hook.is_some_and(|hook| !hook.allow_move(&stack)) {
-                return;
+            if let Some(hook) = hook {
+                hook.refresh_owned(player, &mut stack);
+                if !hook.allow_move(&stack) {
+                    return;
+                }
             }
             let (item_id, count_before) = (stack.item.id, stack.item_count);
             let inserted = player.inventory.insert_stack_anywhere(&mut stack);

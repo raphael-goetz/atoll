@@ -33,8 +33,13 @@ use tokio::time::{sleep, timeout};
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     if args.get(1).is_some_and(|s| s == "node") {
-        ensure!(args.len() == 5 && args[2] == "supervise" && args[3] == "--directory");
-        atoll_node::supervise(Path::new(&args[4]))?;
+        ensure!(args.len() == 5 && args[3] == "--directory");
+        if args[2] == "exec-server" {
+            atoll_node::exec_server(Path::new(&args[4]))?;
+        } else {
+            ensure!(args[2] == "supervise");
+            atoll_node::supervise(Path::new(&args[4]))?;
+        }
         return Ok(());
     }
     timeout(Duration::from_secs(90), acceptance()).await??;

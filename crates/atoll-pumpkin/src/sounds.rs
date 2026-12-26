@@ -111,15 +111,14 @@ impl std::fmt::Debug for Sounds {
 struct Inner {
     server: Weak<Server>,
     arena: Option<Weak<Arena>>,
-    release: Option<ReleaseId>,
     direct_pack: bool,
     /// Place of every world that is not a match.
     own: Option<SoundPlacement>,
-    registry: Arc<SoundRegistry>,
     state: Mutex<State>,
 }
 
 struct State {
+    release: Option<ReleaseId>,
     director: SoundDirector,
     /// Everyone who could hear the release at the last tick.
     present: HashMap<PlayerId, Session>,
@@ -205,14 +204,14 @@ impl Inner {
     }
 
     /// Whether this client is in play and knows the release's events.
-    fn hears(&self, player: &Player) -> bool {
+    fn hears(&self, player: &Player, release: Option<ReleaseId>) -> bool {
         let Some(java) = player.client.java() else {
             return false;
         };
         if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
             return false;
         }
-        let Some(release) = self.release else {
+        let Some(release) = release else {
             return self.direct_pack;
         };
         let gate = java.pack_state.load();
@@ -225,10 +224,14 @@ impl Inner {
         let arena = self.arena.as_ref().and_then(Weak::upgrade);
         let mut state = self.state();
         let State {
+            release,
             director,
             present,
             maps,
         } = &mut *state;
+        if director.registry().is_empty() {
+            return;
+        }
         let worlds = server.worlds.load();
         maps.retain(|uuid, _| worlds.iter().any(|world| world.uuid == *uuid));
         let mut now = HashMap::new();
@@ -239,7 +242,7 @@ impl Inner {
                 maps.insert(world.uuid, SoundPlacement::Map { map });
             }
             for player in world.players.load().iter() {
-                if self.hears(player) {
+                if self.hears(player, *release) {
                     now.insert(
                         PlayerId(player.gameprofile.id),
                         Session {
@@ -262,7 +265,7 @@ impl Inner {
                 }
             }
         }
-        let biomes = self.registry.uses_biomes();
+        let biomes = director.registry().uses_biomes();
         let mut listeners: Vec<_> = now
             .iter()
             .map(|(viewer, session)| {
@@ -296,6 +299,22 @@ impl Inner {
 }
 
 impl Sounds {
+    /// Stop the previous schedule at a content boundary. The hooks, clock
+    /// and world bindings stay in place. Emitters wait for the viewer's pack.
+    pub fn replace(&self, release: ReleaseId, registry: Arc<SoundRegistry>, seed: u64) {
+        let mut state = self.inner.state();
+        let stops = state.director.replace(registry, seed);
+        state.release = Some(release);
+        state.present.clear();
+        if let Some(server) = self.inner.server.upgrade() {
+            for command in stops {
+                if let Some(player) = server.get_player_by_uuid(command.viewer().0) {
+                    deliver(&player, &command);
+                }
+            }
+        }
+    }
+
     // A scene belongs to the original connection. Do not look up its UUID
     // again between checking the play state and sending a start or stop.
     pub(crate) fn play_in_scene(
@@ -303,11 +322,11 @@ impl Sounds {
         player: &Arc<Player>,
         request: &SoundRequest,
     ) -> Result<Option<PlaybackId>, crate::SceneError> {
-        if !self.inner.hears(player) {
+        let mut state = self.inner.state();
+        if !self.inner.hears(player, state.release) {
             return Err(crate::SceneError::Pack);
         }
         let viewer = PlayerId(player.gameprofile.id);
-        let mut state = self.inner.state();
         let (id, commands) = state
             .director
             .play_scene(viewer, request)
@@ -336,13 +355,14 @@ impl Sounds {
         request: &SoundRequest,
     ) -> Result<PlaybackId, SoundDeliveryError> {
         let server = self.inner.server()?;
+        let mut state = self.inner.state();
         let players = audience
             .iter()
             .filter_map(|viewer| server.get_player_by_uuid(viewer.0))
-            .filter(|player| self.inner.hears(player))
+            .filter(|player| self.inner.hears(player, state.release))
             .map(|player| (PlayerId(player.gameprofile.id), player))
             .collect();
-        self.start(players, request)
+        Self::start(&mut state, players, request)
     }
 
     /// Play a sound at a position for everyone in that world who is close
@@ -365,9 +385,10 @@ impl Sounds {
                 .and_then(|arena| arena.world(id).ok()),
         }
         .ok_or(SoundDeliveryError::World)?;
-        let sound = self
-            .inner
-            .registry
+        let mut state = self.inner.state();
+        let sound = state
+            .director
+            .registry()
             .sound(request.sound)
             .ok_or(SoundError::Unknown)?;
         let range = sound.range * f64::from(request.volume).max(1.0);
@@ -380,7 +401,7 @@ impl Sounds {
                 let distance = (at.x - position[0])
                     .hypot(at.y - position[1])
                     .hypot(at.z - position[2]);
-                distance <= range && self.inner.hears(player)
+                distance <= range && self.inner.hears(player, state.release)
             })
             .map(|player| (PlayerId(player.gameprofile.id), Arc::clone(player)))
             .collect();
@@ -388,17 +409,16 @@ impl Sounds {
             origin: SoundOrigin::At(position),
             ..request
         };
-        self.start(players, &request)
+        Self::start(&mut state, players, &request)
     }
 
     fn start(
-        &self,
+        state: &mut State,
         players: HashMap<PlayerId, Arc<Player>>,
         request: &SoundRequest,
     ) -> Result<PlaybackId, SoundDeliveryError> {
         let audience: Vec<_> = players.keys().copied().collect();
         // Sending under the lock keeps the order of the director's commands.
-        let mut state = self.inner.state();
         let (id, commands) = state.director.play(&audience, request)?;
         for command in commands {
             if let Some(player) = players.get(&command.viewer()) {
@@ -453,9 +473,9 @@ impl Sounds {
         self.inner.state().director.work()
     }
 
-    /// Sounds and emitters of the installed release.
-    pub fn registry(&self) -> &SoundRegistry {
-        &self.inner.registry
+    /// Snapshot of the sounds and emitters of the installed release.
+    pub fn registry(&self) -> Arc<SoundRegistry> {
+        self.inner.state().director.snapshot()
     }
 }
 
@@ -525,13 +545,12 @@ impl RunningEngine {
         let inner = Arc::new(Inner {
             server: Arc::downgrade(&self.server),
             arena: self.arena.as_ref().map(Arc::downgrade),
-            release: content.release,
             direct_pack: content.direct_pack,
             own: content
                 .template
                 .map(|template| SoundPlacement::Template { template }),
-            registry: Arc::clone(&content.registry),
             state: Mutex::new(State {
+                release: content.release,
                 director: SoundDirector::new(content.registry, content.seed),
                 present: HashMap::new(),
                 maps: HashMap::new(),

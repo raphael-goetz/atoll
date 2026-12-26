@@ -347,6 +347,56 @@ async fn command(bot: &mut Bot, text: &str, answer: &str) -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renamed_stack_can_leave_a_chest_and_change_again_on_the_cursor() -> Result {
+    use super::items::{id, registry};
+    let dir = tempfile::tempdir()?;
+    let engine = operated(dir.path().to_owned(), "Keeper").await?;
+    engine.install_items(registry(&[5], false)?, "en").await?;
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Keeper")).await?;
+    online(&engine, 1).await;
+    bot.wait_for(|e| matches!(e, BotEvent::ChunkBatchFinished), WAIT)
+        .await?;
+    command(&mut bot, "setblock ~2 ~ ~ chest", "Changed the block at").await?;
+    let [x, y, z] = bot.position().map(|v| v.floor() as i32);
+    bot.use_item_on([x + 2, y, z], 1).await?;
+    let BotEvent::Window(WindowPacket::Open { window, .. }) = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { .. })),
+            WAIT,
+        )
+        .await?
+    else {
+        unreachable!()
+    };
+    let chest = contents(&mut bot, window).await?;
+    let old = engine.give_item(bot.uuid(), id(5)?, 2).await?.stack;
+    bot.click_window(window, chest.state + 9, 0, 0, ClickMode::Swap)
+        .await?;
+    let stored = contents(&mut bot, window).await?;
+    assert!(stored.slots[0].is_some());
+    assert!(engine.inventory(bot.uuid())?.is_empty());
+    engine.install_items(registry(&[5], true)?, "en").await?;
+    let renamed = engine.describe_item(id(5)?, 2)?;
+    assert_ne!(old, renamed);
+    bot.click_window(window, stored.state + 9, 0, 0, ClickMode::Pickup)
+        .await?;
+    let taken = contents(&mut bot, window).await?;
+    assert!(taken.slots[0].is_none());
+    let carried = taken.carried.unwrap();
+    assert_eq!(carried.name.as_deref(), Some("Glyph"));
+    assert_eq!(carried.count, 2);
+    engine.install_items(registry(&[5], false)?, "en").await?;
+    bot.click_window(window, taken.state + 9, 54, 0, ClickMode::Pickup)
+        .await?;
+    let placed = contents(&mut bot, window).await?;
+    assert!(placed.carried.is_none());
+    assert_eq!(engine.inventory(bot.uuid())?.get(&0), Some(&old));
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_menu_leaves_a_chest_open() -> Result {
     let dir = tempfile::tempdir()?;
     let engine = operated(dir.path().to_owned(), "Shopper").await?;

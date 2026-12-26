@@ -252,15 +252,28 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
             team: None,
         },
     );
+    metadata.regions.insert(
+        "spawn".into(),
+        crate::ProtectedRegion {
+            dimension: "minecraft:overworld".into(),
+            shape: crate::RegionShape::Cuboid {
+                bounds: crate::MapBounds {
+                    min: [0, 60, 0],
+                    max: [8, 70, 8],
+                },
+            },
+            priority: 1,
+            rules: Default::default(),
+        },
+    );
     let pinned = maps.stage_metadata(id, &metadata)?.id();
     let objects = maps.arena_tree(pinned)?;
     assert!(!objects.contains_key(&id), "no editor history");
     let mut objects: Vec<_> = objects.into_values().collect();
     let restored = root.join("restored");
-    assert_eq!(
-        MapStore::restore_arena(pinned, objects.clone(), &restored)?.0,
-        [[3, 64, 3]]
-    );
+    let (starts, verified) = MapStore::restore_arena_metadata(pinned, objects.clone(), &restored)?;
+    assert_eq!(starts, [[3, 64, 3]]);
+    assert_eq!(verified.regions, metadata.regions);
     assert_eq!(fs::read(restored.join(region))?, bytes);
     let bad = root.join("invalid");
     assert!(MapStore::restore_arena(id, objects.clone(), &bad).is_err());

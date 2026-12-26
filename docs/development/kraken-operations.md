@@ -40,7 +40,7 @@ publication credentials in a trusted staff session.
 | `schema.check` | None | Validate a proposed schema and page through field diagnostics for its live authoring heads. |
 | `environment.list`, `environment.get`, `draft.list` | None | List the environments, inspect the settings and head of one or list its draft states and changed entry metadata. |
 | `environment.configure` | `content.publish` and staff | Set the review policy. A live environment and every relaxed policy need confirmation with `ops.production`. |
-| `consumer.list` | `cms.review` | See the servers and proxies of an environment, the content release each one runs (`active_release`), its progress and the last public rejection reason. |
+| `consumer.list` | `cms.review` | See the servers and proxies of an environment, the content release each one runs (`active_release`), its progress and the last public rejection reason. For a managed server also the name of its group, its process generation, whether the last update was live, and why one was blocked or needed a new server. |
 | `entry.search`, `entry.get`, `entry.history` | None | Inspect authored saves, including exact historical revisions. |
 | `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. `version` in `draft.patch` moves an entry to a later version of its schema. |
 | `draft.get`, `draft.entry`, `draft.diff`, `draft.preview`, `draft.validate`, `review.list` | None | Inspect authorship, changes, bindings, resolved dependencies, votes and discussion. |

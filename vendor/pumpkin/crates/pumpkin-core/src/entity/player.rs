@@ -7844,6 +7844,13 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
+        if let Some(server) = self.world().server.upgrade()
+            && let Some(hook) = server.item_hook.get()
+        {
+            let slot = self.inventory().get_selected_slot() as usize;
+            self.inventory()
+                .update_stack(slot, &mut |stack| hook.refresh_owned(self, stack));
+        }
         let mut item_stack = self.inventory().held_item();
 
         if item_stack.is_empty() {

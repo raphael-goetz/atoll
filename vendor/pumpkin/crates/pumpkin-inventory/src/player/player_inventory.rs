@@ -557,6 +557,29 @@ impl Inventory for PlayerInventory {
         }
     }
 
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot < Self::MAIN_SIZE {
+            let mut inv = self
+                .main_inventory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return update(&mut inv[slot]);
+        }
+        let Some(slot) = self.equipment_slots.get(&slot) else {
+            return false;
+        };
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(slot);
+        if !update(&mut stack) {
+            return false;
+        }
+        equipment.put(slot, stack);
+        true
+    }
+
     fn remove_stack(&self, slot: usize) -> ItemStack {
         if slot < Self::MAIN_SIZE {
             let mut inv = self

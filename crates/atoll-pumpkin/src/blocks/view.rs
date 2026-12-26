@@ -2,16 +2,23 @@
 //! this hook just before framing, so the sidecar is at least as new as the
 //! physical state in the packet and the last packet per cell is always right.
 
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use atoll_content::{BlockChunk, BlockView, LocalBlockPos};
-use atoll_types::PlayerId;
+use atoll_model::rig::ViewerId;
+use atoll_types::ReleaseId;
 use atoll_wire::blocks::{
     self as wire, BLOCK_UPDATE, ChunkColumn, LEVEL_CHUNK_WITH_LIGHT, SECTION_BLOCKS_UPDATE,
 };
 use pumpkin_core::{
     entity::player::Player,
-    plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        server::{packet::PacketSentEvent, server_tick_end::ServerTickEndEvent},
+    },
     server::Server,
 };
 use pumpkin_data::{Block, BlockStateId};
@@ -19,6 +26,18 @@ use pumpkin_data::{Block, BlockStateId};
 use super::BlockRuntime;
 
 pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
+    if server.pack_channel.get().is_some() {
+        server
+            .plugin_manager
+            .register_blocking::<ServerTickEndEvent, _>(
+                Arc::new(Refresh {
+                    runtime: Arc::clone(runtime),
+                    seen: Mutex::default(),
+                }),
+                EventPriority::Lowest,
+                None,
+            );
+    }
     server
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(
@@ -30,20 +49,81 @@ pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
 
 struct Viewer(Arc<BlockRuntime>);
 
+struct Refresh {
+    runtime: Arc<BlockRuntime>,
+    seen: Mutex<BTreeMap<ViewerId, Option<ReleaseId>>>,
+}
+
+impl EventRwHandler<ServerTickEndEvent> for Refresh {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut ServerTickEndEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(world) = self.runtime.world.upgrade() else {
+                return;
+            };
+            let release = self.runtime.release();
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut current = BTreeMap::new();
+            for player in world.players.load().iter() {
+                let id = crate::actors::viewer_id(player);
+                let applied = release.filter(|_| self.runtime.pack_applied(player, release));
+                current.insert(id, applied);
+                if seen.get(&id).is_some_and(|last| *last != applied) {
+                    // Chunks sent during a hold can contain fallback states.
+                    // Reuse the normal bounded sender, considering only chunks
+                    // this viewer already holds with custom cells in them.
+                    let affected: Vec<_> = {
+                        let chunks = self.runtime.chunks();
+                        player
+                            .watched_section
+                            .load()
+                            .all_chunks_within()
+                            .filter(|pos| {
+                                chunks
+                                    .get(&(pos.x, pos.y))
+                                    .is_some_and(|chunk| chunk.iter().next().is_some())
+                            })
+                            .collect()
+                    };
+                    let mut sender = player
+                        .chunk_sender
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for pos in affected {
+                        if sender.is_chunk_sent(&pos) {
+                            sender.enqueue_chunk(pos);
+                        }
+                    }
+                }
+            }
+            *seen = current;
+        })
+    }
+}
+
 fn is_air(state: u16) -> bool {
     BlockStateId::new(state).is_some_and(|id| Block::from_state_id(id).is_air())
 }
 
 impl BlockRuntime {
+    pub(super) fn release(&self) -> Option<ReleaseId> {
+        *self.release.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the viewer has applied the release that carries the models.
-    fn pack_applied(&self, server: &Server, player: &Player) -> bool {
-        match crate::packs::current(server, PlayerId(player.gameprofile.id)) {
-            Some(gate) => self
-                .content
-                .release
-                .is_some_and(|release| gate.base_usable(release)),
-            None => self.content.direct_pack,
-        }
+    pub(super) fn pack_applied(&self, player: &Player, release: Option<ReleaseId>) -> bool {
+        let Some(java) = player.client.java() else {
+            return self.direct_pack;
+        };
+        let gate = java.pack_state.load();
+        gate.as_deref()
+            .and_then(|state| state.downcast_ref::<crate::PackGate>())
+            .map_or(self.direct_pack, |gate| {
+                release.is_some_and(|r| gate.base_usable(r))
+            })
     }
 
     /// The single substitution for one cell, from the physical state.
@@ -130,7 +210,7 @@ impl BlockRuntime {
     }
 
     /// Replacement payload for one outgoing packet, or `None` to keep it.
-    fn view(&self, server: &Server, player: &Player, id: i32, payload: &[u8]) -> Option<Vec<u8>> {
+    fn view(&self, player: &Player, id: i32, payload: &[u8]) -> Option<Vec<u8>> {
         if !matches!(
             id,
             BLOCK_UPDATE | SECTION_BLOCKS_UPDATE | LEVEL_CHUNK_WITH_LIGHT
@@ -140,7 +220,7 @@ impl BlockRuntime {
         if !self.is_world(&player.world()) {
             return None;
         }
-        let pack = self.pack_applied(server, player);
+        let pack = self.pack_applied(player, self.release());
         match id {
             BLOCK_UPDATE => {
                 let (position, state) = wire::decode_block_update(payload).ok()?;
@@ -165,14 +245,11 @@ impl BlockRuntime {
 impl EventRwHandler<PacketSentEvent> for Viewer {
     fn handle<'a>(
         &'a self,
-        server: &'a Arc<Server>,
+        _: &'a Arc<Server>,
         event: &'a mut PacketSentEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(payload) =
-                self.0
-                    .view(server, &event.player, event.packet_id, &event.payload)
-            {
+            if let Some(payload) = self.0.view(&event.player, event.packet_id, &event.payload) {
                 event.payload = payload.into();
             }
         })

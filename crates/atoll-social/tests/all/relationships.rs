@@ -251,6 +251,24 @@ fn presence_is_fenced_and_filtered_for_each_viewer() {
 }
 
 #[test]
+fn a_unilateral_block_is_discovered_and_erased_without_alerting_its_target() {
+    let net = Network::new();
+    let [blocker, target] = std::array::from_fn(|_| PlayerRef::generate());
+    net.change(blocker, edge(target, Block)).unwrap();
+    net.store
+        .write(|tx| {
+            assert!(privacy::discover(tx, net.id, target)?);
+            assert!(!privacy::discover(tx, NetworkId::generate(), target)?);
+            assert!(privacy::export(tx, net.id, target, net.now)?.is_none());
+            privacy::erase(tx, net.id, target)?;
+            assert!(!privacy::discover(tx, net.id, target)?);
+            Ok(())
+        })
+        .unwrap();
+    assert!(net.view(blocker).blocked.is_empty());
+}
+
+#[test]
 fn erasure_removes_incoming_blocks_invites_and_membership_without_exporting_peers() {
     let net = Network::new();
     let [leader, member, guest, blocker] = std::array::from_fn(|_| PlayerRef::generate());

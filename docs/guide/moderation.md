@@ -117,10 +117,40 @@ such a session yet, so nobody can use that way and a banned player cannot
 appeal. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.
 
+## Data retention and privacy requests
+
+Open the installation in Studio and select **Data retention**. The page
+applies across networks. It requires `audit.retention`. Reading audit
+events requires `audit.read` and exporting them requires `audit.export`.
+Grant each permission separately.
+
+1. Check the counts due for cleanup under the saved policy. Set each
+   period in days, except export access, which uses hours. Set private
+   messages to zero to disable private capture everywhere. Raising this
+   value leaves capture off until staff enable it for a channel.
+2. Select **Review changes** and compare the old and new periods. Confirm
+   only when ready. Shorter export access applies immediately. Cleanup
+   can permanently remove eligible records on its next pass.
+3. Check holds in order of their next review. To renew one, choose the
+   reason and enter a future date within one year. To end preservation,
+   review the release. End active restrictions through their moderation
+   workflow before releasing the corresponding hold.
+
+The same controls use `privacy.retention.preview` and the planned
+`privacy.retention.change` operation. For a verified request in a network,
+use `privacy.export` or `privacy.erase` and follow `job.get`. For
+[nodes on separate hosts](../architecture/privacy.md#nodes-on-separate-hosts),
+mount their stopped state volumes before planning the request. A job at
+99% can be waiting for a running server to save and stop. Drain that
+server before restarting it. The player can sign back in to the
+network after world cleanup finishes. Only the original requester can use
+`privacy.download` during its access period. See the
+[data inventory and account checks](../architecture/privacy.md).
+
 ## Known limit
 
-Atoll does not know which player belongs to which moderator. Nothing records
-that link today, so these two protections do not work yet:
+Privacy requests can verify an explicit staff account link. Moderation
+decisions do not yet use those links to enforce two protections.
 
 - A moderator can lift or shorten a sanction on their own player, and can
   decide the appeal of their own player. Atoll only refuses whoever took part

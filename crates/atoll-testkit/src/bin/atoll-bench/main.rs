@@ -80,7 +80,8 @@ Options (defaults in brackets):
                        [walk=30,sprint=15,jump=15,fight=30,idle=10]
   --chat-every SECS    mean seconds between chat messages per bot, 0 = off [30]
   --switch-every SECS  mean seconds between proxy switches per bot, in host
-                       between moves to the other server, 0 = off [60]
+                       between moves to the other server, 0 = off
+                       [60, suite host 300]
   --arena-size N       bots per arena [8]
   --arena-spacing B    blocks between arena centres [24, suite 16]
   --server-cpus LIST   CPUs of the measured processes, for example 0-3. Linux
@@ -348,6 +349,8 @@ impl Args {
         self.idle = 300;
         self.warmup = 30;
         self.duration = 120;
+        // The waiting room lets in about one player per second.
+        self.switch_every = 300.0;
     }
 
     /// Everything that changes the load or the window. Two runs with different
@@ -490,6 +493,9 @@ fn atoll_server(
     ];
     if let Some(distro) = distro {
         argv.extend(["--distro".into(), distro.into()]);
+        if distro == "dev" {
+            argv.extend(["--environment".into(), "dev".into()]);
+        }
     }
     let mut proc = Proc::spawn(
         name,
@@ -1040,6 +1046,7 @@ async fn measure(
         .iter()
         .map(|proc| Process {
             name: proc.name.clone(),
+            counters: proc.stats.is_some(),
             ticks: match (&proc.rcon, proc.server) {
                 (_, false) => Ticks::None,
                 (None, true) => Ticks::Counted,
@@ -1359,6 +1366,7 @@ mod tests {
         let args = parse("--suite host --bots 50,100")?;
         assert_eq!(args.sessions("host"), [vec![50, 100]]);
         assert_eq!((args.idle, args.duration), (300, 120));
+        assert_eq!(args.switch_every, 300.0);
         let alone = parse("--scenarios host --bots 50,100")?;
         assert_eq!(alone.sessions("host"), [vec![50, 100]]);
         assert!(parse("--suite host --bots 20").is_err());

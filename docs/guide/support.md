@@ -52,20 +52,21 @@ servers is never reached.
 
 If the player is offline, the answer waits and is shown at the next login, in
 order. After 14 days an ended conversation no longer reopens on its own.
-Before that the player's next message opens it again. Staff can reopen any
+Before that the player's next message reopens it only while it is still stored. Staff can reopen any
 ended conversation that is still stored, unless the player has a newer one.
 
 A player with 30 messages in a row without a reply cannot write more. Closing or
 resolving the conversation does not change that, and `/support` tells the player.
 To let them write again, reopen the conversation if it has ended, claim it and
-answer. Otherwise they can start a new one 14 days after the end.
+answer. Otherwise they can start a new one 14 days after the end or after earlier deletion.
 
 A conversation stays with an owner who loses the role or whose account is
 disabled. It is visible under **All open**, and someone with `support.assign`
 can give it to a colleague.
 
 **Staff notes** have their own panel with a dashed border. Players never see
-them, and an export of the player's data does not contain them.
+them. A privacy export includes the player's own unexpired messages and omits
+staff replies and notes.
 
 Only a person in a staff session can answer, or read and write staff notes. API
 tokens, MCP clients and the assistant are refused. With `support.read` they can
@@ -101,10 +102,11 @@ are `support.list`, `support.get`, `support.claim`, `support.assign`,
 | Blocking a player | Not possible. Staff cannot shut one player out of support. The limits of one player are the only protection |
 | Staff reply | 1024 characters, one line of plain text |
 | Staff note | 2000 characters, one line of plain text |
-| Reopening by the player | Within 14 days after the end |
-| Deletion of an ended conversation | 180 days after the end, with messages and notes |
-| Deletion of an open conversation | 180 days without any message, note or change of state, with messages and notes |
-| Retention policy | Does not change these periods |
+| Reopening by the player | Within 14 days after the end, while still stored |
+| Deletion of an ended conversation | `support` days after the end, 180 by default |
+| Deletion of an open conversation | `support` days without any message, note or change of state |
+| Player messages and staff replies | `messages` days from writing, 30 by default |
+| Private staff notes | `staff_notes` days from writing, 90 by default |
 | Banned players | Cannot reach support: no web session for players exists yet, see [appeals](../architecture/appeals.md#file-an-appeal) |
 | Notice when staff close, resolve or reopen | None. The player sees the state with `/support` |
 | Delivery after a login or server change | Up to about two seconds later |
@@ -112,3 +114,9 @@ are `support.list`, `support.get`, `support.claim`, `support.assign`,
 | Connection that breaks while a reply is shown | The reply can count as delivered although the player did not see it. The next login points to `/support`, which shows it |
 | Assigning in Studio | By account ID, not by name |
 | Not available | Attachments, Discord relay of messages, reward corrections from a conversation |
+
+Change these periods in the [retention policy](../architecture/privacy.md#configure-and-enforce-retention).
+Deleting the conversation removes any remaining messages and notes. A hold
+delays deletion. Messages that expired before delivery leave the queue. The
+conversation keeps empty sequence slots and retry keys until deletion so a
+repeated send cannot put expired text back.

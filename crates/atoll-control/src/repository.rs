@@ -13,7 +13,7 @@ use crate::{Desired, Network, Observed, Transition, conflict, forbidden, missing
 
 pub(crate) const NETWORKS: Table<(), BTreeMap<NetworkId, Network>> =
     Table::new("control.networks", 1);
-const DESIRED: Table<NetworkId, Desired> = Table::new("control.desired", 1);
+pub(crate) const DESIRED: Table<NetworkId, Desired> = Table::new("control.desired", 1);
 const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
 pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
     Table::new("control.transitions", 1);
@@ -118,6 +118,10 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         false
     }
 
+    /// Prepare immutable inputs before the registry opens its writer. Keep
+    /// errors with the input until preview so a saved receipt can replay.
+    fn prepare_apply(&self, _store: &Store, _scope: Boundary) {}
+
     /// Names granted by publishing a revision or binding one to a service.
     /// Scaling and restarting an existing binding do not change its grants.
     fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
@@ -157,6 +161,7 @@ pub struct Prepared<T> {
     /// Private revision preconditions for the registry digest.
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
+    pub(crate) partial: Option<Box<crate::health::PartialInventory>>,
     pub(crate) arena_activity: Option<InstanceId>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
@@ -189,6 +194,7 @@ impl<T> Prepared<T> {
             impact: self.impact,
             observed: self.observed,
             sample: self.sample,
+            partial: self.partial,
             arena_activity: self.arena_activity,
             routing: self.routing,
             limits: self.limits,
@@ -252,7 +258,11 @@ impl<T: Clone> Prepared<T> {
         if let Some(instance) = self.arena_activity {
             crate::scaling::reset_idle(tx, network.id, instance)?;
         }
+        if let Some(partial) = &self.partial {
+            partial.commit(tx)?;
+        }
         if let Some(sample) = &self.sample {
+            crate::scaling::record_idle(tx, sample, &s.desired)?;
             sample.commit(tx)?;
         }
         if let Some(routing) = &self.routing {
@@ -316,9 +326,11 @@ impl Snapshot {
             .get(OBSERVED, &id)?
             .map(|r| (r.version, r.value))
             .unwrap_or_default();
+        let mut desired = row.value;
+        desired.restore_dev_policy(&observed);
         Ok(Self {
             maps: Default::default(),
-            desired: row.value,
+            desired,
             observed,
             dirty: false,
             blocked: false,
@@ -386,6 +398,7 @@ impl Snapshot {
                 "networks": self.index_version,
             }),
             sample: None,
+            partial: None,
             arena_activity: None,
             routing: None,
             limits: None,

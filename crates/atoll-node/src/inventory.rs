@@ -28,9 +28,26 @@ impl Inventory {
         let logical_cpus = self.0.cpus().len() as u32;
         let mut instances = Vec::new();
         for w in &snapshot.assignments {
-            if let Some(s) = processes.status(w)?
+            if let Some(mut s) = processes.status(w)?
                 && s.exit.is_none()
             {
+                // A timed-out restore can leave a late switch in the drain.
+                // Report process liveness, never advertise an unauthorized
+                // pin or reject the entire node's heartbeat for it.
+                if w.assignment.intent != Intent::Run
+                    && s.runtime
+                        .as_ref()
+                        .is_some_and(|r| r.release != w.manifest.content_release)
+                {
+                    s.runtime = None;
+                }
+                if let Some(report) = &mut s.runtime {
+                    crate::reload::guard_withdrawal(
+                        &processes.directory(w).join(crate::reload::FILE),
+                        w.manifest.content_release,
+                        report,
+                    );
+                }
                 instances.push(InstanceHealth {
                     instance_id: s.instance,
                     generation: s.generation,

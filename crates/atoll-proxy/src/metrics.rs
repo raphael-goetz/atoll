@@ -3,7 +3,48 @@ use std::{sync::Arc, time::Duration};
 use atoll_observe::{Counter, Gauge, Histogram, LATENCY_BUCKETS_SECONDS, MetricError, Registry};
 use atoll_routing::{RoutingMetrics, seats::SeatMetrics};
 
-use crate::ProxyError;
+use crate::{Proxy, ProxyError};
+
+/// The time of writing, for the end of the stats file. A reader divides by the
+/// time between two files, not between two reads.
+fn written() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "# TYPE atoll_stats_written_seconds gauge\natoll_stats_written_seconds {:.3}\n",
+        now.as_secs_f64()
+    )
+}
+
+/// The whole stats file: the proxy's counters, those of the wire and the time.
+fn stats(registry: &Registry) -> String {
+    let wire = atoll_wire::stats::snapshot().render_prometheus();
+    format!("{}{wire}{}", registry.render_prometheus(), written())
+}
+
+impl Proxy {
+    /// With `ATOLL_STATS_FILE` set, publish the local proxy and wire counters
+    /// twice a second for a benchmark of the standalone or integrated host.
+    pub fn export_stats(&self) {
+        let Some(path) = std::env::var_os("ATOLL_STATS_FILE").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registry = self.metrics();
+        tokio::spawn(async move {
+            let staging = path.with_extension("tmp");
+            let mut every = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                every.tick().await;
+                let written = std::fs::write(&staging, stats(&registry))
+                    .and_then(|()| std::fs::rename(&staging, &path));
+                if written.is_err() {
+                    tracing::warn!("Could not write the stats file");
+                }
+            }
+        });
+    }
+}
 
 pub(crate) struct Traffic {
     pub(crate) inbound: Counter,
@@ -129,5 +170,20 @@ impl Metrics {
         };
         counter.increment(1);
         tracing::debug!(reason, %error, "Proxy connection refused or closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stats_file_ends_with_the_time_of_writing() {
+        let text = stats(&Registry::default());
+        let last = text.lines().last().unwrap();
+        let (name, seconds) = last.split_once(' ').unwrap();
+        assert_eq!(name, "atoll_stats_written_seconds");
+        assert!(seconds.parse::<f64>().unwrap() > 1e9);
+        assert!(text.ends_with('\n') && text.contains("atoll_wire_"));
     }
 }

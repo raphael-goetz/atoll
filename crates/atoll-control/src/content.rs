@@ -32,8 +32,8 @@ use crate::{
 pub struct ContentPolicy {
     /// Kraken environment, such as `dev` or `production`.
     pub follow: String,
-    /// The operator accepted that each publication restarts the servers of a
-    /// group with writable worlds in place.
+    /// The operator accepted in-place restarts of writable worlds for
+    /// releases that cannot be applied live.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_replacement: bool,
     /// Begin once more although the last rollout of the release rolled back.
@@ -84,8 +84,8 @@ pub struct SetContentPolicy {
     /// Kraken environment to follow. Omit to keep the revision's own pin.
     #[serde(default)]
     pub follow: Option<String>,
-    /// Required to follow with a group whose worlds are writable: every
-    /// publication then stops its servers and starts them again in place.
+    /// Required for writable worlds. Incompatible publications stop the
+    /// group's servers and start them again in place.
     #[serde(default)]
     pub accept_replacement: bool,
 }
@@ -122,7 +122,7 @@ impl ContentPolicy {
         if writable && !accept_replacement {
             return Err(invalid(
                 "accept_replacement",
-                "This group has writable worlds. Accept that each publication restarts its servers in place, or pin releases by hand",
+                "This group has writable worlds. Accept that incompatible releases restart its servers in place, or pin releases by hand",
             ));
         }
         Ok(Self {
@@ -161,15 +161,17 @@ impl Change for SetContentPolicy {
             .transpose()?;
         // Setting the policy again is how an operator releases a parked one.
         if let Some(policy) = &mut content {
-            policy.retry = group
-                .rollout
-                .as_ref()
-                .is_some_and(|r| r.status == crate::RolloutStatus::RolledBack);
+            policy.retry = group.rollout.as_ref().is_some_and(|r| {
+                matches!(
+                    r.status,
+                    crate::RolloutStatus::RolledBack | crate::RolloutStatus::RestoreFailed
+                )
+            });
         }
         let mut warnings = Vec::new();
         if content.as_ref().is_some_and(|c| c.accept_replacement) {
             warnings.push(
-                "Every publication stops the servers of this group and starts them again in place. Players are disconnected each time".to_owned(),
+                "Incompatible releases restart the servers of this group in place. Players leave the world during a restart".to_owned(),
             );
             warnings.push(format!(
                 "A content rollback keeps changes made on the new release. Check group.get for a previous upgrade checkpoint. {}",
@@ -250,7 +252,8 @@ pub(crate) fn assigned(
             "Assignment changed during artifact transfer",
         ));
     }
-    crate::maps::assigned_manifest(tx, &s.desired, a)
+    let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
+    crate::maps::assigned_manifest(tx, &s.desired, &instruction)
 }
 
 /// One group whose followed environment moved to another release. The
@@ -549,8 +552,10 @@ fn next(
     // environment moves again or an operator sets the policy again. One that
     // only a shutdown interrupted starts again.
     let rolled_back = group.rollout.as_ref().filter(|r| {
-        r.status == crate::RolloutStatus::RolledBack
-            && Some(r.to) == revision
+        matches!(
+            r.status,
+            crate::RolloutStatus::RolledBack | crate::RolloutStatus::RestoreFailed
+        ) && Some(r.to) == revision
             && r.failure
                 .as_ref()
                 .is_none_or(|f| f.gate != crate::GateFailure::Interrupted)
@@ -564,10 +569,15 @@ fn next(
             .and_then(|f| serde_json::to_value(f.gate).ok())
             .and_then(|gate| gate.as_str().map(str::to_owned))
             .unwrap_or_else(|| "requested".into());
+        let detail = rollout
+            .reason
+            .as_ref()
+            .map(|message| format!(" {message}"))
+            .unwrap_or_default();
         let error = ApiError::new(
             ErrorCode::Conflict,
             format!(
-                "The rollout of this release was rolled back (gate: {gate}). Publish another release, or call group.content.set again to retry this one"
+                "The rollout of this release was rolled back (gate: {gate}).{detail} Publish another release, or call group.content.set again to retry this one"
             ),
         );
         return Next::Blocked(Blocked {

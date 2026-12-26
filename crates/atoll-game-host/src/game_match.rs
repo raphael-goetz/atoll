@@ -12,8 +12,8 @@ use uuid::Uuid;
 use wasmtime::{Store, Trap};
 
 use crate::{
-    Budget, Builds, Effect, EndReason, GameBuild, Loadout, MatchError, ProgressSink, Refusal,
-    ReloadPolicy, RoundOutcome, RoundRecord, SecretSource,
+    Budget, BuildError, Builds, Effect, EndReason, GameBuild, Loadout, MatchError, ProgressSink,
+    Refusal, ReloadPolicy, RoundOutcome, RoundRecord, SecretSource,
     bindings::{
         Game,
         atoll::game::types::{GameEvent, MatchInfo, Player, Setting, Signal, TimerFired},
@@ -288,8 +288,12 @@ impl GameMatch {
             return self.outbox.len();
         };
         while let Some(record) = self.outbox.front() {
-            if let Err(error) = sink.commit(record) {
-                tracing::warn!(match_id = self.id, key = %record.key(), %error, "round record not stored yet");
+            if sink.commit(record).is_err() {
+                tracing::warn!(
+                    match_id = self.id,
+                    round = record.round,
+                    "round record not stored yet"
+                );
                 break;
             }
             self.outbox.pop_front();
@@ -299,11 +303,26 @@ impl GameMatch {
 
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
-        let (result, stats) = {
-            let data = self.data_mut();
-            (data.result.take(), std::mem::take(&mut data.round_stats))
-        };
+        let data = self.data_mut();
+        let result = data.result.take();
+        let result_at = data.result_at.take();
+        let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
+            .into_values()
+            .collect();
+        let mut stats = std::collections::BTreeMap::new();
+        for session in &sessions {
+            let totals = stats
+                .entry(session.player)
+                .or_insert_with(std::collections::BTreeMap::new);
+            for (name, delta) in &session.changes {
+                let total = totals.entry(name.clone()).or_insert(0_i64);
+                *total = total.saturating_add(*delta);
+            }
+        }
         let record = RoundRecord {
+            sealed_at: Some(std::time::SystemTime::now()),
+            result_at,
+            sessions,
             match_id: self.id,
             game: self.build.manifest.game.clone(),
             version: self.build.manifest.version.clone(),
@@ -316,7 +335,11 @@ impl GameMatch {
         if self.outbox.len() >= OUTBOX
             && let Some(dropped) = self.outbox.pop_front()
         {
-            tracing::error!(match_id = self.id, key = %dropped.key(), "round record outbox full, oldest dropped");
+            tracing::error!(
+                match_id = self.id,
+                round = dropped.round,
+                "round record outbox full, oldest dropped"
+            );
         }
         self.outbox.push_back(record);
         self.retry_settlement();
@@ -401,6 +424,7 @@ impl GameMatch {
             Member {
                 uuid,
                 name: name.to_owned(),
+                joined: std::time::SystemTime::now(),
             },
         );
         let player = Player {
@@ -523,18 +547,51 @@ impl GameMatch {
                 _ => return,
             },
         };
+        if let Err(error) = self.switch(&next) {
+            tracing::warn!(match_id = self.id, %error, "game reload failed, keeping build");
+            self.store
+                .data_mut()
+                .push_log(format!("reload to {} failed", next.manifest.version));
+        }
+    }
+
+    pub(crate) fn restart(
+        &mut self,
+        builds: &Arc<Builds>,
+        next: &Arc<GameBuild>,
+    ) -> Result<(), BuildError> {
+        if !Arc::ptr_eq(builds, &self.builds)
+            || self.build.manifest.game != next.manifest.game
+            || self.status != MatchStatus::Running
+            || !self.round_active()
+        {
+            return Err(BuildError::Manifest("choose a running round of this game"));
+        }
+        self.switch(next).map_err(BuildError::Trial)?;
+        self.pending = None;
+        Ok(())
+    }
+
+    fn switch(&mut self, next: &Arc<GameBuild>) -> Result<(), String> {
         if next.same(&self.build) {
-            return;
+            return Ok(());
         }
         let mut store = new_store(
-            &next,
+            next,
             self.budget,
             self.seed,
             &self.clock,
             self.store.data().secrets.clone(),
         );
-        let mut data = std::mem::take(self.data_mut());
+        // Guest callbacks may mutate scores and timers before trapping.
+        // Keep those changes and all effects private until replay succeeds.
+        let mut data = self.data().clone();
         data.timers.clear();
+        let restart = data.round_active;
+        data.round_active = false;
+        if restart {
+            data.discard_round();
+        }
         let roster: Vec<_> = data
             .roster
             .iter()
@@ -544,43 +601,58 @@ impl GameMatch {
             })
             .collect();
         store.data_mut().data = data;
-        let replay = instantiate(&mut store, &next, &info(self.id, self.seed, &next))
-            .map_err(|error| error.to_string())
-            .and_then(|instance| {
-                for player in &roster {
-                    run(&mut store, &instance, "player-joined", |game, store| {
-                        game.atoll_game_callbacks()
-                            .call_player_joined(store, player)
-                    })
-                    .map_err(|reason| reason.to_string())?;
+        // A refusal can repeat guest text, which may name a player. The host
+        // logs this reason, so keep only what the host itself wrote.
+        let instance =
+            instantiate(&mut store, next, &info(self.id, self.seed, next)).map_err(|error| {
+                match error {
+                    MatchError::Ended(reason) => reason.to_string(),
+                    _ => "refused in match-created".to_owned(),
                 }
-                Ok(instance)
-            });
-        match replay {
-            Ok(instance) => {
-                tracing::info!(
-                    match_id = self.id,
-                    from = %self.build.manifest.version,
-                    to = %next.manifest.version,
-                    "game match reloaded"
-                );
-                self.store = store;
-                self.instance = Some(instance);
-                self.build = next;
-                self.reloads = self.reloads.saturating_add(1);
-            }
-            Err(error) => {
-                tracing::warn!(match_id = self.id, %error, "game reload failed, keeping build");
-                let mut data = std::mem::take(&mut store.data_mut().data);
-                // Effects from the failed instance never reach players.
-                data.effects.clear();
-                data.finish = None;
-                *self.data_mut() = data;
-                self.store
-                    .data_mut()
-                    .push_log(format!("reload to {} failed", next.manifest.version));
-            }
+            })?;
+        for player in &roster {
+            run(&mut store, &instance, "player-joined", |game, store| {
+                game.atoll_game_callbacks()
+                    .call_player_joined(store, player)
+            })
+            .map_err(|reason| reason.to_string())?;
         }
+        let mut finished = None;
+        if restart {
+            let round = self.round.checked_add(1).ok_or("round limit reached")?;
+            store.data_mut().data.round_active = true;
+            run(&mut store, &instance, "round-started", |game, store| {
+                game.atoll_game_callbacks().call_round_started(store, round)
+            })
+            .map_err(|reason| reason.to_string())?;
+            // A guest may finish on start. Run that callback while the old
+            // guest, its outbox and the published build are still untouched.
+            finished = store.data_mut().data.finish.take();
+            if let Some(outcome) = finished {
+                store.data_mut().data.round_active = false;
+                run(&mut store, &instance, "round-ended", |game, store| {
+                    game.atoll_game_callbacks()
+                        .call_round_ended(store, round, outcome.into())
+                })
+                .map_err(|reason| reason.to_string())?;
+            }
+            self.seal_round(RoundOutcome::Aborted);
+            self.round = round;
+        }
+        tracing::info!(
+            match_id = self.id,
+            from = %self.build.manifest.version,
+            to = %next.manifest.version,
+            "game match reloaded"
+        );
+        self.store = store;
+        self.instance = Some(instance);
+        self.build = Arc::clone(next);
+        self.reloads = self.reloads.saturating_add(1);
+        if let Some(outcome) = finished {
+            self.seal_round(outcome);
+        }
+        Ok(())
     }
 
     /// Assign a build to this match, for example from the control plane. It

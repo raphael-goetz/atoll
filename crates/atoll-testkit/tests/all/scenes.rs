@@ -6,7 +6,8 @@ use std::{collections::BTreeSet, time::Duration};
 use atoll_content::{HudCommand, HudHandle, HudHandleId, SoundChannel, SoundRequest};
 use atoll_moderation::observe::{GameMode, Snapshot};
 use atoll_pumpkin::{
-    HudScope, Huds, RunningEngine, SceneContent, SceneEnd, SceneError, Sounds, actors::ActorSpec,
+    HudScope, Huds, PreparedScenes, RunningEngine, SceneContent, SceneEnd, SceneError, Sounds,
+    actors::ActorSpec,
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::{InstanceId, PlayerId, ReleaseId};
@@ -30,6 +31,11 @@ fn install(server: &RunningEngine, huds: &Huds) -> Result<Sounds> {
     // The sound clock is manual. A short recording cannot expire before an
     // interruption even if the machine takes seconds to schedule the test.
     let sounds = install_for(server, vec![], None, TEMPLATE)?;
+    server.install_scenes(content(&sounds, huds)?)?;
+    Ok(sounds)
+}
+
+fn content(sounds: &Sounds, huds: &Huds) -> Result<SceneContent> {
     let intro = serde_json::from_value(json!({
         "duration_ticks": 12000, "cancellation": "skippable", "tracks": [
             {"kind":"camera", "cues":[{"tick":0,"value":{"position":[0,2,0],"yaw":90,"pitch":0}}]},
@@ -43,7 +49,7 @@ fn install(server: &RunningEngine, huds: &Huds) -> Result<Sounds> {
             {"kind":"text","cues":[{"tick":11999,"value":[{"text":"Later"}]}]}
         ]
     }))?;
-    server.install_scenes(SceneContent {
+    Ok(SceneContent {
         scenes: [
             (id(INTRO), ("demo:intro".parse()?, intro)),
             (id(NEXT), ("demo:next".parse()?, next)),
@@ -53,8 +59,7 @@ fn install(server: &RunningEngine, huds: &Huds) -> Result<Sounds> {
         sounds: Some(sounds.clone()),
         huds: Some(huds.clone()),
         ..SceneContent::default()
-    })?;
-    Ok(sounds)
+    })
 }
 
 async fn present(server: &RunningEngine, player: Uuid, instance: InstanceId) -> Result<Snapshot> {
@@ -328,6 +333,26 @@ async fn interruptions_release_only_the_resources_of_their_scene() -> Result {
         Err(SceneError::Unknown)
     ));
     assert_eq!(present(&server, player, instance).await?, revived);
+
+    // A live update takes the scene away before anything else changes and
+    // offers the scenes of the next release afterwards.
+    server.install_scenes(content(&sounds, &huds)?)?;
+    let ids = start(&server, &mut bot).await?;
+    let next = PreparedScenes::new(content(&sounds, &huds)?, &sounds.registry())?;
+    let (end, offer) = server.switch_scenes(Some(next));
+    assert_eq!(server.active_scenes(), 1);
+    end();
+    released(&server, &sounds, &mut bot, ids, own, "Welcome 8").await?;
+    assert_eq!(server.active_scenes(), 0);
+    assert!(matches!(
+        server.play_scene(player, id(INTRO)),
+        Err(SceneError::Unknown)
+    ));
+    offer();
+    assert_eq!(present(&server, player, instance).await?, revived);
+    let ids = start(&server, &mut bot).await?;
+    assert_eq!(server.end_scenes(SceneEnd::Reload), 1);
+    released(&server, &sounds, &mut bot, ids, own, "Welcome 8").await?;
 
     bot.disconnect().await?;
     target.disconnect().await?;

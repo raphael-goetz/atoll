@@ -162,6 +162,9 @@ async fn reload_lobby(
 async fn exercise(distro: &str, persistent: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut command = server(root.path(), distro, "")?;
+    if distro == "dev" {
+        command.args(["--environment", "dev"]);
+    }
     let start = Instant::now();
     let mut child = command.spawn()?;
     let pid = Pid::from_u32(child.id().context("missing server PID")?);
@@ -248,9 +251,26 @@ async fn built_in_distros_accept_java_players() -> Result<()> {
 }
 
 #[tokio::test]
+#[cfg(feature = "dev")]
+async fn dev_refuses_other_environments_before_opening_the_instance() -> Result<()> {
+    for environment in ["staging", "production"] {
+        let root = tempfile::tempdir()?;
+        let mut command = server(root.path(), "dev", "")?;
+        command.args(["--environment", environment]);
+        let output = timeout(Duration::from_secs(15), command.output()).await??;
+        ensure!(!output.status.success());
+        ensure!(String::from_utf8_lossy(&output.stderr).contains("--environment dev"));
+        ensure!(!root.path().join("instance").try_exists()?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_profiles_fail_before_opening_the_instance() -> Result<()> {
     for (name, overrides, diagnostic) in [
         ("unknown", "", "--distro"),
+        #[cfg(feature = "dev")]
+        ("dev", "", "--environment dev"),
         #[cfg(all(feature = "lobby", not(any(feature = "survival", feature = "dev"))))]
         ("lobby", "[server.capabilities]\nmob_ai = true", "mob_ai"),
         #[cfg(all(

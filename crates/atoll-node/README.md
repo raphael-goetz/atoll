@@ -197,10 +197,25 @@ replacing failed children.
 | Linux with delegated cgroup v2 | Configure an absolute `cgroup_root` with CPU, memory and PIDs controllers delegated to the service account. A helper joins a fresh leaf before executing server code. Set `cpu.max` and `memory.max` at startup and reduce them to steady limits on readiness. Set `pids.max` to 64 plus 16 per allowed core. Missing controllers or failed writes block launch. |
 | macOS and Linux without delegation | Reservations and worker limits apply. Kernel CPU, resident memory and process-count caps are unavailable in this mode. A structured warning and `limits_enforced = false` expose this. |
 
+On Linux, managed `dev` servers use Landlock when the kernel supports it,
+independently of cgroups. The child can read and write its generation and
+instance data directories. Its temporary files stay in the generation
+directory. It can read the executable, system libraries and selected process
+and CPU statistics. Only the bundled runtime gets read access to the node's
+forwarding key. The server cannot create symlinks. A failure to install
+available rules stops launch.
+
+On all hosts the node checks the generation and data trees before staging
+a dev instance. Remove symbolic links and special files from those trees.
+Unix hosts also reject hard-linked files.
+
 Use separate OS accounts, private roots, node credentials and reservations
-for development and production, even on a shared machine. Native execution
-trusts the operator who publishes the executable. Same-user processes can
-access same-user files. Use independently isolated hosts for untrusted code.
+for development and production, even on a shared machine. macOS and Linux
+without Landlock rely on those account permissions. Older Linux kernels
+may enforce only part of the rules, including less protection against
+truncation. Landlock leaves network access and some metadata operations
+unrestricted. Native execution trusts the operator who publishes the
+executable. Use independently isolated hosts for untrusted code.
 
 Read `node.health` with `network.read` and the network and node IDs. The
 agent sends observations after transitions, on occupancy changes and about

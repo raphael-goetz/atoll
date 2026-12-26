@@ -556,11 +556,47 @@ impl Authenticator {
         scope: Option<Scope>,
     ) -> Result<Principal, ApiError> {
         self.authenticate_for(credential, kind, scope, false)
+            .map_err(|error| self.failure("auth.authenticate", OperationId::generate(), error))
     }
 
     /// Check the same audience, expiry, generation and grants for a write-free
     /// scan. Do not refresh credential usage or extend the session lifetime.
     pub fn authenticate_snapshot(
+        &self,
+        credential: &str,
+        kind: PrincipalKind,
+        scope: Option<Scope>,
+    ) -> Result<Principal, ApiError> {
+        self.snapshot(credential, kind, scope)
+            .map_err(|error| self.failure("auth.authenticate", OperationId::generate(), error))
+    }
+
+    /// Authenticate a management request and correlate an early credential
+    /// failure with the response trace. Remote agents require an exact scope.
+    /// Snapshot reads do not refresh credential usage or session deadlines.
+    pub fn authenticate_request(
+        &self,
+        credential: &str,
+        kind: PrincipalKind,
+        scope: Option<Scope>,
+        request_id: OperationId,
+        snapshot: bool,
+    ) -> Result<Principal, ApiError> {
+        let result = if kind == PrincipalKind::Agent && scope.is_none() {
+            Err(denied())
+        } else if snapshot {
+            self.snapshot(credential, kind, scope)
+        } else {
+            self.authenticate_for(credential, kind, scope, kind == PrincipalKind::Agent)
+        };
+        result.map_err(|error| {
+            self.record_refusal(None, "auth.authenticate", request_id, error.code)
+                .err()
+                .unwrap_or(error)
+        })
+    }
+
+    fn snapshot(
         &self,
         credential: &str,
         kind: PrincipalKind,
@@ -574,7 +610,7 @@ impl Authenticator {
                     .value
                     .principal(&self.store, tx, scope, Timestamp::now(), false)?)
             })
-            .map_err(|e| self.failure("auth.authenticate", OperationId::generate(), e.into()))
+            .map_err(Into::into)
     }
 
     fn authenticate_for(
@@ -589,9 +625,7 @@ impl Authenticator {
             && let Some(local) = self.local_node.get()
             && bool::from(local.verifier.ct_eq(&verifier(credential)))
         {
-            return local.principal(scope.as_ref()).map_err(|error| {
-                self.failure("auth.authenticate", OperationId::generate(), error)
-            });
+            return local.principal(scope.as_ref());
         }
         self.store
             .write(|tx| {
@@ -603,7 +637,7 @@ impl Authenticator {
                 tx.put(CREDENTIALS, &c.id, &c, Some(row.version))?;
                 Ok(principal)
             })
-            .map_err(|e| self.failure("auth.authenticate", OperationId::generate(), e.into()))
+            .map_err(Into::into)
     }
 
     /// Resolve a local MCP profile. Apply project policy even when the profile
@@ -618,6 +652,7 @@ impl Authenticator {
             return Err(self.failure("auth.authenticate", OperationId::generate(), denied()));
         }
         self.authenticate_for(credential, kind, Some(scope), true)
+            .map_err(|error| self.failure("auth.authenticate", OperationId::generate(), error))
     }
 
     /// Authenticate the agent audience at the exact scope of a remote MCP request.

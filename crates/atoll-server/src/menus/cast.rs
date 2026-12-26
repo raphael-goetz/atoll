@@ -45,6 +45,29 @@ enum Role {
 struct Member {
     role: Role,
     caption: Caption,
+    /// What the engine actually shows, including a hologram's hitbox.
+    places: Vec<FigureSpec>,
+}
+
+impl Member {
+    fn compile(role: Role, catalog: &BindingCatalog) -> Result<Self> {
+        let types = catalog.types(Scope::Viewer);
+        let caption = match &role {
+            Role::Npc(npc) => npc.caption(types),
+            Role::Hologram(hologram) => hologram.caption(types),
+        }
+        .map_err(problem)?;
+        let places = role
+            .placements()
+            .iter()
+            .map(|placement| role.spec(&caption, placement))
+            .collect();
+        Ok(Self {
+            role,
+            caption,
+            places,
+        })
+    }
 }
 
 /// What a player reads on a figure, and what it was rendered with.
@@ -76,6 +99,21 @@ fn problem(problem: Problem) -> anyhow::Error {
     anyhow!("{}: {}", problem.path, problem.message)
 }
 
+fn roles<'a>(
+    npcs: impl IntoIterator<Item = (ContentId, &'a Npc)>,
+    holograms: impl IntoIterator<Item = (ContentId, &'a Hologram)>,
+) -> BTreeMap<ContentId, Role> {
+    let npcs = npcs
+        .into_iter()
+        .filter(|(_, npc)| !npc.placements.is_empty())
+        .map(|(id, npc)| (id, Role::Npc(npc.clone())));
+    let holograms = holograms
+        .into_iter()
+        .filter(|(_, hologram)| !hologram.placements.is_empty())
+        .map(|(id, hologram)| (id, Role::Hologram(hologram.clone())));
+    npcs.chain(holograms).collect()
+}
+
 /// Read the placed entries of the release and show them. Without any the
 /// server pays nothing.
 pub(super) fn install(
@@ -84,15 +122,7 @@ pub(super) fn install(
     release: ReleaseId,
     site: Site<'_>,
 ) -> Result<(Cast, Option<mpsc::UnboundedReceiver<FigureEvent>>)> {
-    let npcs = view
-        .iter::<Npc>()
-        .filter(|(_, npc)| !npc.placements.is_empty())
-        .map(|(id, npc)| (id, Role::Npc(npc.clone())));
-    let holograms = view
-        .iter::<Hologram>()
-        .filter(|(_, hologram)| !hologram.placements.is_empty())
-        .map(|(id, hologram)| (id, Role::Hologram(hologram.clone())));
-    let roles: BTreeMap<_, _> = npcs.chain(holograms).collect();
+    let roles = roles(view.iter::<Npc>(), view.iter::<Hologram>());
     if roles.is_empty() {
         return Ok((Cast::default(), None));
     }
@@ -107,28 +137,59 @@ pub(super) fn install(
 }
 
 impl Cast {
+    /// Compile all captions and geometry away from the tick. A bad edit
+    /// rejects this snapshot without disturbing any placed figure.
+    pub(super) fn prepare<'a>(
+        npcs: impl IntoIterator<Item = (ContentId, &'a Npc)>,
+        holograms: impl IntoIterator<Item = (ContentId, &'a Hologram)>,
+    ) -> Result<Self> {
+        let catalog = BindingCatalog::default();
+        let mut next = Self::default();
+        for (id, role) in roles(npcs, holograms) {
+            let member = Member::compile(role, &catalog)
+                .with_context(|| format!("invalid text for figure {id}"))?;
+            next.members.insert(id, member);
+        }
+        Ok(next)
+    }
+
+    pub(super) fn same_places(&self, next: &Self) -> bool {
+        self.members.len() == next.members.len()
+            && self.members.iter().all(|(id, member)| {
+                next.members
+                    .get(id)
+                    .is_some_and(|new| member.places == new.places)
+            })
+    }
+
+    /// Keep the paired entities. A fresh caption request follows the close
+    /// of each old conversation, in the engine's usual event order.
+    pub(super) fn replace(&mut self, next: &mut Self, release: ReleaseId) {
+        std::mem::swap(&mut self.members, &mut next.members);
+        std::mem::swap(&mut self.talks, &mut next.talks);
+        std::mem::swap(&mut self.readings, &mut next.readings);
+        if let Some(figures) = &self.figures {
+            figures.repin(release);
+        }
+    }
+
     /// Place the entries. One that cannot be shown is left out and logged: a
     /// release must not keep a server from starting.
     fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Self {
         let catalog = BindingCatalog::default();
-        let types = catalog.types(Scope::Viewer);
         let mut cast = Self::default();
         let (mut maps, mut templates) = (false, false);
         for (id, role) in roles {
-            let caption = match &role {
-                Role::Npc(npc) => npc.caption(types),
-                Role::Hologram(hologram) => hologram.caption(types),
-            };
-            let caption = match caption.map_err(problem) {
-                Ok(caption) => caption,
+            let member = match Member::compile(role, &catalog) {
+                Ok(member) => member,
                 Err(error) => {
                     warn!(entry = %id, error = format!("{error:#}"), "NPC or hologram without a readable text left out");
                     continue;
                 }
             };
             let mut refused = None;
-            for placement in role.placements() {
-                match &placement.place {
+            for spec in &member.places {
+                match &spec.place {
                     SoundPlacement::Map { .. } => maps = true,
                     SoundPlacement::Template { template } => {
                         templates = true;
@@ -138,7 +199,7 @@ impl Cast {
                         }
                     }
                 }
-                match figures.show(role.spec(&caption, placement)) {
+                match figures.show(spec.clone()) {
                     Ok(figure) => {
                         cast.shown.insert(figure, id);
                     }
@@ -150,7 +211,7 @@ impl Cast {
             if let Some((places, error)) = refused {
                 warn!(entry = %id, places, %error, "NPC or hologram not shown at some of its places");
             }
-            cast.members.insert(id, Member { role, caption });
+            cast.members.insert(id, member);
         }
         if templates && site.template.is_none() {
             warn!(
@@ -260,8 +321,8 @@ impl State {
                     self.cast.talks.remove(&player);
                 }
             }
-            FigureEvent::Clicked(player, figure) => {
-                if !menus.admit(player) {
+            FigureEvent::Clicked(player, figure, release) => {
+                if release != self.release || !menus.admit(player) {
                     return Ok(None);
                 }
                 let id = *self
@@ -291,11 +352,19 @@ impl State {
                 if !menus.admit(player) {
                     return Ok(None);
                 }
+                if self
+                    .cast
+                    .talks
+                    .get(&player)
+                    .is_none_or(|talk| talk.token != token)
+                {
+                    // This answer may have been queued just before a switch.
+                    return Ok(None);
+                }
                 let talk = self
                     .cast
                     .talks
                     .remove(&player)
-                    .filter(|talk| talk.token == token)
                     .context("no such dialogue open")?;
                 let Some(Role::Npc(npc)) = self.cast.members.get(&talk.npc).map(|m| &m.role) else {
                     bail!("NPC not in the active release");
@@ -433,9 +502,19 @@ impl Cast {
         npcs: BTreeMap<ContentId, Npc>,
         holograms: BTreeMap<ContentId, Hologram>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<FigureEvent>)> {
+        Self::pinned(engine, template, None, npcs, holograms)
+    }
+
+    pub(super) fn pinned(
+        engine: &RunningEngine,
+        template: TemplateId,
+        release: Option<ReleaseId>,
+        npcs: BTreeMap<ContentId, Npc>,
+        holograms: BTreeMap<ContentId, Hologram>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<FigureEvent>)> {
         let content = FigureContent {
             template: Some(template),
-            release: None,
+            release,
         };
         let (figures, events) = engine.install_figures(content)?;
         let npcs = npcs.into_iter().map(|(id, npc)| (id, Role::Npc(npc)));

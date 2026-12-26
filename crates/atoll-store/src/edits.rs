@@ -388,9 +388,13 @@ pub fn discover(tx: &impl ReadTransaction, subjects: &[String]) -> Result<bool> 
     Ok(!owned(tx, |row| subjects.contains(&row.actor))?.is_empty())
 }
 
-/// When a person edited and how much, without maps or blocks.
-pub fn export(tx: &impl ReadTransaction, subjects: &[String]) -> Result<Vec<Value>> {
-    let mut rows = owned(tx, |row| subjects.contains(&row.actor))?;
+/// When a person edited and how much, excluding expired history even before a sweep.
+pub fn export(
+    tx: &impl ReadTransaction,
+    subjects: &[String],
+    cutoff: Timestamp,
+) -> Result<Vec<Value>> {
+    let mut rows = owned(tx, |row| subjects.contains(&row.actor) && row.at > cutoff)?;
     rows.sort_unstable_by_key(|(_, row)| row.at);
     Ok(rows
         .into_iter()
@@ -407,14 +411,14 @@ pub fn erase(tx: &mut impl WriteTransaction, subjects: &[String]) -> Result<()> 
     Ok(())
 }
 
-/// Finished edits from before the cutoff.
+/// Finished edits at or before the cutoff.
 pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize> {
-    Ok(owned(tx, |row| finished(row) && row.at < cutoff)?.len())
+    Ok(owned(tx, |row| finished(row) && row.at <= cutoff)?.len())
 }
 
-/// Remove finished edits from before the cutoff.
+/// Remove finished edits at or before the cutoff.
 pub fn retain(tx: &mut impl WriteTransaction, cutoff: Timestamp) -> Result<usize> {
-    let rows = owned(tx, |row| finished(row) && row.at < cutoff)?;
+    let rows = owned(tx, |row| finished(row) && row.at <= cutoff)?;
     for (key, _) in &rows {
         tx.delete(EDITS, key, None)?;
     }
@@ -554,16 +558,22 @@ mod tests {
         }
         let one = ["nobody".to_owned(), "one".to_owned()];
         assert!(store.read(|tx| discover(tx, &one))?);
-        let rows = store.read(|tx| export(tx, &one))?;
+        let cutoff = Timestamp::now()
+            .checked_sub(Duration::from_secs(1000))
+            .ok_or("time")?;
+        let rows = store.read(|tx| export(tx, &one, cutoff))?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["bytes"], 3);
         assert!(!json!(rows).to_string().contains("\"one\""), "names nobody");
         store.write(|tx| erase(tx, &one))?;
         assert!(!store.read(|tx| discover(tx, &one))?);
 
-        let cutoff = Timestamp::now()
-            .checked_sub(Duration::from_secs(1000))
-            .ok_or("time")?;
+        let two = ["two".to_owned()];
+        let rows = store.read(|tx| export(tx, &two, cutoff))?;
+        assert_eq!(rows.len(), 1);
+        let boundary = serde_json::from_value(rows[0]["at"].clone())?;
+        assert!(store.read(|tx| export(tx, &two, boundary))?.is_empty());
+        assert_eq!(store.read(|tx| expired(tx, boundary))?, 2);
         assert_eq!(store.read(|tx| expired(tx, cutoff))?, 1);
         assert_eq!(store.write(|tx| retain(tx, cutoff))?, 1);
         assert_eq!(numbers(&store, &main)?.len(), 1);

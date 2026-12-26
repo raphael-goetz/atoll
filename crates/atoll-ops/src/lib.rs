@@ -82,6 +82,8 @@ pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
         reversibility: atoll_store::Reversibility::RequiresRestore,
         batch: |_, _| Ok(None),
     },
+    mutation::PRIVATE_AUDIENCES,
+    atoll_store::backup::REPLAY_MIGRATION,
 ];
 
 /// Registry invocation after a transport resolves request metadata.
@@ -138,8 +140,24 @@ pub trait Operation: Send + Sync + 'static {
     const IDEMPOTENT: bool;
 }
 
+/// A final authorization check on the selected data in the audit transaction.
+/// Read from the supplied transaction so concurrent changes cannot slip in.
+pub type ReadCheck =
+    Arc<dyn Fn(&Context, &atoll_store::WriteTx) -> Result<(), ApiError> + Send + Sync>;
+
 /// An asynchronous query. Only operations with [Risk::Read] may register here.
 pub trait ReadOperation: Operation {
+    /// Additional grants protecting the returned fields. The audit writer
+    /// verifies these together with the primary grant before releasing data.
+    fn read_grants(_: &Self::Output) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Recheck ownership, lifetime or other conditions that depend on the result.
+    fn read_check(_: &Self::Output) -> Option<ReadCheck> {
+        None
+    }
+
     /// Execute a validated, authorized request without changing domain state.
     fn execute(
         &self,
@@ -188,9 +206,30 @@ pub enum RegistrationError {
 }
 
 type Response = Result<Value, ApiError>;
-type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
+#[derive(Default)]
+struct ReadAccess {
+    grants: &'static [&'static str],
+    check: Option<ReadCheck>,
+}
+
+type HandlerResult = Result<(Value, ReadAccess), ApiError>;
+type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
+
+fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) -> HandlerFuture {
+    Box::pin(async move {
+        let output = op.execute(&ctx, input).await?;
+        let access = ReadAccess {
+            grants: O::read_grants(&output),
+            check: O::read_check(&output),
+        };
+        if access.check.is_some() {
+            ctx.service::<WriteServices>()?;
+        }
+        Ok((encode(output)?, access))
+    })
+}
 
 /// What decides who may start a registered change.
 #[derive(Clone, Copy, Debug)]
@@ -290,9 +329,7 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, false, true, |op, ctx, _, input| {
-            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
-        })
+        self.insert(operation, false, true, read::<O>)
     }
 
     /// Add a typed query that model-facing surfaces never list or call,
@@ -304,9 +341,7 @@ impl Registry {
         operation: O,
         budget: Option<std::time::Duration>,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, false, false, |op, ctx, _, input| {
-            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
-        })?;
+        self.insert(operation, false, false, read::<O>)?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
             entry.budget = budget;
         }
@@ -321,9 +356,12 @@ impl Registry {
         let mcp_allowed = !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve";
         self.insert(operation, true, mcp_allowed, |op, ctx, call, input| {
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || mutation::run(op.as_ref(), &ctx, call, input))
-                    .await
-                    .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
+                let output = tokio::task::spawn_blocking(move || {
+                    mutation::run(op.as_ref(), &ctx, call, input)
+                })
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))??;
+                Ok((output, ReadAccess::default()))
             })
         })?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
@@ -481,7 +519,7 @@ impl Registry {
             .or_else(|| appeals::audit_target(name, &call.input))
             .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
-            .or_else(|| mutation::observation_target(name, &call.input));
+            .or_else(|| mutation::player_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
         // Agent surfaces audit every call with redacted arguments. Redact the
@@ -528,6 +566,10 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
+        let (result, access) = match result {
+            Ok((output, access)) => (Ok(output), access),
+            Err(error) => (Err(error), ReadAccess::default()),
+        };
         // KR-041 requires a write-free scan even for unsupported sources.
         // Keep access denials on the normal audit path.
         let denied = result.as_ref().is_err_and(|error| {
@@ -578,9 +620,10 @@ impl Registry {
                 .audit_access(
                     ctx,
                     &entry.descriptor,
-                    target,
+                    target.or_else(|| mutation::resolved_target(name, result.as_ref().ok()?)),
                     result.as_ref().err().map(|e| e.code),
                     plan,
+                    access,
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;

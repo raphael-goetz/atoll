@@ -4,6 +4,7 @@
 use std::{
     collections::{HashSet, VecDeque},
     future::pending,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -189,6 +190,32 @@ pub(super) struct Viewer {
     // the old packet table after either transition has already been requested.
     deferred: Vec<Uuid>,
     updates: Option<watch::Receiver<Arc<crate::Snapshot>>>,
+    lookup: Option<LiveLookup>,
+}
+
+type Resolved = Result<Option<Delivery>, ProxyError>;
+
+// Keep this future across packet arrivals. Dropping it on a destination
+// change also cancels this connection's wait for the shared catalog.
+struct LiveLookup {
+    destination: crate::Backend,
+    result: Pin<Box<dyn Future<Output = Resolved> + Send + Sync>>,
+}
+
+fn same_server(old: &crate::Backend, next: &crate::Backend) -> bool {
+    next.replica == old.replica
+        && next.generation == old.generation
+        && next.endpoint == old.endpoint
+        && next.group == old.group
+        && next.instance == old.instance
+        && next.routing_group == old.routing_group
+        && next.lobby == old.lobby
+}
+
+pub(super) enum Wake {
+    Expired,
+    Changed,
+    Resolved(Resolved),
 }
 
 impl Viewer {
@@ -203,6 +230,7 @@ impl Viewer {
             revision: 0,
             deferred: Vec::new(),
             updates: proxy.directory.pack_updates(),
+            lookup: None,
         }))
     }
 
@@ -501,6 +529,7 @@ impl Client {
         let Some(viewer) = &mut self.packs else {
             return Ok(());
         };
+        viewer.lookup = None;
         let pin = server
             .map(|s| viewer.config.pin(&s.assignment.backend))
             .transpose()?
@@ -531,7 +560,7 @@ impl Client {
         let Some(viewer) = &mut self.packs else {
             return Ok(());
         };
-        if viewer.held() || viewer.session.packs().is_empty() {
+        if viewer.lookup.is_some() || viewer.held() || viewer.session.packs().is_empty() {
             return Ok(());
         }
         let phase = if self.link.playing() {
@@ -577,8 +606,8 @@ impl Client {
         Ok(())
     }
 
-    pub(super) async fn update_packs(&mut self, target: &mut Target<'_>) -> Result<(), ProxyError> {
-        let (Some(viewer), Some(server)) = (&mut self.packs, &mut target.server) else {
+    pub(super) fn update_packs(&mut self, target: &Target<'_>) -> Result<(), ProxyError> {
+        let (Some(viewer), Some(server)) = (&mut self.packs, &target.server) else {
             return Ok(());
         };
         let Some(updates) = &mut viewer.updates else {
@@ -586,24 +615,58 @@ impl Client {
         };
         let view = updates.borrow_and_update().clone();
         let old = &server.assignment.backend;
-        let Some(next) = view.backends().iter().find(|b| {
-            b.replica == old.replica
-                && b.generation == old.generation
-                && b.endpoint == old.endpoint
-                && b.group == old.group
-                && b.instance == old.instance
-                && b.routing_group == old.routing_group
-                && b.lobby == old.lobby
-        }) else {
+        let Some(next) = view.backends().iter().find(|b| same_server(old, b)) else {
+            viewer.lookup = None;
             return Ok(());
         };
-        if next.release == old.release {
+        // A phase change can publish the new pin just before a matching
+        // heartbeat restores readiness. Keep the existing session and retry
+        // with that heartbeat, just as we do while configuring a connection.
+        // The backend gates the new registry until we confirm its pack.
+        if next.release == old.release
+            || (!next.ready && !next.failed && !next.blocked && !next.draining)
+        {
+            viewer.lookup = None;
             return Ok(());
         }
-        let delivery = match viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)? {
-            Some(pin) => viewer.config.lookup(pin).await,
-            None => Ok(None),
+        if viewer.lookup.as_ref().is_some_and(|job| {
+            same_server(&job.destination, next) && job.destination.release == next.release
+        }) {
+            return Ok(());
+        }
+        let config = viewer.config.clone();
+        let pin = config.pin(next).map_err(|_| ProxyError::PackHeld)?;
+        let deadline = Instant::now() + config.timeout;
+        viewer.lookup = Some(LiveLookup {
+            destination: next.clone(),
+            result: Box::pin(async move {
+                let Some(pin) = pin else { return Ok(None) };
+                tokio::time::timeout_at(deadline, config.lookup(pin))
+                    .await
+                    .map_err(|_| ProxyError::PackUnavailable)?
+            }),
+        });
+        Ok(())
+    }
+
+    pub(super) async fn finish_packs(
+        &mut self,
+        target: &mut Target<'_>,
+        delivery: Resolved,
+    ) -> Result<(), ProxyError> {
+        let Some(viewer) = &mut self.packs else {
+            return Ok(());
         };
+        let Some(job) = viewer.lookup.take() else {
+            return Ok(());
+        };
+        let next = job.destination;
+        let (Some(updates), Some(server)) = (&viewer.updates, &mut target.server) else {
+            return Ok(());
+        };
+        if !same_server(&server.assignment.backend, &next) || !self.link.playing() {
+            return Ok(());
+        }
         target.gate.verify().await?;
         if target
             .admission
@@ -612,7 +675,13 @@ impl Client {
         {
             return Err(ProxyError::Denied);
         }
-        if !matches!(updates.has_changed(), Ok(false)) {
+        if updates.has_changed().is_err()
+            || !updates.borrow().backends().iter().any(|b| {
+                same_server(&next, b)
+                    && b.release == next.release
+                    && (b.ready || b.failed || b.blocked || b.draining)
+            })
+        {
             return Ok(());
         }
         server.assignment.backend.release.clone_from(&next.release);
@@ -630,18 +699,24 @@ impl Client {
 
 /// Await a pack timer or a new release on the attached backend. A closed
 /// directory leaves established play on its last confirmed pin.
-pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> bool {
+pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> Wake {
     let Some(viewer) = viewer else {
         return pending().await;
     };
-    let deadline = viewer.deadline();
+    let deadline = viewer.deadline().filter(|_| viewer.lookup.is_none());
     tokio::select! {
         () = async {
             match deadline {
                 Some(at) => sleep_until(at).await,
                 None => pending().await,
             }
-        } => false,
+        } => Wake::Expired,
+        result = async {
+            match &mut viewer.lookup {
+                Some(job) if attached => job.result.as_mut().await,
+                _ => pending().await,
+            }
+        } => Wake::Resolved(result),
         () = async {
             if attached && let Some(updates) = &mut viewer.updates {
                 if updates.changed().await.is_ok() {
@@ -650,7 +725,7 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> bo
                 viewer.updates = None;
             }
             pending().await
-        } => true,
+        } => Wake::Changed,
     }
 }
 

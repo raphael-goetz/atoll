@@ -36,12 +36,14 @@ pub struct Schematic {
 impl Schematic {
     /// Read a gzip-compressed v3 file. The caller resolves complete block-state
     /// strings against its pinned registry, including all named properties.
+    /// Custom items in the file lose their identity and stay as plain items.
     pub fn import(gzip: &[u8], known: impl Fn(&str) -> bool) -> Result<Self> {
         if gzip.len() > MAX_NBT_BYTES {
             return Err(invalid("Schematic", "compressed input too large"));
         }
         let bytes = crate::region::expand("Schematic", 1, gzip)
             .map_err(|_| invalid("Schematic", "invalid or oversized gzip stream"))?;
+        let bytes = super::without_identities(&bytes, true)?.unwrap_or(bytes);
         Self::read(bytes, &known)
     }
 

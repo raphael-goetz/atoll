@@ -124,7 +124,8 @@ impl<A: Action> Change for Request<A> {
         };
         let mut prepared = queue(line, &[self.player], tx, store, scope, now)?;
         prepared.impact.changes = json!({
-            "instance": self.instance_id, "generation": self.generation, "player": self.player,
+            "network_id": self.network_id, "instance": self.instance_id,
+            "generation": self.generation, "player": self.player,
             "action": self.action,
         });
         prepared.impact.recovery = vec![

@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
-    ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
+    ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, DEV_CAPABILITY, DevAction,
+    DevReport, MatchReport, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -56,11 +56,18 @@ fn capabilities(
         "runtime connection limit differs from assignment"
     );
     ensure!(!required.pack, "pack activation is unavailable");
-    let names: BTreeSet<String> = config
+    let mut names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
         .map(str::to_owned)
         .collect();
+    if required.development {
+        names.insert(DEV_CAPABILITY.into());
+        names.insert("hot_reload".into());
+        if config.arena.is_some() {
+            names.insert("games".into());
+        }
+    }
     let missing: Vec<_> = required
         .required_capabilities
         .difference(&names)
@@ -86,7 +93,8 @@ fn capabilities(
 // their normal validation, as do requests to generate or persist terrain.
 fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequirements) {
     let storage = &mut config.storage;
-    if matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
+    if (matches!(config.distro, Some(Distro::Lobby | Distro::Arena))
+        || (config.distro == Some(Distro::Dev) && config.arena.is_some()))
         && !required.writable
         && storage.mode == StorageMode::Writable
         && storage.directory.as_deref() == Some(Path::new("world"))
@@ -105,13 +113,12 @@ fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequire
 
 // The optional content store opens before the engine. Resolve the already
 // provisioned cache before allowing it to open a writable database.
-fn check_content_location(server: &EngineConfig) -> Result<()> {
+fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
     if server.distro == Some(Distro::Lobby)
         && let Some(source) = &server.storage.source
     {
         let snapshot = source.canonicalize().context("missing lobby snapshot")?;
-        let cache = server
-            .data_dir
+        let cache = data
             .join("kraken-cache-v1")
             .canonicalize()
             .context("missing provisioned content cache")?;
@@ -153,12 +160,19 @@ async fn serve(
         items,
     } = args.settings()?;
     let required = link.requirements();
+    ensure!(
+        (server.distro == Some(Distro::Dev)) == required.development,
+        "the dev distro requires an authenticated development assignment"
+    );
     resolve_disposable_world(&mut server, required);
     server.validate()?;
     log_auth(&server);
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required, items.is_some())?;
+    if required.development {
+        report.dev = Some(DevReport::default());
+    }
     crate::console::announce(&mut report.capabilities);
     if let Some(distro) = server.distro {
         // The applied runtime profile, visible in the instance status.
@@ -168,30 +182,22 @@ async fn serve(
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }
+    let data = atoll_node::managed_content_dir(&server.data_dir, required.release);
     if content.is_some() {
-        check_content_location(&server)?;
+        check_content_location(&server, &data)?;
     }
-    let active = content::load(
-        content,
-        &server.data_dir,
-        &report.capabilities,
-        required.release,
-    )
-    .await?;
+    let active = content::load(content, &data, &report.capabilities, required.release).await?;
     report.release = active.as_ref().map(|active| active.release);
     let pinned = active
         .as_ref()
         .map(|active| (active.view.clone(), active.release));
     let revision = required.map;
     let writable = required.writable;
+    let dev_game = required.development && required.game;
     let prepared = preparing(
         link,
         report,
-        items::load(
-            items,
-            &server.data_dir,
-            items::Source::Managed(active.as_ref()),
-        ),
+        items::load(items, &data, items::Source::Managed(active.as_ref())),
     )
     .await?;
     let map_id = link.map();
@@ -219,19 +225,30 @@ async fn serve(
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
     // Game builds and manifests the node agent staged from the template's pins.
-    // Only an arena with
-    // at least one valid staged build starts the game host and its driver:
-    // without one no assignment can resolve, and other servers pay nothing.
+    // Only match servers with a staged build need the game host and driver.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
-        let games = MatchGames::with_secrets(HostPolicy::default(), link.take_secrets())
-            .context("starting the game host")?;
-        let activated = games.load_dir(&staged, link.assignment())?;
+        let assignment = link.assignment();
+        let secrets = link.take_secrets();
+        let (games, activated) = preparing(link, report, async move {
+            tokio::task::spawn_blocking(move || {
+                let games = MatchGames::with_secrets(HostPolicy::default(), secrets)
+                    .context("starting the game host")?;
+                let activated = games.load_dir(&staged, assignment)?;
+                Ok((games, activated))
+            })
+            .await?
+        })
+        .await?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {
         None
     };
+    ensure!(
+        !dev_game || games.is_some(),
+        "the development game is missing from this generation"
+    );
     let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
     let network = crate::network::Network::open(&server.data_dir, link.assignment())?;
@@ -263,6 +280,11 @@ async fn serve(
     }
     .context("starting server")?;
     let staged = prepared.as_ref().map(items::Prepared::source);
+    let locale = prepared
+        .as_ref()
+        .map_or("en", items::Prepared::locale)
+        .to_owned();
+    let manifest = prepared.as_ref().map(items::Prepared::manifest);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
     // Before custom blocks, so furniture sees the use of its item first.
@@ -293,11 +315,24 @@ async fn serve(
         link.template(),
         map.as_ref(),
     )?;
-    if let Some(content) = actors.content().filter(|c| !c.mobs.scenes.is_empty()) {
+    // A match keeps the release it started on, also on a development server.
+    let reload = if let Some(sounds) = &sounds
+        && !report.capabilities.contains(ARENA_CAPABILITY)
+    {
+        report
+            .capabilities
+            .insert(atoll_control::RELOAD_CAPABILITY.into());
+        Some(crate::reload::Driver::new(locale, manifest, sounds.clone()))
+    } else {
+        None
+    };
+    if let (Some(content), Some(huds)) = (actors.content(), actors.hud.huds())
+        && !content.mobs.scenes.is_empty()
+    {
         crate::scenes::install(
             &engine,
             content,
-            &actors.hud,
+            huds,
             sounds.clone(),
             crate::games::scene_events(&engine, games.as_ref(), pinned.as_ref()),
         )?;
@@ -309,6 +344,7 @@ async fn serve(
         console,
         actors,
         games,
+        reload,
     };
     let serving = supervise(
         &mut engine,
@@ -321,6 +357,7 @@ async fn serve(
     .await;
     if let Some(driver) = driver {
         driver.abort();
+        let _ = driver.await;
     }
     engine.close_admission();
     if let Some(sounds) = &sounds {
@@ -369,10 +406,18 @@ async fn serve(
     if connected {
         connected = link.report(report).await.is_ok();
     }
+    let settlement = if dev_game && let Some(games) = services.games {
+        tokio::task::spawn_blocking(move || games.close_all())
+            .await
+            .context("closing development games")?
+    } else {
+        Ok(())
+    };
     let outcome = engine
         .drain(Duration::ZERO)
         .await
         .context("final checkpoint")?;
+    settlement?;
     report.phase = RuntimePhase::Stopped;
     report.outcome = Some(match outcome {
         SaveOutcome::Saved { generation, digest } => RuntimeOutcome::Saved { generation, digest },
@@ -393,6 +438,8 @@ async fn serve(
 
 /// Per-server runtime parts the supervisor drives beside the engine.
 struct Services {
+    /// One off-tick preparation at a time for this generation.
+    reload: Option<crate::reload::Driver>,
     /// Console lines, including reserved item grants.
     console: Console,
     /// Generation-local actor commands on the pinned release.
@@ -413,6 +460,7 @@ async fn supervise(
         console,
         actors,
         games,
+        reload,
     } = services;
     let games = games.as_ref();
     if let Some(map) = map {
@@ -439,11 +487,62 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
+                if let Some(dev) = &mut report.dev {
+                    dev.build = games.and_then(|g| g.active_build());
+                    dev.rounds = games.map_or_else(Vec::new, |g| g.active_rounds());
+                    dev.viewers = engine.debug_connections(atoll_control::MAX_DEV_VIEWERS);
+                    dev.profile = engine.profile();
+                }
                 let checkpoint = checkpoints.active_or_due();
                 link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
+                // A receipt waits for the next tick. While a save holds that
+                // tick, the reports have to go on, so the switch comes after.
+                if !checkpoint
+                    && let Some(reload) = reload
+                    && report.phase.accepting()
+                    && !link.draining()
+                {
+                    reload.poll(engine, link, report, actors).await;
+                }
                 if checkpoint && !link.draining() && report.phase.accepting() {
                     checkpoints.poll(engine).await;
+                }
+                if report.dev.is_some() {
+                    crate::dev::render(engine, report, map, games.map(Arc::as_ref));
+                }
+                if let Some(command) = link.take_dev_command()
+                    && report.phase.accepting()
+                    && let Some(dev) = &report.dev
+                    && dev.sequence.checked_add(1) == Some(command.sequence)
+                {
+                    let accepted = match command.action {
+                        DevAction::Overlay { connection, enabled } => engine.toggle_debug(connection, enabled),
+                        DevAction::Start { seconds } => engine.start_profile(seconds),
+                        DevAction::Stop => engine.stop_profile(),
+                        DevAction::Reload { build, manifest, restart } => {
+                            let operation = async {
+                                games.context("no development game")?.reload(build, manifest, restart, engine).await
+                            };
+                            tokio::pin!(operation);
+                            // Compilation and the trial start can span many heartbeats.
+                            loop {
+                                tokio::select! {
+                                    result = &mut operation => break result.is_ok(),
+                                    _ = interval.tick() => sample(engine, link, report, console, actors).await?,
+                                }
+                            }
+                        }
+                    };
+                    if !accepted {
+                        warn!(sequence = command.sequence, "Development command refused");
+                    }
+                    if let Some(dev) = &mut report.dev {
+                        dev.sequence = command.sequence;
+                        dev.accepted = accepted;
+                        dev.build = games.and_then(|g| g.active_build());
+                        dev.profile = engine.profile();
+                    }
                 }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
@@ -460,8 +559,8 @@ async fn supervise(
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
-                    if let Err(error) = &result {
-                        warn!("arena command refused: {error:#}");
+                    if result.is_err() {
+                        warn!(sequence = command.sequence, "arena command refused");
                     }
                     if let Some(arena) = &mut report.arena {
                         arena.last_command = Some(ArenaAck {
@@ -522,11 +621,15 @@ async fn apply_match(
             }
             Ok(MatchId(match_id))
         }
-        ArenaAction::Game { match_id, build } => {
+        ArenaAction::Game { match_id, .. } | ArenaAction::DefaultGame { match_id } => {
             let games = games.context("no game builds are staged on this server")?;
             let id = engine.match_info(MatchId(match_id))?.id;
             let seed = (command.generation << 32) | u64::from(match_id);
-            games.assign(id, seed, &build.to_string())?;
+            if let ArenaAction::Game { build, .. } = command.action {
+                games.assign(id, seed, &build.to_string())?;
+            } else {
+                games.assign_selected(id, seed, None)?;
+            }
             Ok(id)
         }
     }
@@ -720,11 +823,11 @@ mod tests {
         let cache = server.data_dir.join("kraken-cache-v1");
         std::fs::create_dir_all(&cache)?;
         server.storage.source = Some(server.data_dir.clone());
-        assert!(check_content_location(&server).is_err());
+        assert!(check_content_location(&server, &server.data_dir).is_err());
         let snapshot = root.path().join("published");
         std::fs::create_dir(&snapshot)?;
         server.storage.source = Some(snapshot);
-        check_content_location(&server)
+        check_content_location(&server, &server.data_dir)
     }
 
     #[test]

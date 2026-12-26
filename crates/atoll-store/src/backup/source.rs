@@ -5,9 +5,13 @@
 //! | Path | Why it is left out |
 //! | --- | --- |
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
+//! | `blobs/uploads/` | Temporary transfers and unreferenced parts awaiting garbage collection. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
+//! | `proxy/sanctions/` | The edge rebuilds this derived database from the restored authority. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
+//! | `privacy-nodes/` | Original volumes of offline hosts, mounted only for privacy work. |
+//! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
 //! | Node console and arena commands, live menu state and clicks | Replaying a delivery after recovery would repeat an action. |
 //! | Node result files already present in the snapshot | Control has the sealed round. Unacknowledged results stay. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
@@ -59,11 +63,24 @@ pub(crate) enum Listed {
 }
 
 fn skipped_name(name: &str) -> bool {
-    name.starts_with(".partial-") || name.starts_with(".tmp") || name.starts_with(".backup-")
+    name == ".atoll-privacy"
+        || name == "item-deliveries-v1.json"
+        || (name.starts_with("furniture-v1-") && name.ends_with(".json"))
+        || name.starts_with(".partial-")
+        || name.starts_with(".tmp")
+        || name.starts_with(".backup-")
+}
+
+pub(super) fn edge_cache(relative: &str) -> bool {
+    Path::new(relative).starts_with("proxy/sanctions")
 }
 
 fn skipped_path(relative: &str, required: &Required) -> bool {
-    matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
+    edge_cache(relative)
+        || matches!(
+            relative,
+            "atoll.redb" | "blobs/private-exports" | "blobs/uploads" | "build" | "privacy-nodes"
+        )
         || node_dir(relative, "cache")
         || disposable_world(relative)
         || delivered_or_transient(relative, required)
@@ -87,7 +104,8 @@ fn delivered_or_transient(relative: &str, required: &Required) -> bool {
     if let Some(file) = path.strip_prefix("data/results/") {
         return !file.contains('/') && (file.ends_with(".partial") || required.accepted(id, file));
     }
-    matches!(path, "data/clicks" | "data/live.json")
+    // Never carry rejected payloads, including unreadable quarantine files.
+    matches!(path, "data/clicks" | "data/live.json" | "data/refused")
         || path.split_once('/').is_some_and(|(generation, name)| {
             generation.parse::<u64>().is_ok() && matches!(name, "console" | "arena.json" | "stop")
         })
@@ -157,6 +175,7 @@ impl TreeHash {
 /// Compute the server's digest of an immutable checkpoint. Read each file
 /// incrementally and refuse anything that cannot be restored as a normal
 /// file or directory. The caller must keep the tree stable during the read.
+/// Erasure uses it offline to publish a sanitized checkpoint.
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
     world_digest_unless(directory, false, &|| false)
 }

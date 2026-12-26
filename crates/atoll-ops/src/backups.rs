@@ -25,8 +25,8 @@ use std::{
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
     backup::{
-        BackupError, BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport,
-        Recipient, Repository, Retention, VerifyReport,
+        BackupError, BackupOptions, Erasure, Expiry, GenerationSummary, Inventory, PrunePlan,
+        PruneReport, Recipient, Repository, Retention, VerifyReport,
     },
 };
 use atoll_types::{ApiError, ErrorCode};
@@ -54,10 +54,65 @@ const ERASURE_NOTICE: u64 = 7 * 24 * 60 * 60;
 const CLEANUP: u64 = 60 * 60;
 const CLEANUP_RETRY: u64 = 60;
 
-#[derive(Serialize, Deserialize)]
-struct Erasure {
-    erased_at: atoll_types::Timestamp,
-    expire_at: atoll_types::Timestamp,
+/// A synced draft tied to the exact configuration observed during preparation.
+pub struct PreparedErasure {
+    target: Option<(Target, atoll_store::backup::Publication)>,
+}
+
+impl PreparedErasure {
+    /// Recheck the binding inside the publication transaction without touching disk.
+    pub fn check(&self, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        match &self.target {
+            Some((target, _)) => {
+                if binding::suspended(tx)? {
+                    return Err(unavailable(binding::SUSPENDED));
+                }
+                target.check_result(tx)
+            }
+            None if tx.get(CONFIG, &())?.is_none() => Ok(()),
+            None => Err(unavailable("Backup settings changed during erasure")),
+        }
+    }
+
+    /// The receipt has committed. A later writer can also complete this rename.
+    pub fn finish(&self) -> Result<(), ApiError> {
+        if let Some((_, publication)) = &self.target {
+            publication.finish()?;
+        }
+        Ok(())
+    }
+}
+
+/// Seal an approved deletion even when scheduled backups are off. A busy
+/// repository asks the worker to yield its slot without consuming an attempt.
+pub fn prepare_erasure(
+    store: &Store,
+    key: &atoll_store::backup::ErasureKey,
+    id: &str,
+    decision: &mut Erasure,
+) -> Result<Option<PreparedErasure>, ApiError> {
+    let binding = store.read(|tx| {
+        if tx.get(CONFIG, &())?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(binding::checked(tx)?))
+    })?;
+    let Some((config, target)) = binding else {
+        decision.generations = Some(BTreeSet::new());
+        return Ok(Some(PreparedErasure { target: None }));
+    };
+    let result = target
+        .open(&config)
+        .and_then(|repo| store.prepare_erasure(repo, config.recipient.parse()?, key, id, decision));
+    match result {
+        Ok(publication) => Ok(Some(PreparedErasure {
+            target: Some((target, publication)),
+        })),
+        Err(BackupError::Busy) => Ok(None),
+        Err(_) => Err(unavailable(
+            "Cannot save the erasure in the backup repository. Check backup.status before trying again",
+        )),
+    }
 }
 
 fn seconds(at: atoll_types::Timestamp) -> u64 {
@@ -777,7 +832,7 @@ fn recovery(plan: &PrunePlan) -> String {
     if plan.removed.is_empty() {
         "Nothing is deleted".into()
     } else {
-        "A deleted generation cannot be brought back. The scheduler applies the retention in force every hour without asking again, so to keep one of these, copy the repository elsewhere first".into()
+        "A deleted generation cannot be brought back. The scheduler applies the retention in force every hour without asking again, so keep recovery copies synchronized with the original, including erasures and expired generations".into()
     }
 }
 
@@ -1202,7 +1257,11 @@ fn clean(
     ahead: u64,
 ) -> Result<(), ApiError> {
     let expiry = store.read(|tx| expire_within(tx, now, ahead))?;
-    let result = attempt(repo, |repo| repo.prune(&config.retention, expiry));
+    let result = attempt(repo, |repo| {
+        let report = repo.prune(&config.retention, expiry)?;
+        store.sync_erasures(repo)?;
+        Ok(report)
+    });
     let _lease = current_result(repo, &result)?;
     record(store, target, now, &result, |s| {
         s.next_cleanup = Some(
@@ -1239,7 +1298,9 @@ fn prune_planned(
 ) -> Result<(), ApiError> {
     let expiry = store.read(|tx| expire_before(tx, now))?;
     let result = attempt(repo, |repo| {
-        repo.remove_expiring(planned, &config.retention, expiry)
+        let report = repo.remove_expiring(planned, &config.retention, expiry)?;
+        store.sync_erasures(repo)?;
+        Ok(report)
     });
     let _lease = current_result(repo, &result)?;
     record(store, target, now, &result, |s| {
@@ -1381,13 +1442,17 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     if !backup_due && !cleanup_due && !state.prune_requested {
         return Ok(false);
     }
-    let repo = target.open(&config);
+    let repo = target.open(&config).and_then(|repo| {
+        store.check_repository(&repo)?;
+        Ok(repo)
+    });
     let planned = state.prune_planned.unwrap_or_default();
     let last_ones = config.enabled && (cleanup_due || state.prune_requested) && {
         let expiry = store.read(|tx| expire_before(tx, now))?;
         repo.as_ref()
             .ok()
-            .and_then(|repo| repo.inventory().ok())
+            .filter(|_| expiry.is_some() || !planned.is_empty())
+            .and_then(|repo| repo.retention_inventory(&config.retention, expiry).ok())
             .is_some_and(|inventory| {
                 (cleanup_due && expiry.is_some_and(|e| inventory.emptied_by(e)))
                     || (state.prune_requested

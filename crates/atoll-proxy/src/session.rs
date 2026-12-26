@@ -822,7 +822,12 @@ impl Play<'_> {
         {
             return;
         }
-        let cause = std::error::Error::source(error).map(ToString::to_string);
+        // Keep static protocol reasons. Codec and I/O sources can include
+        // packet fields and peer details.
+        let cause = match error {
+            ProxyError::Wire(WireError::Invalid(reason)) => Some(*reason),
+            _ => None,
+        };
         tracing::warn!(%error, cause, "Proxy ends a player's connection");
         // A revoked admission has no text for the player. Only the log has it.
         if matches!(error, ProxyError::Denied) {
@@ -987,11 +992,11 @@ impl Play<'_> {
                     }
                     return Ok(outcome);
                 }
-                changed = packs::wake(&mut self.client.packs, self.target.server.is_some() && mode == Relay::Playing) => {
-                    if changed {
-                        self.client.update_packs(&mut self.target).await?;
-                    } else {
-                        self.client.expire_packs(self.target.server.as_deref_mut()).await?;
+                event = packs::wake(&mut self.client.packs, self.target.server.is_some() && mode == Relay::Playing) => {
+                    match event {
+                        packs::Wake::Changed => self.client.update_packs(&self.target)?,
+                        packs::Wake::Resolved(result) => self.client.finish_packs(&mut self.target, result).await?,
+                        packs::Wake::Expired => self.client.expire_packs(self.target.server.as_deref_mut()).await?,
                     }
                 }
                 () = alarm(pulse) => {
@@ -1164,7 +1169,7 @@ impl Play<'_> {
                 if *mode == Relay::Playing
                     && self.client.packs.as_deref().is_some_and(Viewer::changed)
                 {
-                    self.client.update_packs(&mut self.target).await?;
+                    self.client.update_packs(&self.target)?;
                 }
                 return self
                     .client

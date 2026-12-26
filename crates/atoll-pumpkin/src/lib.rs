@@ -10,6 +10,7 @@ mod chat;
 mod checkpoint;
 mod config;
 mod console;
+mod dev;
 mod distro;
 mod edits;
 mod figures;
@@ -64,6 +65,7 @@ pub use capabilities::SubsystemCapabilities;
 pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::{BackgroundSave, SaveOutcome, Stalls};
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
+pub use dev::DebugRegion;
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
@@ -82,7 +84,7 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
-pub use scenes::{SceneContent, SceneEnd, SceneError, SceneEvent};
+pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
@@ -357,6 +359,7 @@ impl Engine {
         });
         let mut engine = RunningEngine {
             applied,
+            overlays: (config.distro == Some(Distro::Dev)).then(dev::Overlays::default),
             chat,
             address,
             server,
@@ -405,6 +408,7 @@ pub struct OnlinePlayer {
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
     applied: Arc<std::sync::Mutex<settings::Applied>>,
+    overlays: Option<dev::Overlays>,
     chat: Option<Arc<chat::Chat>>,
     address: SocketAddr,
     server: Arc<Server>,

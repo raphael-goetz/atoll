@@ -28,11 +28,12 @@ pub(super) fn enforcement(key: Key) -> (&'static str, Key) {
 
 fn protection(limits: &Retention, key: Key) -> Result<Protection, ApiError> {
     let case = limits.disposition(NAME, &key)?;
+    let binding = enforcement(key);
+    let restriction = limits.disposition(NAME, &binding)?;
     if case == Disposition::Protected {
         return Ok(Protection::Held);
     }
-    let binding = enforcement(key);
-    Ok(match limits.disposition(NAME, &binding)? {
+    Ok(match restriction {
         Disposition::Ordinary if case == Disposition::Ordinary => Protection::Ordinary,
         Disposition::Ordinary | Disposition::Purge => Protection::Pending,
         Disposition::Protected if limits.grounds(NAME, &binding)? == Some(Grounds::ActiveCase) => {
@@ -93,8 +94,14 @@ pub(super) fn source() -> Source {
             )
         },
         erase: |tx, who, limits, _| {
-            let outcome =
-                owner::erase(tx, subject(who), limits.now, |key| protection(limits, key))?;
+            atoll_moderation::appeals::privacy::settle(tx, subject(who), limits.now)?;
+            let outcome = owner::erase_with(
+                tx,
+                subject(who),
+                limits.now,
+                |key| protection(limits, key),
+                |key, proposed| limits.action(NAME, &key, proposed),
+            )?;
             for (key, until) in outcome.deferred {
                 let binding = enforcement(key);
                 if limits.disposition(NAME, &binding)? == Disposition::Protected {

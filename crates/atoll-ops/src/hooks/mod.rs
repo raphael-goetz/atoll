@@ -4,6 +4,7 @@
 mod endpoint;
 pub(crate) mod events;
 mod operations;
+pub mod privacy;
 mod redact;
 mod secrets;
 mod transport;

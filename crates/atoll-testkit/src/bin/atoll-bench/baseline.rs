@@ -308,7 +308,8 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         }
     }
     // A step that broke a target is the answer of the host scenario. Lost bots
-    // and slow ticks are what it reports then, and less load follows from them.
+    // and slow ticks are what it reports then. The bots that stayed still have
+    // to do their part, or the step says nothing about that many players.
     let broke = record["host"]["broke"].is_string();
     let bots = record["bots"].as_u64().unwrap_or(0);
     let online = record["connected_min"].as_u64().unwrap_or(0);
@@ -326,13 +327,18 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         ));
     }
     let actions = &record["actions"];
+    let stayed = if broke && bots > 0 {
+        online as f64 / bots as f64
+    } else {
+        1.0
+    };
     for name in ["moves", "attacks", "edits_done", "switches"] {
         let expected = &record["expected"][name];
-        let (done, least) = (low(&actions[name]), high(&expected["least"]));
-        if done < least && !broke {
+        let (done, least) = (low(&actions[name]), high(&expected["least"]) * stayed);
+        if done < least {
             found.push(format!(
                 "{done:.0} {name}, the load should give {:.0} and at least {least:.0}",
-                high(&expected["mean"])
+                high(&expected["mean"]) * stayed
             ));
         }
     }
@@ -360,7 +366,13 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     }
     if let Some(wanted) = record["expected_displays"].as_f64() {
         for process in record["processes"].as_array().into_iter().flatten() {
-            let shown = low(&process["figures"]["displays"]);
+            // Records of older builds hold null for a server without figures.
+            let none = if wanted == 0.0 {
+                0.0
+            } else {
+                f64::NEG_INFINITY
+            };
+            let shown = process["figures"]["displays"].as_f64().unwrap_or(none);
             if shown != wanted {
                 found.push(format!(
                     "the bots saw {shown:.0} displays of figures instead of {wanted:.0}"
@@ -870,8 +882,8 @@ fn host_tables(records: &[Value]) -> String {
         return String::new();
     }
     let mut text = String::from(
-        "| Round | Bots in arenas, queue, lobby, survival | All processes MiB | Cores | Lowest ticks/s | Worst sampled tick p95 ms | Most late ticks | First broken target |\n\
-         |---|---|---|---|---|---|---|---|\n",
+        "| Round | Bots in arenas, queue, lobby, survival | All processes MiB | Cores | Lowest ticks/s | Most late ticks | First broken target |\n\
+         |---|---|---|---|---|---|---|\n",
     );
     let mut idle = BTreeMap::new();
     for record in hosts {
@@ -883,11 +895,11 @@ fn host_tables(records: &[Value]) -> String {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|process| process["sampled_ticks"].is_object())
+                .filter(|process| process["reported_ticks"].is_object())
         };
         let worst = |field: &str| {
             servers()
-                .filter_map(|server| server["sampled_ticks"][field].as_f64())
+                .filter_map(|server| server["reported_ticks"][field].as_f64())
                 .fold(f64::NAN, f64::max)
         };
         let slowest = servers()
@@ -896,12 +908,11 @@ fn host_tables(records: &[Value]) -> String {
         let value = |field: &str| host[field].as_f64().unwrap_or(f64::NAN);
         let _ = writeln!(
             text,
-            "| {} | {} | {:.0} | {:.2} | {slowest:.1} | {:.1} | {:.2} % | {} |",
+            "| {} | {} | {:.0} | {:.2} | {slowest:.1} | {:.2} % | {} |",
             record["round"],
             places.join(", "),
             value("total_rss_mib"),
             value("total_cores"),
-            worst("p95_ms"),
             worst("missed_share") * 100.0,
             host["broke"].as_str().unwrap_or("none"),
         );
@@ -1299,6 +1310,15 @@ mod tests {
 
     /// Every rule on its own: the record is good except for one value.
     #[test]
+    fn a_proxy_without_its_stats_file_is_refused() {
+        assert_eq!(faults(&crate::record::sample::proxied()), [""; 0]);
+        assert_eq!(
+            faults(&crate::record::sample::behind_proxy(false)),
+            ["the counters of proxy have no time span"]
+        );
+    }
+
+    #[test]
     fn each_broken_rule_refuses_the_record() {
         let good = || record("a", 1, 2.0, 30_000);
         assert_eq!(faults(&good()), Vec::<String>::new());
@@ -1606,17 +1626,25 @@ mod tests {
 
     #[test]
     fn figures_that_nobody_saw_refuse_the_record() -> Result<()> {
-        let mut record = crate::record::sample::figures(60_000);
+        let mut record = crate::record::sample::figures(Some(60_000), 60_000);
         assert_eq!(faults(&record), Vec::<String>::new());
         let text = summary(std::slice::from_ref(&record))?;
         // 150 updates of every display in 15 seconds.
         assert!(text.contains("| 60000 | 10.0 | 3.0 |"), "{text}");
-        let missing = crate::record::sample::figures(48_000);
+        let missing = crate::record::sample::figures(Some(48_000), 60_000);
         let reason = faults(&missing).join("; ");
         assert_eq!(
             reason,
             "the bots saw 48000 displays of figures instead of 60000"
         );
+        // Without figures the server reports no number.
+        let mut none = crate::record::sample::figures(None, 0);
+        assert_eq!(none["processes"][0]["figures"]["displays"], 0.0);
+        assert_eq!(faults(&none), Vec::<String>::new());
+        none["processes"][0]["figures"]["displays"] = Value::Null;
+        assert_eq!(faults(&none), Vec::<String>::new());
+        none["expected_displays"] = json!(60_000);
+        assert_eq!(faults(&none).len(), 1);
         record["processes"][0]["content"]["ticks"] = json!(200);
         assert!(faults(&record)[0].starts_with("the content time of 200 of 300 ticks"));
         Ok(())
@@ -1627,7 +1655,7 @@ mod tests {
         let mut record = crate::record::sample::record("a", 1, 2.0, 30_000);
         record["scenario"] = json!("host");
         record["processes"][0]["ticks_per_second"] = json!(12.0);
-        record["processes"][0]["sampled_ticks"] = json!({"p95_ms": 61.0, "missed_share": 0.4});
+        record["processes"][0]["reported_ticks"] = json!({"missed_share": 0.4});
         record["disconnects"] = json!(1);
         record["host"] = json!({
             "bots": {"arenas": 32, "queue": 2, "lobby": 11, "survival": 5},
@@ -1637,9 +1665,18 @@ mod tests {
         assert_eq!(faults(&record).len(), 2);
         record["host"]["broke"] = json!("ticks per second of bench-lobby");
         assert_eq!(faults(&record), Vec::<String>::new());
+        // A step without its fights is no answer, whatever broke.
+        let mut idle = record.clone();
+        idle["expected"]["attacks"] = json!({"mean": 1000.0, "least": 700.0});
+        idle["actions"]["attacks"] = json!(0);
+        assert!(faults(&idle)[0].starts_with("0 attacks"));
+        // Half of the bots can only do half of the work.
+        idle["connected_min"] = json!(10);
+        idle["actions"]["attacks"] = json!(360);
+        assert_eq!(faults(&idle), Vec::<String>::new());
         let text = summary(std::slice::from_ref(&record))?;
         for part in [
-            "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 61.0 | 40.00 % | ticks per second of bench-lobby |",
+            "| 32, 2, 11, 5 | 900 | 3.50 | 12.0 | 40.00 % | ticks per second of bench-lobby |",
             "round 1: 201 MiB after 300 s (control 151, node 50)",
             "| host | 20 | all processes | 1 | 201 | 900 |",
         ] {

@@ -111,7 +111,9 @@ async fn two_last_hits_in_one_tick_give_one_death_and_one_set_of_drops() -> Resu
             "hurt_cooldown_ticks": 0},
         "drops": [{"item": id(50), "min": 3, "max": 3, "chance": 1.0}]
     });
-    let mobs = install(&engine, vec![kind(1, change)])?;
+    let original = kind(1, change);
+    let mut next = BTreeMap::from([(id(1), (original.key.clone(), original.definition.clone()))]);
+    let mobs = install(&engine, vec![original])?;
     let (one, two) = (join(&engine, "One").await?, join(&engine, "Two").await?);
     // A full attack charge for both.
     ticks(&engine, 10).await?;
@@ -122,6 +124,17 @@ async fn two_last_hits_in_one_tick_give_one_death_and_one_set_of_drops() -> Resu
     let world = Arc::clone(&engine.server.worlds.load()[0]);
     assert_eq!(world.entities.load().len(), entities);
     let actor = mobs.list()[0].actor;
+    // The existing body must use exactly one roll of the table active at
+    // death. A malformed edit must leave the previous table in place.
+    let release = Some(ReleaseId::generate());
+    next.get_mut(&id(1)).unwrap().1.drops[0].min = 5;
+    assert!(matches!(
+        mobs.reload_drops(release, &next),
+        Err(MobError::InvalidDrop)
+    ));
+    next.get_mut(&id(1)).unwrap().1.drops[0].max = 5;
+    let switch = mobs.reload_drops(release, &next)?;
+    assert_eq!(lock(&mobs.inner.state).drops[&id(1)][0].max, 3);
     let target = Arc::clone(&mobs.inner);
     let hits = [&one, &two].map(|player| Hit {
         actor,
@@ -131,7 +144,10 @@ async fn two_last_hits_in_one_tick_give_one_death_and_one_set_of_drops() -> Resu
     });
     engine
         .commands()
-        .try_enqueue(move |_| lock(&target.hits).extend(hits))?
+        .try_enqueue(move |_| {
+            switch();
+            lock(&target.hits).extend(hits);
+        })?
         .wait()
         .await?;
     ticks(&engine, 2).await?;
@@ -141,7 +157,7 @@ async fn two_last_hits_in_one_tick_give_one_death_and_one_set_of_drops() -> Resu
     assert!(mobs.list().is_empty());
     let dropped: Vec<_> = engine.item_entities();
     assert_eq!(dropped.len(), 1, "{dropped:?}");
-    assert_eq!(dropped[0].1.count, 3);
+    assert_eq!(dropped[0].1.count, 5);
     drop((one, two, world));
     engine.shutdown().await?;
     Ok(())

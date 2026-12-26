@@ -96,6 +96,33 @@ async fn a_token_reads_the_list_of_the_running_process_only() {
     let node = f.node.client(&host);
     let mut input = f.group.clone();
     input["instance_id"] = json!(replica.replica);
+    let files = host.client(
+        Principal::new("workspace", [atoll_ops::instances::FILES_GRANT]).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            TestAuthority,
+        ),
+    );
+    for path in [
+        page_file(0),
+        page_file(99).to_uppercase(),
+        atoll_ops::item_delivery::RECEIPTS.into(),
+    ] {
+        let mut read = input.clone();
+        read["path"] = json!(path);
+        let result = host
+            .registry
+            .dispatch(
+                &files.ctx.fresh(),
+                atoll_ops::instances::FILES_READ,
+                Call {
+                    input: read,
+                    ..Call::default()
+                },
+            )
+            .await;
+        assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
+    }
     input["generation"] = json!(replica.generation);
     let mut page = FurniturePage {
         instance_id: replica.replica.parse().unwrap(),

@@ -256,6 +256,7 @@ impl EventRwHandler<ServerTickEndEvent> for TickEnd {
         _: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         self.0.clicks.tick(server);
+        self.0.refresh_ready(server);
         Box::pin(std::future::ready(()))
     }
 }

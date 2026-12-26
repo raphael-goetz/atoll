@@ -305,7 +305,9 @@ impl Instance {
         let phase = runtime.map(|report| report.phase);
         // A serving process can host a match already in progress. Never
         // infer "waiting" from occupancy or accept a game phase on a build host.
-        let game = matches!(self.group_kind, Some(GroupKind::Game | GroupKind::Arena));
+        let game = matches!(self.group_kind, Some(GroupKind::Game | GroupKind::Arena))
+            || (self.group_kind == Some(GroupKind::Dev)
+                && runtime.is_some_and(|r| r.arena.is_some()));
         Replica {
             replica: self.assignment.id.to_string(),
             generation: self.assignment.generation,
@@ -319,7 +321,7 @@ impl Instance {
                     && report.capabilities.contains("velocity")
                     && (!game
                         || report.game_phase.is_some()
-                        || (self.group_kind == Some(GroupKind::Arena)
+                        || (matches!(self.group_kind, Some(GroupKind::Arena | GroupKind::Dev))
                             && report.arena.is_some()
                             && report.capabilities.contains(crate::ARENA_CAPABILITY)))
             }),
@@ -334,10 +336,11 @@ impl Instance {
                     None | Some(GroupKind::Proxy | GroupKind::Limbo)
                 ),
             lease_until,
-            // A lifetime never changes its pin, and a server only becomes ready
-            // on it. A lifecycle transition briefly has no matching heartbeat,
-            // which must not look like a release change to connected players.
+            // A lifecycle transition may briefly have no matching heartbeat.
+            // Control persists a live activation together with its heartbeat,
+            // so that gap cannot take players back to the previous release.
             release: runtime
+                .filter(|report| report.phase.accepting())
                 .and_then(|report| report.release)
                 .or(self.content_release)
                 .map(|id| id.to_string()),

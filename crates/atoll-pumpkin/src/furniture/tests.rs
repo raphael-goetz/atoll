@@ -977,7 +977,8 @@ async fn refused_turn(rotation: Rotation) -> Result {
     player.permission_lvl.store(operator);
     // Owned by the player, whoever let them place it there.
     let shared = runtime(engine)?;
-    let (&definition, kind) = shared.content.kinds.iter().next().ok_or("no kind")?;
+    let active = shared.content();
+    let (&definition, kind) = active.kinds.iter().next().ok_or("no kind")?;
     let piece = FurnitureRecord {
         id: Uuid::new_v4(),
         definition,
@@ -1305,6 +1306,30 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     let seat = Arc::clone(&lock(&shared.state).seats[&piece.id][0]);
     assert!(!rides(&guest));
 
+    // A seat edit neither rewrites a placement nor moves its current rider.
+    let actor = lock(&shared.state).actors[&piece.id];
+    let mut next = content()?;
+    next.kinds.get_mut(&id(2)?).ok_or("no kind")?.shape.seats[0].position[1] = 0.75;
+    let mut switch = engine.switch_furniture(next);
+    {
+        let _changing = shared.begin()?;
+        assert!(switch.try_enter().is_none());
+    }
+    let update = Arc::new(Mutex::new(switch));
+    until(engine, "seat update", &[], move |_| {
+        let mut switch = lock(&update);
+        let Some(apply) = switch.try_enter() else {
+            return false;
+        };
+        apply();
+        true
+    })
+    .await?;
+    assert_eq!(lock(&shared.state).actors[&piece.id], actor);
+    assert_eq!(engine.placed_furniture(), std::slice::from_ref(&piece));
+    assert_eq!(world.owner.player().position(), seated);
+    assert_eq!(sit(&guest).await?, Err(Refusal::Taken));
+
     // A stop while somebody sits leaves no vehicle in the saved world.
     engine.checkpoint().await?;
     let left = tempfile::tempdir()?;
@@ -1334,6 +1359,7 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     assert!(!seat.can_add_passenger(seat.as_ref()));
     sit(&guest).await??;
     assert!(rides(&guest));
+    assert!((guest.player().position().y - seated.y - 0.25).abs() < 0.01);
     until(engine, "one seat", &[], |world| vehicles(world) == 1).await?;
 
     // Removal puts the player who still sits there back on the ground.
