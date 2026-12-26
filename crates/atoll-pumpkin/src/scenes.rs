@@ -517,11 +517,9 @@ impl Playback {
                     .as_ref()
                     .ok_or(SceneError::Invalid("missing sound runtime"))?;
                 let request = SoundRequest::new(id, SoundChannel::Records);
-                self.sounds.push(
-                    sounds
-                        .play_in_scene(&self.player, &request)?
-                        .ok_or(SceneError::Pack)?,
-                );
+                if let Some(id) = sounds.play_in_scene(&self.player, &request)? {
+                    self.sounds.push(id);
+                }
             }
             Action::Particle(burst) => presentation::burst(&self.player, self.origin, &burst)?,
             Action::Text(text) if text.is_empty() => {}

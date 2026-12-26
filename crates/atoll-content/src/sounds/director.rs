@@ -397,6 +397,28 @@ impl SoundDirector {
         }
     }
 
+    /// A scene skips an already audible event on the same slider. It gains
+    /// no ownership of that playback and cannot stop it on cancellation.
+    pub fn play_scene(
+        &mut self,
+        viewer: PlayerId,
+        request: &SoundRequest,
+    ) -> Result<(Option<PlaybackId>, Vec<SoundCommand>), SoundError> {
+        let sound = self
+            .registry
+            .sound(request.sound)
+            .ok_or(SoundError::Unknown)?;
+        if self.viewers.get(&viewer).is_some_and(|state| {
+            state.uses.values().any(|u| {
+                u.until > self.tick && u.event == sound.key && u.channel == request.channel
+            })
+        }) {
+            return Ok((None, Vec::new()));
+        }
+        self.play(&[viewer], request)
+            .map(|(id, commands)| (Some(id), commands))
+    }
+
     /// Play a sound at once for exactly these viewers. Nobody else gets a
     /// packet. Duplicate viewers count once. A viewer on [`Self::hold`] hears
     /// the sound when the hold ends.

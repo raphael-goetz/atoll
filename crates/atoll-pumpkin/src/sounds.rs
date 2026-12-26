@@ -302,13 +302,20 @@ impl Sounds {
         &self,
         player: &Arc<Player>,
         request: &SoundRequest,
-    ) -> Result<Option<PlaybackId>, SoundDeliveryError> {
+    ) -> Result<Option<PlaybackId>, crate::SceneError> {
         if !self.inner.hears(player) {
-            return Ok(None);
+            return Err(crate::SceneError::Pack);
         }
         let viewer = PlayerId(player.gameprofile.id);
-        self.start([(viewer, player.clone())].into(), request)
-            .map(Some)
+        let mut state = self.inner.state();
+        let (id, commands) = state
+            .director
+            .play_scene(viewer, request)
+            .map_err(SoundDeliveryError::from)?;
+        for command in commands {
+            deliver(player, &command);
+        }
+        Ok(id)
     }
 
     pub(crate) fn end_scene_audio(&self, player: &Player, ids: Vec<PlaybackId>) {
