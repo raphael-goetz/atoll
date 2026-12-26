@@ -231,6 +231,7 @@ impl Driver {
             && &job.request == request
         {
             let snapshot = job.worker.await.context("Content preparation stopped.")??;
+            actors.verify_rigs(snapshot.actors.as_deref())?;
             self.waiting = Some(Activation::new(engine, job.request, snapshot));
         }
         let Some(mut activation) = self.waiting.take().filter(|a| &a.request == request) else {

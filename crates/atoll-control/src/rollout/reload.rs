@@ -7,7 +7,7 @@ use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
         BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HUD, ITEM, MENU, MESSAGE, MOB, NPC,
-        SOUND, SOUND_EMITTER,
+        RIG, SOUND, SOUND_EMITTER,
     },
 };
 use atoll_types::ReleaseId;
@@ -147,7 +147,7 @@ fn incompatible(
                 }
             }
             BLOCK => "A custom block changed. Clients need its block states at join.",
-            MOB | FURNITURE | NPC | HOLOGRAM => {
+            MOB | FURNITURE | NPC | HOLOGRAM | RIG => {
                 if let (Some(a), Some(b)) = (a, b)
                     && a.key == b.key
                     && mutable_fields(&row.schema, row.schema_version, payload(a)?, payload(b)?)
@@ -158,6 +158,7 @@ fn incompatible(
                     NPC => "Only text, dialogue and click actions can change on existing NPCs.",
                     HOLOGRAM => "Holograms must keep their placement and click area.",
                     MOB => "Only drops can change on existing mobs.",
+                    RIG => "Only texture bindings can change on an existing rig.",
                     _ => "Only seat heights can change on existing furniture.",
                 }
             }
@@ -176,6 +177,9 @@ fn incompatible(
 fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -> bool {
     let allowed: &[&str] = match schema {
         MOB => &["drops"],
+        // The pack reserves each display selector by rig and bone ID. The
+        // unchanged model supplies every transform, hitbox anchor and clip.
+        RIG => &["textures"],
         NPC => &["name", "locales", "on_click", "dialogue"],
         // A clickable hologram sizes its click area from the text. Replacing
         // either the box or its geometry needs a new figure.
@@ -547,6 +551,19 @@ mod tests {
         reallocated.compatibility.allocation = Some(BlobId::digest(b"states"));
         let reason = incompatible(&cms, &old, &reallocated).unwrap().unwrap();
         assert!(reason.contains("block state allocation"));
+    }
+
+    #[test]
+    fn a_rig_can_rebind_its_textures_but_must_keep_the_exact_model() {
+        let rig = |model, skin| {
+            json!({
+                "model":{"path":"demo:guide.bbmodel","hash":model},
+                "textures":{"coat":{"path":"demo:coat.png","hash":skin}}
+            })
+        };
+        let old = rig("first", "red");
+        assert!(mutable_fields(RIG, 1, old.clone(), rig("first", "green")));
+        assert!(!mutable_fields(RIG, 1, old, rig("edited", "green")));
     }
 
     #[test]
