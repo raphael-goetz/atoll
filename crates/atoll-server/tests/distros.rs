@@ -46,7 +46,11 @@ async fn listener(stdout: &mut ChildStdout, distro: &str) -> Result<SocketAddr> 
                 ("generation", construction, persistent),
                 ("saving", construction, persistent),
                 ("player_data", construction, persistent),
-                ("dynamic_light", construction, persistent),
+                (
+                    "dynamic_light",
+                    construction || cfg!(feature = "arena"),
+                    persistent,
+                ),
                 ("block_ticks", construction, active),
                 ("redstone", construction, active),
                 ("fluids", construction, active),
