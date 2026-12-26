@@ -29,7 +29,7 @@ use atoll_control::{
 };
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
-    RoundOutcome, RoundRecord, SecretSource,
+    RoundOutcome, RoundRecord, SecretSource, WorldView,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
@@ -53,6 +53,18 @@ const _: () = assert!(
 
 /// The game host of this process, for console lines (`game ...`).
 static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
+
+#[derive(Default)]
+struct Sample {
+    players: Vec<MatchPlayer>,
+    view: Option<Arc<dyn WorldView>>,
+}
+
+#[derive(Clone, Copy)]
+struct Membership {
+    handle: u32,
+    entity: i32,
+}
 
 /// Durable outbox of sealed rounds: one file per record key.
 #[derive(Default)]
@@ -224,7 +236,7 @@ pub struct MatchGames {
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
     // Guest handles of the players in `matches`. Lock `matches` first.
-    handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
+    handles: Mutex<HashMap<(MatchId, PlayerId), Membership>>,
     figures: OnceLock<FigureSwitch>,
 }
 
@@ -377,7 +389,7 @@ impl MatchGames {
         Ok(())
     }
 
-    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
+    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), Membership>> {
         self.handles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -550,7 +562,7 @@ impl MatchGames {
         );
         let handle = self.handles().get(&(*id, player)).copied();
         let handle = handle.context("the player has no handle in this match")?;
-        game.signal(name, &handle.to_string());
+        game.signal(name, &handle.handle.to_string());
         Ok(())
     }
 
@@ -588,7 +600,15 @@ impl MatchGames {
                 let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|id| Some((id, ctx.match_players(id)?)))
+                    .filter_map(|id| {
+                        Some((
+                            id,
+                            Sample {
+                                players: ctx.match_players(id)?,
+                                view: ctx.game_world(id),
+                            },
+                        ))
+                    })
                     .collect::<HashMap<_, _>>();
                 (queued, applied, rosters)
             })?
@@ -609,10 +629,7 @@ impl MatchGames {
         }))
     }
 
-    fn run(
-        &self,
-        rosters: &HashMap<MatchId, Vec<MatchPlayer>>,
-    ) -> (usize, Vec<(MatchId, Vec<Effect>)>) {
+    fn run(&self, rosters: &HashMap<MatchId, Sample>) -> (usize, Vec<(MatchId, Vec<Effect>)>) {
         let mut matches = self.lock();
         let mut ticked = 0;
         let mut effects = Vec::new();
@@ -620,13 +637,19 @@ impl MatchGames {
             if game.status() != &MatchStatus::Running {
                 continue;
             }
-            let present = rosters.get(id).map(Vec::as_slice).unwrap_or_default();
-            let uuids: BTreeSet<_> = present.iter().map(|player| player.uuid).collect();
-            for gone in game
-                .players()
-                .into_iter()
-                .filter(|uuid| !uuids.contains(uuid))
-            {
+            let sample = rosters.get(id);
+            if let Some(view) = sample.and_then(|sample| sample.view.as_ref()) {
+                game.set_world(Arc::clone(view));
+            }
+            let present = sample
+                .map(|sample| sample.players.as_slice())
+                .unwrap_or_default();
+            let sessions: BTreeMap<_, _> = present.iter().map(|p| (p.uuid, p.entity)).collect();
+            for gone in game.players().into_iter().filter(|uuid| {
+                self.handles()
+                    .get(&(*id, PlayerId(*uuid)))
+                    .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
+            }) {
                 game.player_left(gone);
                 self.handles().remove(&(*id, PlayerId(gone)));
             }
@@ -636,11 +659,18 @@ impl MatchGames {
                 .filter(|player| !known.contains(&player.uuid))
             {
                 if let Some(handle) = game.player_joined(player.uuid, &player.name) {
-                    self.handles().insert((*id, PlayerId(player.uuid)), handle);
+                    self.handles().insert(
+                        (*id, PlayerId(player.uuid)),
+                        Membership {
+                            handle,
+                            entity: player.entity,
+                        },
+                    );
                 }
             }
             for player in present {
                 game.set_position(player.uuid, player.position);
+                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
             }
             game.tick();
             ticked += 1;
@@ -853,13 +883,20 @@ mod tests {
         let viewer = PlayerId(Uuid::from_u128(1));
         let departing = PlayerId(Uuid::from_u128(2));
         let member = |id: PlayerId| MatchPlayer {
+            entity: 1,
+            health: [20.0; 2],
+            look: [0.0, 0.0, 1.0],
             uuid: id.0,
             name: "Viewer".into(),
             position: [0.; 3],
         };
+        let sample = |players| Sample {
+            players,
+            ..Sample::default()
+        };
         games.run(&HashMap::from([(
             here,
-            vec![member(viewer), member(departing)],
+            sample(vec![member(viewer), member(departing)]),
         )]));
 
         let game: Game = serde_json::from_value(json!({
@@ -908,8 +945,8 @@ mod tests {
         // A transfer after enqueue must neither deliver to the old match
         // nor redirect a queued signal to the player's new match.
         games.run(&HashMap::from([
-            (here, vec![member(viewer)]),
-            (there, vec![member(departing)]),
+            (here, sample(vec![member(viewer)])),
+            (there, sample(vec![member(departing)])),
         ]));
         deliver_scene_events(Arc::downgrade(&games), declared, receive, |event| {
             event.resets == 1

@@ -88,7 +88,10 @@ pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent}
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
-pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
+pub use tick::{
+    CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics,
+    game_block_state, game_passable,
+};
 pub use transport::{AdmissionGate, ManagedArrival};
 pub use wand::{BuilderPose, WandClick, WandListener};
 

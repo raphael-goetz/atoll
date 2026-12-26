@@ -25,7 +25,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
-pub use matches::MatchPlayer;
+pub use matches::{MatchPlayer, game_block_state, game_passable};
 use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.
@@ -89,10 +89,12 @@ impl TickContext<'_> {
         };
         let text = TextComponent::text(message.into());
         let players = world.players.load();
-        for player in players.iter() {
+        let mut sent = 0;
+        for player in players.iter().filter(|player| !player.is_observing()) {
             player.send_system_message(&text);
+            sent += 1;
         }
-        players.len()
+        sent
     }
 
     /// Show a named bar to listed players in this match, including on rejoin.
