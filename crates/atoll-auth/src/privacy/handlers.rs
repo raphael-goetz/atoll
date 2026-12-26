@@ -31,6 +31,7 @@ pub(super) fn builtins() -> Vec<Source> {
         super::results::source(),
         super::world::source(),
         super::console::source(),
+        super::assets::source(),
         super::admission::source(),
         Source {
             name: "players",

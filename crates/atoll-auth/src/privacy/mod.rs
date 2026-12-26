@@ -8,6 +8,7 @@
 
 mod admission;
 mod appeals;
+mod assets;
 mod cases;
 mod chat;
 mod console;
@@ -98,6 +99,7 @@ impl Default for Registry {
             atoll_control::console_privacy::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,
+            atoll_ops::assets::privacy::TABLES,
             privacy::webhooks::TABLES,
             privacy::maps::TABLES,
             atoll_ops::uploads::privacy::TABLES,
