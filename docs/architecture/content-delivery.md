@@ -239,7 +239,9 @@ server does not become ready.
   does not match, the earlier release stays and can still start. The same
   holds for a failure or a crash while the new cache takes its place: the
   earlier one waits in `kraken-live-v1/previous` until the new one is
-  recorded. During the download the disk needs room for both.
+  recorded. During the download the disk needs room for both. If the earlier
+  release cannot be moved back, the server does not start, the node reports
+  `content_staging_failed` and the copy stays where it is.
 
 The instance status (`instance.list`, and so the CLI, MCP and Studio)
 reports the release assigned to the lifetime as `content_release` and the
