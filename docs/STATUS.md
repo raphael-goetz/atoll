@@ -440,7 +440,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   [another moderator](architecture/cases.md#cases-of-someone-who-left) or releases it. On a running
   network with two bot players, the lines of an erased player left the staff chat stream within a
   second and the other player's lines stayed; a claimed case was released, and its timeline names who
-  moved it. Steps 83 and 90 stay open.
+  moved it.
 - **Menus that reach the whole network (40)**. A menu slot shows how many players are online in the
   network or in a group, [moves a player to another group](guide/menu-actions.md), gives a kit with a
   waiting time and runs an Atoll operation that staff
@@ -609,7 +609,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   respects spawn protection, and the step is marked done. Clients still mine
   at the speed of the vanilla block behind it, and custom light is not
   applied. See the [block runtime](architecture/block-runtime.md#known-limits).
-- **Chat pipeline (83, part)**. Chat on a proxy runs through one
+- **Chat pipeline (83)**. Chat on a proxy runs through one
   [pipeline](architecture/chat.md): channels, filters, rate limits, delivery
   outcomes and evidence buffers. The proxy drops chat signatures and delivers
   unsigned chat. Since 22 December approved chat also
@@ -660,7 +660,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 |---|---|---|
 | Server distros | 30 benchmarks | |
 | Content creation | 50 content hot reload | |
-| Moderation and support | 83 chat pipeline | |
 | Release | 99 acceptance and cost report | 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -764,8 +763,9 @@ played.
 - **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
   boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
   24 December at the GUI scales 1 to 4 and Auto.
-- **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
-  whether a client with that option shows it is not known.
+- **Answered from the client's code, not seen on a screen:** chat with "Only Show Secure Chat" (83).
+  The 26.4.1 client hides unsigned player chat with that option. Atoll sends disguised chat, for which
+  the client [never reads the option](architecture/chat.md#secure-chat-across-switches).
 
 ### Not usable yet on a real installation
 

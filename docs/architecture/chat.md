@@ -83,12 +83,13 @@ Consequences:
   the supported path.
 - Backends must not enforce secure profiles. They already run with chat
   reports disabled.
-- A client set to show only secure chat may treat these messages as
-  unverified. How a stock client renders them has not been checked against
-  Mojang-authenticated clients in the test environment. The automated checks
-  use offline bots that send synthetic 256-byte signatures before and after a
-  switch, and assert that recipients only ever receive unsigned disguised chat
-  and never a player chat packet
+- A client with "Only Show Secure Chat" shows these messages. The 26.4.1
+  client applies that option to player chat packets only, and its handler for
+  disguised chat never reads it. This was read in the client's code on
+  26 December and not seen on a screen. The automated checks use offline bots
+  that send synthetic 256-byte signatures before and after a switch, and
+  assert that recipients only ever receive unsigned disguised chat and never
+  a player chat packet
   ([bot scenario](../../crates/atoll-testkit/tests/all/proxy/sanctions/chat.rs)).
 
 Remaining limits:
