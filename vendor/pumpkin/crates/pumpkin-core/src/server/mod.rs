@@ -1396,6 +1396,16 @@ impl Server {
         }
     }
 
+    /// What a login is told that waited in vain for the last session of its player. A proxy
+    /// sends a player elsewhere if this server stops.
+    pub(crate) fn closing_refusal(&self) -> &'static str {
+        if self.stop_token.is_cancelled() {
+            "Server stopped"
+        } else {
+            crate::net::CLOSING_LOGIN
+        }
+    }
+
     pub fn add_player(
         self: &Arc<Self>,
         client: Arc<ClientPlatform>,
@@ -1412,7 +1422,7 @@ impl Server {
         let Some(session) = self.player_data_storage.open_session(profile.id) else {
             client.try_kick(
                 DisconnectReason::Kicked,
-                &TextComponent::text(crate::net::CLOSING_LOGIN),
+                &TextComponent::text(self.closing_refusal()),
             );
             return None;
         };

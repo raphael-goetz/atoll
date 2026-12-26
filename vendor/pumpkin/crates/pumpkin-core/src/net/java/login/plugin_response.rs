@@ -26,7 +26,7 @@ impl PendingConnection {
                     self.gameprofile = Some(profile.clone());
                     self.address = new_address;
                     if !Self::evict_previous_session(server, &profile).await {
-                        self.kick(TextComponent::text(crate::net::CLOSING_LOGIN))
+                        self.kick(TextComponent::text(server.closing_refusal()))
                             .await;
                         return Some(PacketHandlerResult::Stop);
                     }
@@ -57,7 +57,7 @@ impl PendingConnection {
                     self.gameprofile = Some(profile.clone());
                     self.address = new_address;
                     if !Self::evict_previous_session(server, &profile).await {
-                        self.kick(TextComponent::text(crate::net::CLOSING_LOGIN))
+                        self.kick(TextComponent::text(server.closing_refusal()))
                             .await;
                         return Some(PacketHandlerResult::Stop);
                     }

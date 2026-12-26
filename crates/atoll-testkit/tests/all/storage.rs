@@ -323,6 +323,48 @@ async fn a_player_who_comes_back_at_once_finds_what_they_left_with() -> Result {
     Ok(())
 }
 
+/// A proxy sends a player to another server when it hears that this one stopped. Any
+/// other refusal ends the connection.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_login_that_waits_for_the_last_save_hears_that_the_server_stops() -> Result {
+    let root = tempfile::tempdir()?;
+    let id = crate::arena::offline_uuid("Builder");
+    let mut server = Engine::start(config(root.path().to_owned())).await?;
+    let bot = join(&server).await?;
+    // Opening a pipe for writing waits for a reader, so the last save hangs.
+    let new = root.path().join(format!("world/players/data/{id}.dat.new"));
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&new)
+            .status()?
+            .success()
+    );
+    bot.disconnect().await?;
+    let address = server.local_addr();
+    let waiting = timeout(WAIT, async {
+        loop {
+            let mut login = tokio::spawn(Bot::connect(address, BotOptions::named("Builder")));
+            // An early answer: the server has not noticed yet that the player left.
+            if timeout(Duration::from_secs(1), &mut login).await.is_err() {
+                return login;
+            }
+        }
+    })
+    .await?;
+    server.request_stop();
+    let refused = timeout(WAIT, waiting).await??;
+    let released = root.path().join("released");
+    fs::rename(&new, &released)?;
+    tokio::task::spawn_blocking(move || fs::read(released)).await??;
+    server.wait().await?;
+    let Err(BotError::Disconnected(reason)) = refused else {
+        return Err("the login must be refused".into());
+    };
+    assert!(reason.contains("Server stopped"), "{reason}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unreadable_player_in_base_does_not_create_an_overlay_save() -> Result {
     let root = tempfile::tempdir()?;
