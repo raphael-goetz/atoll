@@ -1,12 +1,15 @@
-//! Data owned by the integrated node and its build host. The server and the
+//! Data owned by managed nodes and the integrated build host. The server and the
 //! control process never write the world concurrently. A committed deletion
 //! is handed off by stable ID and consumed after drain or before the next
 //! generation loads the world.
 
 mod console;
+mod roots;
 
 pub use atoll_world::player_files::live_report;
 pub use console::pending_commands;
+use roots::Inventory;
+pub use roots::{Binding, binding};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,8 +19,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use atoll_store::{BlobId, Snapshot, Storage, Store};
-use atoll_types::{InstanceId, NetworkId, NodeId, PlayerId, Timestamp};
+use atoll_store::{BlobId, Snapshot, Storage, Store, WriteTx};
+use atoll_types::{NetworkId, PlayerId, Timestamp};
 use atoll_world::player_files::{self, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +42,8 @@ pub struct Erasure {
     who: Selector,
     #[serde(default)]
     staged: bool,
+    #[serde(default)]
+    binding: Option<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     arguments: Vec<BlobId>,
 }
@@ -50,15 +55,20 @@ impl Erasure {
             network,
             who: Selector::new(network, player),
             staged: false,
+            binding: None,
             arguments: Vec::new(),
         }
     }
 
-    /// Is there any local state to deliver to? Check the installation binding
-    /// before scheduling work, including worlds of currently running servers.
-    pub fn applies_to(&self, data: &Path) -> io::Result<bool> {
-        Ok(instances(data)?
-            .is_some_and(|(network, roots)| self.network == network && !roots.is_empty()))
+    /// Bind a committed request to the same enrolled hosts and offline mounts
+    /// that will be checked again before delivery and acknowledgment.
+    pub fn bind(&mut self, tx: &WriteTx) -> io::Result<bool> {
+        let inventory = Inventory::open(tx, tx.data_dir(), Some(self.network))?;
+        self.binding = Some(inventory.binding(self.network)?);
+        Ok(inventory
+            .groups
+            .get(&self.network)
+            .is_some_and(|group| !group.roots.is_empty()))
     }
 
     /// Record the first durable delivery, even if a world is still draining.
@@ -100,94 +110,6 @@ fn read(path: &Path, max: usize) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     Ok(bytes)
-}
-
-// Never derive a path from a request, a manifest in a world or a UUID. The
-// node establishes this installation binding before creating its instances.
-fn instances(data: &Path) -> io::Result<Option<(NetworkId, Vec<PathBuf>)>> {
-    let node = data.join("node");
-    let identity = node.join("identity.json");
-    if !exists(&node, true)? {
-        return Ok(None);
-    }
-    if !exists(&identity, false)? {
-        for entry in fs::read_dir(node)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() && exists(&entry.path().join("instances"), true)? {
-                return Err(invalid());
-            }
-        }
-        return Ok(None);
-    }
-    let (_, network, _, environment): (String, NetworkId, NodeId, String) =
-        serde_json::from_slice(&read(&identity, 4096)?)?;
-    if environment.is_empty()
-        || !environment
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    {
-        return Err(invalid());
-    }
-    let mut result = Vec::new();
-    let env = node.join(environment);
-    let assigned = env.join("instances");
-    if exists(&env, true)? && exists(&assigned, true)? {
-        for entry in fs::read_dir(assigned)? {
-            let entry = entry?;
-            if !entry
-                .file_name()
-                .to_str()
-                .is_some_and(|s| s.parse::<InstanceId>().is_ok())
-            {
-                continue;
-            }
-            let folder = entry.path();
-            if !exists(&folder, true)? {
-                continue;
-            }
-            let root = folder.join("data");
-            if exists(&root, true)? {
-                result.push(root);
-            }
-            // Disposable worlds can remain in the preceding generation.
-            for attempt in fs::read_dir(&folder)? {
-                let attempt = attempt?;
-                if attempt
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|s| s.parse::<u64>().is_ok())
-                    && exists(&attempt.path(), true)?
-                    && (exists(&attempt.path().join("world"), true)?
-                        || exists(&attempt.path().join("console"), true)?
-                        || player_files::has_live_reports(&attempt.path())
-                            .map_err(|_| invalid())?)
-                {
-                    result.push(attempt.path());
-                }
-            }
-        }
-    }
-    // 'atoll up' hosts the build sessions of this same network. Temporary
-    // sessions disappear on close, but a failed last save keeps its files.
-    let build = data.join("build");
-    if exists(&build, true)? {
-        for entry in fs::read_dir(build)? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|s| s.starts_with("build-"))
-                && exists(&entry.path(), true)?
-            {
-                let root = entry.path().join("instance");
-                if exists(&root, true)? {
-                    result.push(root);
-                }
-            }
-        }
-    }
-    result.sort_unstable();
-    Ok(Some((network, result)))
 }
 
 /// Expiry boundaries shared by export, preview and collection.
@@ -424,9 +346,10 @@ pub fn inspect(
     export: bool,
 ) -> io::Result<(bool, Vec<Value>)> {
     let mut scan = Scan::default();
-    if let Some((network, roots)) = instances(tx.data_dir())?
-        && network == who.network
-    {
+    let network = who.network;
+    let inventory = Inventory::open(tx, tx.data_dir(), Some(network))?;
+    inventory.binding(network)?;
+    if let Some(group) = inventory.groups.get(&network) {
         let selector = Selector::new(network, who.player);
         let player = Subject {
             network,
@@ -434,14 +357,14 @@ pub fn inspect(
             names: who.names,
         };
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
-        for root in roots {
-            let (found, rows) = player_files::inspect(&root, selector, limits.now, export)
-                .map_err(|_| invalid())?;
+        for root in &group.roots {
+            let (found, rows) =
+                player_files::inspect(root, selector, limits.now, export).map_err(|_| invalid())?;
             scan.found |= found;
             scan.rows.extend(rows);
-            scan.commands(&root, limits.now, Some(who), None)?;
-            scan.buffers(&root, limits, Some(&player), None)?;
-            scan.rounds(&root, limits, network, &fences, Some(&player), false)?;
+            scan.commands(root, limits.now, Some(who), None)?;
+            scan.buffers(root, limits, Some(&player), None)?;
+            scan.rounds(root, limits, network, &fences, Some(&player), false)?;
         }
     }
     if scan.blocked {
@@ -454,15 +377,15 @@ pub fn inspect(
 /// and outbox records.
 pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
     let mut scan = Scan::default();
-    if let Some((network, roots)) = instances(tx.data_dir())? {
+    let inventory = Inventory::open(tx, tx.data_dir(), None)?;
+    for (&network, group) in &inventory.groups {
         let fences = Fences::load(tx, network).map_err(|_| invalid())?;
-        for root in roots {
-            scan.partials(&root, limits.now, false)?;
-            scan.commands(&root, limits.now, None, None)?;
-            scan.expired +=
-                player_files::expired_lists(&root, limits.now).map_err(|_| invalid())?;
-            scan.buffers(&root, limits, None, None)?;
-            scan.rounds(&root, limits, network, &fences, None, false)?;
+        for root in &group.roots {
+            scan.partials(root, limits.now, false)?;
+            scan.commands(root, limits.now, None, None)?;
+            scan.expired += player_files::expired_lists(root, limits.now).map_err(|_| invalid())?;
+            scan.buffers(root, limits, None, None)?;
+            scan.rounds(root, limits, network, &fences, None, false)?;
         }
     }
     Ok(scan.expired)
@@ -470,11 +393,14 @@ pub fn preview(tx: &Snapshot, limits: Limits) -> io::Result<usize> {
 
 /// Active native restrictions preserved through an erasure. Only opaque
 /// review keys and deadlines cross the server file boundary.
-pub fn held_bans(data: &Path, now: Timestamp) -> io::Result<HashMap<BlobId, Option<Timestamp>>> {
+fn held_bans(
+    inventory: &Inventory,
+    now: Timestamp,
+) -> io::Result<HashMap<BlobId, Option<Timestamp>>> {
     let mut active = HashMap::new();
-    if let Some((network, roots)) = instances(data)? {
-        for root in roots {
-            active.extend(player_files::held_bans(&root, network, now).map_err(|_| invalid())?);
+    for (&network, group) in &inventory.groups {
+        for root in &group.roots {
+            active.extend(player_files::held_bans(root, network, now).map_err(|_| invalid())?);
         }
     }
     Ok(active)
@@ -482,28 +408,33 @@ pub fn held_bans(data: &Path, now: Timestamp) -> io::Result<HashMap<BlobId, Opti
 
 /// Deliver only committed work, in a namespace hidden from workspace reads.
 /// A crash before the database acknowledgment repeats the same file names.
-pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
-    if let Some((network, roots)) = instances(store.data_dir())? {
-        if jobs.iter().any(|(_, job)| job.network != network) {
-            return Err(invalid());
-        }
+fn stage(
+    inventory: &Inventory,
+    store: &Store,
+    limits: Limits,
+    jobs: &[(BlobId, Erasure)],
+) -> io::Result<()> {
+    for (&network, group) in &inventory.groups {
         let fences = store
             .read(|tx| Fences::load(tx, network))
             .map_err(|_| invalid())?;
-        let erasing = !jobs.is_empty();
-        let jobs: Vec<_> = jobs.iter().filter(|(_, job)| !job.staged).collect();
+        let erasing = jobs.iter().any(|(_, job)| job.network == network);
+        let jobs: Vec<_> = jobs
+            .iter()
+            .filter(|(_, job)| job.network == network && !job.staged)
+            .collect();
         let requests: Vec<_> = jobs.iter().map(|(_, job)| job).collect();
         let mut scan = Scan::default();
-        for root in roots {
-            scan.partials(&root, limits.now, true)?;
-            scan.commands(&root, limits.now, None, Some(&requests))?;
-            scan.buffers(&root, limits, None, Some(&requests))?;
-            scan.rounds(&root, limits, network, &fences, None, true)?;
+        for root in &group.roots {
+            scan.partials(root, limits.now, true)?;
+            scan.commands(root, limits.now, None, Some(&requests))?;
+            scan.buffers(root, limits, None, Some(&requests))?;
+            scan.rounds(root, limits, network, &fences, None, true)?;
             if jobs.is_empty()
                 || (!exists(&root.join("world"), true)?
                     && !exists(&root.join("data"), true)?
-                    && !player_files::has_scratch(&root).map_err(|_| invalid())?
-                    && !player_files::has_live_reports(&root).map_err(|_| invalid())?)
+                    && !player_files::has_scratch(root).map_err(|_| invalid())?
+                    && !player_files::has_live_reports(root).map_err(|_| invalid())?)
             {
                 continue;
             }
@@ -511,7 +442,7 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
             if !exists(&dir, true)? {
                 fs::create_dir(&dir)?;
                 #[cfg(unix)]
-                File::open(&root)?.sync_all()?;
+                File::open(root)?.sync_all()?;
             }
             let _guard = journal_lock(&dir)?;
             for (id, job) in &jobs {
@@ -525,8 +456,6 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
         if erasing && scan.blocked {
             return Err(invalid());
         }
-    } else if !jobs.is_empty() {
-        return Err(invalid());
     }
     Ok(())
 }
@@ -534,21 +463,21 @@ pub fn stage(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::R
 /// Retry after drain or a disk error. Only acknowledge jobs that have finished
 /// in every world. A null receipt bridges a crash between the last file change
 /// and the store commit, so a returning player's new save cannot be erased.
-pub fn collect(
-    data: &Path,
+fn collect(
+    inventory: &Inventory,
     now: Timestamp,
     jobs: &[(BlobId, Erasure)],
 ) -> io::Result<HashSet<BlobId>> {
     let mut pending = HashSet::new();
-    if let Some((_, roots)) = instances(data)? {
-        for root in roots {
+    for group in inventory.groups.values() {
+        for root in &group.roots {
             let dir = root.join(PENDING);
             if !exists(&dir, true)? {
-                player_files::clean(&root, &[], now).map_err(|_| invalid())?;
+                player_files::clean(root, &[], now).map_err(|_| invalid())?;
                 continue;
             }
             let _guard = journal_lock(&dir)?;
-            apply_pending(&root, now, true)?;
+            apply_pending(root, now, true)?;
             for path in json_files(&dir)? {
                 let id = path
                     .file_stem()
@@ -562,10 +491,47 @@ pub fn collect(
                 }
             }
         }
-    } else if !jobs.is_empty() {
-        return Err(invalid());
     }
     Ok(pending)
+}
+
+/// Leases and results of one collection. Keep this value through the
+/// acknowledgment transaction so a stopped agent cannot start in between.
+pub struct Delivery {
+    inventory: Inventory,
+    /// Requests still waiting for a writer to drain.
+    pub pending: HashSet<BlobId>,
+    /// Native restrictions that still require review.
+    pub active: HashMap<BlobId, Option<Timestamp>>,
+}
+
+impl Delivery {
+    /// An absent host may still own a native ban, even if it is not mounted.
+    pub fn complete(&self) -> bool {
+        self.inventory.complete()
+    }
+
+    /// Check only installation metadata in the acknowledgment transaction.
+    pub fn verify(&self, tx: &WriteTx, jobs: &[(BlobId, Erasure)]) -> io::Result<()> {
+        Inventory::open(tx, tx.data_dir(), None)?.verify(jobs)
+    }
+}
+
+/// Collect eligible files outside the store writer. Missing installations
+/// block acknowledgments for committed erasures, even after a restart.
+pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::Result<Delivery> {
+    let inventory = store
+        .read(|tx| Ok(Inventory::open(tx, store.data_dir(), None)?))
+        .map_err(|_| invalid())?;
+    inventory.verify(jobs)?;
+    stage(&inventory, store, limits, jobs)?;
+    let pending = collect(&inventory, limits.now, jobs)?;
+    let active = held_bans(&inventory, limits.now)?;
+    Ok(Delivery {
+        inventory,
+        pending,
+        active,
+    })
 }
 
 fn journal_lock(dir: &Path) -> io::Result<File> {

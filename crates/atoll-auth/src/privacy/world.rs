@@ -21,6 +21,19 @@ fn limits(policy: &Retention) -> Result<Limits, ApiError> {
     })
 }
 
+pub(super) fn binding(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    who: Target,
+) -> Result<files::Binding, ApiError> {
+    files::binding(tx, store.data_dir(), who.subject.network).map_err(|_| {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "Check local node storage and mount every stopped remote node before this request.",
+        )
+    })
+}
+
 fn inspect(
     tx: &Snapshot,
     target: Target,
@@ -62,11 +75,8 @@ pub(super) fn source() -> Source {
         },
         erase: |tx, who, _, job| {
             let names = players::known_names(tx, who.subject)?;
-            let request = Erasure::for_profile(&subject(who, &names));
-            if request
-                .applies_to(tx.data_dir())
-                .map_err(|_| unavailable())?
-            {
+            let mut request = Erasure::for_profile(&subject(who, &names));
+            if request.bind(tx).map_err(|_| unavailable())? {
                 tx.put(PENDING, &job, &request, Some(0))?;
             }
             Ok(())
@@ -94,13 +104,16 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         jobs.push((BlobId::digest(job.to_string().as_bytes()), row.value));
     }
     let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
-    files::stage(store, policy, &jobs).map_err(inaccessible)?;
-    let pending = files::collect(store.data_dir(), now, &jobs).map_err(inaccessible)?;
-    let active = files::held_bans(store.data_dir(), now).map_err(inaccessible)?;
+    let delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
     store.write(|tx| {
-        Retention::load(tx, now)?.reconcile_world_holds(tx, &active)?;
+        delivery.verify(tx, &jobs).map_err(inaccessible)?;
+        Retention::load(tx, now)?.reconcile_world_holds(
+            tx,
+            &delivery.active,
+            delivery.complete(),
+        )?;
         for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
-            if !pending.contains(&id) {
+            if !delivery.pending.contains(&id) {
                 world_erased(tx, key, version)?;
             } else if request.mark_staged() {
                 tx.put(PENDING, &key, &request, Some(version))?;

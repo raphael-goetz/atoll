@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_control::server_privacy::Binding;
 use atoll_ops::{
     Context, PrincipalKind,
     jobs::{self, JobId, Step},
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-use super::{Retention, Source, Target, retention, target, unavailable};
+use super::{Retention, Source, Target, retention, target, unavailable, world};
 use crate::{conflict, forbidden};
 
 const FILES: Table<JobId, Files> = Table::new("privacy.files", 1);
@@ -37,6 +38,8 @@ struct Files {
     kind: PrincipalKind,
     reason: Option<Reason>,
     link: Option<TokenId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<Binding>,
     sections: BTreeMap<String, Option<BlobId>>,
     archive: Option<BlobId>,
     published: Option<Timestamp>,
@@ -108,15 +111,25 @@ pub(super) fn staged(
     Ok(files.sections.contains_key(name))
 }
 
+pub(super) struct Section {
+    pub name: &'static str,
+    pub section: Option<Value>,
+    pub installation: Option<Binding>,
+}
+
 pub(super) fn stage(
     store: &Store,
     ctx: &Context,
     input: &Request,
     who: Target,
     job: JobId,
-    name: &'static str,
-    section: Option<Value>,
+    projection: Section,
 ) -> Result<(), ApiError> {
+    let Section {
+        name,
+        section,
+        installation,
+    } = projection;
     let bytes = section
         .as_ref()
         .map(serde_json::to_vec)
@@ -133,6 +146,11 @@ pub(super) fn stage(
             {
                 return Err(forbidden().into());
             }
+            if let Some(expected) = installation
+                && world::binding(tx, store, who)? != expected
+            {
+                return Err(conflict("Mounted nodes changed during export").into());
+            }
             let mut files = tx
                 .get(FILES, &job)?
                 .map(|r| r.value)
@@ -148,6 +166,7 @@ pub(super) fn stage(
                     } else {
                         None
                     },
+                    installation: None,
                     sections: BTreeMap::new(),
                     archive: None,
                     published: None,
@@ -162,6 +181,9 @@ pub(super) fn stage(
                 let hash = bytes
                     .map(|data| Ok::<_, atoll_store::Error>(blobs(store)?.put(&data)?))
                     .transpose()?;
+                if installation.is_some() {
+                    files.installation = installation;
+                }
                 files.sections.insert(name.to_owned(), hash);
                 tx.put(FILES, &job, &files, None)?;
             }
@@ -235,12 +257,22 @@ pub(super) fn assemble(
 
 pub(super) fn publish(
     store: &Store,
+    ctx: &Context,
     tx: &mut WriteTx,
+    who: Target,
     job: JobId,
     ready: Value,
     limits: &Retention,
 ) -> Result<(), ApiError> {
     let mut row = tx.get(FILES, &job)?.ok_or_else(unavailable)?;
+    if !row.value.owner(ctx) || row.value.binding != binding(who.reference, who.account)? {
+        return Err(forbidden());
+    }
+    if row.value.sections.contains_key(world::NAME)
+        && row.value.installation.take() != Some(world::binding(tx, store, who)?)
+    {
+        return Err(conflict("Mounted nodes changed during export"));
+    }
     let id = row.value.archive.ok_or_else(unavailable)?;
     if ready != json!(id) || row.value.published.is_some() {
         return Err(unavailable());
@@ -519,6 +551,7 @@ mod tests {
             kind: PrincipalKind::Staff,
             reason: Some(Reason::SubjectRequest),
             link: None,
+            installation: None,
             sections: BTreeMap::new(),
             archive: None,
             published: None,
@@ -575,6 +608,7 @@ mod tests {
             kind: PrincipalKind::Staff,
             reason: Some(Reason::SubjectRequest),
             link: None,
+            installation: None,
             sections: BTreeMap::from([("players".into(), Some(staged))]),
             archive: None,
             published: None,
@@ -667,6 +701,7 @@ mod tests {
             kind: PrincipalKind::Staff,
             reason: Some(Reason::SubjectRequest),
             link: None,
+            installation: None,
             sections: BTreeMap::new(),
             archive: Some(id),
             published: Some(now),

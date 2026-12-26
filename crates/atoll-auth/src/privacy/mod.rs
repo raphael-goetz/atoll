@@ -250,6 +250,7 @@ impl privacy::Service for Engine {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let target = target(tx, ctx, input, erase)?;
+        let roots = world::binding(tx, store(ctx)?, target)?;
         let names: Vec<_> = self.0.sources.iter().map(|s| s.name).collect();
         let (version, policy) = retention::policy(tx)?;
         let mut result = preview(
@@ -259,9 +260,10 @@ impl privacy::Service for Engine {
                 target.reference,
                 target.account,
                 version,
-                names
+                names,
+                roots
             ]),
-            json!({"erase":erase,"sources":names,"reason":input.reason,
+            json!({"erase":erase,"sources":names,"reason":input.reason,"detached_nodes":roots.detached,
                 "linked_account":target.account.is_some(),"revoke_sessions":erase,
                 "backup_days":policy.backups,"export_hours":policy.export_hours}),
         );
@@ -299,6 +301,9 @@ impl privacy::Service for Engine {
                 return Ok(None);
             }
             let limits = Retention::load(tx, now)?;
+            let installation = (!erase && source.name == world::NAME)
+                .then(|| world::binding(tx, store, who))
+                .transpose()?;
             let found = (source.discover)(tx, who)?;
             let section = if !erase && found {
                 (source.export)(tx, who, &limits)?
@@ -307,10 +312,17 @@ impl privacy::Service for Engine {
             } else {
                 None
             };
-            Ok((!erase).then_some((who, section)))
+            Ok((!erase).then_some((
+                who,
+                files::Section {
+                    name: source.name,
+                    section,
+                    installation,
+                },
+            )))
         })?;
         if let Some((who, section)) = pending {
-            files::stage(store, ctx, input, who, job, source.name, section)?;
+            files::stage(store, ctx, input, who, job, section)?;
         }
         let completed = index + 1;
         Ok(Step::Progress {
@@ -338,7 +350,7 @@ impl privacy::Service for Engine {
             }
             files::schedule_backup_expiry(tx, who, job, &limits)?;
         } else {
-            files::publish(store(ctx)?, tx, job, ready, &limits)?;
+            files::publish(store(ctx)?, ctx, tx, who, job, ready, &limits)?;
         }
         retention::outcome(tx, ctx, input, erase, job)
     }

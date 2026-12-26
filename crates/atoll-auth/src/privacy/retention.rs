@@ -151,6 +151,7 @@ impl Retention {
         &self,
         tx: &mut WriteTx,
         active: &HashMap<BlobId, Option<Timestamp>>,
+        complete: bool,
     ) -> Result<(), ApiError> {
         let mut current = std::collections::BTreeSet::new();
         for (binding, &until) in active {
@@ -163,8 +164,10 @@ impl Retention {
             let review = until.map_or(next, |end| end.min(next));
             self.protect(tx, world::NAME, binding, Grounds::ActiveCase, review, until)?;
         }
+        // An offline node can still own the restriction. Do not infer its
+        // removal from an incomplete installation survey.
         for index in self.holds.keys() {
-            if index.0 == world::NAME && !current.contains(&index.1) {
+            if complete && index.0 == world::NAME && !current.contains(&index.1) {
                 tx.delete(HOLDS, index, None)?;
             }
         }

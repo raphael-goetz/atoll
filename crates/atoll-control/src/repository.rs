@@ -13,7 +13,7 @@ use crate::{Desired, Network, Observed, Transition, conflict, forbidden, missing
 
 pub(crate) const NETWORKS: Table<(), BTreeMap<NetworkId, Network>> =
     Table::new("control.networks", 1);
-const DESIRED: Table<NetworkId, Desired> = Table::new("control.desired", 1);
+pub(crate) const DESIRED: Table<NetworkId, Desired> = Table::new("control.desired", 1);
 const OBSERVED: Table<NetworkId, Observed> = Table::new("control.observed", 1);
 pub(crate) const HISTORY: Table<(NetworkId, InstanceId), Vec<Transition>> =
     Table::new("control.transitions", 1);
