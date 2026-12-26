@@ -362,7 +362,6 @@ impl ClientState {
         registration(&names, true, true).map(Some)
     }
 
-    /// Validate one packet and retain only state that survives a switch.
     /// Whether this play packet must reach a server that has not confirmed the
     /// player yet. The client says each of them once and waits for the answer,
     /// so holding one back would leave the player in place for good. Records
@@ -376,6 +375,7 @@ impl ClientState {
         }
     }
 
+    /// Validate one packet and retain only state that survives a switch.
     /// An acknowledgement is valid only when explicitly requested by the proxy.
     pub fn observe<'a>(
         &mut self,
