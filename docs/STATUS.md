@@ -7,6 +7,27 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Games from a template or from your own code (94)**. The Games page of Studio, the `game.*`
+  operations and the `atoll game` commands make a game, test it with bots and put it on a
+  development server. A template (Capture, Ring or Parkour) and a few values write the Kraken
+  entries and a generated map into a draft. For rules of your own, `atoll game new` writes a Rust
+  project with the game SDK, and `atoll game build`, `check` and `push` compile it, let bots play its
+  suite on your machine and upload the component. `game.test` runs the game in a child process with
+  limits for time, memory and output and reports five levels: definition, build, startup, playability
+  and release. `game.deploy` starts a server in the game's own group in the development environment,
+  `game.rollback` returns to the build before, and `game.publish` releases the draft and refuses a
+  game whose last test failed. A token or an agent can plan these changes; a member of staff has to
+  confirm or apply them, and the same now holds for `template.publish` with a game component.
+  Checked on a fresh network started with `atoll up`: a Capture game was scaffolded and passed its
+  test in 6 seconds. A project from `atoll game new` was built in 10 seconds, checked, pushed, tested
+  and deployed, and its server was ready 6 seconds later. Two bot players joined through a queue
+  room, one walked onto the hill, and both read "red wins". A second deployment started beside the
+  first, and a rollback returned to the first. A game whose hill is out of reach failed at
+  playability and could not be published. A Ring game was made, tested and deployed in the browser
+  alone. A fault found on the way is fixed: an arena map with more than 100 objects never reached
+  its server. The [guide](guide/make-a-game.md) has the commands and the
+  [game host page](architecture/game-host.md) the limits of a test.
+  [Limits](#other-limits-and-follow-ups).
 - **Tern drafts mobs, checks drafts and can be cancelled (96)**. In the Draft mode of
   [Tern](architecture/ai.md#tern-the-studio-assistant) the kind Mob asks for a released rigged model
   and, if wanted, for the items the mob may drop. An answer of the model is checked with the rules of
@@ -502,7 +523,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
-| Games | | 94 scaffolder |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -625,6 +645,24 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Games (94): the node that `atoll up` brings holds a lobby and two game servers and then has no
+  room to replace one of them. In the check the lobby then did not follow a new release, and
+  `game.deploy` answered "Placement blocked", until the group of one game was scaled to zero with
+  `group.scale`; that server took more than 90 seconds to stop. `atoll status` showed no warning
+  meanwhile, and no `game.*` operation removes the server of a game. With one game server the same
+  answer comes for some seconds after a publication, while the lobby is replaced. A game that
+  failed at playability can still be deployed to development, with a warning. The rewards of a game
+  are not paid out anywhere yet. A draw in the Capture and Ring templates reads "draw wins". The
+  plan of a deployment that changes only entries shows the same component before and after, and
+  Studio shows some lines of a plan as raw JSON. The first build of a project downloads
+  `wit-bindgen` and needs the Rust target `wasm32-wasip2`. The first scaffold of a game holds the
+  write lock for about 3 seconds. One test runs at a time in an installation, and a token with
+  `cms.write` can start it. Staff cannot push to a game whose open draft a token made, nor the
+  reverse, and the answer is only "Kraken access denied". CI does not build a generated project.
+  Nothing removes the reports and timelines of old tests. Random numbers that a component asks
+  from the host do not count against its call budget; its time limit still ends it. Not tested: a
+  restart or a restore with a deployed game (GM-043 in part), a host without any network (AI-008),
+  and a rollout that fails by itself. Nothing was run on Linux by hand; CI runs the tests there.
 - Tern (96): a mob in a draft has no 3D picture. The staged entry opens in the entry editor with
   every field, and the Models page lists the mob once it is published. Only Verify mode or
   `pack.check` names a bone or clip that the model lacks, or drops above the stack limit; review and
@@ -636,8 +674,10 @@ built. A point leaves this list once it has been seen working on a running netwo
   items as drops. Nobody has tried Tern with a real provider. These requirements name step 96 and
   are not built, and no open step carries them: AI-030 in part (a mob draft pins the chosen model
   and items, but nothing searches approved assets), AI-031 (a model generated from a brief), AI-036
-  (editing a proposal in the panel) and AI-046. AI-034, AI-035, AI-042, AI-043, AI-044 and AI-045
-  are not built either; steps 50, 94, 99 and 100 name them too. The
+  (editing a proposal in the panel) and AI-046. AI-034, AI-042, AI-044 and AI-045 are not built
+  either; steps 50, 99 and 100 name them too. AI-035 and AI-043 exist for games since step 94 (a
+  test in a limited child process, a report with five levels); Tern does not test its own drafts
+  that way. The
   [assistant page](architecture/ai.md#not-built-yet) lists them.
 - Live support (87): players have no web session yet, so a banned player cannot reach support. That
   is the web part of MD-041, and no open step carries it. There is no limit for a whole network, and

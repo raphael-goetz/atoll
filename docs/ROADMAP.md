@@ -148,7 +148,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 91 | Game host | Wasmtime component host with capabilities, budgets and hot reload; the match is the unit of execution | 23 | ✅ |
 | 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ✅ |
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ✅ |
-| 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
+| 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ✅ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ✅ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | 🔄 |
