@@ -166,6 +166,30 @@ async fn nobody_comes_back_before_their_last_save_has_ended() -> Result {
     Ok(())
 }
 
+/// The disk refuses the first tries of the save after which the next login reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_last_save_that_fails_is_tried_again() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let player = join_saved(&engine).await?;
+    player.set_held_item(Hand::Right, ItemStack::new(13, &Item::DIAMOND))?;
+    let id = player.player().gameprofile.id;
+    // A folder stands where the new file is written.
+    let new = dir.path().join(format!("world/players/data/{id}.dat.new"));
+    std::fs::create_dir(&new)?;
+    let (left, freed) = tokio::join!(player.disconnect(), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::remove_dir(&new)
+    });
+    freed?;
+    left?;
+    let back = join_saved(&engine).await?;
+    assert_eq!(back.inventory_count(&Item::DIAMOND), 13);
+    back.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 #[test]
 fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
     use pumpkin_core::data::player_server::ServerPlayerData;
