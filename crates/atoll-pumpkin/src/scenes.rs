@@ -13,7 +13,10 @@ mod presentation;
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
 };
 
 use atoll_content::{Key, PlaybackId, Scene, SceneActor, SoundChannel, SoundRequest, Track};
@@ -220,6 +223,7 @@ struct Playback {
     origin: [f64; 3],
     catalog: Arc<Catalog>,
     timeline: Timeline,
+    frame: Arc<AtomicU32>,
     camera: camera::Camera,
     title: presentation::Title,
     actors: BTreeMap<usize, ActorId>,
@@ -324,6 +328,7 @@ impl State {
                 player,
                 catalog,
                 timeline: Timeline::new(scene, self.tick + 1),
+                frame: Arc::default(),
                 camera: camera::Camera::default(),
                 title: presentation::Title::default(),
                 actors: BTreeMap::new(),
@@ -377,7 +382,9 @@ impl Runtime {
             reason
         } else {
             p.title.expire(&p.player, p.owner, &p.catalog.content, now);
-            let Some(cue) = p.timeline.peek(now) else {
+            let cue = p.timeline.peek(now);
+            p.frame.store(p.timeline.elapsed(now), Relaxed);
+            let Some(cue) = cue else {
                 if !p.timeline.finished(now) {
                     return false;
                 }
@@ -472,7 +479,11 @@ impl Playback {
                         spec.hitboxes.clear();
                         // Clip markers must not escape via global subscriptions.
                         spec.events.clear();
-                        *entry.insert(runtime.actors.spawn(spec)?)
+                        *entry.insert(runtime.actors.spawn_in_scene(
+                            spec,
+                            &self.player,
+                            self.frame.clone(),
+                        )?)
                     }
                 };
                 runtime.actors.play(id, &clip)?;
