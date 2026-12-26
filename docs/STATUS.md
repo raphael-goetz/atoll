@@ -1,12 +1,23 @@
 # Project status
 
-_Last updated 26 December 2026, in the morning. It describes `main`; work on open branches is not included._
+_Last updated 26 December 2026, in the afternoon. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 26 December
 
+- **Backups of a running world (97, part)**. A running server now writes a
+  [checkpoint](guide/upgrades.md#how-current-a-world-in-a-backup-is) of each persistent world every 15
+  minutes, furniture and mobs included. Before, a backup held a world as of the last shutdown of its
+  server. A backup takes each world from one finished checkpoint, also when the server writes a newer one
+  meanwhile. Retention and the expiry after a privacy erasure run on their own schedule, also while
+  backups fail or are switched off. A full repository makes room where that helps, one damaged manifest no
+  longer stops the other generations, and a clock that was ahead once no longer stops the schedule.
+  `backup.configure` lists what a new retention deletes and then needs the production approval. Checked by
+  tests only: a block that was placed on a running server stood in the restored backup although the
+  server's process had been killed. Two reviews found further faults, most of them older than this work:
+  [what is still open](#data-loss-and-recovery).
 - **Furniture that players place, sit on, turn and take back (38)**. A furniture kind from Kraken
   (`atoll.furniture`: an item, a model, solid boxes, clickable boxes, seats and a rule for turning)
   can now be placed in the world of a server with writable terrain. A player places a piece with the
@@ -582,16 +593,22 @@ the problem.
 - **A bucket can still be emptied into a custom block from afar.** A bucket is no longer emptied into the
   cell of a custom slab or tripwire block, by hand or by a dispenser. A player whose reach is raised above
   4.5 blocks still loses the content when the block is further away than that.
-- **A backup holds an old world.** A running persistent world is checkpointed only when its server
-  drains, so scheduled backups hold the world as of its last shutdown. Stop a survival server before you
-  rely on a backup of it. A fix is written and not merged yet.
-- **A backup can be impossible to restore.** This happens if a world publishes a checkpoint while the
-  backup runs, and `backup.verify` does not notice. Do not stop persistent servers during a backup. A fix
-  is written and not merged yet.
-- **Backups can stop.** A repository that reached its storage limit stays stopped until an owner runs
-  `backup.prune`. Retention and erasure expiry do not run while backups fail or are disabled. If the
-  host's clock was ahead once, scheduled backups wait until that time is reached; run `backup.create`
-  once to bring the schedule back. A fix is written and not merged yet.
+- **Backups: found by two reviews of the code on 26 December (97).** Fixes are being written.
+  - Give backups an empty folder. `backup.configure` accepts a folder that already holds one named
+    `objects`, and the first clean-up deletes files in it that Atoll did not write.
+  - A restored installation keeps the schedule and the retention of the old one and writes to the same
+    repository. It can delete generations that are newer than itself. Unmount the repository, or restore
+    from a copy of it, before you start a restored installation.
+  - A world has no checkpoint in its first minute. A backup in that minute copies its live files, and that
+    generation may not restore the world.
+  - A backup reports success although a template, a release or a key file that the database refers to is
+    missing in the data folder.
+  - After the clock was set back, retention can delete the newest backup and keep the one before it.
+  - A restore that is interrupted leaves a partial folder. Delete the folder and restore again.
+  - `backups.manage` in a role that is limited to one project still changes the backups of the whole
+    installation. Give it only to people who may do that.
+- **A server that is killed while it saves can lose or double an item.** It writes the player's file first
+  and the chest's region after it. An item that a player holds on the cursor is missing in a checkpoint.
 - **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
   time of the backup usually become `failed`, and nothing replaces a failed generation by itself: look
   for them with `instance.list` and run `group.reconcile` once for each such group, as the

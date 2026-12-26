@@ -445,6 +445,7 @@ async fn supervise(
     }
     crate::ready(engine)?;
     tokio::pin!(signal);
+    let mut checkpoints = crate::checkpoints::Checkpoints::new(engine);
     let mut interval = time::interval(REPORT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     while !link.draining() {
@@ -460,6 +461,7 @@ async fn supervise(
                     dev.profile = engine.profile();
                 }
                 sample(engine, link, report, console, actors).await?;
+                checkpoints.poll(engine).await;
                 if report.dev.is_some() {
                     crate::dev::render(engine, report, map, games.map(Arc::as_ref));
                 }

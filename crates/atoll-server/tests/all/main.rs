@@ -3,4 +3,5 @@
 mod boot;
 #[cfg(feature = "dev")]
 mod dev;
+mod checkpoints;
 mod games;

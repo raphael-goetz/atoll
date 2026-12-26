@@ -7328,11 +7328,11 @@
       },
       "backup.list.Output": {
         "$defs": {
-          "GenerationSummary": {
-            "description": "One generation as listed without the recovery key.",
+          "ListedGeneration": {
+            "description": "One generation of the repository.",
             "properties": {
               "created_at": {
-                "description": "Creation time in Unix seconds.",
+                "description": "Creation time in Unix seconds, from the identifier if the manifest\ncannot be read.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -7342,16 +7342,23 @@
                 "type": "string"
               },
               "objects": {
-                "description": "Distinct objects the generation references.",
+                "description": "Distinct objects the generation references; zero if unknown.",
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
               },
               "stored_bytes": {
-                "description": "Bytes of those objects, shared ones included.",
+                "description": "Bytes of those objects, shared ones included; zero if unknown.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "unreadable": {
+                "description": "File name of the manifest when it cannot be read. Such a generation\ncannot be restored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -7364,9 +7371,9 @@
           }
         },
         "items": {
-          "$ref": "#/components/schemas/backup.list.Output/$defs/GenerationSummary"
+          "$ref": "#/components/schemas/backup.list.Output/$defs/ListedGeneration"
         },
-        "title": "Array_of_GenerationSummary",
+        "title": "Array_of_ListedGeneration",
         "type": "array"
       },
       "backup.prune.Input": {
@@ -7522,6 +7529,14 @@
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "unreadable": {
+                "default": [],
+                "description": "File names of the manifests that cannot be read. Retention leaves them\nalone and frees no space until they are repaired or removed by hand.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -7529,7 +7544,8 @@
               "removed",
               "objects_removed",
               "bytes_held",
-              "over_limit"
+              "over_limit",
+              "unreadable"
             ],
             "type": "object"
           },
@@ -7696,13 +7712,33 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "unreadable": {
+            "default": [],
+            "description": "Manifests in the repository that cannot be read, by file name. Without\na requested generation, one of them may be newer than the verified one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "worlds": {
+            "default": null,
+            "description": "Persistent worlds whose files belong to the checkpoint their manifest\nnames. Without the recovery key this is what the backup proved when it\nwrote the generation. Absent when an older Atoll wrote it: check such a\ngeneration offline with the recovery key.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "generation",
           "objects",
           "entries",
-          "problems"
+          "worlds",
+          "problems",
+          "unreadable"
         ],
         "title": "VerifyReport",
         "type": "object"
@@ -94957,7 +94993,7 @@
     },
     "/v1/operations/backup.configure": {
       "post": {
-        "description": "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references.",
+        "description": "This can delete backups: when the new retention does not keep every existing generation, the plan names each one it deletes and applying it needs the production approval (ops.production), like backup.prune. Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled.",
         "operationId": "backup.configure",
         "parameters": [
           {
@@ -95220,7 +95256,7 @@
     },
     "/v1/operations/backup.list": {
       "post": {
-        "description": "Reads only the repository manifests' public parts; no key is needed.",
+        "description": "Reads only the repository manifests' public parts; no key is needed. A generation whose manifest cannot be read is listed with that file name in `unreadable`; it cannot be restored.",
         "operationId": "backup.list",
         "parameters": [
           {
@@ -95303,7 +95339,7 @@
     },
     "/v1/operations/backup.prune": {
       "post": {
-        "description": "Removes generations the retention policy does not keep, then objects no kept generation references.",
+        "description": "Removes generations the retention policy does not keep, then objects no kept generation references. The plan names each generation it deletes and each one that stays. A deleted generation cannot be restored.",
         "operationId": "backup.prune",
         "parameters": [
           {
@@ -95516,7 +95552,7 @@
     },
     "/v1/operations/backup.verify": {
       "post": {
-        "description": "Reports each missing, truncated or damaged object by name. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
+        "description": "Reports each missing, truncated or damaged object by name, and every manifest in the repository that cannot be read. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
         "operationId": "backup.verify",
         "parameters": [
           {

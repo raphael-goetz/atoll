@@ -2,6 +2,7 @@
 
 mod actors;
 mod blocks;
+mod checkpoints;
 mod console;
 mod content;
 mod dev;
@@ -247,6 +248,7 @@ pub async fn run() -> Result<()> {
     // Benchmark hook, off unless the variable is set. It only reads metrics.
     let stats = std::env::var_os("ATOLL_STATS_FILE").map(PathBuf::from);
     let mut every = tokio::time::interval(Duration::from_millis(500));
+    let mut checkpoints = checkpoints::Checkpoints::new(&engine);
     loop {
         let reconfigure = async {
             #[cfg(unix)]
@@ -265,7 +267,8 @@ pub async fn run() -> Result<()> {
                     tracing::warn!(%error, "Rejected server settings");
                 }
             }
-            _ = every.tick(), if stats.is_some() => {
+            _ = every.tick() => {
+                checkpoints.poll(&engine).await;
                 if let Some(path) = &stats {
                     write_stats(path, &engine.tick_registry().render_prometheus());
                 }
