@@ -64,6 +64,9 @@ pub(crate) fn prepare(
     local_forwarding: Option<&Path>,
 ) -> Result<PathBuf, PrepareError> {
     let manifest = &work.manifest;
+    if manifest.distro == "dev" && work.environment != "dev" {
+        return Err(PrepareError::Distro);
+    }
     if manifest.protocol != JAVA_PROTOCOL {
         return Err(PrepareError::Protocol);
     }
@@ -77,7 +80,8 @@ pub(crate) fn prepare(
         for_pin(&objects, manifest.runtime_digest, pin).verify(pin)?;
     }
     if manifest.map.is_some()
-        && (manifest.distro != "arena" || !crate::arena_map::staged(directory))
+        && (!matches!(manifest.distro.as_str(), "arena" | "dev")
+            || !crate::arena_map::staged(directory))
     {
         // A direct pin alone does not provide a complete world tree.
         return Err(PrepareError::Map);
@@ -237,6 +241,15 @@ fn render(
     if !writable {
         storage.insert("directory".into(), "world".into());
     }
+    if work.manifest.distro == "dev" && !writable {
+        server.insert("player_data".into(), false.into());
+        let matches = work.manifest.capacity.matches;
+        if matches > 0 {
+            section(server, "arena")?.insert("matches".into(), matches.into());
+            section(server, "storage")?.insert("missing_chunks".into(), "empty".into());
+            server.insert("world".into(), "void".into());
+        }
+    }
     section(server, "capabilities")?.insert("chunk_saving".into(), writable.into());
     toml::to_string(&config).map_err(|_| PrepareError::Config)
 }
@@ -267,6 +280,21 @@ mod tests {
                 }
             }
         }))
+    }
+
+    #[test]
+    fn refuses_dev_outside_its_environment_before_staging() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let mut request = work(BlobId::digest(b"runtime"), BlobId::digest(b"config"))?;
+        request.manifest.distro = "dev".into();
+        request.environment = "production".into();
+        let attempt = cache.path().join("attempt");
+        assert!(matches!(
+            prepare(cache.path(), &attempt, &request, 5000, None),
+            Err(PrepareError::Distro)
+        ));
+        assert!(!attempt.try_exists()?);
+        Ok(())
     }
 
     #[test]

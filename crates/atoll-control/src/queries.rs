@@ -177,7 +177,13 @@ impl Query for ListInstances {
     type Output = Vec<Instance>;
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
-        self.at(tx, scope, Timestamp::now())
+        let mut instances = self.at(tx, scope, Timestamp::now())?;
+        for instance in &mut instances {
+            if let Some(runtime) = &mut instance.runtime {
+                runtime.hide_profile();
+            }
+        }
+        Ok(instances)
     }
 }
 
@@ -337,6 +343,9 @@ pub struct Work {
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
+    /// Last operation on this development session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_command: Option<crate::DevCommand>,
     /// Permanent identity of the map whose revision the manifest pins. Absent
     /// without a published map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +392,9 @@ impl Query for Poll {
                 if a.node_id == self.node_id && !a.phase(&s.observed).terminal() {
                     let instruction = crate::rollout::reload::instruction(&s.desired, a)?;
                     let group = s.desired.group(a.group_id)?;
+                    if a.intent == crate::Intent::Run {
+                        s.desired.check_dev_environment(group)?;
+                    }
                     let world_change = group
                         .rollout
                         .as_ref()
@@ -398,6 +410,7 @@ impl Query for Poll {
                         withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
                         world_change,
                         arena_command: s.desired.arena_command(a),
+                        dev_command: s.desired.dev_command(a),
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
@@ -440,6 +453,48 @@ pub struct FetchArtifact {
 }
 
 impl FetchArtifact {
+    /// Only the two pins in this generation's development reload command can
+    /// be fetched in addition to the launch manifest and content release.
+    pub fn is_reload_pin(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<bool, ApiError> {
+        let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        let desired = &state.desired;
+        let Some(assignment) = desired.assignments.get(&self.instance_id).filter(|a| {
+            a.node_id == self.node_id
+                && a.generation == self.generation
+                && a.intent == crate::Intent::Run
+                && !a.phase(&state.observed).terminal()
+        }) else {
+            return Ok(false);
+        };
+        let Some(command) = desired.dev_command(assignment) else {
+            return Ok(false);
+        };
+        let crate::DevAction::Reload {
+            build, manifest, ..
+        } = command.action
+        else {
+            return Ok(false);
+        };
+        let group = desired.group(assignment.group_id)?;
+        desired.check_dev_environment(group)?;
+        Ok(group.kind == GroupKind::Dev
+            && (self.digest == build || self.digest == manifest)
+            && desired
+                .templates
+                .get(&assignment.template_id)
+                .is_some_and(|template| {
+                    template.revisions.values().any(|revision| {
+                        revision.distro == "dev"
+                            && revision.game == Some(build)
+                            && revision.game_manifest == Some(manifest)
+                    })
+                }))
+    }
+
     /// Verify the generation and exact map selection before reading the
     /// publication. Only the deployment graph crosses this boundary.
     pub fn arena_objects(&self, store: &Store, scope: Boundary) -> Result<Vec<Vec<u8>>, ApiError> {
@@ -457,7 +512,9 @@ impl FetchArtifact {
                 })
                 .ok_or_else(forbidden)?;
             let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-            if manifest.check_profile()? != GroupKind::Arena || manifest.map != Some(self.digest) {
+            if !matches!(manifest.check_profile()?, GroupKind::Arena | GroupKind::Dev)
+                || manifest.map != Some(self.digest)
+            {
                 return Err(forbidden().into());
             }
             Ok(())
@@ -485,10 +542,9 @@ impl FetchArtifact {
     /// Authorize before opening the blob. The store verifies its digest on read.
     pub fn fetch(&self, store: &Store, scope: Boundary) -> Result<Vec<u8>, ApiError> {
         store.read(|tx| {
-            if !self
-                .assigned(tx, scope)?
-                .retained_blobs()
-                .any(|pin| pin == self.digest)
+            let manifest = self.assigned(tx, scope)?;
+            if !manifest.retained_blobs().any(|pin| pin == self.digest)
+                && !(manifest.distro == "dev" && self.is_reload_pin(tx, scope)?)
             {
                 return Err(forbidden().into());
             }

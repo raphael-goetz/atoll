@@ -126,10 +126,25 @@ pub trait PlayerAccess: Send + Sync {
 /// How long a login announced by [`Server::expect_observer`] may take.
 const OBSERVER_LOGIN: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Work measured in one world during a simulation tick.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorldTimings {
+    pub packets: Duration,
+    pub chunks: Duration,
+    pub players: Duration,
+    pub entities: Duration,
+    pub block_entities: Duration,
+}
+
+/// Called concurrently by world workers. The observer must return promptly.
+pub type WorldTickObserver = Box<dyn Fn(WorldTimings) + Send + Sync>;
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
     pub paths: ServerPaths,
+    /// Optional host observer for the measurements in the slow tick log.
+    pub world_tick_observer: std::sync::OnceLock<WorldTickObserver>,
     pub player_access: std::sync::OnceLock<Arc<dyn PlayerAccess>>,
     /// Staff characters whose next login starts as a hidden spectator (P074).
     expected_observers: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, std::time::Instant>>,
@@ -471,6 +486,7 @@ impl Server {
 
         let server = Self {
             paths,
+            world_tick_observer: std::sync::OnceLock::new(),
             level_options,
             ticker_failed: AtomicBool::new(false),
             ticker_done: std::sync::OnceLock::new(),

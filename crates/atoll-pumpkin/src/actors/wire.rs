@@ -150,7 +150,7 @@ pub(crate) fn travel(
     Some([entries.finish(entity)?, position(entity, display.anchor)?])
 }
 
-fn position(entity: i32, [x, y, z]: [f64; 3]) -> Option<Bytes> {
+pub(crate) fn position(entity: i32, [x, y, z]: [f64; 3]) -> Option<Bytes> {
     encode(&CEntityPositionSync::new(
         VarInt(entity),
         Vector3::new(x, y, z),

@@ -393,6 +393,20 @@ impl RunningEngine {
         state.end_all(runtime, reason)
     }
 
+    /// End the playbacks in the world of one match, for example because its
+    /// game was replaced, and report how many ended. The scenes stay installed.
+    pub fn end_match_scenes(&self, id: MatchId, reason: SceneEnd) -> usize {
+        let Some((runtime, world)) = self.scenes.get().zip(
+            self.arena
+                .as_ref()
+                .and_then(|arena| arena.world(id).ok())
+                .map(|world| world.uuid),
+        ) else {
+            return 0;
+        };
+        runtime.state().end_in(runtime, world, reason)
+    }
+
     /// Number of live timelines, including those waiting for chunks.
     pub fn active_scenes(&self) -> usize {
         self.scenes
@@ -461,6 +475,19 @@ impl State {
         };
         playback.release(runtime, reason);
         true
+    }
+
+    fn end_in(&mut self, runtime: &Runtime, world: Uuid, reason: SceneEnd) -> usize {
+        let viewers: Vec<_> = self
+            .playing
+            .iter()
+            .filter(|(_, playback)| playback.world == world)
+            .map(|(viewer, _)| *viewer)
+            .collect();
+        viewers
+            .into_iter()
+            .filter(|viewer| self.end(runtime, *viewer, reason))
+            .count()
     }
 
     fn end_all(&mut self, runtime: &Runtime, reason: SceneEnd) -> usize {

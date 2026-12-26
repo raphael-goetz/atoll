@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, HealthSample, NodeHealth, Policy, Reconciliation, RuntimePhase, RuntimeReport,
-    admission,
+    Action, Desired, GroupKind, HealthSample, NodeHealth, Policy, Reconciliation, RuntimePhase,
+    RuntimeReport, admission,
     commands::plan_group,
     repository::{NETWORKS, Snapshot},
 };
@@ -24,15 +24,25 @@ struct Idle {
 const IDLE: Table<(NetworkId, InstanceId), Idle> = Table::new("control.idle", 1);
 const EVENTS: Table<(NetworkId, GroupId), ScaleEvents> = Table::new("control.scale_events", 1);
 
-pub(super) fn idle_runtime(runtime: &RuntimeReport) -> bool {
-    runtime.phase == RuntimePhase::Ready
-        && runtime.connections == Some(0)
-        && runtime.participants == Some(0)
-        && runtime.metrics.tick_count >= 2
-        && runtime
+pub(super) fn idle_runtime(runtime: &RuntimeReport, dev: bool) -> bool {
+    if runtime.phase != RuntimePhase::Ready
+        || runtime.connections != Some(0)
+        || runtime.participants != Some(0)
+        || runtime.metrics.tick_count < 2
+    {
+        return false;
+    }
+    // A test match can run indefinitely after its last viewer leaves.
+    if dev {
+        return runtime
             .arena
             .as_ref()
-            .is_none_or(|arena| arena.matches.is_empty())
+            .is_none_or(|a| a.matches.iter().all(|m| m.players == 0));
+    }
+    runtime
+        .arena
+        .as_ref()
+        .is_none_or(|arena| arena.matches.is_empty())
         && runtime
             .game_phase
             .as_deref()
@@ -50,7 +60,11 @@ pub(crate) fn reset_idle(
     Ok(())
 }
 
-pub(crate) fn record_idle(tx: &mut WriteTx, sample: &HealthSample) -> Result<(), ApiError> {
+pub(crate) fn record_idle(
+    tx: &mut WriteTx,
+    sample: &HealthSample,
+    desired: &Desired,
+) -> Result<(), ApiError> {
     let network = sample.heartbeat.network_id;
     let previous = NodeHealth {
         network_id: network,
@@ -64,9 +78,17 @@ pub(crate) fn record_idle(tx: &mut WriteTx, sample: &HealthSample) -> Result<(),
         .collect();
     for health in &sample.heartbeat.instances {
         let id = health.instance_id;
+        let dev = desired
+            .assignments
+            .get(&id)
+            .and_then(|a| desired.groups.get(&a.group_id))
+            .is_some_and(|group| group.kind == GroupKind::Dev);
         if !health.live
             || !health.ready
-            || !health.runtime.as_ref().is_some_and(idle_runtime)
+            || !health
+                .runtime
+                .as_ref()
+                .is_some_and(|r| idle_runtime(r, dev))
             || busy.contains(&Target {
                 replica: id.to_string(),
                 generation: health.generation,
@@ -123,6 +145,9 @@ pub struct ScaleEvents {
     pub starts: u64,
     /// Graceful withdrawals.
     pub drains: u64,
+    /// Development sessions drained because nobody was connected.
+    #[serde(default)]
+    pub dev_expirations: u64,
     /// Cancelled starts.
     pub cancellations: u64,
 }
@@ -145,7 +170,7 @@ pub(crate) struct PendingEvents {
 }
 
 impl PendingEvents {
-    pub(crate) fn from_plan(plan: &Reconciliation) -> Option<Self> {
+    pub(crate) fn from_plan(plan: &Reconciliation, expiry: bool) -> Option<Self> {
         let mut delta = ScaleEvents::default();
         for action in &plan.actions {
             match action {
@@ -153,6 +178,9 @@ impl PendingEvents {
                 Action::Drain(_) => delta.drains += 1,
                 Action::Stop(_) => delta.cancellations += 1,
             }
+        }
+        if expiry {
+            delta.dev_expirations = delta.drains;
         }
         (!plan.actions.is_empty()).then_some(Self {
             group: plan.group_id,
@@ -165,6 +193,9 @@ impl PendingEvents {
         let mut total = events(tx, network, self.group)?;
         total.starts = total.starts.saturating_add(self.delta.starts);
         total.drains = total.drains.saturating_add(self.delta.drains);
+        total.dev_expirations = total
+            .dev_expirations
+            .saturating_add(self.delta.dev_expirations);
         total.cancellations = total.cancellations.saturating_add(self.delta.cancellations);
         tx.put(EVENTS, &(network, self.group), &total, None)?;
         tx.append(
@@ -206,6 +237,7 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                         continue;
                     }
                     if let Policy::Fixed { replicas } = group.policy
+                        && group.kind != GroupKind::Dev
                         && group.manual.is_none()
                     {
                         let mut running = s.desired.assignments.values().filter(|a| {

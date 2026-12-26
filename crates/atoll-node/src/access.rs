@@ -43,12 +43,12 @@ pub(crate) fn serve(root: &Path, request: &Request) -> Outcome {
     match &request.task {
         Task::Logs { filter } => {
             let dir = generation_dir(root, request.instance_id, request.generation);
-            if !dir.join("launch.json").is_file() {
-                return failed(ErrorCode::NotFound);
+            if let Err(error) = regular_file(&dir.join("launch.json")) {
+                return failed(io_code(&error));
             }
             match logs(&dir, request.generation, filter) {
                 Ok(page) => Outcome::Logs { page },
-                Err(_) => failed(ErrorCode::Unavailable),
+                Err(error) => failed(io_code(&error)),
             }
         }
         Task::ListFiles { path } => {
@@ -83,7 +83,7 @@ struct Stream {
 }
 
 fn read_base(dir: &Path, name: &str) -> io::Result<u64> {
-    match fs::read_to_string(dir.join(format!("{name}.base"))) {
+    match regular_file(&dir.join(format!("{name}.base"))).and_then(io::read_to_string) {
         Ok(text) => text
             .trim()
             .parse()
@@ -94,11 +94,74 @@ fn read_base(dir: &Path, name: &str) -> io::Result<u64> {
 }
 
 fn read_optional(path: &Path) -> io::Result<Vec<u8>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(bytes),
+    match regular_file(path) {
+        Ok(mut file) => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+// Processes::open anchors the node at an absolute, canonical location.
+// Pin each parent while opening the next component so a child swapping a
+// directory for a link cannot redirect the node into another environment.
+#[cfg(unix)]
+pub(crate) fn open_pinned(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::path::Component;
+
+    let mut parts = path.components().peekable();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    #[cfg(target_os = "linux")]
+    let parents = OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY;
+    #[cfg(not(target_os = "linux"))]
+    let parents = flags | OFlags::DIRECTORY;
+    let mut fd = open("/", parents, Mode::empty())?;
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        let mode = if parts.peek().is_some() {
+            parents
+        } else {
+            flags
+        };
+        fd = openat(&fd, name, mode, Mode::empty()).map_err(|error| {
+            if matches!(error, rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) {
+                io::ErrorKind::PermissionDenied.into()
+            } else {
+                io::Error::from(error)
+            }
+        })?;
+    }
+    Ok(fd.into())
+}
+
+pub(crate) fn regular_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = open_pinned(path)?;
+    #[cfg(not(unix))]
+    let file = {
+        if path.canonicalize()? != path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        File::open(path)?
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
 }
 
 // The current file starts at its recorded base, the rotated one ends there.
@@ -278,6 +341,10 @@ fn resolve(workspace: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), Erro
         return Err(ErrorCode::Forbidden);
     }
     let root = workspace.canonicalize().map_err(|e| io_code(&e))?;
+    // The data directory or one of its parents can itself be a link.
+    if root != workspace {
+        return Err(ErrorCode::Forbidden);
+    }
     let mut current = root.clone();
     let mut meta = fs::symlink_metadata(&current).map_err(|e| io_code(&e))?;
     for part in parts {
@@ -313,6 +380,15 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     }
     let mut entries = Vec::new();
     let mut truncated = false;
+    // Keep the opened directory alive for the entire listing, including
+    // metadata lookups when a writer concurrently replaces an entry.
+    #[cfg(target_os = "linux")]
+    let handle = open_pinned(&dir).map_err(|e| io_code(&e))?;
+    #[cfg(target_os = "linux")]
+    let dir = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+    };
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
         if path.is_empty() && crate::world::private_entry(&entry.file_name().to_string_lossy()) {
@@ -372,7 +448,7 @@ pub(crate) fn read(workspace: &Path, path: &str) -> Result<FileContent, ErrorCod
     if !checked.is_file() {
         return Err(ErrorCode::InvalidInput);
     }
-    let handle = File::open(&file).map_err(|e| io_code(&e))?;
+    let handle = regular_file(&file).map_err(|e| io_code(&e))?;
     let opened = handle.metadata().map_err(|e| io_code(&e))?;
     // The entry must not have been replaced between the check and the open.
     if !opened.is_file() || !same_entry(&checked, &opened) {
@@ -495,7 +571,7 @@ mod tests {
     #[test]
     fn logs_follow_across_rotation_and_report_gaps() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let d = dir.path();
+        let d = &dir.path().canonicalize()?;
         fs::write(d.join("stdout.log"), "one\n INFO two\nWARN three\npartial")?;
         let page = logs(d, 1, &filter(None))?;
         let texts: Vec<_> = page.lines.iter().map(|l| l.text.as_str()).collect();
@@ -531,7 +607,7 @@ mod tests {
     #[test]
     fn workspace_access_refuses_escapes_and_links() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let ws = dir.path().join("data");
+        let ws = dir.path().canonicalize()?.join("data");
         fs::create_dir_all(ws.join("world"))?;
         fs::write(ws.join("server.properties"), "motd=hello\n")?;
         fs::write(ws.join("level.dat"), [0u8, 1, 2])?;
@@ -557,6 +633,69 @@ mod tests {
             let listing = list(&ws, "world").map_err(|_| io::Error::other("list"))?;
             assert_eq!(listing.entries[0].kind, FileKind::Link);
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_development_workspace_cannot_relay_files_or_logs_from_production() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let dev = root.join("dev");
+        let id = InstanceId::generate();
+        let data = workspace(&dev, id);
+        let generation = generation_dir(&dev, id, 1);
+        let production = workspace(&root.join("production"), InstanceId::generate());
+        fs::create_dir_all(&data)?;
+        fs::create_dir_all(&generation)?;
+        fs::create_dir_all(&production)?;
+        let private = production.join("world.txt");
+        fs::write(&private, "private world")?;
+        fs::write(generation.join("launch.json"), "{}")?;
+        let relay = |task| {
+            serve(
+                &dev,
+                &Request {
+                    id: 1,
+                    instance_id: id,
+                    generation: 1,
+                    task,
+                },
+            )
+        };
+        let view = || {
+            relay(Task::ReadFile {
+                path: "world.txt".into(),
+            })
+        };
+        let denied = Outcome::Failed {
+            code: ErrorCode::Forbidden,
+        };
+        let requested = data.join("world.txt");
+        fs::hard_link(&private, &requested)?;
+        assert_eq!(view(), denied);
+        fs::remove_file(&requested)?;
+        symlink(&private, &requested)?;
+        assert_eq!(view(), denied);
+        fs::remove_file(&requested)?;
+        fs::remove_dir(&data)?;
+        symlink(&production, &data)?;
+        assert_eq!(view(), denied);
+        assert_eq!(
+            relay(Task::ListFiles {
+                path: String::new()
+            }),
+            denied
+        );
+        symlink(&private, generation.join("stdout.log"))?;
+        assert_eq!(
+            relay(Task::Logs {
+                filter: filter(None)
+            }),
+            denied
+        );
         Ok(())
     }
 

@@ -80,6 +80,7 @@ fn writer_restart_reacquires_the_port_and_the_target_startup_peak() {
             revision: 1,
             capacity: before.capacity.clone(),
             policy: Policy::Fixed { replicas: 1 },
+            dev_idle_seconds: None,
             counter: None,
             placement: None,
             canary: None,

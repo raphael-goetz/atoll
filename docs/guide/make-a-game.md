@@ -47,8 +47,9 @@ A game that starts but cannot be won passes startup and fails playability. If
 a limit ended the test, the report names it.
 
 The test runs in a world of its own that is deleted afterwards. It gives no
-rewards and stores no results. Games on a development server store their
-results as `dev.<key>`, apart from the released game. Atoll does not pay out
+rewards and stores no results. Scaffolded development games store results
+as `dev.<key>`. Development results never count toward released game bests,
+even when a template uses the released name. Atoll does not pay out
 rewards yet, on any server.
 
 ## On the command line
@@ -76,8 +77,8 @@ atoll ops call game.rollback --review --input '{"key":"hill"}' \
 
 Values you leave out are the template's own, also when you scaffold the same
 key again. `game.get` shows the values, problems, reports, builds and servers.
-With an agent or API token, `game.scaffold`, `game.build.push`, `game.deploy`
-and `game.rollback` stop at the plan until a staff session confirms it with
+With an agent or API token, `game.scaffold`, `game.build.push`, `game.deploy`,
+`game.reload` and `game.rollback` stop at the plan until a staff session confirms it with
 `plan.approve`. A draft made with a token also needs the approval of a person
 before it is published.
 
@@ -91,8 +92,10 @@ Map a host name to the group with `queue.settings.set`, as described in
 [From a queue](../architecture/game-host.md#delivery-and-durable-results).
 `game.get` shows the `group_id`.
 
-The scaffolder only deploys to development servers. If the environment `dev`
-is marked as production, it refuses.
+New development groups run the `dev` distro. The scaffolder refuses to deploy
+when the environment `dev` is marked as production. An idle server stops after
+30 minutes by default. To try the game again, use `group.scale` with
+`replicas` set to 1. See [Development sessions](../architecture/autoscaling.md#development-sessions).
 
 A second deployment and a rollback start the new server beside the old one.
 On a local network give it a free port: `atoll up --game-ports 25600-25631`.
@@ -133,6 +136,55 @@ winner, and the steps of the failure path. With `push`, your suite replaces the
 template's. The plan shows both, and the report says `"suite": "author"`: it
 proves only what you chose to ask. The settings on your network come
 from the game's entries, not from `game.json`.
+
+## Try a build without restarting the server
+
+After `atoll game push`, use `game.reload` on a running `dev` server. The game
+must use the same world and server runtime. Use `game.get` to find the group
+and `instance.list` to find its current instance ID and generation.
+
+```sh
+atoll ops call game.reload --review --scope '{"network":"<id>"}' --input \
+  '{"network_id":"<id>","group_id":"<group>","instance_id":"<instance>","generation":1,"key":"hill"}'
+atoll ops call dev.profile.get --scope '{"network":"<id>"}' --input \
+  '{"network_id":"<id>","group_id":"<group>","instance_id":"<instance>","generation":1}'
+```
+
+Replace the placeholders and generation in both commands. The first queues
+the change. Check the second until its `sequence` matches the first. On
+success, `accepted` is true and `build` shows the component for new matches.
+On refusal the previous build stays available.
+
+The server keeps the [secrets](#give-a-game-a-service-secret) that it got at
+its start. A build that asks for another one is refused with its name: grant
+it with `game.deploy`. If the new build asks for a secret that the server
+holds, the reload needs `secrets.manage`, like a deployment.
+
+A reload needs `network.write`.
+Deploying or reloading by game key also needs `content.read`, `maps.read`,
+`maps.release` and permission to release the selected map. Reading the profile
+needs `dev.debug`. You can also see the build and acknowledgement in
+`instance.list` under `runtime.dev`.
+
+Current matches keep their builds. To try the change with the players in a
+specific match, add `"match_id": 1` to the reload input, using the number from
+`runtime.arena.matches`. This requires confirmation by staff with
+`ops.production`. Review the round and player count in the plan. Queue-owned
+matches cannot be restarted this way. If the round ends or changes before
+delivery, the server refuses the swap. A successful swap aborts the active round and starts
+a new one in the same world with the same players. The guest starts fresh.
+Its private state and timers do not carry over. A scene that runs in the match
+ends, and its viewers get their camera, HUD and title back.
+
+On a development server, omit `build` from `arena.match.game` to use the
+current default, as the queue does. An explicit digest selects those exact
+bytes, including when you select the original build after a reload.
+
+To try a previously pinned build, replace `"key":"hill"` with `"revision":1`.
+Choose a revision of this server's template with the same map selectors and
+roster. Only the game and its manifest may differ. A process restart restores
+the deployed revision. Use `game.test` and `game.deploy` for a lasting change.
+Groups created with the earlier `arena` distro still use rollouts.
 
 ## Give a game a service secret
 
@@ -215,5 +267,5 @@ last generation that received it exits. Older backups can still contain it.
 - Markers are numbers in the form. The map browser shows the map but does not
   move them.
 - Assets are not part of a project. Upload them in Studio.
-- Reports have no performance numbers, and a running server does not reload a
-  build: it is replaced.
+- Game test reports have no performance numbers. Use a development profile
+  for timings on a live server.

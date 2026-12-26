@@ -139,6 +139,23 @@ fn split(position: &BlockPos) -> Option<((i32, i32), LocalBlockPos)> {
 }
 
 impl BlockRuntime {
+    /// Restrict inspection to nearby custom cells. The caller reads the
+    /// physical world only after releasing this sidecar lock.
+    pub(crate) fn debug_cells(&self, [x, _, z]: [i32; 3], mut visit: impl FnMut([i32; 3])) {
+        let chunks = self.chunks();
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        for x in cx - 1..=cx + 1 {
+            for z in cz - 1..=cz + 1 {
+                if let Some(chunk) = chunks.get(&(x, z)) {
+                    for (local, _) in chunk.iter() {
+                        let (dx, y, dz) = local.coordinates();
+                        visit([x * 16 + i32::from(dx), y, z * 16 + i32::from(dz)]);
+                    }
+                }
+            }
+        }
+    }
+
     fn new(
         content: BlockContent,
         items: Arc<ItemRuntime>,

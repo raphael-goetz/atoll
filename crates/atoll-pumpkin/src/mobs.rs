@@ -445,6 +445,15 @@ impl RunningEngine {
 }
 
 impl Mobs {
+    pub(crate) fn debug_bodies(
+        &self,
+        mut visit: impl FnMut(pumpkin_util::math::boundingbox::BoundingBox),
+    ) {
+        for mob in lock(&self.inner.state).mobs.values() {
+            visit(mob.body.entity().bounding_box.load());
+        }
+    }
+
     /// Validate a drop-only edit without locking the simulation. Run the
     /// returned action before repinning the actors at the tick boundary.
     /// Bodies, health, cooldowns and natural spawn budgets stay intact.

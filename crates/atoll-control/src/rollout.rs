@@ -813,7 +813,7 @@ fn gate(
 /// Whether a game replica still hosts a match. Unknown evidence counts as
 /// active so that no round is cut short.
 fn in_match(kind: GroupKind, instance: Option<&Instance>) -> bool {
-    if !matches!(kind, GroupKind::Game | GroupKind::Arena) {
+    if !matches!(kind, GroupKind::Game | GroupKind::Arena | GroupKind::Dev) {
         return false;
     }
     let Some(i) = instance.filter(|i| !i.phase.terminal()) else {
@@ -823,7 +823,7 @@ fn in_match(kind: GroupKind, instance: Option<&Instance>) -> bool {
         return true;
     };
     if runtime.game_phase.is_none() && runtime.arena.is_none() {
-        return true;
+        return kind != GroupKind::Dev;
     }
     runtime.arena.as_ref().is_some_and(|arena| {
         arena
@@ -879,7 +879,8 @@ pub(crate) fn roll_back(
     // back without its checkpoint when the migration is not reversible.
     rollout.failure = Some(RolloutFailure { gate, lifetime });
     let restore = rollout.needs_restore();
-    let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
+    let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena)
+        || (group.kind == GroupKind::Dev && group.capacity.matches > 0);
     if rollout.status == RolloutStatus::Completed {
         worlds::check_owners(s, group_id, &mut rollout)?;
     }
@@ -1762,7 +1763,7 @@ fn step(
     if slot.state == SlotState::Retiring {
         if exited(s, slot.old) {
             slot.state = SlotState::Done;
-        } else if empty(env, s.desired.network.id, group, old, slot.old, effects)? {
+        } else if empty(env, s, group, old, slot.old, effects)? {
             drain(s, group.id, slot.old, Intent::Drain, now, effects)?;
             slot.state = SlotState::Draining;
         }
@@ -1777,17 +1778,19 @@ fn step(
 // sample attest it is empty. The retiring flag closes admission meanwhile.
 fn empty(
     env: &Env<'_, impl ReadTransaction>,
-    network: NetworkId,
+    s: &Snapshot,
     group: &Group,
     instance: Option<&Instance>,
     lifetime: Lifetime,
     effects: &mut Effects,
 ) -> Result<bool, ApiError> {
-    if in_match(group.kind, instance)
-        || (matches!(group.kind, GroupKind::Game | GroupKind::Arena)
-            && crate::queues::load(env.tx, network)?
-                .dedicated(group.id)
-                .any(|id| id == (lifetime.instance, lifetime.generation)))
+    let network = s.desired.network.id;
+    if matches!(
+        group.kind,
+        GroupKind::Game | GroupKind::Arena | GroupKind::Dev
+    ) && crate::queues::load(env.tx, network)?
+        .dedicated(group.id)
+        .any(|id| id == (lifetime.instance, lifetime.generation))
     {
         effects.events.push(json!({"match_in_progress": lifetime}));
         return Ok(false);
@@ -1804,6 +1807,13 @@ fn empty(
         effects
             .events
             .push(json!({"waiting_for_players": lifetime}));
+        return Ok(false);
+    }
+    if in_match(group.kind, instance)
+        && !(group.kind == GroupKind::Dev
+            && crate::scaling::dev_retirable(env.tx, s, group.id, lifetime.instance, env.now)?)
+    {
+        effects.events.push(json!({"match_in_progress": lifetime}));
         return Ok(false);
     }
     Ok(true)

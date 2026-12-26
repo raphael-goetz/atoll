@@ -144,11 +144,13 @@ impl Instruction {
     }
 }
 
-/// A change to any of these values merits an immediate heartbeat.
-#[derive(Eq, PartialEq)]
+/// A change to any of these values merits an immediate heartbeat: a player, a
+/// command receipt or a completed capture, not every profiling sample.
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Ready {
     players: u32,
-    arena: Option<u64>,
+    pub(super) arena: Option<u64>,
+    pub(super) dev: Option<(u64, bool)>,
     release: Option<ReleaseId>,
     rejected: Option<ReleaseId>,
     withdrawn: Option<u64>,
@@ -163,6 +165,10 @@ impl From<&RuntimeReport> for Ready {
                 .as_ref()
                 .and_then(|a| a.last_command)
                 .map(|a| a.sequence),
+            dev: report
+                .dev
+                .as_ref()
+                .map(|d| (d.sequence, d.profile.as_ref().is_some_and(|p| p.active))),
             release: report.release,
             rejected: report.reload_failure.as_ref().map(|r| r.release),
             withdrawn: report.withdrawn,

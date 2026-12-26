@@ -2991,6 +2991,15 @@ impl World {
         }
 
         let total_elapsed = start.elapsed();
+        if let Some(observe) = server.world_tick_observer.get() {
+            observe(crate::server::WorldTimings {
+                packets: packet_elapsed,
+                chunks: chunk_elapsed,
+                players: player_elapsed,
+                entities: entity_elapsed,
+                block_entities: block_entity_elapsed,
+            });
+        }
         if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",

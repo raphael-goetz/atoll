@@ -28,6 +28,9 @@ pub struct ReloadFailure {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeRequirements {
+    /// Only a development assignment can start the dev profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub development: bool,
     /// Connection seats, including spectators.
     pub connection_limit: u32,
     /// Seats available for participation in gameplay.
@@ -52,6 +55,7 @@ impl From<&Manifest> for RuntimeRequirements {
     fn from(manifest: &Manifest) -> Self {
         let capacity = &manifest.capacity;
         Self {
+            development: manifest.distro == "dev",
             connection_limit: capacity.players,
             participant_limit: capacity
                 .custom
@@ -228,6 +232,9 @@ pub struct RuntimeReport {
     /// Match slots, reported only by arena generations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena: Option<ArenaReport>,
+    /// Acknowledgement and diagnostic capture for a development assignment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<crate::DevReport>,
     /// Custom mobs by permanent identity. Missing means unknown: the release
     /// and the world have none, more than 128 kinds are present, or the report has no room
     /// for them.
@@ -244,6 +251,14 @@ fn runtime_tag(name: &str) -> bool {
 }
 
 impl RuntimeReport {
+    // General network.read discovery must not grant access to profile data.
+    pub(crate) fn hide_profile(&mut self) {
+        if let Some(dev) = &mut self.dev {
+            dev.profile = None;
+            dev.viewers.clear();
+        }
+    }
+
     /// Reject mismatched limits, premature readiness and invalid save receipts.
     pub fn validate(&self, expected: &RuntimeRequirements) -> Result<(), ApiError> {
         if self.reload_failure.as_ref().is_some_and(|failure| {
@@ -252,6 +267,28 @@ impl RuntimeReport {
                 || failure.message.chars().any(char::is_control)
         }) {
             return Err(invalid("reload_failure", "Give a short reason on one line"));
+        }
+        if (!expected.development
+            && (self.dev.is_some() || self.capabilities.contains(crate::DEV_CAPABILITY)))
+            || self.dev.as_ref().is_some_and(|dev| {
+                dev.build
+                    .as_ref()
+                    .is_some_and(|id| id.parse::<BlobId>().is_err())
+                    || dev.profile.as_ref().is_some_and(|p| !p.valid())
+                    || dev.viewers.len() > crate::MAX_DEV_VIEWERS
+                    || dev.rounds.len() > usize::from(MAX_ARENA_MATCHES)
+                    || {
+                        let mut seen = BTreeSet::new();
+                        dev.rounds
+                            .iter()
+                            .any(|r| r.match_id == 0 || r.round == 0 || !seen.insert(r.match_id))
+                    }
+            })
+        {
+            return Err(invalid(
+                "dev",
+                "Report bounded diagnostics only for a development assignment",
+            ));
         }
         if self
             .game_phase

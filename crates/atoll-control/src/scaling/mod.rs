@@ -19,7 +19,9 @@ pub(crate) use controller::{PendingEvents, record_idle, reset_idle};
 pub use controller::{ScaleEvents, run_once};
 pub use demand::{DemandStage, DemandTicket, replace_demand};
 pub use forecast::Forecast;
-pub(crate) use forecast::{current_target, evaluate, verify_candidate_idle, verify_cutover};
+pub(crate) use forecast::{
+    current_target, dev_retirable, evaluate, verify_candidate_idle, verify_cutover,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -31,14 +33,16 @@ pub(crate) enum Mode {
 }
 
 impl Policy {
-    /// Entry services and durable survival simulations stay online. Disposable
-    /// games and workspaces can sleep until the first ticket arrives.
+    /// Entry services and durable survival simulations stay online. A new
+    /// development group starts one session, which can expire when empty.
     pub fn for_kind(kind: GroupKind) -> Self {
         match kind {
-            GroupKind::Lobby | GroupKind::Limbo | GroupKind::Proxy | GroupKind::Survival => {
-                Self::Fixed { replicas: 1 }
-            }
-            GroupKind::Dev | GroupKind::Build => Self::ReadyBuffer { ready: 0, max: 1 },
+            GroupKind::Lobby
+            | GroupKind::Limbo
+            | GroupKind::Proxy
+            | GroupKind::Survival
+            | GroupKind::Dev => Self::Fixed { replicas: 1 },
+            GroupKind::Build => Self::ReadyBuffer { ready: 0, max: 1 },
             GroupKind::Game | GroupKind::Arena => Self::ReadyBuffer { ready: 0, max: 8 },
         }
     }
@@ -80,7 +84,85 @@ fn idle_default() -> u32 {
     300
 }
 
+const DEV_IDLE_SECONDS: u32 = 1800;
+
+impl crate::Desired {
+    // Older stores allowed dev in any environment and had no expiry field.
+    // Project the same withdrawal on reads and writes so a poll, a route
+    // lookup and a subsequent stop receipt agree even before the next write.
+    pub(crate) fn restore_dev_policy(&mut self, observed: &crate::Observed) {
+        let allowed = self
+            .environments
+            .get("dev")
+            .is_some_and(|env| !env.production);
+        for group in self
+            .groups
+            .values_mut()
+            .filter(|g| g.kind == GroupKind::Dev)
+        {
+            let legacy = group.dev_idle_seconds.is_none();
+            group.dev_idle_seconds.get_or_insert(DEV_IDLE_SECONDS);
+            if group.environment != "dev" || !allowed {
+                group.counter = None;
+                group.manual = None;
+                group.policy = Policy::Fixed { replicas: 0 };
+                for a in self
+                    .assignments
+                    .values_mut()
+                    .filter(|a| a.group_id == group.id)
+                {
+                    if !a.phase(observed).terminal() {
+                        a.intent = crate::Intent::Stop;
+                    }
+                }
+            } else if legacy
+                && (group.counter.is_some()
+                    || matches!(group.policy, Policy::ReadyBuffer { ready: 1.., .. }))
+            {
+                // Preserve active sessions, but a former minimum must not
+                // immediately recreate them when the idle timeout elapses.
+                let replicas = self
+                    .assignments
+                    .values()
+                    .filter(|a| {
+                        a.group_id == group.id
+                            && a.intent == crate::Intent::Run
+                            && !a.phase(observed).terminal()
+                    })
+                    .count() as u32;
+                group.counter = None;
+                group.policy = Policy::Fixed { replicas };
+            }
+        }
+    }
+}
+
 impl Group {
+    pub(crate) fn configure_idle(&mut self) -> Result<(), ApiError> {
+        if self.kind == GroupKind::Dev {
+            if !(1..=86400).contains(self.dev_idle_seconds.get_or_insert(DEV_IDLE_SECONDS)) {
+                return Err(invalid(
+                    "dev_idle_seconds",
+                    "Use an idle timeout of 1–86400 seconds",
+                ));
+            }
+            if matches!(self.policy, Policy::ReadyBuffer { ready: 1.., .. })
+                || self.counter.is_some()
+            {
+                return Err(invalid(
+                    "policy",
+                    "Use a fixed count or an empty ready buffer for development sessions. Set dev_idle_seconds to control expiry",
+                ));
+            }
+        } else if self.dev_idle_seconds.is_some() {
+            return Err(invalid(
+                "dev_idle_seconds",
+                "Only development sessions expire",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn scaling_limit(&self) -> Result<u32, ApiError> {
         self.policy.validate()?;
         let Some(c) = &self.counter else {
@@ -138,6 +220,9 @@ pub struct SetScalingPolicy {
     pub policy: Policy,
     /// Optional demand and schedule configuration.
     pub counter: Option<CounterPolicy>,
+    /// New development idle timeout in seconds. Omit to keep the current value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_idle_seconds: Option<u32>,
 }
 
 impl Change for SetScalingPolicy {
@@ -160,6 +245,10 @@ impl Change for SetScalingPolicy {
         s.dirty = group.policy != self.policy || group.counter != self.counter;
         group.policy = self.policy;
         group.counter.clone_from(&self.counter);
+        let previous = group.dev_idle_seconds;
+        group.dev_idle_seconds = self.dev_idle_seconds.or(previous);
+        group.configure_idle()?;
+        s.dirty |= previous != group.dev_idle_seconds;
         plan_group(s, tx, store, self.group_id, now, Mode::Reconcile)
     }
 }

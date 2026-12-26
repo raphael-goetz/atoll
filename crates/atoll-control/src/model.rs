@@ -136,6 +136,9 @@ pub struct Group {
     pub capacity: Capacity,
     /// Sole source of steady-state demand.
     pub policy: Policy,
+    /// Seconds without a player or reservation before a development session drains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_idle_seconds: Option<u32>,
     /// Optional host requirements for every replica.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::PlacementPolicy>,
@@ -286,6 +289,9 @@ pub struct Desired {
     /// Latest instruction for each managed arena. An old generation is never replayed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) arena_commands: BTreeMap<InstanceId, crate::ArenaCommand>,
+    /// Only the last development instruction for each generation is offered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) dev_commands: BTreeMap<InstanceId, crate::dev::DevDelivery>,
 }
 
 impl Desired {
@@ -299,11 +305,28 @@ impl Desired {
             groups: BTreeMap::new(),
             assignments: BTreeMap::new(),
             arena_commands: BTreeMap::new(),
+            dev_commands: BTreeMap::new(),
         }
     }
 
     pub(crate) fn group(&self, id: GroupId) -> Result<&Group, ApiError> {
         self.groups.get(&id).ok_or_else(|| missing("Unknown group"))
+    }
+
+    pub(crate) fn check_dev_environment(&self, group: &Group) -> Result<(), ApiError> {
+        if group.kind == GroupKind::Dev
+            && (group.environment != "dev"
+                || self
+                    .environments
+                    .get(&group.environment)
+                    .is_none_or(|env| env.production))
+        {
+            return Err(crate::invalid(
+                "environment",
+                "Development servers require the dev environment with production disabled",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn manifest(&self, id: TemplateId, revision: u64) -> Result<&Manifest, ApiError> {

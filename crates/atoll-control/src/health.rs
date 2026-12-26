@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, Impact, InstanceId, NetworkId, NodeId, Timestamp};
+use atoll_types::{ApiError, Impact, InstanceId, NetworkId, NodeId, OperationId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +21,128 @@ const SLOTS: i64 = 30;
 const SAMPLES: Table<(NetworkId, NodeId, i64), HealthSample> = Table::new("control.health", 1);
 const LAST_CURSOR: Table<(NetworkId, NodeId), u64> = Table::new("control.health_cursor", 1);
 const LATEST: Table<(NetworkId, NodeId), Timestamp> = Table::new("control.health_latest", 1);
+const PARTIAL: Table<(NetworkId, NodeId), PartialInventory> =
+    Table::new("control.health_partial", 1);
+
+/// One complete sample, or an ordered piece of a large inventory.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum HeartbeatRequest {
+    /// The original wire format for a sample that fits one request.
+    Complete(Heartbeat),
+    /// Only the last page publishes health or renews any lease.
+    Page {
+        /// A fresh ID for this collection attempt.
+        batch: OperationId,
+        /// Number of observations already sent.
+        offset: usize,
+        /// Whether another page follows.
+        more: bool,
+        /// Node identity, assignment cursor and consecutive observations.
+        sample: Heartbeat,
+    },
+}
+
+// Keep at most one incomplete collection per enrolled node. A fresh first
+// page replaces an interrupted attempt, and no partial sample is routable.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PartialInventory {
+    batch: OperationId,
+    started: Timestamp,
+    sample: Heartbeat,
+}
+
+impl PartialInventory {
+    pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        tx.put(
+            PARTIAL,
+            &(self.sample.network_id, self.sample.node_id),
+            self,
+            None,
+        )?;
+        Ok(())
+    }
+}
+
+impl Change for HeartbeatRequest {
+    type Output = Timestamp;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<Timestamp>, ApiError> {
+        let (batch, offset, more, sample) = match self {
+            Self::Complete(sample) => return sample.preview(tx, store, scope, now),
+            Self::Page {
+                batch,
+                offset,
+                more,
+                sample,
+            } => (*batch, *offset, *more, sample),
+        };
+        let key = (sample.network_id, sample.node_id);
+        let state = Snapshot::for_node(tx, scope, key.0, key.1)?;
+        if sample.instances.is_empty()
+            || offset.saturating_add(sample.instances.len()) > 1024
+            || sample
+                .instances
+                .iter()
+                .any(|entry| serde_json::to_vec(entry).map_or(true, |v| v.len() > 16 * 1024))
+        {
+            return Err(invalid(
+                "instances",
+                "Send up to 1024 bounded process reports",
+            ));
+        }
+        let previous = tx.get(PARTIAL, &key)?;
+        let version = previous.as_ref().map(|row| row.version);
+        let partial = if offset == 0 {
+            PartialInventory {
+                batch,
+                started: now,
+                sample: sample.clone(),
+            }
+        } else {
+            let mut partial = previous
+                .map(|row| row.value)
+                .filter(|old| {
+                    old.batch == batch
+                        && old.sample.generation == sample.generation
+                        && old.sample.instances.len() == offset
+                        && now
+                            .duration_since(old.started)
+                            .is_some_and(|age| age < RUNTIME_LEASE)
+                })
+                .ok_or_else(|| conflict("Restart the interrupted inventory"))?;
+            partial
+                .sample
+                .instances
+                .extend_from_slice(&sample.instances);
+            partial
+        };
+        let mut prepared = if more {
+            sample.validate(tx, &state)?;
+            let mut prepared = state.prepare(
+                now,
+                Impact {
+                    resources: vec![key.1.to_string()],
+                    changes: json!({"received": partial.sample.instances.len()}),
+                    ..Impact::default()
+                },
+            );
+            prepared.partial = Some(Box::new(partial));
+            prepared
+        } else {
+            // Revalidate the whole collection against current assignments.
+            partial.sample.preview(tx, store, scope, now)?
+        };
+        prepared.observed["partial"] = json!(version);
+        Ok(prepared)
+    }
+}
 
 /// One supervised process, including any interval spent waiting for a retry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -119,7 +241,6 @@ impl HealthSample {
         {
             return Err(conflict("Health sample predates the latest observation"));
         }
-        crate::scaling::record_idle(tx, self)?;
         tx.put(
             SAMPLES,
             &(h.network_id, h.node_id, slot(self.at)),
@@ -127,6 +248,9 @@ impl HealthSample {
             None,
         )?;
         tx.put(LAST_CURSOR, &key, &h.generation, None)?;
+        if tx.get(PARTIAL, &key)?.is_some() {
+            tx.delete(PARTIAL, &key, None)?;
+        }
         tx.put(LATEST, &key, &self.at, None)?;
         Ok(())
     }
@@ -276,6 +400,68 @@ pub(crate) fn label(value: &str) -> bool {
 }
 
 impl Heartbeat {
+    /// Keep a full inventory under the 256 KiB HTTP limit, including room
+    /// for the page header and the plan or apply request envelope.
+    pub fn requests(mut self) -> Result<Vec<HeartbeatRequest>, ApiError> {
+        const BUDGET: usize = 240 * 1024;
+        fn size(value: &impl Serialize) -> Result<usize, ApiError> {
+            serde_json::to_vec(value)
+                .map(|v| v.len())
+                .map_err(|_| invalid("instances", "Cannot encode the node inventory"))
+        }
+        if size(&self)? <= BUDGET {
+            return Ok(vec![HeartbeatRequest::Complete(self)]);
+        }
+        // Drop optional host diagnostics before splitting. Preserve the
+        // command receipts and requested captures that staff are polling.
+        self.cached_digests.clear();
+        for observation in &mut self.instances {
+            if let Some(runtime) = &mut observation.runtime {
+                runtime.mobs = None;
+            }
+        }
+        if size(&self)? <= BUDGET {
+            return Ok(vec![HeartbeatRequest::Complete(self)]);
+        }
+        let instances = std::mem::take(&mut self.instances);
+        let base = size(&self)?;
+        let batch = OperationId::generate();
+        let mut pages = Vec::new();
+        let mut offset = 0;
+        let mut used = base;
+        let mut sample = self.clone();
+        for observation in instances {
+            let bytes = size(&observation)? + 1;
+            if base + bytes > BUDGET {
+                return Err(invalid(
+                    "instances",
+                    "One process report exceeds the request limit",
+                ));
+            }
+            if used + bytes > BUDGET {
+                let count = sample.instances.len();
+                pages.push(HeartbeatRequest::Page {
+                    batch,
+                    offset,
+                    more: true,
+                    sample,
+                });
+                sample = self.clone();
+                offset += count;
+                used = base;
+            }
+            sample.instances.push(observation);
+            used += bytes;
+        }
+        pages.push(HeartbeatRequest::Page {
+            batch,
+            offset,
+            more: false,
+            sample,
+        });
+        Ok(pages)
+    }
+
     fn validate(&self, tx: &impl ReadTransaction, state: &Snapshot) -> Result<(), ApiError> {
         if self.labels.len() > 32
             || !self.labels.iter().all(|s| label(s))
@@ -386,6 +572,9 @@ impl Change for Heartbeat {
             ));
         }
         self.validate(tx, &state)?;
+        for sample in &self.instances {
+            state.dirty |= state.desired.acknowledge_overlay(sample);
+        }
         let pins = |state: &Snapshot| -> Vec<Option<u64>> {
             let pin = |row: &InstanceHealth| {
                 let assignment = state.desired.assignments.get(&row.instance_id)?;
@@ -456,7 +645,15 @@ impl Query for NodeHealth {
         if !state.desired.nodes.contains_key(&self.node_id) {
             return Err(missing("Unknown node"));
         }
-        self.samples(tx)
+        let mut samples = self.samples(tx)?;
+        for sample in &mut samples {
+            for health in &mut sample.heartbeat.instances {
+                if let Some(runtime) = &mut health.runtime {
+                    runtime.hide_profile();
+                }
+            }
+        }
+        Ok(samples)
     }
 }
 
@@ -813,6 +1010,7 @@ mod tests {
                 policy: Policy::Fixed {
                     replicas: u32::from(count),
                 },
+                dev_idle_seconds: None,
                 counter: None,
                 placement: None,
                 canary: None,
