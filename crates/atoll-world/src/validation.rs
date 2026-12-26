@@ -277,7 +277,8 @@ impl MapStore {
 
     /// Check a published revision again before it is used. Requirements that
     /// came later must not keep a map from starting that already runs, so a
-    /// placed model that a match cannot show is no failure here.
+    /// placed model that a match cannot show is no failure here. The delivery
+    /// to a match has its own check of the size.
     pub fn validate_published(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
         self.validate_gameplay(revision, None, profile, false)
     }
@@ -381,7 +382,11 @@ impl MapStore {
                 column.check(dim, &chunk)?;
             }
         }
-        self.verify_objects(revision)
+        self.verify_objects(revision)?;
+        if releasing {
+            self.check_arena_size(revision)?;
+        }
+        Ok(())
     }
 }
 
@@ -767,6 +772,21 @@ mod tests {
             maps.validate_release(candidate, &profile),
             "dependencies.registry",
         );
+    }
+
+    #[test]
+    fn a_map_that_no_match_can_load_is_refused_at_its_release() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        maps.validate_release(base.id(), &profile).unwrap();
+        let mut manifest = maps.manifest(base.id()).unwrap();
+        let level = manifest.files["level.dat"];
+        for n in 0..crate::ARENA_MAP_OBJECTS {
+            manifest.files.insert(format!("data/f{n}.dat"), level);
+        }
+        let revision = maps.put(&manifest).unwrap();
+        rejects(maps.validate_release(revision, &profile), "map");
+        maps.validate_published(revision, &profile).unwrap();
     }
 
     #[test]

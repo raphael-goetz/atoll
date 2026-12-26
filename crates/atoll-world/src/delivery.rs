@@ -74,6 +74,16 @@ impl MapStore {
     }
 
     pub(crate) fn arena_tree(&self, revision: BlobId) -> Result<HashMap<BlobId, Vec<u8>>> {
+        self.arena_graph(revision, false)
+    }
+
+    /// Refuse to release a map that no match could load, because it has too
+    /// much in it. An import may still be in the Anvil format at this point.
+    pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {
+        self.arena_graph(revision, true).map(drop)
+    }
+
+    fn arena_graph(&self, revision: BlobId, anvil: bool) -> Result<HashMap<BlobId, Vec<u8>>> {
         let mut objects = HashMap::new();
         let mut remaining = ARENA_MAP_BYTES;
         let mut count = 0;
@@ -82,7 +92,7 @@ impl MapStore {
             if count > ARENA_MAP_OBJECTS {
                 return Err(invalid(
                     "map",
-                    "arena map exceeds the limit of 4096 object references",
+                    "a match can load at most 4,096 saved chunks and files of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
                 ));
             }
             let bytes = self
@@ -93,7 +103,7 @@ impl MapStore {
                 .get(id)
                 .map_err(|error| match error {
                     BlobError::TooLarge { .. } => {
-                        invalid("map", "arena map exceeds the 8 MiB delivery limit")
+                        invalid("map", "a match can load at most 8 MiB of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world")
                     }
                     other => other.into(),
                 })?;
@@ -107,7 +117,10 @@ impl MapStore {
             return Err(invalid("map", "arena map is missing level.dat"));
         }
         if manifest.regions.len() > 256 {
-            return Err(invalid("map", "arena map exceeds the limit of 256 regions"));
+            return Err(invalid(
+                "map",
+                "a match can load at most 256 region files of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
+            ));
         }
         include(manifest.metadata)?;
         for &id in manifest.files.values() {
@@ -117,7 +130,7 @@ impl MapStore {
             include(id)?;
             let index = self.index(id)?;
             tree::check_index(&manifest, path, &index)?;
-            if !index.native && index.kind != ChunkKind::Poi {
+            if !anvil && !index.native && index.kind != ChunkKind::Poi {
                 return Err(invalid(
                     "map",
                     "it still has Anvil regions, which a match cannot load. Open the map in Build, save it and publish the new revision. Build opens worlds from Minecraft 1.21.11 on. Open and save an older one in a newer Minecraft first and import it again",
