@@ -7,6 +7,13 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Acceptance and cost report (99)**. One host ran a lobby, a survival world and two arenas with 100 bots
+  for 30 minutes, on 4 threads of a desktop processor. Nobody lost their connection, every server kept 20
+  ticks per second, and the whole network used 0.91 CPU threads and 1.5 GiB of memory. In steps of two
+  minutes the same network carried 400 bots before the next step met a connection limit. The cost report
+  compares what such a host costs per month with a host for Paper. The run was repeated once: the first one
+  lost two bots and stays published. [Results](architecture/benchmarks.md#thirty-minutes).
+  [Costs](architecture/costs.md). [Limits](#other-limits-and-follow-ups).
 - **Arrivals and slow disks**. The first long run of the benchmark lost two of 100 bots, and the search for
   the cause found two faults. A player who died in the moment of arriving on a server waited there for 30
   seconds and then lost the connection: the server took the arrival back, and the proxy held the respawn until
@@ -680,7 +687,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 | Area | In progress | Not started |
 |---|---|---|
-| Release | 99 acceptance and cost report | 100 v0.1 and organization readiness |
+| Release | none | 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
 
@@ -820,6 +827,13 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Acceptance (99): the full test that the requirements describe (CL-050) is open. It asks for a rented server
+  with 4 virtual CPUs, ten groups and three runs of 30 minutes, with parties, a rollout and a failed replica
+  among them. Shown are two runs of 30 minutes with four groups, one of them without a loss, on a desktop
+  processor whose threads are probably faster than rented ones. Measure again on the server you mean to rent
+  before you count on a number of players.
+- Memory without a game server (CL-047): 255 MiB after five minutes, 1 MiB below the target. A version from the
+  same afternoon used 230. Which change needs the additional 25 MiB is not known.
 - Benchmarks (30): short windows on one desktop computer. Repeated runs of 30 minutes for each distro
   (RT-041) and a comparison with the unmodified engine (RT-042) are missing. The proxy accepts 512
   connections by default, and `atoll up` has no option for more, so 88 of 600 bots were refused. About half
