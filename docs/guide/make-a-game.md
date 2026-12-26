@@ -125,8 +125,8 @@ atoll game push . --key hill --scope '{"network":"<id>"}'
   fails it.
 - `push` uploads the component. The host checks its digest, size and interface
   and starts it, once for the plan and again when you apply it. Then it is the
-  development build of the game `hill`, which has to exist already. A component has at most 8 MiB. Test it again before
-  you publish.
+  development build of the game `hill`, which has to exist already. A component
+  has at most 8 MiB. Test it again before you publish.
 
 The suite is data: steps for the bots (`walk`, `hear`, `wait`), the expected
 winner, and the steps of the failure path. With `push`, your suite replaces the

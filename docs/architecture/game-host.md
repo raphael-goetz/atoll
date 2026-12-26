@@ -282,10 +282,13 @@ result and the tick of the end must be equal, and no timer may outlive the
 round. Then an arena on a loopback port loads the map and bots play the
 objective. Results go to the temporary directory.
 
-The host ends the child at each of these limits, and the report names it. It
-also ends a child whose job was cancelled, or whose job has not asked for it
-for two minutes. If the host itself is killed, the child ends with it and its
-temporary directory stays behind.
+What ends differs. A callback over its budget ends its match, or gets a refusal
+from the call it made. A round ends at its tick limit. The host ends the child
+at the limits of time, memory and total output, and the report names the limit.
+Longer timelines and lines are cut. The host also ends a child whose job was
+cancelled, or whose job has not asked for it for two minutes. If the host
+itself is killed, the child ends with it and its temporary directory stays
+behind.
 
 The budget counts 64 MiB for each linear memory, and Wasmtime allows a
 component several memories, so one match can use more than 64 MiB. A callback
@@ -306,8 +309,14 @@ change to a kit in another draft.
 `game.scaffold` and `game.build.push` approve and publish a map release, and
 `game.deploy` and `game.rollback` start a component. The plan of a token for
 any of them waits for the confirmation of a staff session, whose account is
-then the reviewer of the map. A deployment runs the game as `dev.<key>`, so its
-results stay apart, and is refused in an environment marked as production.
+then the reviewer of the map. The same holds for `template.publish` and
+`map.template.publish` with a `game` in the manifest, so no token alone brings
+a component to a server. A later rollout only moves a group between template
+revisions that a person has seen. When a group follows a Kraken environment,
+Atoll itself publishes the serving component again with the newer content and
+asks nobody. A refused apply stores neither component nor world. A deployment
+runs the game as `dev.<key>`, so its results stay apart, and is refused in an
+environment marked as production.
 
 ## Not yet covered
 - Synchronous decisions for cancellable actions (GM-005), engine events from
