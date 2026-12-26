@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use atoll_content::EquipmentSlot;
 use atoll_control::DYNAMIC_LIGHT_CAPABILITY;
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
 use atoll_types::{ApiError, ErrorCode};
@@ -53,14 +54,14 @@ pub enum Template {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KitItem {
-    /// Vanilla item, such as `minecraft:iron_sword`.
+    /// Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).
     pub item: String,
     /// Number of items.
     #[serde(default = "one")]
     #[schemars(range(min = 1, max = 99))]
     pub quantity: u8,
-    /// Inventory slot; 0 to 8 are the hotbar.
-    #[schemars(range(max = 35))]
+    /// Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.
+    #[schemars(range(max = 40))]
     pub slot: u8,
 }
 
@@ -1115,10 +1116,10 @@ fn check_kit(path: &str, kit: &[KitItem], issues: &mut Vec<Issue>) {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         });
-        if !vanilla {
+        if !vanilla && stack.item.parse::<atoll_types::ContentId>().is_err() {
             issues.push(Issue::new(
                 format!("{path}/{i}/item"),
-                "name a vanilla item such as minecraft:iron_sword",
+                "name a vanilla item such as minecraft:iron_sword or a released item ID (cnt_…)",
             ));
         }
         if !(1..=99).contains(&stack.quantity) {
@@ -1127,11 +1128,14 @@ fn check_kit(path: &str, kit: &[KitItem], issues: &mut Vec<Issue>) {
                 "use a stack of 1 to 99 items",
             ));
         }
-        if stack.slot > 35 || !slots.insert(stack.slot) {
+        if stack.slot > 40 || !slots.insert(stack.slot) {
             issues.push(Issue::new(
                 format!("{path}/{i}/slot"),
-                "choose a free slot from 0 to 35",
+                "choose a free slot from 0 to 40",
             ));
+        }
+        if stack.slot > 35 && stack.quantity != 1 {
+            issues.push(Issue::new(format!("{path}/{i}/quantity"), "equip one item"));
         }
     }
 }
@@ -1270,23 +1274,52 @@ fn check_markers(template: Template, values: &Values, issues: &mut Vec<Issue>) {
     }
 }
 
-/// The kit text of the game SDK: `entry=minecraft:item*quantity@slot`.
+/// Convert an SDK inventory index to the matching fixed Kraken slot.
+pub(super) fn kit_slot(index: u8) -> KitSlot {
+    match index {
+        36 => KitSlot::Equipment(EquipmentSlot::Feet),
+        37 => KitSlot::Equipment(EquipmentSlot::Legs),
+        38 => KitSlot::Equipment(EquipmentSlot::Chest),
+        39 => KitSlot::Equipment(EquipmentSlot::Head),
+        40 => KitSlot::Equipment(EquipmentSlot::OffHand),
+        _ => KitSlot::Inventory(index),
+    }
+}
+
 pub(super) fn kit_spec(
     kit: &Kit,
-    material: impl Fn(usize) -> Option<String>,
+    mut material: impl FnMut(usize) -> Option<String>,
 ) -> Result<String, Issue> {
     let mut parts = Vec::new();
     for (i, entry) in kit.entries.iter().enumerate() {
-        let KitSlot::Inventory(slot) = entry.slot else {
-            return Err(Issue::new(
-                format!("/entries/{i}/slot"),
-                "this template fills inventory slots only",
-            ));
-        };
+        let slot = (0..=40)
+            .find(|&slot| kit_slot(slot) == entry.slot)
+            .ok_or_else(|| {
+                Issue::new(
+                    format!("/entries/{i}/slot"),
+                    "choose an inventory or player equipment slot",
+                )
+            })?;
         let item = material(i).ok_or_else(|| {
             Issue::new(format!("/entries/{i}/item"), "select an item of this draft")
         })?;
-        parts.push(format!("e{}={item}*{}@{slot}", i + 1, entry.quantity));
+        if item.starts_with("cnt_") {
+            let count = if entry.quantity == 1 {
+                String::new()
+            } else {
+                format!("*{}", entry.quantity)
+            };
+            parts.push(format!("{}={item}{count}@{slot}", entry.id.into_ulid()));
+        } else {
+            parts.push(format!("e{}={item}*{}@{slot}", i + 1, entry.quantity));
+        }
     }
-    Ok(parts.join(", "))
+    let spec = parts.join(", ");
+    if spec.len() > 1024 {
+        return Err(Issue::new(
+            "/entries",
+            "use fewer stacks so this kit fits in a game setting",
+        ));
+    }
+    Ok(spec)
 }

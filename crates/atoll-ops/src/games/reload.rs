@@ -135,6 +135,13 @@ impl ReloadInput {
                     return Err(conflict("Select this game's development server"));
                 }
                 let now = deploy::for_release(ctx, tx, key, &known)?;
+                if !now.items.is_empty()
+                    && deploy::content(ctx, tx, &now, false)? != assigned.content_release
+                {
+                    return Err(conflict(
+                        "The kit needs a different content release. Deploy the game again.",
+                    ));
+                }
                 if now.candidate.component != known.component {
                     return Err(conflict(
                         "Push the selected component with game.build.push first",

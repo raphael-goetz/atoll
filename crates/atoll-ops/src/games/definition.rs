@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::{
     MAX_BUILDS, Published, Pushed, Record, Runtime, SuiteBy, conflict, hash, records, save,
     scenario::{GuestManifest, SUITE_VERSION, Scenario},
-    template::{Issue, Template, Values, kit_spec, refuse, seats},
+    template::{Issue, Template, Values, kit_slot, kit_spec, refuse, seats},
 };
 
 /// One entry of a generated game.
@@ -186,22 +186,28 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     let mut specs = BTreeMap::new();
     for (team, stacks) in template.kits(values).iter() {
         let mut kit = Kit {
-            inventory_slots: stacks.iter().map(|s| s.slot + 1).max().unwrap_or(1).max(9),
+            inventory_slots: stacks
+                .iter()
+                .filter(|s| s.slot < 36)
+                .map(|s| s.slot + 1)
+                .max()
+                .unwrap_or(1)
+                .max(9),
             entries: Vec::new(),
             cooldown_seconds: None,
         };
         for stack in stacks {
-            let name = stack.item.trim_start_matches("minecraft:");
-            let item = add(
-                format!("item/{name}"),
-                ITEM,
-                json!({"display_name": [{"text": title(name)}], "material": stack.item}),
-            )?;
+            let slot = kit_slot(stack.slot);
+            let (item, identity) = if let Ok(id) = stack.item.parse::<ContentId>() {
+                let occurrence = kit.entries.iter().filter(|entry| entry.item == id).count();
+                (id, format!("{id}/{occurrence}"))
+            } else {
+                let (path, payload) = vanilla(&stack.item, slot);
+                (add(path, ITEM, payload)?, stack.slot.to_string())
+            };
             kit.entries.push(KitEntry {
-                id: KitEntryId::from_ulid(
-                    derived(&format!("{key}/kit/{team}/{}", stack.slot)).into(),
-                ),
-                slot: KitSlot::Inventory(stack.slot),
+                id: KitEntryId::from_ulid(derived(&format!("{key}/kit/{team}/{identity}")).into()),
+                slot,
                 item,
                 quantity: stack.quantity,
                 places: None,
@@ -337,6 +343,17 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     })
 }
 
+fn vanilla(material: &str, slot: KitSlot) -> (String, Value) {
+    let name = material.trim_start_matches("minecraft:");
+    let mut path = format!("item/{name}");
+    let mut payload = json!({"display_name": [{"text": title(name)}], "material": material});
+    if let KitSlot::Equipment(worn) = slot {
+        path.push_str(&format!("/{worn:?}").to_ascii_lowercase());
+        payload["components"] = json!({"equippable": {"slot": worn}, "max_stack_size": 1});
+    }
+    (path, payload)
+}
+
 fn title(item: &str) -> String {
     let words = item.replace('_', " ");
     let mut chars = words.chars();
@@ -429,6 +446,8 @@ pub(super) fn collect(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// Required released stacks, pinned to the item revisions tested with this build.
+    pub(super) items: BTreeMap<ContentId, BlobId>,
     /// Process requirement from the tested definition, independent of guest permissions.
     pub(super) dynamic_light: bool,
     pub(super) guest: GuestManifest,
@@ -521,6 +540,7 @@ fn derive(
             .ok_or_else(|| at_game(Issue::new("/map/id", "select a live map")))?;
         let map: Map = decode(map_row)?;
         let mut kits = BTreeMap::new();
+        let mut items = BTreeMap::new();
         let settings = game
             .typed_settings()
             .map_err(|p| at_game(Issue::new(p.path, p.message)))?;
@@ -536,8 +556,17 @@ fn derive(
             let kit_row = rows.get(&target.id).ok_or_else(|| at_game(field()))?;
             let kit: Kit = decode(kit_row)?;
             let spec = kit_spec(&kit, |i| {
-                let item = rows.get(&kit.entries.get(i)?.item)?;
-                Some(item.payload.get("material")?.as_str()?.to_owned())
+                let entry = kit.entries.get(i)?;
+                let item = rows.get(&entry.item)?;
+                let material = item.payload.get("material")?.as_str()?;
+                let (path, plain) = vanilla(material, entry.slot);
+                // Only an untouched shorthand owned by this scaffold is vanilla.
+                // An authored item keeps its ID even if it is made of the same paper.
+                if item.key == format!("games:{key}/{path}") && item.payload == plain {
+                    return Some(material.to_owned());
+                }
+                items.insert(entry.item, item.digest);
+                Some(entry.item.to_string())
             })
             .map_err(|issue| Issue {
                 entry: Some(kit_row.key.clone()),
@@ -545,9 +574,9 @@ fn derive(
             })?;
             kits.insert(team.to_owned(), spec);
         }
-        Ok((game, map, kits, dynamic_light))
+        Ok((game, map, kits, dynamic_light, items))
     };
-    let (game, map, kits, dynamic_light) = match parts() {
+    let (game, map, kits, dynamic_light, items) = match parts() {
         Ok(parts) => parts,
         Err(issue) => return Ok(Err(issue)),
     };
@@ -588,6 +617,7 @@ fn derive(
         seed: record.seed,
     };
     Ok(Ok(Definition {
+        items,
         dynamic_light,
         digest: hash(&candidate)?,
         guest,

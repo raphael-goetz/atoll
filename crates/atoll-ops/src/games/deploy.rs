@@ -7,7 +7,13 @@ use atoll_control::{
 };
 use atoll_kraken::{
     DraftId, DraftStatus,
-    operations::{Change as _, Publish as PublishDraft, Submission},
+    operations::{
+        Change as _, GetEnvironment, GetRelease, Publish as PublishDraft, Query as _, Submission,
+    },
+};
+use atoll_pack::{
+    compiler::{PackManifest, Target},
+    host::{HostError, PackHost},
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId, Timestamp};
@@ -87,6 +93,70 @@ fn source(definition: &Definition) -> Result<MapSource, ApiError> {
         map: parse(&definition.map.0)?,
         selector: MapSelector::Release(parse(&definition.map.1)?),
     })
+}
+
+/// Check the exact release and its compiled registry before admitting a kit.
+/// An optional bundle can be absent while testing an unpublished game.
+pub(super) fn content(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    now: &Definition,
+    optional: bool,
+) -> Result<Option<ReleaseId>, ApiError> {
+    if now.items.is_empty() && !optional {
+        return Ok(None);
+    }
+    let cms = kraken::service(ctx)?;
+    let environment: GetEnvironment = input(json!({"environment": ENVIRONMENT}))?;
+    let release = environment.query(tx, &cms, None)?.active;
+    let missing = |id| {
+        conflict(format!(
+            "Kit item {id} is missing or different in the dev release"
+        ))
+        .with_guidance("Publish this item, build and publish its Java pack, then deploy again.")
+    };
+    let Some(id) = release else {
+        return now
+            .items
+            .keys()
+            .next()
+            .map_or(Ok(None), |id| Err(missing(*id)));
+    };
+    let request: GetRelease = input(json!({"release_id": id}))?;
+    let published = request.query(tx, &cms, None)?;
+    for (item, digest) in &now.items {
+        if !published.content.get(item).is_some_and(|row| {
+            !row.tombstone && row.schema == atoll_kraken::builtin::ITEM && row.digest == *digest
+        }) {
+            return Err(missing(*item));
+        }
+    }
+    let build = match PackHost::inspect(tx, &ctx.principal.scope, id, Target::Java26_4_1) {
+        Ok((build, true)) => build,
+        Ok((_, false)) | Err(HostError::NotFound) if now.items.is_empty() => return Ok(None),
+        Ok((_, false)) | Err(HostError::NotFound) => {
+            return Err(
+                conflict("The kit needs the Java pack of the dev release").with_guidance(
+                    "Run pack.build and pack.publish for the release, then deploy again.",
+                ),
+            );
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let store = &ctx.service::<WriteServices>()?.store;
+    let invalid = || conflict("Cannot verify the kit items in the published Java pack");
+    let read = |hash| store.blobs().get(hash).map_err(|_| invalid());
+    let manifest: PackManifest =
+        serde_json::from_slice(&read(build.manifest)?).map_err(|_| invalid())?;
+    let registry = manifest
+        .item_registry(&read(build.registry)?)
+        .map_err(|_| invalid())?;
+    for item in now.items.keys() {
+        if registry.get(*item).is_none() {
+            return Err(missing(*item));
+        }
+    }
+    Ok(Some(id))
 }
 
 // Publishing a game template is a map release action, including when a
@@ -174,6 +244,7 @@ impl Mutation for Deploy {
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
+        let release = content(ctx, tx, &now, false)?;
         started(&known, &now)?;
         let mut grants = std::collections::BTreeSet::new();
         if input.secrets.len() > now.guest.secrets.len()
@@ -204,6 +275,7 @@ impl Mutation for Deploy {
             observed: json!({
                 "known": hash(&known)?,
                 "candidate": now.digest,
+                "content_release": release,
                 "revision": group.as_ref().map(|g| g.revision),
                 "rolling": group.as_ref().and_then(|g| g.rollout.as_ref()).is_some_and(|r| r.running()),
             }),
@@ -213,6 +285,7 @@ impl Mutation for Deploy {
                     "game": input.key,
                     "group": format!("game-{}", input.key),
                     "environment": ENVIRONMENT,
+                    "content_release": release,
                     "dynamic_light": now.dynamic_light,
                     "requested_secrets": now.guest.secrets,
                     "secrets": input.secrets,
@@ -241,6 +314,7 @@ impl Mutation for Deploy {
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
+        let release = content(ctx, tx, &now, false)?;
         started(&known, &now)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = boundary(ctx)?;
@@ -276,7 +350,7 @@ impl Mutation for Deploy {
                 protocol: atoll_control::JAVA_PROTOCOL,
                 distro: if legacy { "arena" } else { "dev" }.into(),
                 configuration: pin(CONFIG.as_bytes())?,
-                content_release: None,
+                content_release: release,
                 game: Some(now.candidate.component),
                 game_manifest: Some(pin(&guest)?),
                 secrets: input.secrets.clone(),

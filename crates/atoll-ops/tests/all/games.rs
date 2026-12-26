@@ -575,7 +575,7 @@ async fn every_wrong_value_is_reported_at_its_field() {
             &capture(json!({
                 "numbers": {"target": 0, "speed": 1},
                 "teams": {"red": 9},
-                "kits": {"red": [{"item": "sword", "slot": 40}]},
+                "kits": {"red": [{"item": "sword", "slot": 41}]},
                 "markers": {"hill": {"kind": "zone", "min": [5, 64, 0], "max": [1, 64, 0]}},
             })),
         )
@@ -600,6 +600,35 @@ async fn every_wrong_value_is_reported_at_its_field() {
             "/values/teams/red",
         ]
     );
+}
+
+#[tokio::test]
+async fn editing_a_kit_item_keeps_its_id_and_requires_that_release_at_deploy() {
+    let f = Fixture::new().await;
+    let written = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &written["draft_id"];
+    let item = id_of(&written, "games:hill/item/iron_sword");
+    f.patch(
+        draft,
+        &item,
+        "/display_name/0/text",
+        json!("The last blade"),
+    )
+    .await;
+    assert_eq!(f.test("hill").await["passed"], true);
+    let id = item.as_str().unwrap();
+    {
+        let trials = f.lab.trials.lock().unwrap();
+        let spec = &trials.last().unwrap().manifest.settings["kit.red"];
+        assert!(spec.contains(&format!("={id}@0")), "{spec}");
+        assert!(spec.contains("minecraft:bread*4@8"));
+    }
+    let error = f
+        .call("game.deploy", Mode::Plan, &json!({"key":"hill"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains(id), "{error}");
+    assert!(error.message.contains("dev release"));
 }
 
 #[tokio::test]
