@@ -890,7 +890,9 @@ pub(crate) fn prepare(
     (view, release): &(View, ReleaseId),
     staged: Option<&[u8]>,
 ) -> Result<Prepared> {
-    definitions(view, *release, staged, Network::default()).map(Prepared)
+    let mut next = definitions(view, *release, staged, Network::default())?;
+    next.cast = Cast::prepare(view.iter(), view.iter())?;
+    Ok(Prepared(next))
 }
 
 impl Commands {
@@ -914,6 +916,7 @@ impl Commands {
         );
         let next = &mut prepared.0;
         let release = next.release.context("release missing from menu snapshot")?;
+        ensure!(state.cast.same_places(&next.cast), "placed figures changed");
         // All fallible checks precede the first change. Never interpret a
         // queued event for an old window against the new slot actions.
         for &player in state.open.keys() {
@@ -934,7 +937,7 @@ impl Commands {
                 .unwrap_or_else(PoisonError::into_inner),
             &mut *next.bindings.lock().unwrap_or_else(PoisonError::into_inner),
         );
-        state.cast.repin(release);
+        state.cast.replace(&mut next.cast, release);
         activate();
         Ok(true)
     }
@@ -984,7 +987,7 @@ fn start(
                     let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
                     let (FigureEvent::Paired(player, _)
                     | FigureEvent::Unpaired(player, _)
-                    | FigureEvent::Clicked(player, _)
+                    | FigureEvent::Clicked(player, ..)
                     | FigureEvent::Answered(player, ..)) = event;
                     (player, result.context("NPC or hologram action"))
                 }

@@ -6,8 +6,8 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MENU, MESSAGE, MOB, SOUND,
-        SOUND_EMITTER,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HUD, ITEM, MENU, MESSAGE, MOB, NPC,
+        SOUND, SOUND_EMITTER,
     },
 };
 use atoll_types::ReleaseId;
@@ -132,6 +132,10 @@ fn incompatible(
                 .ok_or_else(|| missing("Missing pinned content revision"))
         };
         let reason = match row.schema.as_str() {
+            // Block effects keep event names in the generation's registry.
+            SOUND if a.zip(b).is_some_and(|(a, b)| a.key != b.key) => {
+                "A sound key changed. Block effects need the new name at startup."
+            }
             MENU | MESSAGE | FONT | HUD | SOUND | SOUND_EMITTER => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
@@ -143,14 +147,19 @@ fn incompatible(
                 }
             }
             BLOCK => "A custom block changed. Clients need its block states at join.",
-            MOB | FURNITURE => {
+            MOB | FURNITURE | NPC | HOLOGRAM => {
                 if let (Some(a), Some(b)) = (a, b)
                     && a.key == b.key
                     && mutable_fields(&row.schema, row.schema_version, payload(a)?, payload(b)?)
                 {
                     continue;
                 }
-                "Only furniture seat heights and mob drops can change on existing objects."
+                match row.schema.as_str() {
+                    NPC => "Only text, dialogue and click actions can change on existing NPCs.",
+                    HOLOGRAM => "Holograms must keep their placement and click area.",
+                    MOB => "Only drops can change on existing mobs.",
+                    _ => "Only seat heights can change on existing furniture.",
+                }
             }
             _ => "This content type needs a new server.",
         };
@@ -165,14 +174,18 @@ fn incompatible(
 // Normalize only the explicitly replaceable fields, then require *all*
 // remaining fields to match, including any introduced by a future schema.
 fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -> bool {
-    for payload in [&mut old, &mut next] {
-        match schema {
-            MOB => {
-                if let Some(object) = payload.as_object_mut() {
-                    object.remove("drops");
-                }
-            }
-            FURNITURE if version == FURNITURE_VERSION => {
+    let allowed: &[&str] = match schema {
+        MOB => &["drops"],
+        NPC => &["name", "locales", "on_click", "dialogue"],
+        // A clickable hologram sizes its click area from the text. Replacing
+        // either the box or its geometry needs a new figure.
+        HOLOGRAM => match (old["on_click"].is_null(), next["on_click"].is_null()) {
+            (true, true) => &["lines", "locales", "on_click"],
+            (false, false) => &["on_click"],
+            _ => return false,
+        },
+        FURNITURE if version == FURNITURE_VERSION => {
+            for payload in [&mut old, &mut next] {
                 if let Some(seats) = payload
                     .pointer_mut("/shape/seats")
                     .and_then(Value::as_array_mut)
@@ -184,7 +197,16 @@ fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -
                     }
                 }
             }
-            _ => return false,
+            return old == next;
+        }
+        _ => return false,
+    };
+    for payload in [&mut old, &mut next] {
+        let Some(object) = payload.as_object_mut() else {
+            return false;
+        };
+        for field in allowed {
+            object.remove(*field);
         }
     }
     old == next
@@ -483,6 +505,80 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atoll_store::{BlobId, Storage};
+    use atoll_types::ContentId;
+
+    #[test]
+    fn a_new_recording_keeps_the_block_effect_name_but_a_rename_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        let id = ContentId::generate();
+        let release = |key: &str, recording: &[u8]| {
+            let digest = BlobId::digest(recording);
+            let sound = RevisionMetadata {
+                id,
+                key: key.parse().unwrap(),
+                revision: 1,
+                schema: SOUND.into(),
+                schema_version: 1,
+                parent: None,
+                payload: (),
+                digest,
+                tombstone: false,
+                dependencies: Vec::new(),
+            };
+            ReleaseManifest {
+                release: ReleaseId::generate(),
+                environment: "dev".into(),
+                generation: 1,
+                parent: None,
+                content: BTreeMap::from([(id, sound)]),
+                artifacts: BTreeMap::new(),
+                compatibility: Default::default(),
+                digest,
+            }
+        };
+        let old = release("hub:pop", b"first");
+        let changed = release("hub:pop", b"edited");
+        let renamed = release("hub:puff", b"first");
+        assert!(incompatible(&cms, &old, &changed).unwrap().is_none());
+        assert!(incompatible(&cms, &old, &renamed).unwrap().is_some());
+        let mut reallocated = changed;
+        reallocated.compatibility.allocation = Some(BlobId::digest(b"states"));
+        let reason = incompatible(&cms, &old, &reallocated).unwrap().unwrap();
+        assert!(reason.contains("block state allocation"));
+    }
+
+    #[test]
+    fn npc_dialogue_can_change_but_the_figure_stays_in_place() {
+        let old = json!({"name":"Guide","placements":[1],"dialogue":[1],"skin":"merchant"});
+        let mut next = json!({
+            "name":"Host", "placements":[1],"dialogue":[2],"skin":"merchant",
+            "on_click":{"menu":"islands"}, "locales":{"network_default":"en"}
+        });
+        let change = |next| mutable_fields(NPC, 3, old.clone(), next);
+        assert!(change(next.clone()));
+        next["placements"] = json!([2]);
+        assert!(!change(next.clone()));
+        next["placements"] = json!([1]);
+        next["skin"] = json!("sailor");
+        assert!(!change(next));
+    }
+
+    #[test]
+    fn holograms_keep_their_click_area() {
+        let text = json!({"lines":["Welcome"]});
+        let translated = json!({"lines":["Welcome","Home"],"on_click":null,"locales":{}});
+        let click = json!({"lines":["Welcome"],"on_click":{"menu":"islands"}});
+        let mut changed = json!({"lines":["Welcome"],"on_click":{"menu":"travel"}});
+        let allowed = |a: &Value, b: &Value| mutable_fields(HOLOGRAM, 1, a.clone(), b.clone());
+        assert!(allowed(&text, &translated));
+        assert!(allowed(&click, &changed));
+        assert!(!allowed(&text, &click));
+        assert!(!allowed(&click, &text));
+        changed["lines"] = json!(["Welcome", "Home"]);
+        assert!(!allowed(&click, &changed));
+    }
 
     #[test]
     fn a_seat_height_does_not_authorize_other_shape_edits() {

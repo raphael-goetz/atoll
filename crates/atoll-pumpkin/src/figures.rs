@@ -123,12 +123,14 @@ pub struct Dialogue {
 /// What happened to a figure for one player, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FigureEvent {
-    /// The player sees it now. Answer with [`Figures::set_text`].
+    /// The player sees it now or needs text from a new release. Answer with
+    /// [`Figures::set_text`].
     Paired(PlayerId, FigureId),
     /// The player no longer sees it, or left. Its dialogue is closed.
     Unpaired(PlayerId, FigureId),
-    /// A click that passed the checks for pairing, world, view ray and reach.
-    Clicked(PlayerId, FigureId),
+    /// A click that passed the checks for pairing, world, view ray and reach,
+    /// with the release whose action the player clicked.
+    Clicked(PlayerId, FigureId, Option<ReleaseId>),
     /// The player chose this reply of a dialogue they had open.
     Answered(PlayerId, FigureId, DialogueToken, usize),
 }
@@ -552,7 +554,7 @@ impl Inner {
                     let key = (click.player, click.target.0);
                     if state.recent.insert(key, tick).is_none() {
                         state.stats.accepted += 1;
-                        events.push(FigureEvent::Clicked(key.0, key.1));
+                        events.push(FigureEvent::Clicked(key.0, key.1, state.release));
                     }
                 }
                 Some(Err(refusal)) => {
@@ -680,10 +682,31 @@ fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
 }
 
 impl Figures {
-    /// Keep the existing figures and wait for each viewer's new pack before
-    /// showing their skins. Call at the content boundary.
+    /// Keep the existing figures, ask for new captions and close old dialogues.
+    /// Skins wait for each viewer's pack. Call at the content boundary.
     pub fn repin(&self, release: ReleaseId) {
-        lock(&self.inner.state).release = Some(release);
+        let mut state = lock(&self.inner.state);
+        state.release = Some(release);
+        // A queued click must never be judged against a different action.
+        state.stats.refused += state.clicks.len() as u64;
+        state.clicks.clear();
+        if let Some(server) = self.inner.server.upgrade() {
+            let clear = wire::clear();
+            for player in state.dialogues.keys() {
+                if let Some(player) = server.get_player_by_uuid(player.0) {
+                    send(&player, clear.clone());
+                }
+            }
+        }
+        state.dialogues.clear();
+        for ((id, _), shown) in &state.shown {
+            for paired in shown.viewers.values() {
+                let _ = self
+                    .inner
+                    .events
+                    .send(FigureEvent::Paired(paired.player, *id));
+            }
+        }
     }
 
     fn server(&self) -> Result<Arc<Server>, FigureError> {
