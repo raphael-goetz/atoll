@@ -671,6 +671,12 @@ impl Play {
         if self.observe_effects
             && let Some(effect) = atoll_wire::effects::decode(bytes)?
         {
+            if let atoll_wire::effects::Effect::Flags { entity_id, .. } = &effect {
+                // Preserve the generic metadata observation for existing probes.
+                self.emit(BotEvent::Effect(atoll_wire::effects::Effect::Data {
+                    entity_id: *entity_id,
+                }));
+            }
             self.emit(BotEvent::Effect(effect));
         }
         Ok(packet)
