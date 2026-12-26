@@ -408,7 +408,15 @@ impl Query for NodeHealth {
         if !state.desired.nodes.contains_key(&self.node_id) {
             return Err(missing("Unknown node"));
         }
-        self.samples(tx)
+        let mut samples = self.samples(tx)?;
+        for sample in &mut samples {
+            for health in &mut sample.heartbeat.instances {
+                if let Some(runtime) = &mut health.runtime {
+                    runtime.hide_profile();
+                }
+            }
+        }
+        Ok(samples)
     }
 }
 

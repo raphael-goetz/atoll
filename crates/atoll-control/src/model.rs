@@ -288,6 +288,9 @@ pub struct Desired {
     /// Latest instruction for each managed arena. An old generation is never replayed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) arena_commands: BTreeMap<InstanceId, crate::ArenaCommand>,
+    /// Only the last development instruction for each generation is offered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) dev_commands: BTreeMap<InstanceId, crate::DevCommand>,
 }
 
 impl Desired {
@@ -301,6 +304,7 @@ impl Desired {
             groups: BTreeMap::new(),
             assignments: BTreeMap::new(),
             arena_commands: BTreeMap::new(),
+            dev_commands: BTreeMap::new(),
         }
     }
 

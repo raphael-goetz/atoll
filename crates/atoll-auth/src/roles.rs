@@ -109,6 +109,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add(
         "developer",
         &[
+            "dev.debug",
             "network.write",
             "network.scale",
             "instance.logs",
@@ -122,6 +123,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add(
         "admin",
         &[
+            "dev.debug",
             "auth.admin",
             "audit.read",
             "network.write",

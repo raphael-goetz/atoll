@@ -213,6 +213,9 @@ pub struct RuntimeReport {
     /// Match slots, reported only by arena generations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena: Option<ArenaReport>,
+    /// Acknowledgement and diagnostic capture for a development assignment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<crate::DevReport>,
     /// Custom mobs by permanent identity. Missing means unknown: the release
     /// and the world have none, more than 128 kinds are present, or the report has no room
     /// for them.
@@ -229,8 +232,29 @@ fn runtime_tag(name: &str) -> bool {
 }
 
 impl RuntimeReport {
+    // General network.read discovery must not grant access to profile data.
+    pub(crate) fn hide_profile(&mut self) {
+        if let Some(dev) = &mut self.dev {
+            dev.profile = None;
+        }
+    }
+
     /// Reject mismatched limits, premature readiness and invalid save receipts.
     pub fn validate(&self, expected: &RuntimeRequirements) -> Result<(), ApiError> {
+        if (!expected.development
+            && (self.dev.is_some() || self.capabilities.contains(crate::DEV_CAPABILITY)))
+            || self.dev.as_ref().is_some_and(|dev| {
+                dev.build
+                    .as_ref()
+                    .is_some_and(|id| id.parse::<BlobId>().is_err())
+                    || dev.profile.as_ref().is_some_and(|p| !p.valid())
+            })
+        {
+            return Err(invalid(
+                "dev",
+                "Report bounded diagnostics only for a development assignment",
+            ));
+        }
         if self
             .game_phase
             .as_ref()
