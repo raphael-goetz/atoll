@@ -80,7 +80,7 @@ pub struct BotOptions {
     pub locale: String,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
-    /// Emit [`BotEvent::Effect`] for damage, equipment, entity state and sounds.
+    /// Report effects and absolute entity moves, including camera targets.
     /// Off for load tests, where crowds produce many of them.
     pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
@@ -291,6 +291,14 @@ pub enum BotEvent {
         /// Player profile ID.
         uuid: Uuid,
         /// Position after applying the movement.
+        position: [f64; 3],
+    },
+    /// An absolute movement target, including displays and other non-players,
+    /// when effect observation is enabled.
+    EntityPosition {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// The endpoint the client should interpolate towards, in blocks.
         position: [f64; 3],
     },
     /// An inventory slot, window or item cooldown update.
