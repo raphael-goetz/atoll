@@ -112,8 +112,8 @@ impl Operation for OpenCases {
     type Input = OpenInput;
     type Output = Vec<CaseRow>;
     const NAME: &'static str = "insights.cases";
-    const SUMMARY: &'static str = "Inspect the oldest unresolved cases";
-    const DESCRIPTION: &'static str = "Up to 100 open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.";
+    const SUMMARY: &'static str = "Inspect unresolved cases";
+    const DESCRIPTION: &'static str = "Open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "moderation.read";
     const IDEMPOTENT: bool = true;

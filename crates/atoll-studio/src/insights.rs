@@ -325,8 +325,15 @@ fn CaseDisclosure() -> Element {
 #[component]
 fn Cases() -> Element {
     let session = use_context::<Session>();
-    let mut data =
-        use_resource(move || async move { query::<Vec<CaseRow>>(session, CASES, json!({})).await });
+    let mut data = use_resource(move || async move {
+        let result = control::list::<CaseRow>(&(session.client)(), CASES, json!({})).await;
+        if let Err(error) = &result
+            && error.code == ErrorCode::Unauthorized
+        {
+            session.expired.call(());
+        }
+        result
+    });
     let rows = match &*data.read() {
         None => ReadState::Loading,
         Some(Err(error)) => ReadState::Failed {
@@ -355,7 +362,7 @@ fn Cases() -> Element {
         ),
     };
     rsx! {
-        DataTable { id: "insights-open", title: "Unresolved cases · up to 100 oldest",
+        DataTable { id: "insights-open", title: "Unresolved cases · oldest first",
             primary: "Case", shell_links: true, rows,
             columns: vec![
                 TableColumn {label: "Opened (UTC)".into(), numeric:false, secondary:true},

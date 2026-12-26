@@ -122,10 +122,10 @@ pub fn forget_case(tx: &mut impl WriteTransaction, network: NetworkId, id: CaseI
     Ok(())
 }
 
-/// The oldest unresolved case IDs. Only fetch these after checking case access.
+/// All unresolved case IDs, oldest first. Only fetch these after checking case access.
 pub fn open_cases(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<CaseId>> {
     let mut ids = Vec::new();
-    tx.visit_group_prefix(OPEN, &network, 100, |(_, id), _| {
+    tx.visit_group(OPEN, &network, |(_, id), _| {
         ids.push(id);
         Ok(())
     })?;

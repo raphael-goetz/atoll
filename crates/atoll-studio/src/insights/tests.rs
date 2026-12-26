@@ -262,3 +262,53 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));
     server.abort();
 }
+
+#[tokio::test]
+async fn insights_loads_all_open_cases_across_api_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            page_size: 25,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = sample_network(&owner, &store).await;
+    store
+        .write(|tx| {
+            let staff = AccountId::generate();
+            for _ in 0..101 {
+                atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Private report".into(),
+                    &[],
+                    Timestamp::now(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/insights?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the case disclosure", |html| {
+        html.contains("View unresolved cases")
+    })
+    .await;
+    interact(&mut dom, "insights-cases", None);
+    let html = settle(&mut dom, "all 101 cases in the paged table", |html| {
+        html.contains("1–25 of 101")
+    })
+    .await;
+    assert!(!html.contains("Private report"));
+    server.abort();
+}
