@@ -67,7 +67,13 @@ which generations are deleted is an owner decision.
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | A persistent world's live, unsaved files |
 | Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
-| All other files of the data directory | Lock and staging files |
+| Console sequence cursors | Queued console commands, live reports, click queues and world erasure journals |
+| Other files of the data directory | Lock and staging files, detached node volumes under `privacy-nodes/` |
+
+A generation cannot start or finish while an erasure is waiting for a
+world writer. Check the [privacy job](moderation.md#data-retention-and-privacy-requests)
+and drain the affected server. Keep each detached node's original volume
+mounted until the job finishes.
 
 ### Encryption and integrity
 

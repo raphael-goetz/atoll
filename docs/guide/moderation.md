@@ -102,7 +102,8 @@ use `privacy.export` or `privacy.erase` and follow `job.get`. For
 [nodes on separate hosts](../architecture/privacy.md#nodes-on-separate-hosts),
 mount their stopped state volumes before planning the request. A job at
 99% can be waiting for a running server to save and stop. Drain that
-server before restarting it. Only the original requester can use
+server before restarting it. The player can sign back in to the
+network after world cleanup finishes. Only the original requester can use
 `privacy.download` during its access period. See the
 [data inventory and account checks](../architecture/privacy.md).
 

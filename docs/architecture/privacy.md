@@ -43,7 +43,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Furniture ownership and pending changes | World `atoll-furniture.json` and instance furniture pages | Placement rights and staff inspection | Until removal or erasure. Keep the piece and clear its owner | `world`, dedicated furniture listing |
 | Cached profile names, operators, allowlist and native restrictions | Server `usercache.json`, `ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json` | Login, local rights and enforcement | Cache and ban deadlines, remove memberships on erasure. Active bans keep enforcement under review. No attribution by IP | `world` |
 | Mob and block IDs, NPC definitions and runtime actors | `atoll-mobs.json`, `atoll-blocks.json`, content releases, actor memory | Restore entities and render interactions | Save or release lifetime. Entity IDs identify the entity, with no player ownership field. Live interaction state ends with the session | World and content lifecycle, `world` for clicks |
-| Native entity ownership, trust, interactions, leash, damage and projectile references | Per-dimension `entities/` regions in PUMP or Anvil format and their external chunks | Restore entity behavior | Save lifetime. Erasure removes matching player links and keeps the entities | `world` |
+| Native entity ownership, trust, villager reputation, memories, interactions, leash, damage and projectile references | Per-dimension `entities/` regions in PUMP or Anvil format and their external chunks | Restore entity behavior | Save lifetime. Erasure removes matching player links and keeps the entities | `world` |
 | Map access, pin comments, resolutions, votes and release attribution | `world.access`, `review_threads`, `release_index`, `releases` | Editing and approval | Access until removed, comments for `staff_notes`, closed votes for `audit`, open blocks remain effective. Assign another administrator before removing the last one | `maps` |
 | Editing and undo history | `build.edits`, `build.edit_revisions`, build journal | Recovery and undo | Completed edits for `history`, in-flight journal until recovery. Erasure keeps the blocks | `edits` |
 | Pending uploads, upload parts and staged worlds | `uploads.files`, `uploads.staged_worlds`, `world.uploads`, blob store | Resume and validate content | Default one-hour inactivity limit, open uploads capped at 24 hours. Staged world pins without uploader identity expire after 24 hours | `uploads`, upload and blob collection |
@@ -157,7 +157,9 @@ checkpoint lease. Check the job outcome before treating a scan as complete.
 
 Revocation and the durable world request commit together. The job stays at
 99% if cleanup needs the writer lock. Drain the affected server so it saves
-and stops. The collector takes the lock, removes the player's current,
+and stops. Until cleanup finishes, the same player cannot rejoin this
+network and load the old inventory. Other players and networks can still
+sign in. The collector takes the lock, removes the player's current,
 temporary and fallback files and clears furniture ownership. It replaces
 changed checkpoints under their new digests and switches the current pointer.
 The next managed launch checks the journal before loading a save. Cancellation
