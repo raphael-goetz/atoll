@@ -642,6 +642,8 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
 }
 
 mod checkpoints;
+#[cfg(unix)]
+mod mounted;
 
 #[tokio::test]
 async fn every_handler_checkpoint_survives_restart_before_publication() {
