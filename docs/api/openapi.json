@@ -33554,9 +33554,17 @@
             "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
             "description": "Time of this snapshot."
           },
+          "counted_since": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Start of collection for this network, even if older data has expired."
+          },
           "first_reply": {
             "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
             "description": "Time to a first staff response."
+          },
+          "from": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "First instant covered after collection and retention limits."
           },
           "groups": {
             "description": "Groups with retained observations in this network.",
@@ -33597,6 +33605,10 @@
             "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
             "description": "Waits for admitted tickets."
           },
+          "requested_from": {
+            "$ref": "#/components/schemas/insights.activity.Output/$defs/Timestamp",
+            "description": "Beginning of the first calendar bucket requested."
+          },
           "resolution": {
             "$ref": "#/components/schemas/insights.activity.Output/$defs/Timing",
             "description": "Time until a support conversation ended."
@@ -33616,6 +33628,9 @@
           }
         },
         "required": [
+          "counted_since",
+          "requested_from",
+          "from",
           "as_of",
           "online",
           "peak",
@@ -33718,8 +33733,23 @@
         "type": "object"
       },
       "insights.oversight.Output": {
-        "description": "Privileged counts in a network, without subjects or case material.",
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Privileged dashboard with its own coverage, independent of activity access.",
         "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Time of this snapshot."
+          },
+          "counted_since": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Start of collection for this network, even if older data has expired."
+          },
           "delivery_failures": {
             "description": "Deliveries that exhausted retries.",
             "format": "uint64",
@@ -33737,6 +33767,10 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "from": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "First instant covered after collection and retention limits."
           },
           "lifted": {
             "description": "Appeals that lifted the sanction.",
@@ -33756,6 +33790,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "requested_from": {
+            "$ref": "#/components/schemas/insights.oversight.Output/$defs/Timestamp",
+            "description": "Beginning of the first calendar bucket requested."
+          },
           "reversals": {
             "description": "Reductions and revocations, including appeal outcomes.",
             "format": "uint64",
@@ -33770,6 +33808,10 @@
           }
         },
         "required": [
+          "counted_since",
+          "requested_from",
+          "from",
+          "as_of",
           "repeat_reports",
           "upheld",
           "reduced",
@@ -33779,7 +33821,7 @@
           "delivery_failures",
           "economy_adjustments"
         ],
-        "title": "Oversight",
+        "title": "OversightReport",
         "type": "object"
       },
       "instance.console.send.Input": {
@@ -101398,7 +101440,7 @@
     },
     "/v1/operations/insights.cases": {
       "post": {
-        "description": "Up to 100 open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.",
+        "description": "Open and claimed cases in this network, oldest first. Use moderation.case.get to read a case. Evidence requires a separate grant.",
         "operationId": "insights.cases",
         "parameters": [
           {
@@ -101471,7 +101513,7 @@
             "session": []
           }
         ],
-        "summary": "Inspect the oldest unresolved cases",
+        "summary": "Inspect unresolved cases",
         "x-capability": "moderation.read",
         "x-idempotent": true,
         "x-risk": "read",
