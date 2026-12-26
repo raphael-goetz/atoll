@@ -595,3 +595,69 @@ async fn setup_recovers_only_the_marker_committed_for_this_location() {
     assert_eq!(status["repository_id"], id);
     assert_eq!(status["settings_revision"], 1);
 }
+
+#[tokio::test]
+async fn default_verification_reports_the_damaged_newest_generation_and_a_fallback() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let path = host._dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    host.change(&owner, "backup.configure", settings(&path, &key, 2))
+        .await
+        .unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let options = BackupOptions {
+        dedup_key: [7; 32].into(),
+        max_bytes: None,
+        created_at: Some(1_000),
+    };
+    let good = host.store.backup(&repo, &options).unwrap();
+    let lose_object = |bytes: &[u8; 4]| {
+        fs::write(host.store.data_dir().join("new"), bytes).unwrap();
+        let generation = host.store.backup(&repo, &options).unwrap();
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(
+                path.join("generations")
+                    .join(format!("{}.json", generation.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let object = manifest["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["size"] == 20)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        fs::remove_file(path.join("objects").join(&object[..2]).join(&object[2..])).unwrap();
+        (generation, object.to_owned())
+    };
+    let (middle, missing) = lose_object(b"lost");
+    let (bad, object) = lose_object(b"last");
+    let report = host.read(&owner, "backup.verify", json!({})).await.unwrap();
+    assert_eq!(report["generation"], bad.id);
+    let problems = report["problems"].to_string();
+    assert!(
+        problems.contains(&object)
+            && problems.contains(&middle.id)
+            && problems.contains(&missing)
+            && problems.contains(&good.id),
+        "{report}"
+    );
+    let offline = repo.verify_latest(Some(&key)).unwrap();
+    assert_eq!(offline.generation, bad.id);
+    assert!(
+        offline
+            .problems
+            .iter()
+            .any(|problem| problem.contains(&good.id))
+    );
+    assert!(
+        repo.verify(&good.id, Some(&key))
+            .unwrap()
+            .problems
+            .is_empty()
+    );
+}

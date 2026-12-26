@@ -614,11 +614,11 @@ impl ReadOperation for Verify {
         let (config, target) = configured(&store(ctx)?)?;
         blocking(move || {
             let repo = target.open(&config).map_err(|e| backup_error(&e))?;
-            let id = match input.generation {
-                Some(id) => id,
-                None => repo.latest().map_err(|e| backup_error(&e))?.id,
-            };
-            repo.verify(&id, None).map_err(|e| backup_error(&e))
+            match input.generation {
+                Some(id) => repo.verify(&id, None),
+                None => repo.verify_latest(None),
+            }
+            .map_err(|e| backup_error(&e))
         })
         .await
     }

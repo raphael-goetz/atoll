@@ -663,6 +663,87 @@ impl Repository {
         let _lease = self.read_lock()?;
         let manifest = self.requested(id)?;
         let (_, unreadable) = self.readable()?;
+        self.verify_locked(manifest, key, unreadable)
+    }
+
+    /// Check the newest publication without silently substituting an older one.
+    /// Keep the read lease while checking any fallback named in the report.
+    pub fn verify_latest(&self, key: Option<&RecoveryKey>) -> Result<VerifyReport, BackupError> {
+        let _lease = self.read_lock()?;
+        let (mut manifests, unreadable) = self.readable()?;
+        let Some(newest) = manifests.pop() else {
+            if unreadable.is_empty() {
+                return Err(BackupError::Empty);
+            }
+            return Err(BackupError::Damaged(
+                unreadable
+                    .into_iter()
+                    .map(|name| format!("cannot read manifest {name}"))
+                    .collect(),
+            ));
+        };
+        if key.is_some_and(|key| key.recipient() != self.recipient) {
+            return Err(BackupError::WrongRecoveryKey);
+        }
+        let generation = newest.id.clone();
+        let objects = newest.objects.len();
+        let mut report = self
+            .verify_locked(newest, key, Vec::new())
+            .unwrap_or_else(|error| VerifyReport {
+                generation,
+                objects,
+                entries: None,
+                worlds: None,
+                problems: vec![error.to_string()],
+                unreadable: Vec::new(),
+            });
+        report.unreadable = unreadable;
+        let intact = report.problems.is_empty();
+        // An unreadable manifest has no trustworthy publication sequence.
+        for name in &report.unreadable {
+            report.problems.push(format!(
+                "Cannot establish the newest generation because manifest {name} is unreadable"
+            ));
+        }
+        if report.problems.is_empty() {
+            return Ok(report);
+        }
+        if intact {
+            report.problems.push(format!(
+                "Generation {} passed verification",
+                report.generation
+            ));
+            return Ok(report);
+        }
+        report.problems.insert(
+            0,
+            format!("Generation {} failed verification", report.generation),
+        );
+        for candidate in manifests.into_iter().rev() {
+            let id = candidate.id.clone();
+            let reason = match self.verify_locked(candidate, key, Vec::new()) {
+                Ok(older) if older.problems.is_empty() => {
+                    report
+                        .problems
+                        .push(format!("Older generation {id} passed verification"));
+                    break;
+                }
+                Ok(older) => older.problems.join(", "),
+                Err(error) => error.to_string(),
+            };
+            report.problems.push(format!(
+                "Older generation {id} failed verification. {reason}"
+            ));
+        }
+        Ok(report)
+    }
+
+    fn verify_locked(
+        &self,
+        manifest: Manifest,
+        key: Option<&RecoveryKey>,
+        unreadable: Vec<String>,
+    ) -> Result<VerifyReport, BackupError> {
         let mut problems: Vec<String> = manifest
             .objects
             .iter()
