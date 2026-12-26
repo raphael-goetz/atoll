@@ -264,12 +264,20 @@ fn compare_chunk(
         .then_some(diff))
 }
 
-// Match Anvil and native representations of the same region by stem.
-fn regions(m: &Manifest) -> BTreeMap<&str, BlobId> {
-    m.regions
-        .iter()
-        .map(|(name, id)| (name.rsplit_once('.').map_or(name.as_str(), |v| v.0), *id))
-        .collect()
+type RegionKey = (String, ChunkKind, [i32; 2]);
+
+// Use the intake parser so both dimension layouts and both containers
+// agree without loading any index outside this page.
+fn regions(m: &Manifest) -> Result<BTreeMap<RegionKey, BlobId>> {
+    let mut regions = BTreeMap::new();
+    for (path, &id) in &m.regions {
+        let index = crate::tree::parse_region(path, true)?;
+        let key = (index.dimension, index.kind, index.region);
+        if regions.insert(key, id).is_some() {
+            return Err(invalid(path, "duplicate region in one dimension"));
+        }
+    }
+    Ok(regions)
 }
 
 impl MapStore {
@@ -312,13 +320,13 @@ impl MapStore {
             || old.dependencies.capabilities != new.dependencies.capabilities;
         result.pack = old.dependencies.pack != new.dependencies.pack
             || old.dependencies.registry != new.dependencies.registry;
-        let maps = [regions(&old), regions(&new)];
-        let paths: BTreeSet<_> = maps.iter().flat_map(|m| m.keys()).copied().collect();
+        let maps = [regions(&old)?, regions(&new)?];
+        let keys: BTreeSet<_> = maps.iter().flat_map(BTreeMap::keys).collect();
         let start = input.cursor.unwrap_or_default();
         let mut decoded = 0;
         let mut indexed = 0;
-        for (region, path) in paths.into_iter().enumerate().skip(start.region) {
-            let ids = maps.each_ref().map(|m| m.get(path).copied());
+        for (region, key) in keys.into_iter().enumerate().skip(start.region) {
+            let ids = maps.each_ref().map(|m| m.get(key).copied());
             if ids[0] == ids[1] {
                 continue;
             }
@@ -365,7 +373,7 @@ impl MapStore {
                 let [x, z] = [coordinate(rx, slot % 32)?, coordinate(rz, slot / 32)?];
                 let load = |i: usize, manifest: &Manifest| {
                     pair[i].as_ref().map_or(Chunk::Absent, |source| {
-                        self.indexed_chunk(manifest, source, path, x, z)
+                        self.indexed_chunk(manifest, source, &source.dimension, x, z)
                     })
                 };
                 if let Some(diff) = compare_chunk(index, [x, z], &load(0, &old), &load(1, &new))? {
@@ -390,6 +398,64 @@ mod tests {
         }
         bytes.push(0);
         Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Entities)
+    }
+
+    #[test]
+    fn moving_the_overworld_to_a_dimension_directory_keeps_its_blocks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path())?);
+        let (base, _) = crate::validation::arena(&maps);
+        let mut moved = maps.manifest(base.id())?;
+        moved.parents = vec![base.id()];
+        let directory = "dimensions/minecraft/overworld";
+        moved
+            .dimensions
+            .insert("minecraft:overworld".into(), directory.into());
+        let region = "region/r.0.0.mca";
+        let index = moved.regions.remove(region).unwrap();
+        moved.regions.insert(format!("{directory}/{region}"), index);
+        let compare = |name, manifest| -> Result<Comparison> {
+            let head = maps.finish(manifest)?;
+            let map = maps
+                .store
+                .write(|tx| Ok(maps.create(tx, "local", name, None, &head)?))?;
+            maps.compare(
+                "local",
+                "reviewer",
+                Compare {
+                    target: ReviewTarget {
+                        map: map.id,
+                        branch: "main".into(),
+                        revision: head.id(),
+                    },
+                    base: None,
+                    cursor: None,
+                },
+            )
+        };
+        let result = compare("Arena", moved.clone())?;
+        assert_eq!(result.base, Some(base.id()));
+        assert!(result.chunks.is_empty(), "{:?}", result.chunks);
+        assert!(result.next.is_none());
+
+        // Changing the palette in a moved region modifies the filled section.
+        let mut region = maps.index(index)?;
+        let chunk = region.slots.get_mut(&0).unwrap();
+        let mut bytes = maps.store.blobs().get(chunk.blob)?;
+        let offset = bytes.windows(5).position(|part| part == b"stone").unwrap();
+        bytes[offset..offset + 5].copy_from_slice(b"glass");
+        chunk.blob = maps.store.blobs().put(&bytes)?;
+        moved
+            .regions
+            .insert(format!("{directory}/region/r.0.0.mca"), maps.put(&region)?);
+        let page = compare("Glass", moved)?;
+        assert_eq!(page.chunks.len(), 1);
+        let diff = &page.chunks[0];
+        assert_eq!(
+            (diff.modified.count, diff.added.count, diff.removed.count),
+            (4096, 0, 0)
+        );
+        Ok(())
     }
 
     #[test]

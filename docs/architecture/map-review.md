@@ -25,6 +25,8 @@ and pack or registry changes cover the whole revision pair. A page reports
 at most 32 positions per category per chunk, in section Y, Y, Z, X order.
 Counts include all changed blocks in the page.
 
+Regions match by dimension, channel and coordinates. Moving an overworld
+from the root to its dimension folder leaves its blocks unchanged.
 Identical region and chunk payloads bypass decoding. Palette indices and
 slot timestamps have no gameplay identity. The comparison uses block names
 and properties and treats Java air variants as unoccupied. Empty and absent
