@@ -640,10 +640,12 @@ async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() 
             ..script("Builder", vec![vec![Status::Loaded]])
         }).await?;
         gate(server, &bot, |g| g.base_usable(before)).await?;
-        let [x, _, z] = bot.position().map(|n| (n.floor() as i32).div_euclid(16));
+        let [px, y, pz] = bot.position().map(|n| n.floor() as i32);
+        let (x, z) = (px.div_euclid(16), pz.div_euclid(16));
         let here = |e: &BotEvent| matches!(e, BotEvent::Chunk {position, ..} if *position == [x,z]);
         bot.wait_for(here, WAIT).await?;
-        let at = [x * 16 + 3, 80, z * 16 + 3];
+        let dx = if px.rem_euclid(16) < 8 { 2 } else { -2 };
+        let at = [px + dx, y, pz];
         server.set_custom_blocks(vec![(at, Some(crate::blocks::lamp()))]).await?;
         let carrier = server.loaded_block_state(at).ok_or("missing block")?;
         assert_ne!(carrier, 1);
@@ -655,14 +657,26 @@ async fn loaded_custom_blocks_return_from_fallback_after_the_new_pack_applies() 
         server.commands().try_enqueue(move |_| switch())?.wait().await?;
         let cell = |event| -> Result<u16> {
             let BotEvent::Chunk { packet, .. } = event else { return Err("missing chunk".into()) };
-            Ok(ChunkColumn::decode(&packet[1..])?.get(3, 80, 3, -64).ok_or("missing block")?)
+            let local = |v: i32| v.rem_euclid(16) as usize;
+            Ok(ChunkColumn::decode(&packet[1..])?.get(local(at[0]), y, local(at[2]), -64).ok_or("missing block")?)
         };
         assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, 1);
+        // The click resends the cell after playing its optional effect. A
+        // viewer still on the previous pack must see only the fallback.
+        let click = |e: &BotEvent| matches!(e, BotEvent::Sound { name, .. } if name == "port:click");
+        bot.use_item_on(at, 1).await?;
+        let event = bot.wait_for(
+            |e| click(e) || matches!(e, BotEvent::BlocksChanged { states, .. } if states.contains(&(at, 1))),
+            WAIT,
+        ).await?;
+        assert!(!click(&event));
         directory.replace(Snapshot::new(2, vec![backend("lobby", server, after)])?)?;
         let pack = push(&mut bot, true).await?;
         bot.respond_pack(pack.uuid, Status::Loaded).await?;
         gate(server, &bot, |g| g.base_usable(after)).await?;
         assert_eq!(cell(bot.wait_for(here, WAIT).await?)?, carrier);
+        bot.use_item_on(at, 2).await?;
+        bot.wait_for(click, WAIT).await?;
         assert_eq!(server.loaded_block_state(at), Some(carrier));
         bot.disconnect().await?;
         Ok(())

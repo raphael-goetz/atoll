@@ -109,12 +109,12 @@ fn is_air(state: u16) -> bool {
 }
 
 impl BlockRuntime {
-    fn release(&self) -> Option<ReleaseId> {
+    pub(super) fn release(&self) -> Option<ReleaseId> {
         *self.release.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the viewer has applied the release that carries the models.
-    fn pack_applied(&self, player: &Player, release: Option<ReleaseId>) -> bool {
+    pub(super) fn pack_applied(&self, player: &Player, release: Option<ReleaseId>) -> bool {
         let Some(java) = player.client.java() else {
             return self.direct_pack;
         };

@@ -52,7 +52,7 @@ fn content(lamp: bool) -> ContentSet {
             "model":model, "carrier":"note_block", "collision":"full", "hardness":0.8,
             "fallback":"minecraft:stone", "item":id(ITEM),
             "drops":[{"item":id(ITEM),"min":1,"max":1,"chance":1.0}],
-            "sounds":{"place":id(CLICK),"break_sound":id(CLICK)}
+            "sounds":{"place":id(CLICK),"break_sound":id(CLICK),"interact":id(CLICK)}
         }}}));
     }
     serde_json::from_value(json!({
