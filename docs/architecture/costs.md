@@ -7,6 +7,11 @@ measurements go.
 
 ## One small network for 200 players
 
+<!-- BEGIN host numbers: 1.17 threads, 1.7 GiB, 2.8 threads and 15 TB come from the left-out step with 200 bots. -->
+
+The figures for 200 players in this section come from a step that the [benchmarks](benchmarks.md#the-network) leave
+out: too many deaths made extra work in it, so it probably shows more work than living players would cause.
+
 **Atoll's network of a lobby, two arenas and survival fitted into 8 GB. The same network on
 Paper needs a larger server if every Paper server gets the memory that PaperMC suggests.** On the
 cheapest offers below that could be ordered, that is €12.29 against €33.78 a month. The first shape is
@@ -64,6 +69,8 @@ players online on average:
 - The unmodified engine, which CL-051 also asks for, was not measured.
 - With 200 bots online all month, the measured traffic would be about 15 TB. That is within the
   limits in the table below.
+
+<!-- END host numbers -->
 
 ## What has to be rented
 
