@@ -746,12 +746,23 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     game.player_left(pursuer);
     game.player_joined(pursuer, "Pursuer");
     let queued = game.take_effects();
-    assert!(
-        queued
-            .iter()
-            .all(|effect| effect.targets_current(|id| id != pursuer))
+    // The guest reserves the original seat. A new handle is a late join
+    // and may receive only its own watcher assignment, after teardown.
+    let (fresh, previous) = queued.split_last().expect("new watcher assignment");
+    assert_eq!(
+        fresh,
+        &Effect::Player(PlayerAction::Watch {
+            player: pursuer,
+            enabled: true,
+        })
     );
-    assert!(queued.contains(&Effect::Clear(Some(pursuer))));
+    assert_eq!(previous.last(), Some(&Effect::Clear(Some(pursuer))));
+    assert!(
+        previous
+            .iter()
+            .all(|effect| effect.targets_current(|id| id != pursuer)),
+        "{queued:?}"
+    );
     assert!(
         queued
             .iter()
