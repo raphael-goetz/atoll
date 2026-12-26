@@ -16,7 +16,7 @@ use super::{
     keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
     source,
 };
-use super::{Erasure, ErasureKey, FILE_ERASURES, FileEdit, FileFilter, REPLAY};
+use super::{Erasure, ErasureKey, FILE_ERASURES, FileEdit, FileErasures, FileFilter, REPLAY};
 use crate::{DumpSummary, ReadTransaction, Storage, Store, WriteTransaction};
 
 const CONFIG: &str = "atoll-backup.json";
@@ -1323,7 +1323,7 @@ struct Writer<'a> {
     data: &'a Path,
     filter: Option<&'a dyn FileFilter>,
     erasure_key: &'a ErasureKey,
-    active: Vec<Erasure>,
+    active: FileErasures,
     dedup: &'a [u8; KEY_LEN],
     created: Vec<PathBuf>,
     referenced: BTreeMap<String, u64>,
@@ -1443,13 +1443,7 @@ impl Writer<'_> {
                 ));
             }
             *original = Some(blake3::hash(&bytes));
-            let edit = filter.edit(
-                self.data,
-                &item.path,
-                &bytes,
-                self.erasure_key,
-                &self.active,
-            )?;
+            let edit = filter.edit(self.data, &item.path, &bytes, &self.active)?;
             let content = match &edit {
                 FileEdit::Keep => bytes.as_slice(),
                 FileEdit::Replace(data) => data.as_slice(),
@@ -1600,11 +1594,10 @@ impl Store {
             return Err(BackupError::ErasureList);
         }
         let erasure_key = self.erasure_key()?;
-        let active: Vec<_> = self
-            .read(|tx| tx.scan(FILE_ERASURES))?
-            .into_iter()
-            .map(|(_, row)| row.value)
-            .collect();
+        let active = self.read(|tx| {
+            let queued = tx.scan(FILE_ERASURES)?;
+            FileErasures::verify(&erasure_key, queued.iter().map(|(_, row)| &row.value))
+        })?;
         let filter = if active.is_empty() {
             None
         } else {

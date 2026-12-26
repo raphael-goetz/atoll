@@ -707,7 +707,7 @@ fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() ->
 
 #[test]
 fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() -> TestResult {
-    use atoll_store::backup::{Erasure, ErasureKey, FILE_ERASURES, FileEdit, FileFilter};
+    use atoll_store::backup::{Erasure, FILE_ERASURES, FileEdit, FileErasures, FileFilter};
     struct Filter;
     impl FileFilter for Filter {
         fn includes(&self, path: &Path) -> bool {
@@ -719,10 +719,9 @@ fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() 
             _: &Path,
             path: &Path,
             _: &[u8],
-            _: &ErasureKey,
-            active: &[Erasure],
+            active: &FileErasures,
         ) -> Result<FileEdit, BackupError> {
-            assert_eq!(active.len(), 1);
+            assert!(!active.is_empty());
             Ok(if path.ends_with("level.dat") {
                 FileEdit::Replace(b"sanitized".to_vec())
             } else {
@@ -733,22 +732,16 @@ fn filtering_a_checkpoint_authenticates_the_source_and_rebuilds_only_the_copy() 
 
     let source = tempfile::tempdir()?;
     let store = installation(source.path())?;
-    store.erasure_key()?;
-    store.write(|tx| {
-        tx.put(
-            FILE_ERASURES,
-            "fixture",
-            &Erasure {
-                repository: None,
-                generations: None,
-                erased_at: atoll_types::Timestamp::now(),
-                expire_at: atoll_types::Timestamp::now(),
-                replay: Some(json!({})),
-            },
-            Some(0),
-        )
-        .map(drop)
-    })?;
+    let now = atoll_types::Timestamp::now();
+    let files = Erasure::local_files(
+        &store.erasure_key()?,
+        atoll_types::NetworkId::generate(),
+        "00000000-0000-4000-8000-000000000001".parse()?,
+        &[],
+        now,
+        now,
+    )?;
+    store.write(|tx| tx.put(FILE_ERASURES, "fixture", &files, Some(0)))?;
     let directory = tempfile::tempdir()?;
     let key = RecoveryKey::generate()?;
     let repo = Repository::init(directory.path(), &key.recipient())?;

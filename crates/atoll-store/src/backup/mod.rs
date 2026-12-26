@@ -69,8 +69,7 @@ pub trait FileFilter: Send + Sync {
         data: &std::path::Path,
         path: &std::path::Path,
         bytes: &[u8],
-        key: &ErasureKey,
-        active: &[Erasure],
+        active: &FileErasures,
     ) -> Result<FileEdit, BackupError>;
 }
 
