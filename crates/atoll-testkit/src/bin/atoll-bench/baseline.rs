@@ -128,6 +128,13 @@ fn slack(metric: &str) -> f64 {
     }
 }
 
+/// A percentile in milliseconds. One above the last bound of its histogram has
+/// no number and counts as infinite, so that it is worse than any other.
+fn percentile(histogram: &Value, field: &str) -> Option<f64> {
+    let above = histogram["above_ms"].is_number() && histogram[field].is_null();
+    histogram[field].as_f64().or(above.then_some(f64::INFINITY))
+}
+
 /// Every comparable number of one record. Higher memory and timing is worse,
 /// and any large change of work needs an explanation.
 pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
@@ -143,7 +150,7 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
         .context("no player-seconds")?;
     let mut found = Vec::new();
     let mut add = |process: &str, metric: &str, class, value: Option<f64>| {
-        if let Some(value) = value.filter(|value| value.is_finite()) {
+        if let Some(value) = value.filter(|value| !value.is_nan()) {
             let key = Key {
                 scenario: scenario.into(),
                 bots,
@@ -175,12 +182,8 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
             ("tick_p95_ms", "p95_ms"),
             ("tick_p99_ms", "p99_ms"),
         ] {
-            add(
-                name,
-                metric,
-                Class::Timing,
-                process["ticks"][field].as_f64(),
-            );
+            let value = percentile(&process["ticks"], field);
+            add(name, metric, Class::Timing, value);
         }
         add(
             name,
@@ -393,10 +396,11 @@ fn spread(values: &[f64]) -> f64 {
     let middle = median(values);
     if high <= low {
         0.0
-    } else if middle > 0.0 {
+    } else if middle > 0.0 && high.is_finite() {
         (high - low) / middle
     } else {
-        // Mostly zero with outliers: no relative statement is possible.
+        // Mostly zero with outliers, or above a histogram: no relative
+        // statement is possible.
         // JSON has no infinity, so use a number no metric passes.
         1e9
     }
@@ -507,6 +511,10 @@ impl Baseline {
         for (key, (class, runs)) in samples(records)? {
             let all: Vec<f64> = runs.values().flatten().copied().collect();
             let spread = spread(&all);
+            ensure!(
+                median(&all).is_finite(),
+                "{key} is above the last bound of its histogram and gives no baseline"
+            );
             ensure!(
                 spread <= REPRODUCIBLE || !REQUIRED.contains(&key.metric.as_str()),
                 "{key} spread by {:.0} % and could not be gated: measure again on a quiet machine",
@@ -634,7 +642,8 @@ pub(crate) fn check(
         let room = metric.median * metric.tolerance + slack(&key.metric);
         let line = || {
             format!(
-                "{key}: {value:.3}, baseline {:.3} ({:+.1} %, tolerance {:.1} %)",
+                "{key}: {}, baseline {:.3} ({:+.1} %, tolerance {:.1} %)",
+                number(value, 3),
                 metric.median,
                 (value / metric.median - 1.0) * 100.0,
                 metric.tolerance * 100.0
@@ -698,6 +707,15 @@ impl Check {
     }
 }
 
+/// A value for people. An infinite one is above its histogram.
+fn number(value: f64, digits: usize) -> String {
+    if value.is_finite() {
+        format!("{value:.digits$}")
+    } else {
+        "above".into()
+    }
+}
+
 /// Median and range of one metric, for tables.
 fn cell(samples: &Samples, key: &Key, digits: usize) -> Option<String> {
     let all: Vec<f64> = samples.get(key)?.1.values().flatten().copied().collect();
@@ -705,9 +723,10 @@ fn cell(samples: &Samples, key: &Key, digits: usize) -> Option<String> {
     let high = all.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let middle = median(&all);
     Some(if all.len() == 1 {
-        format!("{middle:.digits$}")
+        number(middle, digits)
     } else {
-        format!("{middle:.digits$} ({low:.digits$}–{high:.digits$})")
+        let [middle, low, high] = [middle, low, high].map(|value| number(value, digits));
+        format!("{middle} ({low}–{high})")
     })
 }
 
@@ -854,6 +873,17 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
         text.push('\n');
     }
     text.push_str("Median (min–max) over the rounds in the table.\n\n");
+    let above = records
+        .iter()
+        .flat_map(|record| record["processes"].as_array().into_iter().flatten())
+        .filter_map(|process| process["ticks"]["above_ms"].as_f64())
+        .fold(0.0, f64::max);
+    if above > 0.0 {
+        let _ = writeln!(
+            text,
+            "`above` stands for longer than {above:.0} ms, the last bound of the tick histogram.\n"
+        );
+    }
     table(
         &mut text,
         false,
@@ -1002,6 +1032,30 @@ mod tests {
         worse[0]["processes"][0]["ticks"]["p99_ms"] = json!(40.0);
         let outcome = check(&baseline, &worse, &Class::ALL, &expected())?;
         assert!(outcome.failures.is_empty() && outcome.ungated >= 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tick_above_the_histogram_is_never_a_number() -> Result<()> {
+        let baseline = Baseline::from_records(&runs())?;
+        let stalled = |record: &mut Value| {
+            record["processes"][0]["ticks"]["p99_ms"] = Value::Null;
+            record["processes"][0]["ticks"]["above_ms"] = json!(1950.0);
+        };
+        let mut one = runs();
+        stalled(&mut one[0]);
+        let text = summary(&one)?;
+        assert!(text.contains("–above)"), "{text}");
+        assert!(text.contains("longer than 1950 ms"), "{text}");
+        let mut most = runs();
+        most.iter_mut().take(2).for_each(stalled);
+        assert!(Baseline::from_records(&most).is_err());
+        let outcome = check(&baseline, &most, &Class::ALL, &expected())?;
+        assert!(
+            outcome.failures[0].contains("tick_p99_ms: above"),
+            "{:?}",
+            outcome.failures
+        );
         Ok(())
     }
 

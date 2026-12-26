@@ -75,7 +75,9 @@ fn stats_span(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> Option<f6
     (span > 0.0).then_some(span)
 }
 
-/// Quantiles of a cumulative histogram's change between two scrapes.
+/// Quantiles of a cumulative histogram's change between two scrapes. One that
+/// falls above the last bound is null, and `above_ms` names that bound: how much
+/// longer it took is not known.
 fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -> Option<Value> {
     let prefix = format!("{name}_bucket{{le=\"");
     let mut buckets: Vec<(f64, f64)> = b
@@ -95,28 +97,36 @@ fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -
     if total <= 0.0 {
         return None;
     }
-    let at = |q: f64| {
+    let at = |q: f64| -> Option<f64> {
         let goal = q * total;
         let mut previous = (0.0, 0.0);
         for &(bound, count) in &buckets {
             if count >= goal {
                 if !bound.is_finite() {
-                    return previous.0 * 1000.0;
+                    return None;
                 }
                 let span = (count - previous.1).max(1.0);
-                return (previous.0 + (bound - previous.0) * (goal - previous.1) / span) * 1000.0;
+                let part = (goal - previous.1) / span;
+                return Some((previous.0 + (bound - previous.0) * part) * 1000.0);
             }
             previous = (bound, count);
         }
-        previous.0 * 1000.0
+        None
     };
+    let highest = buckets
+        .iter()
+        .map(|(bound, _)| *bound)
+        .filter(|bound| bound.is_finite())
+        .fold(0.0, f64::max);
+    let percentiles = [at(0.50), at(0.95), at(0.99)];
     let sum = delta(a, b, &format!("{name}_sum"));
     Some(json!({
         "ticks": total,
         "mean_ms": sum / total * 1000.0,
-        "p50_ms": at(0.50),
-        "p95_ms": at(0.95),
-        "p99_ms": at(0.99),
+        "p50_ms": percentiles[0],
+        "p95_ms": percentiles[1],
+        "p99_ms": percentiles[2],
+        "above_ms": percentiles.contains(&None).then_some(highest * 1000.0),
     }))
 }
 
@@ -393,6 +403,24 @@ mod tests {
     fn linux_has_a_raw_clock() {
         let first = raw_clock();
         assert!(first.is_some() && raw_clock() >= first);
+    }
+
+    #[test]
+    fn a_percentile_above_the_last_bound_has_no_number() {
+        let file = |ticks: [u32; 3]| {
+            [("0.05", ticks[0]), ("1.95", ticks[1]), ("+Inf", ticks[2])]
+                .into_iter()
+                .map(|(le, n)| (format!("t_bucket{{le=\"{le}\"}}"), f64::from(n)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        // 100 ticks, of which three took longer than 1.95 s.
+        let stalled = quantiles(&file([0; 3]), &file([90, 97, 100]), "t").unwrap_or_default();
+        assert!(stalled["p50_ms"].is_number() && stalled["p95_ms"].is_number());
+        assert_eq!(stalled["p99_ms"], Value::Null);
+        assert_eq!(stalled["above_ms"], 1950.0);
+        let good = quantiles(&file([0; 3]), &file([90, 100, 100]), "t").unwrap_or_default();
+        assert!(good["p99_ms"].as_f64().is_some_and(|ms| ms < 1950.0));
+        assert_eq!(good["above_ms"], Value::Null);
     }
 
     #[test]
