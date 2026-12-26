@@ -7,6 +7,16 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Arrivals and slow disks**. The first long run of the benchmark lost two of 100 bots, and the search for
+  the cause found two faults. A player who died in the moment of arriving on a server waited there for 30
+  seconds and then lost the connection: the server took the arrival back, and the proxy held the respawn until
+  the arrival was confirmed. A server now remembers the first loaded world, and the proxy passes the respawn
+  on. The login limit no longer runs on while a seat waits for a busy control store. The second fault was
+  worse: when the disk stood still for more than two seconds, all game servers of a host ended at once,
+  because their monitors answer from the same thread that writes to disk. The monitors now answer at any time,
+  and a server waits up to 30 seconds. Both have tests that failed before. That the first fault was the cause
+  of the two losses is likely, not proven, because the log of that run was gone.
+  [When the disk is blocked](guide/upgrades.md#when-the-disk-is-blocked).
 - **Benchmarks (30)**. `cargo xtask bench` starts every server distro and a proxied network, puts 20 and
   then 100 bots on each and records memory, CPU and tick times. The results of 26 December are published
   with their raw records. On 4 threads of a desktop processor a server needs about 80 MiB before anybody
