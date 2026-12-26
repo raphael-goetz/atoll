@@ -5,7 +5,7 @@ mod form;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_types::{ApiError, NetworkId, OperationDescriptor, PlanId};
+use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor, PlanId};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState,
     ReadState, Select, Spinner, TableCell, TableColumn, TableRow, Tag, TagTone, TextField,
@@ -121,23 +121,30 @@ struct Page {
     games: Vec<Row>,
     game: Option<Game>,
     tested: Option<Tested>,
+    /// Why the newest report cannot be shown.
+    unread: Option<String>,
 }
 
 async fn load(client: &atoll_client::Client, key: Option<&str>) -> Result<Page, ApiError> {
     let templates = read(client, "game.template.list", &json!({})).await?;
     let games = read(client, "game.list", &json!({})).await?;
-    let (mut game, mut tested) = (None, None);
+    let (mut game, mut tested, mut unread) = (None, None, None);
     if let Some(key) = key {
         let input = json!({"key": key});
         game = Some(read::<Game>(client, "game.get", &input).await?);
-        // A game without a report answers with a conflict.
-        tested = read(client, "game.report", &input).await.ok();
+        match read(client, "game.report", &input).await {
+            Ok(report) => tested = Some(report),
+            // The game has no report yet.
+            Err(error) if error.code == ErrorCode::Conflict => {}
+            Err(error) => unread = Some(error.message),
+        }
     }
     Ok(Page {
         templates,
         games,
         game,
         tested,
+        unread,
     })
 }
 
@@ -308,6 +315,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
         templates,
         game,
         tested,
+        unread,
         ..
     } = page;
     let mut form = use_signal({
@@ -446,6 +454,9 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                 }
             }
             if let Some(game) = &game {
+                if let Some(why) = unread {
+                    Alert { title: "Last test unavailable", tone: AlertTone::Warning, body: why }
+                }
                 Lifecycle { game: game.clone(), tested: tested.clone(), blocked, pending: busy(), plan }
             }
             Card { title: if existing { "Change the game" } else { "New game" },
@@ -520,7 +531,7 @@ async fn finished(client: &atoll_client::Client, job: Value) -> Result<String, A
             Some("committed") => return Ok("The test has finished.".into()),
             _ => {
                 return Err(ApiError::new(
-                    atoll_types::ErrorCode::Unavailable,
+                    ErrorCode::Unavailable,
                     "The test stopped without a report. Start it again.",
                 ));
             }
