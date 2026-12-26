@@ -1623,6 +1623,8 @@ async fn verify(
     // (check, entry, path, message)
     let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
     let mut warnings: Vec<(Option<ContentId>, String)> = Vec::new();
+    // What the review request warns about, in whole sentences.
+    let mut effects: Vec<String> = Vec::new();
     if draft.kind == ReleaseKind::Changes && draft.changes.is_empty() {
         let message = "It has no changes yet, so nobody can review it";
         problems.push(("kraken.review.request", None, String::new(), message.into()));
@@ -1647,6 +1649,13 @@ async fn verify(
                         problems.push((check, id, text(&row["path"]), message));
                     }
                 }
+                effects.extend(
+                    output["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text),
+                );
             }
             Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Conflict) => {
                 let details = &error.details;
@@ -1746,6 +1755,11 @@ async fn verify(
             notes.push(note);
         }
     }
+    notes.extend(effects.into_iter().map(|message| DraftNote {
+        message,
+        entry: None,
+        key: None,
+    }));
     Ok(Verification {
         draft_id,
         name: draft.name,
