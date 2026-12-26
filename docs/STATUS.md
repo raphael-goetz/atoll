@@ -7,6 +7,15 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 26 December
 
+- **Service secrets reach a game (97, part)**. A game names the secrets it needs, an administrator grants
+  them with the deployment, and the server receives them through a pipe when it starts, never on a command
+  line or in a file. The game reads one with `ctx.secret`; without a grant the answer is `Denied`. A secret
+  belongs to one network, environment and service, and it is encrypted in the store. Replacing one in
+  production and deleting one need a staff member's confirmation. `secret.list` shows which running
+  servers still hold an old value, and the servers' logs mask exact values. `token.rotate` replaces the
+  bearer of a node or an API client without a new registration. The
+  [guide](guide/make-a-game.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
+  bundled game uses a secret. [Limits](#other-limits-and-follow-ups).
 - **A way back after an upgrade that changes a world (97, part)**. When a new server version rewrites a
   world so that the old version cannot read it, the node keeps the world's last checkpoint from before.
   `group.rollout.rollback` stops the new server, puts that world back and starts the old version from it,
@@ -725,11 +734,16 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
   type at each start. A MOTD, a kit and a network settings entry were published on a running network;
   games, maps and rewards were not.
-- **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
-  proxy can read one.
 
 ### Other limits and follow-ups
 
+- Service secrets (97): a deployment from Studio drops the secrets that the deployment before had, and
+  nothing warns about it; grant them again on the command line. When the bundled lobby cannot start
+  because a secret is missing, `atoll up` only points to the log. A plan names the secrets and the
+  revision, and not the program that receives them. A name with a dot for an environment or a service is
+  accepted and can never be used. Deleted names stay in the list for ever, and every start of a server
+  with secrets reads the whole list. Secrets from an earlier version have no upgrade test of their own.
+  The standalone proxy reads its keys from files as before.
 - Way back after an upgrade (97): it ends when the next rollout of that group starts, also when a published
   release starts it; the plan of that rollout says so. The kept world holds the players' data of that day,
   and a privacy erasure does not reach it. A plan to go back names the revisions, worlds and hosts, and
