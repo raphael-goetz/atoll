@@ -388,9 +388,7 @@ impl Query for Poll {
                     // Older agents ignore unrecognized Work fields. Never
                     // give one a launch it cannot execute safely.
                     if world_change.is_some() && !self.world_recovery {
-                        return Err(crate::conflict(
-                            "Upgrade the node agent before starting a writer that needs checkpoint verification or restore",
-                        ));
+                        continue;
                     }
                     assignments.push(Work {
                         world_change,

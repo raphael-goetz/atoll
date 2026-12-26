@@ -62,6 +62,9 @@ pub struct Heartbeat {
     pub network_id: NetworkId,
     /// Must match the caller's registered identity.
     pub node_id: NodeId,
+    /// Can verify, retain and restore a world checkpoint before launch.
+    #[serde(default)]
+    pub world_recovery: bool,
     /// Last assignment cursor processed by this node.
     pub generation: u64,
     /// Up to 32 short, non-sensitive placement labels.
@@ -489,6 +492,7 @@ mod tests {
         HealthSample {
             at: start,
             heartbeat: Heartbeat {
+                world_recovery: true,
                 network_id,
                 node_id,
                 generation: 1,

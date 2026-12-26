@@ -62,6 +62,7 @@ impl Inventory {
                 .map(|d| d.available_space())
         });
         Ok(Heartbeat {
+            world_recovery: true,
             network_id: config.network_id,
             node_id: config.node_id,
             generation: snapshot.generation,

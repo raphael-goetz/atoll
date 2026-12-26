@@ -102,7 +102,8 @@ pub(super) async fn serve(
         }
         rows.push(row);
     }
-    node.inventory(host, json!({"instances": rows})).await;
+    node.inventory(host, json!({"instances": rows, "world_recovery": true}))
+        .await;
 }
 
 /// Confirm the exit of every draining lifetime on this node.
@@ -592,6 +593,20 @@ async fn a_restore_retries_only_the_worlds_that_failed_or_did_not_fit() {
         assert_eq!(state["rollout"]["batch"], batch);
         checkpoint_drained(&host, &f.node).await;
         op.change(ADVANCE, f.group.clone()).await;
+        if batch == 0 {
+            let legacy = f
+                .node
+                .client(&host)
+                .read(control::NODE_ASSIGNMENTS, f.node.reference())
+                .await;
+            let neighbours = legacy["assignments"].as_array().unwrap();
+            assert_eq!(neighbours.len(), 2);
+            assert!(
+                neighbours
+                    .iter()
+                    .all(|a| a["revision"] == from && a["intent"] == "run")
+            );
+        }
         serve(&host, &f.node, &f.group, 100_000, None).await;
         state = op.change(ADVANCE, f.group.clone()).await;
     }
@@ -700,6 +715,13 @@ async fn upgrade_writer(migration: &str) {
         ErrorCode::InvalidInput
     );
     input["settings"]["migration"] = json!(migration);
+    let legacy = f.node.ready_heartbeat(&f.node.poll(&host).await);
+    f.node.inventory(&host, legacy).await;
+    let refused = op.preview(BEGIN, input.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("world recovery"));
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    serve(&host, &f.node, &group, 100_000, None).await;
     let plan = op.plan(BEGIN, &input).await;
     assert_eq!(plan.impact.changes["rollout"]["strategy"], "in_place");
     op.apply(BEGIN, input, &plan).await.unwrap();
@@ -757,7 +779,7 @@ async fn upgrade_writer(migration: &str) {
         .client(&host)
         .preview(control::NODE_ASSIGNMENTS, f.node.reference())
         .await;
-    assert_eq!(old.unwrap_err().code, ErrorCode::Conflict);
+    assert!(old.unwrap()["assignments"].as_array().unwrap().is_empty());
     assert_eq!(writers(&instances(&host, &group).await), 1);
     serve(&host, &f.node, &group, 100_000, None).await;
     let done = op.change(ADVANCE, group.clone()).await;

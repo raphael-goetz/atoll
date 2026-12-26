@@ -1153,6 +1153,36 @@ fn start_batch(
     let Some(batch) = rollout.batches.get(rollout.batch as usize).cloned() else {
         return Ok(());
     };
+    if rollout.strategy == Strategy::InPlace {
+        // Check all owners before the first drain. Recheck each later batch
+        // in case a node has restarted on an older agent in the meantime.
+        let owners: BTreeSet<_> = if rollout.batch == 0 {
+            rollout.slots.iter().map(|slot| slot.node_id).collect()
+        } else {
+            batch
+                .iter()
+                .filter_map(|&i| rollout.slots.get(i as usize))
+                .map(|slot| slot.node_id)
+                .collect()
+        };
+        for node_id in owners {
+            let health = NodeHealth {
+                network_id: s.desired.network.id,
+                node_id,
+            };
+            if !health.latest_sample(env.tx)?.is_some_and(|sample| {
+                sample.heartbeat.world_recovery
+                    && env
+                        .now
+                        .duration_since(sample.at)
+                        .is_some_and(|age| age < crate::RUNTIME_LEASE)
+            }) {
+                return Err(conflict(
+                    "Wait for a fresh heartbeat from a node agent that supports world recovery before draining a writer",
+                ));
+            }
+        }
+    }
     for index in batch {
         let slot = rollout
             .slots
