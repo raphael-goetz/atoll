@@ -582,7 +582,11 @@ async fn supervise(
                     && !link.draining()
                 {
                     let closing = close_dead_matches(engine, games);
-                    preparing(link, report, async { Ok(closing.await) }).await?;
+                    preparing(link, report, async {
+                        closing.await;
+                        Ok(())
+                    })
+                    .await?;
                 }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
