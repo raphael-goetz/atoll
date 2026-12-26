@@ -626,8 +626,6 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     }
     let runner = Uuid::from_u128(1);
     let pursuer = Uuid::from_u128(2);
-    game.player_joined(runner, "Runner");
-    game.player_joined(pursuer, "Pursuer");
     assert!(game.accepts_input());
     let click = MatchInput::ItemUsed {
         player: runner,
@@ -636,10 +634,20 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     };
     assert!(!game.input(click.clone()));
     game.start_round();
+    let spawn = [8.5, 65.0, 0.5];
+    game.player_joined_at(runner, "Runner", spawn, [0.0, 0.0, 1.0], [15.0, 20.0]);
+    game.player_joined(pursuer, "Pursuer");
     let effects = game.take_effects();
     assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Present(Presentation::Dust {
+        viewer: Some(player), start, ..
+    }) if *player == runner && *start == spawn))
+    );
+    assert!(
         effects.iter().any(
-            |e| matches!(e,Effect::Present(Presentation::Play { viewer:Some(u),.. }) if *u==runner)
+            |e| matches!(e, Effect::Present(Presentation::Play { viewer: Some(u), .. }) if *u == runner)
         ),
         "{effects:?}"
     );

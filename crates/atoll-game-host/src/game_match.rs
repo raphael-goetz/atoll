@@ -542,6 +542,32 @@ impl GameMatch {
     /// match-scoped handle, or none if the player is already in the match or
     /// the match ended.
     pub fn player_joined(&mut self, uuid: Uuid, name: &str) -> Option<u32> {
+        self.join(uuid, name, |_, _| {})
+    }
+
+    /// Join with the engine's first sample. Even the join callback can read
+    /// the new player's actual position, direction and current/maximum health.
+    pub fn player_joined_at(
+        &mut self,
+        uuid: Uuid,
+        name: &str,
+        position: [f64; 3],
+        look: [f64; 3],
+        health: [f32; 2],
+    ) -> Option<u32> {
+        self.join(uuid, name, |data, handle| {
+            data.positions.insert(handle, position);
+            data.play.look.insert(uuid, look);
+            data.play.health.insert(uuid, health);
+        })
+    }
+
+    fn join(
+        &mut self,
+        uuid: Uuid,
+        name: &str,
+        before_callback: impl FnOnce(&mut MatchData, u32),
+    ) -> Option<u32> {
         if self.status != MatchStatus::Running || self.data().handle(uuid).is_some() {
             return None;
         }
@@ -560,6 +586,7 @@ impl GameMatch {
                 joined: std::time::SystemTime::now(),
             },
         );
+        before_callback(data, handle);
         let player = Player {
             id: handle,
             name: name.to_owned(),

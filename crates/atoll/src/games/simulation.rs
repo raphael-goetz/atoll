@@ -353,8 +353,7 @@ pub(super) fn play(
     };
     let mut digest = blake3::Hasher::new();
     for bot in &bots {
-        game.player_joined(bot.uuid, &bot.name);
-        bot.snapshot(&mut game);
+        bot.join(&mut game);
     }
     game.tick();
     receive(&mut game, &mut bots, &mut arena, 0, &mut digest, timeline)?;

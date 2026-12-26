@@ -697,11 +697,21 @@ impl MatchGames {
                 self.handles().remove(&(*id, PlayerId(gone)));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
+            for player in present.iter().filter(|player| known.contains(&player.uuid)) {
+                game.set_position(player.uuid, player.position);
+                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
+            }
             for player in present
                 .iter()
                 .filter(|player| !known.contains(&player.uuid))
             {
-                if let Some(handle) = game.player_joined(player.uuid, &player.name) {
+                if let Some(handle) = game.player_joined_at(
+                    player.uuid,
+                    &player.name,
+                    player.position,
+                    player.look,
+                    player.health,
+                ) {
                     self.handles().insert(
                         (*id, PlayerId(player.uuid)),
                         Membership {
@@ -710,10 +720,6 @@ impl MatchGames {
                         },
                     );
                 }
-            }
-            for player in present {
-                game.set_position(player.uuid, player.position);
-                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
             }
             if let Some(sample) = sample {
                 for event in &sample.inputs {

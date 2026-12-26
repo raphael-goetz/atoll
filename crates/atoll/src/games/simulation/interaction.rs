@@ -91,6 +91,16 @@ impl Default for Body {
 }
 
 impl Bot {
+    pub(super) fn join(&self, game: &mut GameMatch) {
+        game.player_joined_at(
+            self.uuid,
+            &self.name,
+            self.at,
+            self.body.look,
+            [self.body.health, self.body.maximum],
+        );
+    }
+
     pub(super) fn snapshot(&self, game: &mut GameMatch) {
         game.set_position(self.uuid, self.at);
         let body = &self.body;
