@@ -28,7 +28,7 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 |---|---|---|
 | 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
 | p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
-| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 220 MiB after five minutes without a game server: `control` 130, node 90 | **Met** at `70c0289c`, in one run. The later version `371c2d5e` had 261 MiB after ten seconds and was not measured after five minutes |
+| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 255 MiB after five minutes without a game server at `371c2d5e`: `control` 149, node 106. The earlier `70c0289c` had 220 and 230 | **Met by 1 MiB**, in one run |
 | A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Not decided.** Shown: two runs of 30 minutes with 100 bots, [one of them without a loss](#thirty-minutes). They had four groups instead of ten, the bots on the same machine, and a desktop processor limited to 4 threads. Missing: three such runs, the tick p95, parties, packs, a rollout, a failed replica, saturation in the same fixture, and a rented server |
 | Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 | Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
@@ -132,6 +132,11 @@ is one run, and the figure stands in [its records](benchmarks/host.jsonl) under 
 One second after the start of the later run it was 236 MiB. The load steps in the older file are not used,
 because a crowd on one block killed bots over and over in them.
 
+Measured again in the evening, the same version used 230 MiB after five minutes and the later `371c2d5e` 255:
+149 in `control` and 106 in the node ([both records](benchmarks/host-idle.jsonl)). Only their value without
+game servers counts, because other work ran on the machine. 493 commits lie between the two versions. Which of them
+need the additional 25 MiB is not known.
+
 Then bots joined in steps, to the same processes. Each step was measured once, for two minutes
 ([5 records](benchmarks/host-max.jsonl)). The bots ran on the same machine, on other CPUs.
 
@@ -213,7 +218,8 @@ the answers of their monitors waited more than two seconds for the disk. A serve
 for its monitor, and the monitor answers while the disk is blocked. The limits are in
 [Upgrades and backups](../guide/upgrades.md).
 
-The second run contains the repairs of all three. Later changes to logins and the waiting room are not in it.
+The second version contains the repairs of all three. It also contains everything else that was merged between
+the two versions, such as live content updates and data erasure. Later changes to logins and the waiting room are not in it.
 
 **CPU.** The second run used 39 % more CPU for the same load, and the bots' own program needed 28 % more. The
 machine was probably slower in that half hour, so the difference does not show whether the new version costs more or less.
@@ -234,7 +240,7 @@ So time adds to their memory, and both ended at their peak. Whether they stop gr
 to it as well: `control` had 908 MiB in the step with 400 bots, which came minutes after the one with 100.
 
 Ten seconds after its start and without a game server, the second version used 261 MiB, the first 237. The target of
-256 MiB applies after five minutes, which was not measured for the second version.
+256 MiB applies after five minutes. By then the second version used [255 MiB](#the-network).
 
 ## Scenarios
 
