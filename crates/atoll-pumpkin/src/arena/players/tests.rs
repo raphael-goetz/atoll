@@ -76,7 +76,11 @@ impl Fixture {
     }
 
     fn bot(&self, x: f64) -> Result<Bot> {
-        let (player, peer) = crate::scenes::tests::viewer_in(&self.server, &self.world)?;
+        self.bot_in(&self.world, x)
+    }
+
+    fn bot_in(&self, world: &Arc<World>, x: f64) -> Result<Bot> {
+        let (player, peer) = crate::scenes::tests::viewer_in(&self.server, world)?;
         let chunk = Vector2::new(0, 0);
         player
             .watched_section
@@ -87,8 +91,8 @@ impl Fixture {
             .set_pos(Vector3::new(x, 65., 4.));
         lock(&player.chunk_sender).mark_sent_out_of_band(chunk);
         assert!(player.set_observer_gamemode(GameMode::Survival));
-        self.world.add_arriving_player(&player);
-        self.world.pair_new_player_with_tracked_entities(&player);
+        world.add_arriving_player(&player);
+        world.pair_new_player_with_tracked_entities(&player);
         Ok(Bot { player, peer })
     }
 
@@ -104,6 +108,7 @@ struct Observed {
     selected: Vec<i32>,
     corrections: Vec<atoll_wire::PositionSync>,
     sounds: Vec<String>,
+    spawned: Vec<i32>,
     glow: Vec<(i32, bool)>,
     cooldowns: Vec<i32>,
     removed: Vec<i32>,
@@ -194,6 +199,7 @@ impl Bot {
                 let mut packet = frame.as_slice();
                 match PacketId(atoll_wire::read_varint(&mut packet)?) {
                     client::PLAYER_COMBAT_KILL => observed.killed = true,
+                    client::ADD_ENTITY => observed.spawned.push(atoll_wire::read_varint(&mut packet)?),
                     client::CONTAINER_CLOSE => observed.closed.push(atoll_wire::read_varint(&mut packet)?),
                     client::SET_HELD_SLOT => observed.selected.push(atoll_wire::read_varint(&mut packet)?),
                     client::SET_ENTITY_DATA => {

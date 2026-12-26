@@ -1,6 +1,117 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hiding_survives_late_pairing_and_a_real_respawn_until_reveal() -> Result {
+    let f = Fixture::new().await?;
+    f.world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        info.spawn_x = 4;
+        info.spawn_z = 4;
+        info
+    });
+    let mut body = f.bot(4.)?;
+    let entity = body.player.entity_id();
+    let player = body.id();
+    let hide = |hidden| PlayerAction::Hide {
+        player,
+        viewer: None,
+        hidden,
+    };
+    f.apply(hide(true));
+    let mut late = f.bot(5.)?;
+    assert!(!late.read().await?.spawned.contains(&entity));
+    assert!(
+        !f.world
+            .entity_tracker
+            .get_tracked_entity(entity)
+            .ok_or("tracker")?
+            .is_seen_by(&late.id())
+    );
+    body.player.kill();
+    assert!(body.read().await?.killed);
+    body.click_respawn(&f.server).await?;
+    assert_eq!(body.player.entity_id(), entity);
+    let paired = f
+        .world
+        .entity_tracker
+        .get_tracked_entity(entity)
+        .ok_or("tracker after respawn")?;
+    assert!(!paired.is_seen_by(&late.id()));
+    assert!(!late.read().await?.spawned.contains(&entity));
+    f.apply(hide(false));
+    assert!(paired.is_seen_by(&late.id()));
+    assert!(late.read().await?.spawned.contains(&entity));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_matches_on_one_server_keep_damage_and_hiding_separate() -> Result {
+    let f = Fixture::new().await?;
+    let other =
+        f.server
+            .try_create_world_with_seed("other".into(), f.world.dimension.clone(), None)?;
+    assert_ne!(other.uuid, f.world.uuid);
+    other
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+    let second = Arc::new(GamePlayers::default());
+    second.install(&other, Arc::default());
+    assert!(second.tick(&other, Some((1, 0))).is_empty());
+    let mut a = f.bot(4.)?;
+    let b = f.bot(5.)?;
+    let mut c = f.bot_in(&other, 4.)?;
+    let d = f.bot_in(&other, 5.)?;
+    for (game, world, attacker, victim) in [(&f.game, &f.world, &a, &b), (&second, &other, &c, &d)]
+    {
+        for (player, team) in [(attacker.id(), 1), (victim.id(), 2)] {
+            assert!(game.apply(world, PlayerAction::Side { player, team }));
+        }
+    }
+    f.apply(PlayerAction::Allow {
+        from: 1,
+        to: 2,
+        damage: false,
+    });
+    let hit = |source: &Bot, target: &Bot| {
+        target.player.damage_with_context(
+            target.player.as_ref(),
+            2.,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(source.player.as_ref()),
+            Some(source.player.as_ref()),
+        )
+    };
+    assert!(!hit(&a, &b));
+    assert!(hit(&c, &d));
+    assert_eq!(b.player.living_entity.health.load(), 20.);
+    assert_eq!(d.player.living_entity.health.load(), 18.);
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    assert!(matches!(second.tick(&other, Some((1, 0))).as_slice(),
+        [MatchInput::Hit { player, attacker: Some(source), .. }] if *player == d.id() && *source == c.id()));
+    assert!(a.read().await?.spawned.contains(&b.player.entity_id()));
+    assert!(c.read().await?.spawned.contains(&d.player.entity_id()));
+    let hide = |player| PlayerAction::Hide {
+        player,
+        viewer: None,
+        hidden: true,
+    };
+    assert!(!f.game.apply(&f.world, hide(d.id())));
+    f.apply(hide(b.id()));
+    assert!(a.read().await?.removed.contains(&b.player.entity_id()));
+    assert!(c.read().await?.removed.is_empty());
+    assert!(second.apply(&other, hide(d.id())));
+    f.game.clear(&f.world, None);
+    assert!(a.read().await?.spawned.contains(&b.player.entity_id()));
+    assert!(c.read().await?.removed.contains(&d.player.entity_id()));
+    assert!(!second.visible_to(&d.player, &c.player));
+    second.clear(&other, None);
+    assert!(c.read().await?.spawned.contains(&d.player.entity_id()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn arrows_pass_through_only_the_bodies_hidden_from_the_shooter() -> Result {
     use pumpkin_core::entity::{
         Entity, EntityBase,
