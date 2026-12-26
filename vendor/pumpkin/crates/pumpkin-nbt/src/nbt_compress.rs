@@ -113,6 +113,26 @@ mod tests {
         }
     }
 
+    /// Only that text is lost, and the document still has its end.
+    #[test]
+    fn a_text_that_is_too_long_is_stored_empty() {
+        let mut compound = NbtCompound::new();
+        compound.put_string("fits", "x".repeat(65_535));
+        compound.put_string("long", "x".repeat(65_536));
+        let mut nested = NbtCompound::new();
+        nested.put_string("page", "\u{e9}".repeat(40_000));
+        nested.put_int("after", 7);
+        compound.put_compound("book", nested);
+
+        let bytes = write_gzip_compound_tag_to_bytes(compound).unwrap();
+        let read = read_gzip_compound_tag(Cursor::new(bytes)).unwrap();
+        assert_eq!(read.get_string("fits").map(str::len), Some(65_535));
+        assert_eq!(read.get_string("long"), Some(""));
+        let book = read.get_compound("book").unwrap();
+        assert_eq!(book.get_string("page"), Some(""));
+        assert_eq!(book.get_int("after"), Some(7));
+    }
+
     #[test]
     fn gzip_convenience_methods() {
         // Create a test compound
