@@ -431,7 +431,8 @@ pub(super) fn play(
                 limit: Some(format!("ticks: {TICKS}")),
             });
         }
-        for bot in &bots {
+        for bot in &mut bots {
+            bot.auto_respawn();
             bot.snapshot(&mut game);
         }
         game.tick();

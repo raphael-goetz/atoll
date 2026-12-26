@@ -113,11 +113,22 @@ impl Bot {
     }
 
     pub(super) fn held(&self) -> bool {
-        self.body.held || self.body.down
+        self.body.held || self.body.down || self.body.health <= 0.
     }
 
     fn active(&self) -> bool {
-        self.body.watching.is_none() && !self.body.down
+        self.body.watching.is_none() && !self.body.down && self.body.health > 0.
+    }
+
+    // Let the hit and down callbacks see a real death before the scripted
+    // client presses Respawn. An intercepted body is alive at one point.
+    pub(super) fn auto_respawn(&mut self) {
+        if self.body.health <= 0. {
+            self.body.health = self.body.maximum;
+            self.at = Self::SPAWN;
+            self.body.look = Body::default().look;
+            self.goal = None;
+        }
     }
 
     fn watch(&mut self, enabled: bool) {
@@ -187,6 +198,7 @@ impl Arena {
                         bot.body.hidden_from.remove(&viewer);
                     }
                     if only.is_none_or(|id| id == bot.uuid) {
+                        bot.auto_respawn();
                         bot.watch(false);
                         let mut bars = Default::default();
                         if matches!(effect, Effect::RoundEnded) {
@@ -372,7 +384,7 @@ impl Arena {
             body.health -= 1.0;
             if body.health <= 0.0 {
                 body.down = self.intercept;
-                body.health = if self.intercept { 1.0 } else { body.maximum };
+                body.health = if self.intercept { 1.0 } else { 0.0 };
                 inputs.push(MatchInput::Down { player, attacker });
                 break;
             }
@@ -777,6 +789,29 @@ mod tests {
     }
 
     #[test]
+    fn a_real_down_stays_dead_through_input_delivery_then_the_bot_respawns() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        bots[0].at = [8., 65., 4.];
+        bots[0].body.health = 1.;
+        bots[0].body.maximum = 12.;
+        bots[1].chosen = true;
+        let mut inputs = Vec::new();
+        let arena = Arena::default();
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(bots[0].body.health, 0.);
+        assert!(!bots[0].active() && !bots[0].body.down);
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert!(matches!(
+            inputs.as_slice(),
+            [MatchInput::Hit { .. }, MatchInput::Down { .. }]
+        ));
+        bots[0].auto_respawn();
+        assert_eq!(bots[0].body.health, 12.);
+        assert_eq!(bots[0].at, Bot::SPAWN);
+        assert!(bots[0].active());
+    }
+
+    #[test]
     fn only_a_chosen_active_opponent_can_down_the_target() {
         let mut bots = [Bot::new(0), Bot::new(1), Bot::new(2)];
         let player = bots[0].uuid;
@@ -850,6 +885,9 @@ mod tests {
             ]
         );
         assert!(!bots[0].active());
+        bots[0].auto_respawn();
+        assert!(bots[0].body.down);
+        assert_eq!(bots[0].body.health, 1.);
         arena.update(
             &mut bots,
             2,
