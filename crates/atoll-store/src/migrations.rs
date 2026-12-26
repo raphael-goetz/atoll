@@ -36,8 +36,8 @@ pub enum Reversibility {
     RequiresRestore,
 }
 
-/// One batch of work. Return the cursor for the next batch, or `None` when
-/// the migration is complete. A batch must be deterministic for a given
+/// One batch of work. Return a non-null cursor for the next batch, or `None`
+/// when the migration is complete. A batch must be deterministic for a given
 /// cursor and stay small enough for one transaction.
 pub type Batch = fn(&mut WriteTx, Option<Value>) -> Result<Option<Value>>;
 
@@ -189,6 +189,10 @@ impl Store {
                 return Ok(true);
             }
             let cursor = (step.batch)(writer, previous.and_then(|p| p.cursor))?;
+            // JSON cannot distinguish Some(Null) from None on the next open.
+            if cursor == Some(Value::Null) {
+                return Err(Error::Corrupt("migration returned a null cursor"));
+            }
             let done = cursor.is_none();
             let progress = Progress {
                 done,

@@ -588,6 +588,27 @@ fn rollback_accepts_only_the_declared_previous_plan() -> TestResult {
 }
 
 #[test]
+fn an_unreadable_progress_cursor_aborts_its_batch() -> TestResult {
+    let (_dir, store) = seeded()?;
+    let before = store.read(|tx| tx.scan(ROWS))?;
+    let invalid = StoreMigration {
+        batch: |tx, cursor| {
+            batch(tx, cursor)?;
+            Ok(Some(Value::Null))
+        },
+        ..STEP
+    };
+    assert!(matches!(
+        store.run_migrations(&[invalid]),
+        Err(Error::Corrupt("migration returned a null cursor"))
+    ));
+    assert_eq!(store.read(|tx| tx.scan(ROWS))?, before);
+    assert!(store.run_migrations(&[])?.is_empty());
+    assert_eq!(store.run_migrations(&[STEP])?, [STEP.id]);
+    Ok(())
+}
+
+#[test]
 fn concurrent_migrators_cannot_replay_a_finished_batch() -> TestResult {
     let (_dir, store) = seeded()?;
     let start = std::sync::Barrier::new(2);
