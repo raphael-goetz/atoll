@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use atoll_ops::{
     Context, Preview, PrincipalKind, Risk,
@@ -29,6 +33,18 @@ struct Hold {
     released: bool,
 }
 
+// Only exceptions actually consulted or granted by an owner belong to this
+// decision. Use a sequence because a JSON object cannot have tuple keys.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Decisions(Vec<(RecordKey, Hold)>);
+
+#[derive(Default)]
+struct Tracking {
+    touched: RefCell<BTreeSet<RecordKey>>,
+    replay: bool,
+    account_only: bool,
+}
+
 impl Hold {
     fn active(&self, now: Timestamp) -> bool {
         !self.released && self.exception.until.is_none_or(|end| now < end)
@@ -53,6 +69,7 @@ pub struct Retention {
     /// Evaluation instant. A deadline equal to this instant has expired.
     pub now: Timestamp,
     holds: BTreeMap<RecordKey, Hold>,
+    tracking: Option<Tracking>,
 }
 
 fn key(record: &impl Serialize) -> Result<BlobId, ApiError> {
@@ -82,7 +99,62 @@ impl Retention {
             policy: policy(tx)?.1,
             now,
             holds,
+            tracking: None,
         })
+    }
+
+    pub(super) fn record_holds(&mut self) {
+        self.tracking = Some(Tracking::default());
+    }
+
+    pub(super) fn decisions(&self, tx: &impl ReadTransaction) -> Result<Decisions, ApiError> {
+        let mut decisions = Vec::new();
+        let tracking = self.tracking.as_ref().ok_or_else(unavailable)?;
+        for key in tracking.touched.borrow().iter() {
+            if let Some(record) = tx.get(HOLDS, key)? {
+                decisions.push((key.clone(), record.value));
+            }
+        }
+        Ok(Decisions(decisions))
+    }
+
+    pub(super) fn replay(
+        tx: &impl ReadTransaction,
+        now: Timestamp,
+        policy: Policy,
+        decisions: Decisions,
+        account_only: bool,
+    ) -> Result<Self, ApiError> {
+        let mut limits = Self::load(tx, now)?;
+        limits.policy = policy;
+        // An older copy can contain a hold released before erasure. Evaluate
+        // the newer decisions, and only write back keys an owner recognizes.
+        for hold in limits.holds.values_mut() {
+            hold.released = true;
+        }
+        limits.holds.extend(decisions.0);
+        limits.tracking = Some(Tracking {
+            replay: true,
+            account_only,
+            ..Tracking::default()
+        });
+        Ok(limits)
+    }
+
+    pub(super) fn account_only(&self) -> bool {
+        self.tracking.as_ref().is_some_and(|t| t.account_only)
+    }
+
+    pub(super) fn restore_holds(self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        let tracking = self.tracking.ok_or_else(unavailable)?;
+        for index in tracking.touched.into_inner() {
+            if let Some(hold) = self.holds.get(&index).filter(|h| h.active(self.now)) {
+                tx.put(HOLDS, &index, hold, None)?;
+            } else {
+                tx.delete(HOLDS, &index, None)?;
+            }
+        }
+        Ok(())
     }
 
     /// Exclusive lower bound for exportable records of a given class.
@@ -101,16 +173,18 @@ impl Retention {
         if self.holds.is_empty() {
             return Ok(Disposition::Ordinary);
         }
-        Ok(
-            match self
-                .holds
-                .get(&(source.to_owned(), key(record)?.to_string()))
-            {
-                Some(hold) if hold.active(self.now) => Disposition::Protected,
-                Some(_) => Disposition::Purge,
-                None => Disposition::Ordinary,
-            },
-        )
+        let index = (source.to_owned(), key(record)?.to_string());
+        let Some(hold) = self.holds.get(&index) else {
+            return Ok(Disposition::Ordinary);
+        };
+        if let Some(tracking) = &self.tracking {
+            tracking.touched.borrow_mut().insert(index);
+        }
+        Ok(if hold.active(self.now) {
+            Disposition::Protected
+        } else {
+            Disposition::Purge
+        })
     }
 
     pub(super) fn grounds(
@@ -137,6 +211,9 @@ impl Retention {
             let index = (source.to_owned(), key(record)?.to_string());
             if self.holds.contains_key(&index) {
                 tx.delete(HOLDS, &index, None)?;
+                if let Some(tracking) = &self.tracking {
+                    tracking.touched.borrow_mut().remove(&index);
+                }
             }
         }
         Ok(())
@@ -157,6 +234,20 @@ impl Retention {
             return Err(invalid("Invalid exception deadline"));
         }
         let key = (source.to_owned(), key(record)?.to_string());
+        if let Some(tracking) = &self.tracking {
+            if !tracking.replay {
+                tracking.touched.borrow_mut().insert(key.clone());
+            } else if self
+                .holds
+                .get(&key)
+                .is_some_and(|hold| !hold.active(self.now))
+                && tracking.touched.borrow_mut().remove(&key)
+            {
+                // This copy may still have an open restriction or case.
+                // Its owner must be able to record a fresh enforcement hold.
+                tx.delete(HOLDS, &key, None)?;
+            }
+        }
         if let Some(existing) = tx.get(HOLDS, &key)? {
             let current = &existing.value.exception;
             if existing.value.active(self.now)
@@ -332,7 +423,8 @@ impl Registry {
     pub(super) fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
         // Exclusive writer fences concurrent schedulers and policy updates.
         let ran = store.write(|tx| {
-            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
+            let cleanup = tx.get(super::replay::CLEANUP, &())?.is_some();
+            if !cleanup && tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
                 return Ok(false);
             }
             let limits = Retention::load(tx, now)?;

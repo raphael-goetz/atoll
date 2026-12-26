@@ -45,7 +45,10 @@ pub(super) fn source() -> Source {
                 ],
             )
         },
-        erase: |tx, who, _, _| {
+        erase: |tx, who, limits, _| {
+            if limits.account_only() {
+                return Ok(());
+            }
             let names = players::known_names(tx, who.subject)?;
             rounds::erase(
                 tx,

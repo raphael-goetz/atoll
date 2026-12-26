@@ -41,6 +41,54 @@ pub(crate) fn resolve_target(
     Ok((subject, account))
 }
 
+// Never infer consent to erase an account from a link in an old snapshot.
+// The same verified game identity can have an earlier reference, for example
+// after returning between two erasures.
+pub(crate) fn restored_player(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    matches_player: impl Fn(PlayerId) -> bool,
+    matches_reference: impl Fn(PlayerRef) -> bool,
+) -> Result<Option<(Subject, PlayerRef)>, ApiError> {
+    let mut matched = None;
+    tx.visit_group(REFERENCES, &network, |reference, row| {
+        let player = row.value;
+        if matches_player(player) {
+            let subject = Subject { network, player };
+            if matched.replace((subject, reference)).is_some()
+                || tx
+                    .get(PROFILES, &subject)?
+                    .is_none_or(|p| p.value.reference != reference)
+            {
+                return Err(conflict("Inconsistent restored player directory").into());
+            }
+        } else if matches_reference(reference) {
+            return Err(conflict("Inconsistent restored player reference").into());
+        }
+        Ok(())
+    })?;
+    Ok(matched)
+}
+
+// Older owner APIs require two player selectors even for staff attribution.
+// Supply fresh, unassigned selectors for the account-only pass. Never borrow
+// another profile, including the account's previous linked character.
+pub(crate) fn absent_player(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<(Subject, PlayerRef), ApiError> {
+    let subject = Subject {
+        network,
+        player: PlayerId(uuid::Uuid::from_bytes(super::random()?)),
+    };
+    let reference = PlayerRef::generate();
+    if tx.get(PROFILES, &subject)?.is_some() || tx.get(REFERENCES, &(network, reference))?.is_some()
+    {
+        return Err(conflict("Restored player selector already in use"));
+    }
+    Ok((subject, reference))
+}
+
 /// Select eligible data with an optional history cutoff and the current time.
 pub type Export =
     fn(&Snapshot, Subject, Option<Timestamp>, Timestamp) -> Result<Option<Value>, ApiError>;
@@ -294,6 +342,23 @@ pub(crate) fn retain(
 }
 
 pub(crate) fn erase_account_challenges(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    tx.delete(STAFF_CODES, &id, None)?;
+    // The restored account might still be bound to a different character.
+    // Unlink that one credential without deleting the character or its data.
+    if let Some(link) = tx.get(STAFF_LINKS, &id)? {
+        let (subject, generation) = link.value;
+        let links = super::links::accounts(tx, subject)?;
+        let verified = links.iter().find(|l| l.generation == generation);
+        if verified
+            .map(|l| super::links::verified_account(tx, subject, l))
+            .transpose()?
+            .flatten()
+            != Some(id)
+        {
+            return Err(conflict("Inconsistent restored account link"));
+        }
+        super::links::unlink(tx, subject, super::links::LOCAL_PROVIDER)?;
+    }
     let mut matches = Vec::new();
     tx.visit(PENDING, |subject, row| {
         if super::links::refers_to(&row.value, id) {

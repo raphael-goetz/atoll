@@ -14,6 +14,7 @@ use atoll_ops::{
 };
 use atoll_store::{
     BlobId, BlobStore, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
+    backup::{Erasure, FILE_ERASURES, REPLAY},
 };
 use atoll_types::{ApiError, Timestamp, TokenId, players::PlayerRef};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -25,8 +26,14 @@ use super::{Retention, Source, Target, retention, target, unavailable};
 use crate::{conflict, forbidden};
 
 const FILES: Table<JobId, Files> = Table::new("privacy.files", 1);
-const BACKUPS: Table<JobId, BackupExpiry> = Table::new("privacy.backup_expiry", 1);
-pub(super) const TABLES: &[&str] = &[FILES.name, BACKUPS.name];
+pub(super) const BACKUPS: Table<JobId, Erasure> = Table::new("privacy.backup_expiry", 1);
+pub(super) const TABLES: &[&str] = &[
+    FILES.name,
+    BACKUPS.name,
+    REPLAY.name,
+    FILE_ERASURES.name,
+    super::replay::CLEANUP.name,
+];
 
 #[derive(Serialize, Deserialize)]
 struct Files {
@@ -298,31 +305,16 @@ pub(super) fn restrict_lifetime(tx: &mut WriteTx, hours: u32) -> Result<(), ApiE
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-struct BackupExpiry {
-    // Match a pre-erasure backup's random reference without recreating a directory.
-    subject: BlobId,
-    erased_at: Timestamp,
-    expire_at: Timestamp,
-}
-
 pub(super) fn schedule_backup_expiry(
     tx: &mut WriteTx,
-    who: Target,
     job: JobId,
-    limits: &Retention,
+    entry: &Erasure,
 ) -> Result<(), ApiError> {
-    let expire_at = limits
-        .now
-        .checked_add(retention::days(limits.policy.backups))
-        .ok_or_else(unavailable)?;
-    let entry = BackupExpiry {
-        subject: BlobId::digest(who.reference.to_string().as_bytes()),
-        erased_at: limits.now,
-        expire_at,
-    };
-    tx.put(BACKUPS, &job, &entry, Some(0))?;
-    tx.append("privacy.backup.expire", (job, limits.now, expire_at))?;
+    tx.put(BACKUPS, &job, entry, Some(0))?;
+    tx.append(
+        "privacy.backup.expire",
+        (job, entry.erased_at, entry.expire_at),
+    )?;
     Ok(())
 }
 
@@ -351,7 +343,7 @@ fn expired(
     for (job, erased_at) in due {
         // Never forget a deadline while older generations are still there,
         // such as in a repository that cannot be reached.
-        if atoll_ops::backups::erasure_expired(tx, erased_at)? {
+        if atoll_ops::backups::erasure_settled(tx, &job.to_string(), erased_at)? {
             backups.push(job);
         }
     }
@@ -481,8 +473,9 @@ mod tests {
         let now = Timestamp::now();
         let ago = |days: u32| now.checked_sub(retention::days(days)).unwrap();
         let job = JobId::generate();
-        let row = BackupExpiry {
-            subject: BlobId::digest(b"fixture"),
+        let row = Erasure {
+            replay: None,
+            generations: None,
             erased_at: ago(31),
             expire_at: ago(1),
         };

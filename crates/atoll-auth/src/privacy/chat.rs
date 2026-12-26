@@ -17,6 +17,9 @@ pub(super) fn source() -> Source {
         export: |_, _, _| Ok(None),
         redact: |_, rows| project_rows(rows, &[]),
         erase: |tx, who, limits, _| {
+            if limits.account_only() {
+                return Ok(());
+            }
             owner::erase(tx, who.subject.network, who.reference, limits.now)
         },
         preview: |tx, limits| owner::preview(tx, limits.now),

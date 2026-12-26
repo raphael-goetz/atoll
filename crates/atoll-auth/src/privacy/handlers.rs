@@ -58,7 +58,12 @@ pub(super) fn builtins() -> Vec<Source> {
                 )?;
                 Ok(sections)
             },
-            erase: |tx, who, _, _| PrivacyRegistry::default().erase(tx, who.subject),
+            erase: |tx, who, limits, _| {
+                if limits.account_only() {
+                    return Ok(());
+                }
+                PrivacyRegistry::default().erase(tx, who.subject)
+            },
             preview: |tx, limits| {
                 players::privacy::preview(tx, limits.cutoff(limits.policy.history)?, limits.now)
             },
@@ -168,7 +173,10 @@ pub(super) fn builtins() -> Vec<Source> {
                 )?;
                 Ok(data)
             },
-            erase: |tx, who, _, _| {
+            erase: |tx, who, limits, _| {
+                if limits.account_only() {
+                    return Ok(());
+                }
                 atoll_social::privacy::erase(tx, who.subject.network, who.reference)
             },
             preview: |tx, limits| atoll_social::privacy::preview(tx, limits.now),

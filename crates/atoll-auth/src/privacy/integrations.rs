@@ -36,7 +36,10 @@ pub(super) fn annotations() -> Source {
                 ],
             )
         },
-        erase: |tx, who, _, _| {
+        erase: |tx, who, limits, _| {
+            if limits.account_only() {
+                return Ok(());
+            }
             assist::erase(tx, who.subject.network, who.reference)?;
             Ok(())
         },

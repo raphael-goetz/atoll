@@ -13,6 +13,7 @@ mod edits;
 mod files;
 mod handlers;
 mod integrations;
+mod replay;
 mod results;
 mod retention;
 mod sanctions;
@@ -305,14 +306,13 @@ impl privacy::Service for Engine {
     ) -> Result<(), ApiError> {
         let job = ctx.service::<JobRef>()?.job_id;
         let who = target(tx, ctx, input, erase)?;
-        let limits = Retention::load(tx, Timestamp::now())?;
+        let mut limits = Retention::load(tx, Timestamp::now())?;
         if erase {
             // Discovery is resumable. All irreversible effects share this fenced
             // transaction with the receipt, so no partial erasure can commit.
-            for source in &self.0.sources {
-                (source.erase)(tx, who, &limits, job)?;
-            }
-            files::schedule_backup_expiry(tx, who, job, &limits)?;
+            limits.record_holds();
+            self.0.erase(tx, who, &limits, job).map_err(|(_, e)| e)?;
+            replay::record(&self.0, store(ctx)?, tx, who, job, &limits, input.reason)?;
         } else {
             files::publish(store(ctx)?, tx, job, ready, &limits)?;
         }
