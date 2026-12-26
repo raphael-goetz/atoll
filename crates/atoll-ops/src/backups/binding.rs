@@ -217,6 +217,55 @@ mod tests {
     use super::*;
     use atoll_store::backup::RecoveryKey;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_transaction_uses_only_the_prepared_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path().join("data")).unwrap();
+        let key = RecoveryKey::generate().unwrap();
+        let path = root.path().join("old");
+        let repo = Repository::init(&path, &key.recipient()).unwrap();
+        let config = BackupConfig {
+            repository: path.to_str().unwrap().into(),
+            recipient: key.recipient().to_string(),
+            interval_minutes: 15,
+            retention: Retention::default(),
+            enabled: true,
+        };
+        store
+            .write(|tx| {
+                let revision = tx.put(CONFIG, &(), &config, None)?;
+                bind(tx, &config, revision, repo.id(), false)?;
+                Ok(())
+            })
+            .unwrap();
+        let next = root.path().join("next");
+        let input = BackupConfig {
+            repository: next.to_str().unwrap().into(),
+            ..config.clone()
+        };
+        let ctx = Context::local().with_service(Staged::read(&input, Some(&config)));
+        // A filesystem lookup now would make this look like the old repository.
+        std::os::unix::fs::symlink(&path, &next).unwrap();
+        store
+            .write(|tx| {
+                let preview = Configure.preview(&ctx, &input, tx)?;
+                assert!(
+                    preview
+                        .impact
+                        .approvals
+                        .iter()
+                        .any(|a| a == "ops.production")
+                );
+                Configure.apply(&ctx, input, tx)?;
+                Ok(())
+            })
+            .unwrap();
+        // Activation outside the transaction still refuses the changed path.
+        assert!(activate(&store).is_err());
+        assert_eq!(Repository::open(path).unwrap().id(), repo.id());
+    }
+
     #[test]
     fn only_the_current_worker_can_acknowledge_an_erasure() {
         let root = tempfile::tempdir().unwrap();

@@ -642,6 +642,8 @@ impl Operation for Configure {
 /// the store's only write transaction.
 struct Staged {
     path: String,
+    previous_path: Option<String>,
+    moved: bool,
     id: Option<String>,
     create: bool,
     inventory: Result<Inventory, ApiError>,
@@ -658,8 +660,9 @@ impl Staged {
             repo.check(&config.recipient.parse()?, repo.id())?;
             Ok(repo)
         });
-        let missing = matches!(opened, Err(BackupError::NotARepository))
-            && current.is_some_and(|c| same_directory(&c.repository, repository));
+        let moved = current.is_some_and(|c| !same_directory(&c.repository, repository));
+        let missing =
+            matches!(opened, Err(BackupError::NotARepository)) && current.is_some() && !moved;
         let id = opened.as_ref().ok().and_then(|r| r.id().map(str::to_owned));
         let create = matches!(opened, Err(BackupError::NotARepository)) && !missing;
         let inventory = match opened {
@@ -676,6 +679,8 @@ impl Staged {
         };
         Self {
             path: repository.into(),
+            previous_path: current.map(|c| c.repository.clone()),
+            moved,
             id,
             create,
             inventory,
@@ -734,7 +739,9 @@ fn with_staged<T>(
             &read
         }
     };
-    if staged.path != config.repository {
+    if staged.path != config.repository
+        || staged.previous_path.as_deref() != current.as_ref().map(|c| c.repository.as_str())
+    {
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The backup destination changed. Plan again",
@@ -744,7 +751,8 @@ fn with_staged<T>(
         return Err(not_mounted(&config.repository));
     }
     if !staged.missing
-        && current.is_some_and(|c| same_directory(&c.repository, &config.repository))
+        && current.is_some()
+        && !staged.moved
         && let Some(target) = binding::current(state)?
         && staged.id.as_ref() != Some(&target.id)
     {
@@ -796,8 +804,11 @@ impl Mutation for Configure {
         input: &BackupConfig,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let store = store(ctx)?;
-        validate(input, store.data_dir())?;
+        // Apply already resolved and validated both paths in prepare.
+        // An ordinary plan runs in a read transaction without staging.
+        if ctx.service::<Staged>().is_err() {
+            validate(input, store(ctx)?.data_dir())?;
+        }
         let current = state.get(CONFIG, &())?;
         let target = binding::current(state)?;
         let mut warnings =
@@ -811,17 +822,20 @@ impl Mutation for Configure {
             );
         }
         let unchanged = same_policy(current.as_ref().map(|row| &row.value), input);
-        let (candidate, create, plan, missing) = with_staged(ctx, state, input, |staged| {
+        let (candidate, create, plan, missing, moved) = with_staged(ctx, state, input, |staged| {
             let plan = if staged.missing && unchanged && !input.enabled {
                 Inventory::default().plan(&input.retention, None)
             } else {
                 staged.plan(state, input)?
             };
-            Ok((staged.id.clone(), staged.create, plan, staged.missing))
+            Ok((
+                staged.id.clone(),
+                staged.create,
+                plan,
+                staged.missing,
+                staged.moved,
+            ))
         })?;
-        let moved = current
-            .as_ref()
-            .is_some_and(|row| !same_directory(&row.value.repository, &input.repository));
         if let Some(old) = current
             .as_ref()
             .map(|row| &row.value.repository)
@@ -920,10 +934,7 @@ impl Mutation for Configure {
             staged.id.as_deref()
         };
         let previous = tx.get(CONFIG, &())?;
-        let moved = old.as_ref().is_none_or(|t| id != Some(&t.id))
-            || previous
-                .as_ref()
-                .is_some_and(|row| !same_directory(&row.value.repository, &input.repository));
+        let moved = staged.moved || old.as_ref().is_none_or(|t| id != Some(&t.id));
         let revision = tx.put(CONFIG, &(), &input, None)?;
         binding::bind(tx, &input, revision, id, staged.create)?;
         let mut state = tx
