@@ -19,7 +19,7 @@ use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_control::{HealthSample, Instance, Phase};
 use atoll_node::{Agent, Error};
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{ErrorCode, NetworkId, OperationId, Scope, Timestamp};
 use atoll_world::MapId;
 use serde_json::{Value, json};
@@ -598,6 +598,7 @@ async fn acceptance() -> Result {
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
     slow_transfer(&host, &store, &mut agent, &hold, (network, &reference)).await?;
+    dev_faults(&host, &store, &mut agent, network, runtime, configuration).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
@@ -619,6 +620,120 @@ async fn acceptance() -> Result {
         matches!(agent.tick().await, Err(Error::Control(e)) if e.code == ErrorCode::Unauthorized)
     );
     service.abort();
+    Ok(())
+}
+
+// The lobby keeps its process and lease while another assignment cannot
+// receive a command, and while a malformed resolved template fails to start.
+async fn dev_faults(
+    lobby: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    network: NetworkId,
+    runtime: BlobId,
+    configuration: BlobId,
+) -> Result {
+    let owner = &lobby.owner;
+    let sibling = lobby
+        .instances()
+        .await?
+        .into_iter()
+        .find(|i| i.phase == Phase::Ready)
+        .ok_or("no serving lobby")?;
+    let path = lobby.dir(&sibling);
+    let pid = status(&path)?["pid"].clone();
+    let template = change(
+        owner,
+        "template.create",
+        json!({"network_id":network,"name":"workshop"}),
+    )
+    .await?;
+    change(owner, "template.publish", json!({
+        "network_id":network,"template_id":template["id"],
+        "manifest":{"runtime_digest":runtime,"configuration":configuration,"protocol":779,
+            "distro":"dev","capacity":{"players":4},
+            "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
+    })).await?;
+    let create = |name: &str| {
+        change(
+            owner,
+            "group.create",
+            json!({
+                "network_id":network,"name":name,"environment":"dev","kind":"dev","template_id":template["id"],"revision":1
+            }),
+        )
+    };
+    let group = create("workshop").await?;
+    let mut dev = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: lobby.root.clone(),
+    };
+    let ready = dev
+        .until(agent, |items| {
+            items
+                .iter()
+                .any(|i| i.phase == Phase::Ready && i.runtime.is_some())
+        })
+        .await?;
+    let a = &ready[0].assignment;
+    let command = dev.dir(&ready[0]).join("dev.json");
+    fs::create_dir(&command)?;
+    let mut target = dev.group.clone();
+    target["instance_id"] = json!(a.id);
+    target["generation"] = json!(a.generation);
+    change(owner, "dev.profile.stop", target.clone()).await?;
+    agent.tick().await?;
+    agent.heartbeat().await?;
+    assert_eq!(status(&path)?["pid"], pid);
+    assert!(command.is_dir());
+    fs::remove_dir(&command)?;
+    dev.until(agent, |items| {
+        items[0]
+            .runtime
+            .as_ref()
+            .and_then(|r| r.dev.as_ref())
+            .is_some_and(|r| r.sequence == 1)
+    })
+    .await?;
+    change(owner, "instance.drain", target).await?;
+    dev.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+
+    let next = create("bad-map").await?;
+    dev.group["group_id"] = next["id"].clone();
+    // Simulate control written by a version which validated before binding
+    // the map. A new publication with this combination is refused.
+    const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+    let id = template["id"].as_str().ok_or("missing template")?;
+    store.write(|tx| {
+        let mut state = tx
+            .get(DESIRED, &network)?
+            .ok_or_else(|| std::io::Error::other("missing network"))?
+            .value;
+        state["templates"][id]["revisions"]["1"]["map"] = json!(runtime);
+        tx.put(DESIRED, &network, &state, None)?;
+        Ok(())
+    })?;
+    let failed = dev
+        .until(agent, |items| items[0].phase == Phase::Failed)
+        .await?;
+    assert_eq!(
+        failed[0].transitions.last().map(|t| t.reason.as_str()),
+        Some("invalid_manifest")
+    );
+    agent.tick().await?;
+    agent.heartbeat().await?;
+    assert_eq!(status(&path)?["pid"], pid);
+    assert!(
+        lobby
+            .instances()
+            .await?
+            .iter()
+            .any(|i| i.assignment.id == sibling.assignment.id
+                && i.serving_runtime(Timestamp::now()).is_some())
+    );
     Ok(())
 }
 

@@ -66,7 +66,7 @@ fn settings() -> io::Result<u16> {
         .map_err(|_| io::Error::other("invalid instance configuration"))?;
     let server = &config["server"];
     #[cfg(target_os = "linux")]
-    if server["distro"].as_str() == Some("dev") {
+    if server["distro"].as_str() == Some("dev") && launch.map.is_some() {
         probe_isolation()?;
     }
     if server["port"].as_integer() != Some(i64::from(launch.port))
@@ -155,6 +155,12 @@ pub(super) async fn server() -> io::Result<()> {
         ..Default::default()
     };
     report.metrics.tick_count = 2;
+    if link.requirements().development {
+        report.dev = Some(atoll_control::DevReport::default());
+        report
+            .capabilities
+            .insert(atoll_control::DEV_CAPABILITY.into());
+    }
     // Let the harness hold either prerequisite independently.
     while Path::new("defer-bind").try_exists()? {
         link.report(&report).await?;
@@ -190,6 +196,12 @@ pub(super) async fn server() -> io::Result<()> {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     return Err(error);
+                }
+                if let Some(command) = link.take_dev_command()
+                    && let Some(dev) = &mut report.dev
+                {
+                    dev.sequence = command.sequence;
+                    dev.accepted = true;
                 }
                 if link.draining() {
                     fs::File::create("term")?.sync_all()?;
