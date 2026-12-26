@@ -1960,6 +1960,16 @@ impl LivingEntity {
         true
     }
 
+    /// Identity of the currently active application. The same token used by
+    /// pairing expires when this effect is removed, replaced or downgraded.
+    /// A host can relinquish its effect without deleting a newer source.
+    pub fn effect_token(&self, effect_type: &'static StatusEffect) -> Option<std::sync::Weak<()>> {
+        let active = self.active_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.get(&effect_type)?;
+        let mut identities = self.pairing_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(Arc::downgrade(identities.entry(effect_type.id).or_default()))
+    }
+
     pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
         let Ok(active) = self.active_effects.try_lock() else {
             return Vec::new();
