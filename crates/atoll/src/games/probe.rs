@@ -102,7 +102,7 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
                 limit: None,
-                timeline: import_warnings(&host, manifest),
+                timeline: import_warnings(&host, &manifest),
             },
             Err(finding) => *finding,
         },
