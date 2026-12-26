@@ -769,8 +769,14 @@ pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
     clicks: Clicks,
-    /// Only players with an inventory waiting for the new base pack.
-    pending: Mutex<BTreeSet<Uuid>>,
+    /// An inventory may be waiting during login, before it appears in the
+    /// server's player list. Never transfer its wait to a later connection.
+    pending: Mutex<BTreeMap<Uuid, PendingRefresh>>,
+}
+
+struct PendingRefresh {
+    connection: Weak<Player>,
+    release: Option<ReleaseId>,
 }
 
 /// A use that passed every check, before its effects.
@@ -823,27 +829,29 @@ impl ItemRuntime {
 
     /// Rebuild custom stacks from the registry. Active IDs become canonical,
     /// retired and unknown IDs become the fallback, malformed stacks stay.
-    fn refresh(&self, player: &Player, sync: bool) -> usize {
+    fn refresh(&self, player: &Arc<Player>, sync: bool) -> usize {
         let Some(active) = self.current() else {
             return 0;
         };
         let inventory = player.inventory();
         let mut changed = 0;
         let mut waiting = false;
-        let server = player.world().server.upgrade();
+        // Login runs before admission. Read the gate from this socket once,
+        // so a confirmation cannot divide one inventory into two revisions.
+        let visible = player.world().server.upgrade().is_some_and(|server| {
+            server.pack_channel.get().is_none()
+                || active.release.is_some_and(|release| {
+                    crate::packs::on_connection(&server, player)
+                        .is_some_and(|gate| gate.base_usable(release))
+                })
+        });
         for slot in 0..inventory.size() {
             let stack = inventory.get_stack(slot);
             let Classified::Custom { identity, .. } = classify(&stack) else {
                 continue;
             };
             let canonical = match active.canonical(identity, &stack) {
-                Some(canonical)
-                    if server.as_ref().is_some_and(|server| {
-                        active.visible(identity.id, server, player.gameprofile.id)
-                    }) =>
-                {
-                    canonical
-                }
+                Some(canonical) if visible || !active.needs_pack(identity.id) => canonical,
                 Some(_) => {
                     // The proxy still has the old pack. Preserve the old look.
                     // The interaction hook independently checks the new gate.
@@ -857,11 +865,17 @@ impl ItemRuntime {
                 changed += 1;
             }
         }
-        if waiting {
+        if waiting || !sync {
             self.pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(player.gameprofile.id);
+                .insert(
+                    player.gameprofile.id,
+                    PendingRefresh {
+                        connection: Arc::downgrade(player),
+                        release: waiting.then_some(active.release).flatten(),
+                    },
+                );
         }
         if sync && changed > 0 {
             player.sync_inventory_to_client();
@@ -876,24 +890,29 @@ impl ItemRuntime {
             return;
         }
         let Some(active) = self.current() else { return };
-        let mut waiting = BTreeSet::new();
-        for uuid in pending {
-            let Some(player) = server.get_player_by_uuid(uuid) else {
+        let mut waiting = BTreeMap::new();
+        for (uuid, entry) in pending {
+            let Some(player) = entry.connection.upgrade().filter(|p| !p.client.closed()) else {
                 continue;
             };
-            if active.release.is_some_and(|release| {
-                crate::packs::current(server, PlayerId(uuid))
-                    .is_some_and(|gate| gate.base_usable(release))
-            }) {
+            if server
+                .get_player_by_uuid(uuid)
+                .is_some_and(|p| Arc::ptr_eq(&p, &player))
+                && entry.release.is_none_or(|release| {
+                    active.release != Some(release)
+                        || crate::packs::on_connection(server, &player)
+                            .is_some_and(|gate| gate.base_usable(release))
+                })
+            {
                 self.refresh(&player, true);
             } else {
-                waiting.insert(uuid);
+                waiting.insert(uuid, entry);
             }
         }
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(waiting);
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        for (uuid, connection) in waiting {
+            pending.entry(uuid).or_insert(connection);
+        }
     }
 
     /// Decide one interaction of the engine hook and report it.
@@ -1307,11 +1326,8 @@ impl RunningEngine {
                 .registry
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = Some(items.0);
-            runtime
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
+            // A login may be between loading its inventory and entering the
+            // player list. Its pending check must survive this boundary.
             let mut refreshed = 0;
             server.for_each_player(|player| refreshed += runtime.refresh(player, true));
             refreshed

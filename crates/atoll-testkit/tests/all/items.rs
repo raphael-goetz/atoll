@@ -409,6 +409,29 @@ async fn items_keep_identity_across_restarts_and_retire_to_the_fallback() -> Res
     let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Keeper")).await?;
     let given = engine.give_item(bot.uuid(), id(1)?, 1).await?;
     received(&mut bot, &given.stack).await?;
+    // CT-003. The same connection keeps the stack through deletion and
+    // rollback. Only the restored definition can grant a use.
+    let (sender, mut events) = mpsc::unbounded_channel();
+    engine.subscribe_items(Arc::new(Recorder(sender)));
+    engine.install_items(registry(&[2], false)?, "en").await?;
+    let slots = engine.inventory(bot.uuid())?;
+    let retired = slots.get(&0).context("deleted item lost")?;
+    let data = retired
+        .component("minecraft:custom_data")
+        .context("missing identity")?;
+    ensure!(data.contains("atoll:inert") && data.contains(&id(1)?.to_string()));
+    received(&mut bot, retired).await?;
+    bot.use_item(0, 1).await?;
+    let used = next(&mut events, ItemActionKind::Use).await?;
+    assert_eq!(used.refused, Some(Refusal::Inert));
+    engine
+        .install_items(registry(&[1, 2], false)?, "en")
+        .await?;
+    received(&mut bot, &given.stack).await?;
+    assert_eq!(engine.inventory(bot.uuid())?.get(&0), Some(&given.stack));
+    bot.use_item(0, 2).await?;
+    let used = next(&mut events, ItemActionKind::Use).await?;
+    assert_eq!((used.item, used.refused), (id(1)?, None));
     engine.shutdown().await?;
 
     // Same release after a restart: same ID and the identical canonical stack.
