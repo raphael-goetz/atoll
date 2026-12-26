@@ -258,8 +258,9 @@ human confirmation. The built-in roles developer and admin have
 `network.write`, so they can approve when they also hold the operation's
 grant.
 
-**An approval opens the operation to every player who can open the menu or
-click the NPC, the reply in its dialogue or the hologram that names it.** It
+**An approval opens the operation to every player who can open the menu, click
+the NPC, the reply in its dialogue or the hologram, or use the piece of
+furniture that names it.** It
 cannot be limited to some players until ranks can set permission nodes.
 
 ```json
@@ -285,7 +286,8 @@ counts the runs of all players of the network. For operations with the grant
 `instance.console` it is normally 10. Both are kept in memory and
 start again with the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
-until it is revoked and holds for every menu, NPC and hologram of the network.
+until it is revoked and holds for every menu, NPC, hologram and piece of
+furniture of the network.
 
 - The operation runs as the principal `menu-actions:<network ID>` in the scope
   of the network, with the one grant that the approval names and no other.

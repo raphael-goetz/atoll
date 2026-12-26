@@ -49,7 +49,8 @@ An operation in a menu does nothing until it is approved. The built-in roles
 `developer` and `admin` can approve, if they also hold the operation's own
 grant. A person has to confirm it.
 
-**The approval holds for every player who can open the menu or click the NPC or hologram.** You cannot
+**The approval holds for every player who can open the menu, click the NPC or
+hologram, or use a piece of furniture that names the operation.** You cannot
 limit it to some players until Atoll has ranks that can set permission nodes.
 
 Run `menu.actions.approve` and confirm it, for example with the input shown
