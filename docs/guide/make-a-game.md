@@ -92,9 +92,13 @@ Map a host name to the group with `queue.settings.set`, as described in
 [From a queue](../architecture/game-host.md#delivery-and-durable-results).
 `game.get` shows the `group_id`.
 
-New development groups run the `dev` distro. The scaffolder refuses to deploy
-when the environment `dev` is marked as production. An idle server stops after
-30 minutes by default. To try the game again, use `group.scale` with
+New development groups run the `dev` distro. Players in a match are in Survival
+there, as on an `arena` server, and nothing spawns unless the game does it.
+Outside a match they are in Creative. Redstone, water and light still
+[differ from an arena](../architecture/distros.md#development-sessions).
+
+The scaffolder refuses to deploy when the environment `dev` is marked as
+production. An idle server stops after 30 minutes by default. To try the game again, use `group.scale` with
 `replicas` set to 1. See [Development sessions](../architecture/autoscaling.md#development-sessions).
 
 A second deployment and a rollback start the new server beside the old one.
