@@ -27348,51 +27348,6 @@
       },
       "group.rollout.begin.Input": {
         "$defs": {
-          "BeginRollout": {
-            "additionalProperties": false,
-            "description": "Begin a rollout to another retained revision of the group's template.\nThe canary batch starts immediately. Plan it first to review the batches,\nplacements and blocked steps.",
-            "properties": {
-              "expected_revision": {
-                "description": "Expected currently serving revision.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "following": {
-                "description": "The Kraken environment whose release this rollout brings, so that the\ngroup keeps following it. Set by the installation's controller, and\nrefused when the group no longer follows that environment. A manual\nrollout to another content release stops the group from following, or\nthe controller would undo it.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "group_id": {
-                "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/GroupId",
-                "description": "Group to upgrade."
-              },
-              "network_id": {
-                "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/NetworkId",
-                "description": "Owning network."
-              },
-              "revision": {
-                "description": "Target revision of the same template, including an older one.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "settings": {
-                "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/RolloutSettings",
-                "description": "Canary, batch size, gates and migration declaration."
-              }
-            },
-            "required": [
-              "network_id",
-              "group_id",
-              "expected_revision",
-              "revision",
-              "settings"
-            ],
-            "type": "object"
-          },
           "CanaryLimits": {
             "additionalProperties": false,
             "description": "Absolute gates for the isolated process. Zero measurements cannot pass.",
@@ -27502,9 +27457,50 @@
             "type": "object"
           }
         },
-        "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/BeginRollout",
-        "description": "Keep the public rollout contract while supplying the pack host to control.",
-        "title": "BeginRollout"
+        "additionalProperties": false,
+        "description": "Begin a rollout to another retained revision of the group's template.\nThe canary batch starts immediately. Plan it first to review the batches,\nplacements and blocked steps.",
+        "properties": {
+          "expected_revision": {
+            "description": "Expected currently serving revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "following": {
+            "description": "The Kraken environment whose release this rollout brings, so that the\ngroup keeps following it. Set by the installation's controller, and\nrefused when the group no longer follows that environment. A manual\nrollout to another content release stops the group from following, or\nthe controller would undo it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/GroupId",
+            "description": "Group to upgrade."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "revision": {
+            "description": "Target revision of the same template, including an older one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/RolloutSettings",
+            "description": "Canary, batch size, gates and migration declaration."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "expected_revision",
+          "revision",
+          "settings"
+        ],
+        "title": "BeginRollout",
+        "type": "object"
       },
       "group.rollout.begin.Output": {
         "$defs": {
@@ -100540,6 +100536,9 @@
                         "$ref": "#/components/schemas/group.rollout.begin.Input"
                       }
                     },
+                    "required": [
+                      "input"
+                    ],
                     "then": {
                       "properties": {
                         "plan_id": {
