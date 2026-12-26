@@ -96,10 +96,21 @@ fn started(known: &Record, now: &Definition) -> Result<(), ApiError> {
         .with_guidance("Run game.test, then deploy again."))
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeployInput {
+    /// Key given to `game.scaffold`.
+    key: String,
+    /// Secret names to grant to this revision in dev. Each must be requested
+    /// by the build. Omit to grant none, even on a replacement deployment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<String>,
+}
+
 struct Deploy;
 
 impl Operation for Deploy {
-    type Input = GameRef;
+    type Input = DeployInput;
     type Output = Build;
     const NAME: &'static str = "game.deploy";
     const SUMMARY: &'static str = "Run the development build of a game on a development server";
@@ -110,24 +121,49 @@ impl Operation for Deploy {
 }
 
 impl Mutation for Deploy {
-    fn normalized_input(input: &GameRef, _: &Value) -> Result<Value, ApiError> {
+    fn normalized_input(input: &DeployInput, _: &Value) -> Result<Value, ApiError> {
         crate::encode(input)
     }
 
-    fn related_grants(_: &GameRef, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        Ok(vec![READ.into(), "maps.read".into()])
+    fn related_grants(
+        input: &DeployInput,
+        _: &impl ReadTransaction,
+    ) -> Result<Vec<String>, ApiError> {
+        let mut grants = vec![READ.into(), "maps.read".into()];
+        if !input.secrets.is_empty() {
+            grants.push("secrets.manage".into());
+        }
+        Ok(grants)
     }
 
     fn preview(
         &self,
         ctx: &Context,
-        input: &GameRef,
+        input: &DeployInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        if !input.secrets.is_empty() && !ctx.principal.allows("secrets.manage") {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Granting credentials to a game requires secrets.manage",
+            ));
+        }
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
+        let mut grants = std::collections::BTreeSet::new();
+        if input.secrets.len() > now.guest.secrets.len()
+            || input
+                .secrets
+                .iter()
+                .any(|name| !now.guest.secrets.contains(name) || !grants.insert(name))
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "Grant only names requested by this game and name each once",
+            ));
+        }
         let group = dev_group(ctx, tx, &known)?;
         let mut warnings = Vec::new();
         if group.is_some() {
@@ -154,6 +190,8 @@ impl Mutation for Deploy {
                     "game": input.key,
                     "group": format!("game-{}", input.key),
                     "environment": ENVIRONMENT,
+                    "requested_secrets": now.guest.secrets,
+                    "secrets": input.secrets,
                     "component": {
                         "before": group.as_ref().and_then(|g| serving(&known, g)),
                         "after": now.candidate.component,
@@ -169,7 +207,12 @@ impl Mutation for Deploy {
         })
     }
 
-    fn apply(&self, ctx: &Context, input: GameRef, tx: &mut WriteTx) -> Result<Build, ApiError> {
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: DeployInput,
+        tx: &mut WriteTx,
+    ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
@@ -216,7 +259,7 @@ impl Mutation for Deploy {
                     content_release: None,
                     game: Some(now.candidate.component),
                     game_manifest: Some(pin(&guest)?),
-                    secrets: Vec::new(),
+                    secrets: input.secrets.clone(),
                     pack: None,
                     map: None,
                     world: WorldPolicy::ReadOnly,
@@ -278,6 +321,7 @@ impl Mutation for Deploy {
             component: now.candidate.component,
             candidate: now.digest,
             revision,
+            secrets: input.secrets,
             deployed_at: time,
         };
         known.servers = Some(Servers {
@@ -432,6 +476,7 @@ impl Mutation for Rollback {
                         "after": build.component,
                     },
                     "revision": build.revision,
+                    "secrets": build.secrets,
                 }),
                 approvals: consent(ctx),
                 warnings: vec![
@@ -643,6 +688,7 @@ mod tests {
                 component: BlobId::digest(&[1]),
                 candidate: BlobId::digest(&[2]),
                 revision,
+                secrets: Vec::new(),
                 deployed_at: Timestamp::now(),
             })
             .collect();

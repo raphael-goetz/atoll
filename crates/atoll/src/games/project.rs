@@ -133,6 +133,9 @@ struct Project {
     template: Template,
     /// Host capabilities the component calls.
     capabilities: std::collections::BTreeSet<String>,
+    /// Credential names the game requests. The local suite grants none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<String>,
     /// Settings of the local test.
     settings: std::collections::BTreeMap<String, String>,
     /// Bots, their steps and the expected end.
@@ -246,6 +249,7 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
     let project = Project {
         template,
         capabilities: start.guest.capabilities,
+        secrets: start.guest.secrets,
         settings: start.guest.settings,
         scenario: start.scenario,
     };
@@ -363,6 +367,7 @@ fn play(dir: &Path) -> Result<Value, ApiError> {
             game: start.guest.game,
             version: "local".into(),
             capabilities: project.capabilities,
+            secrets: project.secrets,
             settings: project.settings,
         },
         world: start.world,
@@ -403,6 +408,7 @@ async fn push(matches: &ArgMatches, args: &ArgMatches, dir: &Path) -> Result<Val
         "key": key,
         "digest": BlobId::digest(&bytes),
         "capabilities": project.capabilities,
+        "secrets": project.secrets,
         "scenario": project.scenario,
     });
     remote.push_game(&component(dir), input).await
