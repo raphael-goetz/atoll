@@ -41,13 +41,15 @@ whole revision goes through the usual surge or writer restart.
 | Change | Boundary |
 | --- | --- |
 | Messages, menus and their actions, fonts and HUDs | Live. Open menus close and existing HUD layers redraw. |
-| Item definitions, including additions, removals and model changes | Live with the same base material and schema. An incompatible saved count or wear stays inert until a definition can hold it. |
+| MOTD, server list, sidebar and tab list templates | Live. The proxy consumes its own status entries. Sidebar and tab list templates are available to SDK consumers. |
+| Item definitions, including additions, removals and model changes | Live with the same base material and schema. A running cooldown keeps its group and duration. Changing the group or removing the cooldown needs replacement. A saved count or wear stays inert until a definition can hold it. |
 | Recordings, sound settings and emitter placements | Live. Changing a sound key needs replacement because block effects keep the key. |
 | A placed furniture kind | Only seat heights change live. The next use reads the new height. |
 | A mob kind | Only drops change live. Each death uses the current table once. |
+| A rig's texture bindings | Live when the model, baked display graph, selectors and motion stay the same. Living actors and mobs keep their animations and hitboxes. |
 | NPCs and holograms | Existing NPCs can change names, translations, dialogue and click actions. Non-clickable holograms can change text and translations. Clickable ones can change their action. Geometry, skins and placements stay fixed. |
 | Resource pack from a compatible edit | Per player after application. Previously applied, identical pack bytes require no new offer. |
-| Block definitions or state allocations, actor rigs, spawn rules, recipes, independent action rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. |
+| Block definitions or state allocations, rig geometry or clips, spawn rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. There is no separate live registry for recipes or standalone action rules. |
 | Match servers, game components and map bindings | Use the existing deployment and match boundaries. A running match retains its release and pack. |
 
 First deployment, manual pin changes, schema changes, altered compatibility
@@ -55,6 +57,11 @@ requirements or release artifacts, other template changes and a
 generation-based disconnect limit also use replacement. Building a new
 Java pack alongside a release is separate from changing artifacts embedded
 in the release. A failed build blocks publication to servers before rollout.
+
+An item without an explicit cooldown group uses its model selector or, if
+it has no model, its permanent ID. Adding or removing that model changes
+the group. Replacing one model with another preserves the selector. A
+change to the cooldown duration takes effect on the next use.
 
 ## The live boundary
 

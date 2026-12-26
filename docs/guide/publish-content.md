@@ -32,7 +32,8 @@ with
 The controller builds and publishes the Java pack when needed. It then
 publishes a template revision and rolls it out to the group. The first
 release replaces the vanilla server. For your next edit, try changing the
-item's name or model while somebody holds it. Keep the same base material.
+item's name or model while somebody holds it. Keep the same base material
+and cooldown group.
 
 ## What players see during a live update
 
@@ -54,7 +55,8 @@ Players can finish loading at different times.
   their health and use the new drops when they die.
 - Old sounds stop. Emitters start on the new schedule as each player
   becomes ready. Models and custom block appearances also wait for that
-  player's pack.
+  player's pack. You can repaint a rig by changing its texture bindings
+  while the same actor keeps moving.
 
 Kraken packs are required. If a player declines, the download fails or
 it times out during play, the proxy moves that player to the waiting room
