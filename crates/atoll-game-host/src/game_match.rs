@@ -304,8 +304,9 @@ impl GameMatch {
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
         let data = self.data_mut();
-        let result = data.result.take();
-        let result_at = data.result_at.take();
+        let finished = outcome == RoundOutcome::Finished;
+        let result = data.result.take().filter(|_| finished);
+        let result_at = data.result_at.take().filter(|_| finished);
         let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
             .into_values()
             .collect();
@@ -696,5 +697,56 @@ impl GameMatch {
             self.seal_round(RoundOutcome::Aborted);
         }
         self.end(EndReason::Closed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Capability, GameHost, GameManifest, HostPolicy,
+        bindings::atoll::game::{host, results},
+        testing,
+    };
+
+    #[test]
+    fn abort_discards_a_committed_winner() -> Result<(), Box<dyn std::error::Error>> {
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .ok_or("target directory")?
+            .join("tmp");
+        let bytes = std::fs::read(testing::fixtures(&target)?.first)?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("fixture", "1").with_capability(Capability::Results),
+            &bytes,
+        )?;
+        let mut game = host.create_match(1, 1, "fixture")?;
+        for outcome in [RoundOutcome::Aborted, RoundOutcome::Finished] {
+            game.start_round();
+            let state = game.store.data_mut();
+            let result = results::RoundResult {
+                winner: Some("red".into()),
+                placements: Vec::new(),
+                summary: "red won".into(),
+            };
+            assert!(results::Host::commit(state, result).is_ok());
+            assert!(host::Host::finish_round(state, outcome.into()).is_ok());
+            game.settle();
+            let records = game.take_unsettled();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].outcome, outcome);
+            assert_eq!(
+                records[0].result_at.is_some(),
+                outcome == RoundOutcome::Finished
+            );
+            assert_eq!(
+                records[0].result.is_some(),
+                outcome == RoundOutcome::Finished
+            );
+        }
+        Ok(())
     }
 }

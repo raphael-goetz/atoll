@@ -104,7 +104,7 @@ pub struct RoundRecord {
     pub round: u32,
     /// How the round ended.
     pub outcome: RoundOutcome,
-    /// The committed result, none if the game committed none (for example on abort).
+    /// The committed result of a finished round. Aborted rounds have none.
     pub result: Option<RoundResult>,
     /// Statistic changes during the round, by player and statistic.
     pub stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
