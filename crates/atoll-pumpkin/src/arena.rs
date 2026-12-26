@@ -1101,6 +1101,53 @@ mod tests {
     use pumpkin_core::world::scoreboard::ScoreboardBuilder;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_cannot_publish_across_a_world_swap() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let server = Arc::new(Engine::start(config).await?);
+        let id = server
+            .create_match(MatchTemplate {
+                map: "duel".to_owned(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        let at = [3, -61, 3];
+        assert_eq!(server.set_match_block(id, at, 1).await?, 0);
+        let (entered, observed) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let worker = Arc::clone(&server);
+        let start = tokio::task::spawn_blocking(move || {
+            worker.start_match_if(id, |generation, view| {
+                let state = view.block(at).map(|(state, _)| state);
+                entered.send((generation, state)).is_ok()
+                    && wait.recv_timeout(Duration::from_secs(30)).is_ok()
+            })
+        });
+        assert_eq!(observed.await?, (0, Some(1)));
+        // A guest waiting here must never keep the arena index locked.
+        server.reset_match(id).await?;
+        resume.send(())?;
+        assert!(matches!(start.await?, Err(ArenaError::Busy)));
+        assert_eq!(server.match_info(id)?.state, MatchState::Ready);
+        let started = server.start_match_if(id, |generation, view| {
+            generation == 1 && view.block(at).is_some_and(|(state, _)| state == 0)
+        })?;
+        assert_eq!(started.state, MatchState::Running);
+        Arc::into_inner(server)
+            .ok_or("start still owns the server")?
+            .shutdown()
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scoreboard_belongs_to_a_single_round() -> Result<(), ArenaError> {
         let root = tempfile::tempdir().map_err(EngineError::from)?;
         let mut config = Distro::Arena.settings();
