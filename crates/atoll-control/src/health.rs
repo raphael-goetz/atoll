@@ -386,6 +386,14 @@ impl Change for Heartbeat {
             ));
         }
         self.validate(tx, &state)?;
+        let pins = |state: &Snapshot| -> Vec<Option<u64>> {
+            let pin = |row: &InstanceHealth| {
+                let assignment = state.desired.assignments.get(&row.instance_id)?;
+                Some(assignment.revision)
+            };
+            self.instances.iter().map(pin).collect()
+        };
+        let before = pins(&state);
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
         let rolled_back = crate::rollout::check_heartbeat(&mut state, self, now)?;
         let mut impact = Impact {
@@ -398,6 +406,24 @@ impl Change for Heartbeat {
         }
         if !rolled_back.is_empty() {
             impact.changes["rollout_rolled_back"] = json!(rolled_back);
+        }
+        // This observation moves the pin that routing and every later start
+        // use, so the review and the audit reference name it.
+        let mut activated = Vec::new();
+        for ((row, old), new) in self.instances.iter().zip(before).zip(pins(&state)) {
+            let release = row.runtime.as_ref().and_then(|runtime| runtime.release);
+            if old != new
+                && let Some(release) = release
+            {
+                let id = row.instance_id;
+                impact
+                    .resources
+                    .extend([id.to_string(), release.to_string()]);
+                activated.push(json!({"instance_id": id, "release": release}));
+            }
+        }
+        if !activated.is_empty() {
+            impact.changes["content_activated"] = json!(activated);
         }
         let mut prepared = state.prepare(now, impact);
         // Reject out-of-order concurrent submissions without depending on

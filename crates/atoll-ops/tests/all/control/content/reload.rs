@@ -216,6 +216,9 @@ async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
         assert_eq!(error.code, ErrorCode::InvalidInput);
     }
     let old = heartbeat(&f, &assigned, initial);
+    let impact = node.plan(control::NODE_HEARTBEAT, &old).await.impact;
+    assert!(impact.changes["content_activated"].is_null());
+    assert_eq!(impact.resources, [f.node.id.to_string()]);
     node.change(control::NODE_HEARTBEAT, old.clone()).await;
     let second = publish(&host, &f, "second");
     pass(&host).await;
@@ -226,8 +229,14 @@ async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
             .await
     };
     assert_eq!(advance().await["rollout"]["status"], "running");
-    node.change(control::NODE_HEARTBEAT, heartbeat(&f, &assigned, first))
-        .await;
+    let active = heartbeat(&f, &assigned, first);
+    let impact = node.plan(control::NODE_HEARTBEAT, &active).await.impact;
+    assert_eq!(
+        impact.changes["content_activated"],
+        json!([{"instance_id": a["id"], "release": first}])
+    );
+    assert_eq!(impact.resources.len(), 3);
+    node.change(control::NODE_HEARTBEAT, active).await;
     assert_pin(&host, &f, first).await;
     assert!(node.preview(control::NODE_HEARTBEAT, old).await.is_err());
     assert_eq!(advance().await["rollout"]["status"], "completed");
