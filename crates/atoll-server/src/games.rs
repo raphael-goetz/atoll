@@ -176,7 +176,7 @@ pub struct MatchGames {
     host: GameHost,
     /// The template pin remains stable even when the host evicts retired
     /// builds. Queues use it to start new matches on the active replacement.
-    pin: OnceLock<(String, String)>,
+    pin: OnceLock<String>,
     results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
     /// Effects of the last step, applied at the next tick boundary.
@@ -232,7 +232,7 @@ impl MatchGames {
 
     /// The build that a newly allocated match will receive.
     pub fn active_build(&self) -> Option<String> {
-        let (_, game) = self.pin.get()?;
+        let game = self.pin.get()?;
         Some(self.host.active(game)?.digest())
     }
 
@@ -258,7 +258,7 @@ impl MatchGames {
             let (component, json) =
                 atoll_node::read_game_reload(&std::env::current_dir()?, build, manifest)?;
             let candidate: GameManifest = serde_json::from_slice(&json)?;
-            let (_, name) = games.pin.get().context("no game is staged")?;
+            let name = games.pin.get().context("no game is staged")?;
             anyhow::ensure!(
                 &candidate.game == name,
                 "choose a build of the assigned game"
@@ -312,12 +312,21 @@ impl MatchGames {
     /// starts it at once. A running game switches at its next safe point. A
     /// game that ended is replaced, and the new one continues its round number.
     pub fn assign(&self, id: MatchId, seed: u64, digest: &str) -> Result<(), MatchError> {
+        self.assign_selected(id, seed, Some(digest))
+    }
+
+    pub(crate) fn assign_selected(
+        &self,
+        id: MatchId,
+        seed: u64,
+        digest: Option<&str>,
+    ) -> Result<(), MatchError> {
         let mut matches = self.lock();
-        let build = match self.pin.get() {
-            Some((pin, game)) if pin == digest => self.host.active(game),
-            _ => self.host.find(digest),
+        let build = match digest {
+            Some(pin) => self.host.find(pin),
+            None => self.pin.get().and_then(|game| self.host.active(game)),
         }
-        .ok_or_else(|| MatchError::UnknownGame(digest.to_owned()))?;
+        .ok_or_else(|| MatchError::UnknownGame(digest.unwrap_or("default").to_owned()))?;
         if let Some(game) = matches.get_mut(&id)
             && game.status() == &MatchStatus::Running
         {
@@ -358,9 +367,7 @@ impl MatchGames {
                 .host
                 .activate(manifest, &bytes)
                 .with_context(|| format!("activating staged game build {}", path.display()))?;
-            let _ = self
-                .pin
-                .set((build.digest(), build.manifest().game.clone()));
+            let _ = self.pin.set(build.manifest().game.clone());
             activated += 1;
         }
         Ok(activated)

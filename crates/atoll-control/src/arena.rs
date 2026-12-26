@@ -36,6 +36,11 @@ pub enum ArenaAction {
         /// Instance-local match number.
         match_id: u32,
     },
+    /// Resolve the development server's current default at assignment.
+    DefaultGame {
+        /// Instance-local match number.
+        match_id: u32,
+    },
     /// Run a game build in the match from its next safe point: at once
     /// between rounds, otherwise when the current round ends.
     Game {
@@ -115,9 +120,9 @@ pub struct AssignMatchGame {
     pub generation: u64,
     /// Current match number from instance.list.
     pub match_id: u32,
-    /// BLAKE3 digest of a game component staged in the blob store.
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
-    pub build: BlobId,
+    /// Exact staged component digest. Omit only to select the current development default.
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub build: Option<BlobId>,
 }
 
 /// A change to an existing match.
@@ -125,7 +130,7 @@ pub struct AssignMatchGame {
 enum Update {
     Reset,
     Close,
-    Game(BlobId),
+    Game(Option<BlobId>),
 }
 
 impl Desired {
@@ -203,7 +208,13 @@ impl CreateMatch {
             match update {
                 Update::Reset => ArenaAction::Reset { match_id },
                 Update::Close => ArenaAction::Close { match_id },
-                Update::Game(build) => ArenaAction::Game { match_id, build },
+                Update::Game(Some(build)) => ArenaAction::Game { match_id, build },
+                Update::Game(None) if manifest.distro == "dev" && manifest.game.is_some() => {
+                    ArenaAction::DefaultGame { match_id }
+                }
+                Update::Game(None) => {
+                    return Err(crate::invalid("build", "Choose a staged game build"));
+                }
             }
         } else {
             if instance.retiring {
@@ -303,10 +314,12 @@ impl Change for AssignMatchGame {
         now: Timestamp,
     ) -> Result<Prepared<Self::Output>, ApiError> {
         // The arena validates the component itself when it loads the build.
-        store
-            .blobs()
-            .verify(self.build)
-            .map_err(|_| missing("Stage the game build in the blob store first"))?;
+        if let Some(build) = self.build {
+            store
+                .blobs()
+                .verify(build)
+                .map_err(|_| missing("Stage the game build in the blob store first"))?;
+        }
         CreateMatch {
             network_id: self.network_id,
             group_id: self.group_id,

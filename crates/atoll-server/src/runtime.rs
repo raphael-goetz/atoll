@@ -575,11 +575,15 @@ async fn apply_match(
             }
             Ok(MatchId(match_id))
         }
-        ArenaAction::Game { match_id, build } => {
+        ArenaAction::Game { match_id, .. } | ArenaAction::DefaultGame { match_id } => {
             let games = games.context("no game builds are staged on this server")?;
             let id = engine.match_info(MatchId(match_id))?.id;
             let seed = (command.generation << 32) | u64::from(match_id);
-            games.assign(id, seed, &build.to_string())?;
+            if let ArenaAction::Game { build, .. } = command.action {
+                games.assign(id, seed, &build.to_string())?;
+            } else {
+                games.assign_selected(id, seed, None)?;
+            }
             Ok(id)
         }
     }

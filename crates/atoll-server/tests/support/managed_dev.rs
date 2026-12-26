@@ -246,18 +246,21 @@ async fn diagnostics(
     Ok(())
 }
 
-/// Assign the launch pin, as a queue does. Place the next pair of players
+/// Assign an explicit build or the queue default. Place the next pair of players
 /// before login and wait for an ordered console message to confirm delivery.
 async fn allocate(
     host: &mut Host,
     target: &Value,
     other: &mut Bot,
     names: [&str; 2],
+    build: Option<BlobId>,
 ) -> Result<u32> {
     let id = host.arena("arena.match.create", target.clone()).await?;
     let mut assign = target.clone();
     assign["match_id"] = json!(id);
-    assign["build"] = json!(host.game);
+    if let Some(build) = build {
+        assign["build"] = json!(build);
+    }
     host.arena("arena.match.game", assign).await?;
     let [one, two] = names.map(offline_uuid);
     console(host, target, &format!("game place {id} {one} {two}")).await?;
@@ -316,7 +319,6 @@ pub(super) async fn session() -> Result<()> {
     diagnostics(&mut host, &target, &mut viewer, &mut other, first).await?;
 
     let names = ["LiveOne", "LiveTwo"];
-    let id = allocate(&mut host, &target, &mut other, names).await?;
     let next = command(
         &mut host,
         &target,
@@ -327,7 +329,8 @@ pub(super) async fn session() -> Result<()> {
     .await?;
     let digest = second.to_string();
     ensure!(next.build.as_ref() == Some(&digest));
-    // The existing match still starts on the old build.
+    // Explicitly selecting the launch digest must still run those exact bytes.
+    let id = allocate(&mut host, &target, &mut other, names, Some(first)).await?;
     let mut players = play(&mut host, &assignment, id, names, ORIGINAL).await?;
     command(
         &mut host,
@@ -374,7 +377,7 @@ pub(super) async fn session() -> Result<()> {
     }
     // A real new match on this generation remains joinable after the refusal.
     let names = ["NextOne", "NextTwo"];
-    let id = allocate(&mut host, &target, &mut other, names).await?;
+    let id = allocate(&mut host, &target, &mut other, names, None).await?;
     players.extend(play(&mut host, &assignment, id, names, REPLACEMENT).await?);
     let Err(full) = host.owner.plan("arena.match.create", &target).await else {
         bail!("the server accepted a match beyond its two slots");
