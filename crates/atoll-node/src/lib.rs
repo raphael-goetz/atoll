@@ -18,7 +18,7 @@ mod reload;
 mod runtime;
 mod transfer;
 
-pub use reload::{Reload, ReloadSource};
+pub use reload::{Reload, ReloadSource, managed_content_dir};
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{

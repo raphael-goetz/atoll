@@ -105,13 +105,12 @@ fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequire
 
 // The optional content store opens before the engine. Resolve the already
 // provisioned cache before allowing it to open a writable database.
-fn check_content_location(server: &EngineConfig) -> Result<()> {
+fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
     if server.distro == Some(Distro::Lobby)
         && let Some(source) = &server.storage.source
     {
         let snapshot = source.canonicalize().context("missing lobby snapshot")?;
-        let cache = server
-            .data_dir
+        let cache = data
             .join("kraken-cache-v1")
             .canonicalize()
             .context("missing provisioned content cache")?;
@@ -168,16 +167,11 @@ async fn serve(
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }
+    let data = atoll_node::managed_content_dir(&server.data_dir, required.release);
     if content.is_some() {
-        check_content_location(&server)?;
+        check_content_location(&server, &data)?;
     }
-    let active = content::load(
-        content,
-        &server.data_dir,
-        &report.capabilities,
-        required.release,
-    )
-    .await?;
+    let active = content::load(content, &data, &report.capabilities, required.release).await?;
     report.release = active.as_ref().map(|active| active.release);
     let pinned = active
         .as_ref()
@@ -187,11 +181,7 @@ async fn serve(
     let prepared = preparing(
         link,
         report,
-        items::load(
-            items,
-            &server.data_dir,
-            items::Source::Managed(active.as_ref()),
-        ),
+        items::load(items, &data, items::Source::Managed(active.as_ref())),
     )
     .await?;
     let map_id = link.map();
@@ -727,11 +717,11 @@ mod tests {
         let cache = server.data_dir.join("kraken-cache-v1");
         std::fs::create_dir_all(&cache)?;
         server.storage.source = Some(server.data_dir.clone());
-        assert!(check_content_location(&server).is_err());
+        assert!(check_content_location(&server, &server.data_dir).is_err());
         let snapshot = root.path().join("published");
         std::fs::create_dir(&snapshot)?;
         server.storage.source = Some(snapshot);
-        check_content_location(&server)
+        check_content_location(&server, &server.data_dir)
     }
 
     #[test]

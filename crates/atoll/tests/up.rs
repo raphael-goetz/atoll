@@ -2275,7 +2275,9 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     let record = data
         .join("node/dev/instances")
         .join(row["id"].as_str().context("instance")?);
-    let local: Value = serde_json::from_slice(&fs::read(record.join("data/content.json"))?)?;
+    let cache = atoll_node::managed_content_dir(&record.join("data"), Some(items.parse()?));
+    let local: Value = serde_json::from_slice(&fs::read(cache.join("content.json"))?)?;
+    ensure!(local["release"] == items.as_str());
     let (aside, path) = lose_blob(data, &local["items"]["registry"])?;
     let kill = |row: &Value| -> Result<()> {
         let generation = row["generation"].as_u64().context("generation")?;
@@ -2301,10 +2303,7 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     // A record from before the Java build existed gets the items later.
     let mut early = local.clone();
     early["items"] = Value::Null;
-    fs::write(
-        record.join("data/content.json"),
-        serde_json::to_vec(&early)?,
-    )?;
+    fs::write(cache.join("content.json"), serde_json::to_vec(&early)?)?;
     kill(&restarted)?;
     let row = restarted;
     let restarted = ready

@@ -168,7 +168,7 @@ fn publish(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn data_dir(directory: &Path) -> PathBuf {
+pub(super) fn data_dir(directory: &Path) -> PathBuf {
     // `artifacts::render` points the server at `../data`, the directory
     // shared by every generation of this instance.
     directory.join("..").join("data")
@@ -181,7 +181,8 @@ pub(crate) async fn provision(
     work: &Work,
     directory: &Path,
 ) -> Result<Option<Provisioned>, ContentError> {
-    provision_into(control, network_id, work, data_dir(directory)).await
+    let data = crate::managed_content_dir(&data_dir(directory), work.manifest.content_release);
+    provision_into(control, network_id, work, data).await
 }
 
 async fn provision_into(
@@ -214,6 +215,7 @@ async fn provision_into(
     if let Ok(bytes) = fs::read(data.join(PIN_FILE))
         && let Ok(mut local) = serde_json::from_slice::<Provisioned>(&bytes)
         && local.release == pin
+        && local.consumer == a.id.to_string()
         && local.verify(&data).await
     {
         // The Java build can appear after the release was first provisioned.

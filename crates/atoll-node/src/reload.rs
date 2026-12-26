@@ -52,8 +52,39 @@ pub struct Reload {
     pub source: Result<ReloadSource, String>,
 }
 
+const LIVE_CACHE: &str = "kraken-live-v1";
+
 fn stage_path(release: ReleaseId) -> PathBuf {
-    PathBuf::from("reload").join(release.to_string())
+    content::data_dir(Path::new(""))
+        .join(LIVE_CACHE)
+        .join(release.to_string())
+}
+
+/// Locate the exact assigned release on a managed restart. Both the node
+/// and server verify its contents again. Earlier startup caches live at
+/// the root of the data directory.
+pub fn managed_content_dir(data: &Path, pin: Option<ReleaseId>) -> PathBuf {
+    pin.map(|pin| data.join(LIVE_CACHE).join(pin.to_string()))
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| data.to_owned())
+}
+
+// Keep the serving cache and the candidate. A canceled or interrupted
+// transfer can leave a partial directory. Only prune our own typed names
+// and only while holding the node's single transfer permit.
+fn prune(data: &Path, active: ReleaseId, candidate: ReleaseId) -> io::Result<()> {
+    let directory = data.join(LIVE_CACHE);
+    fs::create_dir_all(&directory)?;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let Ok(release) = entry.file_name().to_string_lossy().parse::<ReleaseId>() else {
+            continue;
+        };
+        if release != active && release != candidate && entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 impl Reload {
@@ -132,16 +163,6 @@ impl Agent {
                 warn!(instance = %a.id, %error, "could not withdraw content update");
                 return;
             }
-            let old = root.join(request.directory());
-            if let Ok(trash) = tempfile::tempdir_in(&root)
-                && fs::rename(old, trash.path().join("old")).is_ok()
-            {
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = trash.close() {
-                        warn!(%error, "could not remove the previous content staging directory");
-                    }
-                });
-            }
         }
         if expected == release {
             self.reloads.remove(&key);
@@ -158,7 +179,17 @@ impl Agent {
                 expected,
                 target: release,
                 worker: tokio::spawn(async move {
-                    let _one = filling.lock().await;
+                    // A canceled task must not let a later transfer race the
+                    // cleanup of its directory, even on a slow filesystem.
+                    let permit = filling.lock_owned().await;
+                    let _one = tokio::task::spawn_blocking(move || {
+                        if let Err(error) = prune(&content::data_dir(&root), expected, release) {
+                            warn!(%error, "could not prune previous content caches");
+                        }
+                        permit
+                    })
+                    .await
+                    .map_err(|_| content::ContentError::Rejected("cache worker stopped".into()))?;
                     content::stage(Control::new(client, limit), network, work, data).await
                 }),
             }
@@ -200,5 +231,38 @@ impl Agent {
             // A full disk must not take down this or any other generation.
             warn!(instance = %a.id, %release, %error, "could not publish content update");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_uses_the_serving_pin_even_with_an_interrupted_transfer() -> io::Result<()> {
+        let instance = tempfile::tempdir()?;
+        let (before, after) = (instance.path().join("1"), instance.path().join("2"));
+        fs::create_dir(&before)?;
+        fs::create_dir(&after)?;
+        let stale = ReleaseId::generate();
+        let active = ReleaseId::generate();
+        let next = ReleaseId::generate();
+        let data = content::data_dir(&after);
+        assert_eq!(managed_content_dir(&data, Some(active)), data);
+        for id in [stale, active, next] {
+            fs::create_dir_all(before.join(stage_path(id)))?;
+        }
+        fs::write(before.join(stage_path(active)).join("record"), "verified")?;
+        fs::create_dir(data.join(LIVE_CACHE).join("unrelated"))?;
+        prune(&data, active, next)?;
+        assert_eq!(
+            fs::read(managed_content_dir(&data, Some(active)).join("record"))?,
+            b"verified"
+        );
+        assert!(!before.join(stage_path(stale)).exists());
+        assert!(before.join(stage_path(next)).exists());
+        assert!(data.join(LIVE_CACHE).join("unrelated").exists());
+        assert_eq!(managed_content_dir(&data, Some(stale)), data);
+        Ok(())
     }
 }
