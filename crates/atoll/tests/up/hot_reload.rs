@@ -252,6 +252,29 @@ impl Stool {
         })
     }
 
+    // The hitbox can appear while the server is still saving the payment.
+    // The server refuses clicks until the placement is committed.
+    async fn wait_ready(&self, staff: &Client, server: &Value) -> Result<()> {
+        let mut poll = tokio::time::interval(Duration::from_millis(500));
+        timeout(WAIT, async {
+            loop {
+                poll.tick().await;
+                let page = match staff.read::<Value>("furniture.list", server).await {
+                    Ok(page) => page.output,
+                    // The first report may not have reached the node yet.
+                    Err(error) if error.code == ErrorCode::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                let stool = &page["pieces"][0];
+                if stool["state"] == "ready" && stool["cell"] == json!(self.cell) {
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .context("waiting for the stool placement to finish")?
+    }
+
     async fn check(&self, viewer: &mut Viewer, expected: f64, offer: Option<&str>) -> Result<()> {
         // A plain item can refresh before its owner's new pack has loaded.
         // Only click when the client can see the stool again.
@@ -509,6 +532,7 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     replanned(&owner, "instance.console.send", op).await?;
     let deployment = engine(&world, &initial, &first);
     let stool = Stool::place(&staff, &deployment, stool_item, &mut fast, &mut slow).await?;
+    stool.wait_ready(&staff, &server).await?;
     stool.check(&mut fast, 0.5, None).await?;
     let north = Wolf::spawn(&staff, &deployment, mob, -2., &mut fast.bot, &mut slow.bot).await?;
     let south = Wolf::spawn(&staff, &deployment, mob, 2., &mut slow.bot, &mut fast.bot).await?;
