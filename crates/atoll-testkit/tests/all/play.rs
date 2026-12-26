@@ -345,7 +345,7 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
             HudPacket::BossRemoved(a)
         ]
     );
-    assert!(end.removed.contains(&flash));
+    assert_eq!(end.removed.iter().filter(|&&id| id == flash).count(), 1);
     assert_eq!(seen(&mut second).await?, Seen::default());
     assert_eq!(seen(&mut outside).await?, Seen::default());
     first.disconnect().await?;
@@ -369,7 +369,14 @@ async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
     })
     .await?;
     let mut remaining = seen(&mut second).await?;
-    assert!(remaining.removed.contains(&other_flash));
+    assert_eq!(
+        remaining
+            .removed
+            .iter()
+            .filter(|&&id| id == other_flash)
+            .count(),
+        1
+    );
     remaining.removed.clear();
     assert_eq!(remaining, Seen::default());
     assert_eq!(seen(&mut back).await?, Seen::default());
