@@ -7,7 +7,7 @@ mod environment;
 mod screen;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -19,8 +19,7 @@ use super::lock;
 use crate::{Huds, Sounds, hud, scenes::connected, sounds};
 use audio::{Audio, Clip};
 use dust::Dust;
-pub(super) use environment::MatchRules;
-use environment::{Bolt, Environment};
+use environment::{Bolt, Environment, MatchRules};
 use screen::Screen;
 
 /// Games and scenes use the same release, even if installed after the world.
@@ -57,14 +56,16 @@ impl Services {
     }
 }
 
+#[derive(Default)]
 pub(super) struct GamePresentation {
     services: Services,
-    pub(super) rules: Arc<MatchRules>,
+    pub(super) rules: MatchRules,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
+    retired: bool,
     tick: u64,
     viewers: HashMap<Uuid, Viewer>,
     environment: Environment,
@@ -89,6 +90,13 @@ impl Viewer {
 }
 
 impl State {
+    fn clear_all(&mut self, world: &World, rules: &MatchRules, active: &Active) {
+        for (_, mut viewer) in self.viewers.drain() {
+            viewer.clear(active);
+        }
+        self.environment.clear(world, rules);
+    }
+
     fn send(
         &mut self,
         world: &World,
@@ -126,13 +134,15 @@ impl GamePresentation {
     pub(super) fn new(services: &Services) -> Self {
         Self {
             services: services.clone(),
-            rules: Arc::default(),
-            state: Mutex::default(),
+            ..Default::default()
         }
     }
 
     pub(super) fn apply(&self, world: &Arc<World>, action: Presentation) -> bool {
         let mut state = lock(&self.state);
+        if state.retired {
+            return false;
+        }
         let active = self.services.active();
         let huds = active.huds.as_ref();
         let sounds = active.sounds.as_ref();
@@ -248,6 +258,18 @@ impl GamePresentation {
         });
     }
 
+    /// A world switch keeps its socket. Release claims before a new world
+    /// can write to the same client, even between two game ticks.
+    pub(super) fn departed(&self, player: &Arc<Player>) {
+        let mut state = lock(&self.state);
+        let id = player.gameprofile.id;
+        if let Entry::Occupied(entry) = state.viewers.entry(id)
+            && entry.get().connection.ptr_eq(&Arc::downgrade(player))
+        {
+            entry.remove().clear(&self.services.active());
+        }
+    }
+
     pub(super) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
         let mut state = lock(&self.state);
         let active = self.services.active();
@@ -256,11 +278,16 @@ impl GamePresentation {
                 viewer.clear(&active);
             }
         } else {
-            for (_, mut viewer) in state.viewers.drain() {
-                viewer.clear(&active);
-            }
-            state.environment.clear(world, &self.rules);
+            state.clear_all(world, &self.rules, &active);
         }
+    }
+
+    /// A tick already in flight can outlive removal from the arena's map.
+    /// Close dispatch and remove existing cues under the same lock.
+    pub(super) fn retire(&self, world: &Arc<World>) {
+        let mut state = lock(&self.state);
+        state.retired = true;
+        state.clear_all(world, &self.rules, &self.services.active());
     }
 }
 

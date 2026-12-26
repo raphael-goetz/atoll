@@ -5,14 +5,16 @@ server. The
 match is the unit of execution: every arena match that has a game owns one
 Wasmtime store and one component instance. The design follows
 [ADR-0009](../adr/0009-game-authoring.md) and
-[GM-001 to GM-017](../requirements/gameplay.md).
+[gameplay requirements](../requirements/gameplay.md), including GM-003,
+GM-004, GM-018, GM-023 and GM-027.
 
 | Part | Location | License |
 | --- | --- | --- |
 | WIT contract `atoll:game@0.1.0` | `crates/atoll-game-sdk/wit/game.wit` | permissive |
 | Guest bindings | `crates/atoll-game-sdk` | permissive, depends only on `wit-bindgen` |
 | Host | `crates/atoll-game-host` | GPL, no Pumpkin dependency |
-| Engine actions | `crates/atoll-pumpkin/src/tick/matches.rs` | GPL |
+| Match inputs, actions and read-only world interface | `crates/atoll-types/src/play.rs` | permissive |
+| Engine actions | `crates/atoll-pumpkin/src/tick/matches.rs` and `crates/atoll-pumpkin/src/arena/` | GPL |
 | Arena driver | `crates/atoll-server/src/games.rs` | GPL |
 
 ## Contract
@@ -20,7 +22,7 @@ Wasmtime store and one component instance. The design follows
 The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
-per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
+per action group. The original groups are `messages`, `teleport`, `blocks`, `timers`, `scores`,
 `positions`, `kits`, `stats`, `results`, `figures` and `secrets`. `figures` shows and
 removes [NPCs and holograms](hud-menu-runtime.md#npcs-holograms-and-dialogues)
 of the release in the world of the match. `positions` answers a player's
@@ -29,6 +31,14 @@ reads at the tick boundary.
 Players are match-scoped `u32` handles issued on join and never reused within
 the match, so a guest cannot name a player of another match, and a handle of
 a player who left answers `invalid-handle`.
+
+The SDK uses the extended world `interactive-game`. It includes `game` and
+exports `events.on-input` separately. The host binds the original callbacks
+first and loads the typed input function only when the component exports
+it and the manifest grants `events`. An original component needs no rebuild,
+even with that grant. The frozen contract in the SDK's `examples/legacy`
+directory exercises this case. See the [author guide](../guide/make-a-game.md#give-players-something-to-do)
+for the Rust calls and a playable example.
 
 ## Builds and capabilities
 
@@ -86,6 +96,32 @@ to trusted components.
 | Pending timers | 64 | Call answers `limit-exceeded` |
 | Retained log lines | 256 | Oldest dropped |
 
+Interactive calls also spend a separate allowance for each group in each
+match. The first number below applies to one callback, the second across
+callbacks within a match tick. Counts reset at the next boundary. A refused
+call queues nothing. A guest cannot use up the host's cleanup allowance.
+
+| Grant | Callback / tick | Work counted |
+| --- | --- | --- |
+| `sounds` | 64 / 128 | Play or stop by event and mixer channel |
+| `screen` | 64 / 128 | Title, action bar or one of four boss bars |
+| `particles` | 128 / 256 | Individual dust samples, at most 32 per call |
+| `condition` | 64 / 128 | Status, health, heal, velocity or movement lock |
+| `visibility` | 64 / 128 | Body visibility or a viewer's outline |
+| `combat` | 64 / 128 | Side assignment, directional damage rule or lethal interception |
+| `events` | 1 / 16 | One input per callback, all sharing one 20,000,000 fuel allowance per tick |
+| `watching` | 64 / 128 | Change spectator state or revive at a point |
+| `world-view` | 64 / 128 | One per look, block or name query, eight per free path |
+| `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
+| `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash |
+
+Sound, screen, dust and hide calls share 1,024 viewer units per tick.
+An audience of all players costs the current roster size, at least one.
+Multiply by three for a title, two for a boss bar and the sample count
+for a line. This bounds requests. The wire cost of a broad sound stop
+can reach 64 packets per viewer, one for each tracked event and channel.
+The stock client stops all instances of that pair together.
+
 A trap, exhausted fuel or a memory overrun ends only that match. The host
 drops the instance, clears the roster and timers and keeps the `EndReason`
 (`FuelExhausted`, `MemoryLimit`, `Trap` with a bounded diagnostic, or
@@ -94,15 +130,17 @@ budget deterministic, so a replay of the same inputs ends at the same point.
 
 ## Effects and the tick
 
-Host calls never touch the engine. They validate arguments and handles and
-queue typed effects (`Broadcast`, `Message`, `Teleport`, `SetBlock`, `Score`)
-in call order. `MatchGames::step`, repeated by `MatchGames::spawn`:
+Writes validate arguments and handles and queue typed effects in call order.
+The host resolves both the subject and any named viewer. `Present` carries
+screen, audio, particle and environment requests. `Player` carries player
+actions and damage rules. Only the host can enqueue `Clear`.
+`MatchGames::spawn` repeats the following steps.
 
 1. submits one command to the pre-tick queue. At the next tick boundary it
    applies the effects of the previous step, using `TickContext` actions that
-   only reach the named match's world, and reads each match's players,
+   only reach the named match's world, and reads each match's players and inputs,
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
-   roster difference, then `tick` and the due timers in due-tick and
+   roster difference, then the active round's inputs, `tick` and due timers in due-tick and
    insertion order, and keeps the effects for the next step.
 
 A step waits for one tick boundary, so games tick at the engine's rate as long
@@ -110,6 +148,58 @@ as the guests of all matches finish within a tick.
 
 Guest code never runs on the engine's tick thread. Scores stay in the host
 until scoreboards are rendered.
+
+### Input, damage and departure
+
+The world owns a 16 by 16 table of directional damage permissions. An
+unassigned player is on side zero. Initially every pair is allowed. During
+a hit the engine reads this table and the active player states locally.
+The guest sees accepted hits afterwards, with the damage and the attacker's
+handle when available. An item event uses the actual inventory slot and
+item. A block click may also report the block. The ordinary queue holds 64
+pending inputs per match. Further ordinary inputs are dropped while full.
+
+Interception requires `combat`, `watching` and an active `events` export.
+The engine keeps the victim alive and unable to move or act. It reserves
+one hit and down pair per downed player. Events keep their order unless
+the batch is full, when these pairs take priority over ordinary inputs.
+The game chooses a spectator seat or a revive location.
+Watchers are absent from ordinary players' tracking and tab lists. They
+cannot interact, deal or receive damage, or score. Returning from a seat
+restores the saved position and orientation. Reviving sets the destination
+explicitly and restores full health.
+
+The driver checks the world UUID and the entity IDs of named recipients
+again at delivery. An earlier connection cannot send a private cue to a
+replacement with the same account. Player departure releases that session
+and its viewer relationships before transfer. Ending the round, closing
+the match, replacing a build or trapping releases all remaining ownership.
+The arena takes the owned state before restoring it, so repeated releases
+do nothing. An unsuccessful reload keeps the previous instance and its
+state. The game borrows the title surface and yields it to a scene. It
+has no camera control. On release the latest underlying HUD is visible
+again. A cue accepted by the host can still be skipped if a scene owns
+the surface, a client leaves or a required release sound is unavailable.
+
+### Terrain and environment
+
+The vanilla registry resolves block states during activation, before any
+world is available. Omitted properties keep their defaults. A live block
+query reads only loaded chunks of the current world, without keeping the
+world alive or causing a load. An unavailable block answers
+`invalid-argument`. A path query sweeps a standing player's 0.6 by 1.8
+block body in steps of at most a quarter block, up to 32 blocks. Any
+collision shape occupies its entire block for this check. Unknown terrain
+stops the path. This query does not reserve a destination or test for
+support below it.
+
+Arena worlds already freeze the day and weather cycles. The game can now
+select the time and weather and send a two-tick visual lightning bolt
+without fire or damage. Existing world rules cover natural regeneration,
+keeping inventory and several kinds of drops. The arena also gates new
+dropped items, hunger, breaking and placing per world. Suspending hunger
+keeps the existing food level. Cleanup restores the previous rule values
+and sky.
 
 ## Progress and results
 
@@ -338,6 +428,14 @@ result and the tick of the end must be equal, and no timer may outlive the
 round. Then an arena on a loopback port loads the map and bots play the
 objective. Results go to the temporary directory.
 
+Scripts can also use a held item, click a block or hit another bot.
+Virtual checks model inventory, watching, sides, health, cooldowns and
+block writes. Empty terrain starts as air, a permitted hit deals one point
+and a push moves once. These checks exercise the same input export and
+record the intended recipients. The live timeline records cues received
+by the individual Java clients. Terrain, reach, status effects and the
+actual damage calculation depend on the engine.
+
 What ends differs. A callback over its budget ends its match, or gets a refusal
 from the call it made. A round ends at its tick limit. The host ends the child
 at the limits of time, memory and total output, and the report names the limit.
@@ -376,8 +474,8 @@ production. Control excludes development results from the leaderboard by
 the assigning group's kind, regardless of the game's name.
 
 ## Not yet covered
-- Synchronous decisions for cancellable actions (GM-005), engine events from
-  items and rigs, and scoreboard rendering.
+- Arbitrary synchronous guest decisions for cancellable actions (GM-005),
+  rig events and scoreboard rendering.
 - Placement into matches and round starts in a managed arena without the
   proxy use console lines (`game place`, `game start`).
 - `game.deploy` turns the Kraken definition of a scaffolded game into the

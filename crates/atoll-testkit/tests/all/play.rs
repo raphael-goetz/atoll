@@ -1,0 +1,406 @@
+//! A match host driving the same tick boundary the game worker uses. Observe
+//! three Java sockets so an accidental world or server broadcast is visible.
+
+use std::{error::Error, sync::Arc, time::Duration};
+
+use atoll_content::{HudCommand, HudHandle, HudHandleId};
+use atoll_pumpkin::{
+    Distro, Engine, HudContent, HudScope, MatchActions, MatchId, MatchTemplate, RunningEngine,
+    TickContext, game_block_state,
+};
+use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_types::{
+    PlayerId, ReleaseId,
+    play::{Bar, BarColor, Category, Presentation, Restrictions, TitleCard, Weather},
+};
+use atoll_wire::{
+    effects::Effect,
+    hud::HudPacket,
+    sounds::{SoundPacket, SoundPlace},
+};
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use super::{arena::offline_uuid, hud};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+const WAIT: Duration = Duration::from_secs(20);
+const MARK: &str = "end of game commands";
+const BELL: &str = "minecraft:block.note_block.bell";
+const HARP: &str = "minecraft:block.note_block.harp";
+const STAND: [f64; 3] = [24.5, 65.0, 0.5];
+const FLOOR: [i32; 3] = [26, 64, 0];
+const ABOVE: [i32; 3] = [26, 65, 0];
+
+async fn join(server: &RunningEngine, id: MatchId, name: &str) -> Result<Bot> {
+    server.place_player(offline_uuid(name), id)?;
+    let options = BotOptions {
+        observe_sounds: true,
+        observe_effects: true,
+        ..BotOptions::named(name)
+    };
+    let mut bot = Bot::connect(server.local_addr(), options).await?;
+    // Keep login packets in the event stream. A stale cue replayed on the
+    // returning connection would otherwise be consumed before we check it.
+    bot.first_batch_at(WAIT).await?;
+    Ok(bot)
+}
+
+async fn boundary(
+    server: &RunningEngine,
+    id: MatchId,
+    step: impl FnOnce(&TickContext<'_>, &MatchActions<'_>) -> bool + Send + 'static,
+) -> Result {
+    let (_, accepted) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            let accepted = ctx.game_actions(id).is_some_and(|game| step(ctx, &game));
+            ctx.broadcast(MARK);
+            accepted
+        })?
+        .wait()
+        .await?;
+    assert!(accepted, "the host rejected a command for {id}");
+    Ok(())
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Seen {
+    hud: Vec<HudPacket>,
+    plays: Vec<(String, SoundPlace)>,
+    stops: Vec<String>,
+    dust: Vec<i32>,
+    bolts: Vec<i32>,
+    removed: Vec<i32>,
+}
+
+/// The marker follows every effect on each socket, including sockets where
+/// the expected result is silence. Do not infer silence from a timeout.
+async fn seen(bot: &mut Bot) -> Result<Seen> {
+    let mut seen = Seen::default();
+    bot.wait_for(
+        |event| {
+            match event {
+                BotEvent::SystemMessage(text) if text == MARK => return true,
+                BotEvent::Hud(packet) => seen.hud.push(packet.clone()),
+                BotEvent::Heard(SoundPacket::Play { name, place, .. })
+                    if name == BELL || name == HARP =>
+                {
+                    seen.plays.push((name.clone(), *place));
+                }
+                BotEvent::Heard(SoundPacket::Stop {
+                    name: Some(name), ..
+                }) => {
+                    seen.stops.push(name.clone());
+                }
+                BotEvent::Effect(Effect::Particles {
+                    kind: "dust",
+                    count,
+                }) => seen.dust.push(*count),
+                BotEvent::Effect(Effect::Spawned {
+                    entity_id,
+                    kind: "lightning_bolt",
+                }) => {
+                    seen.bolts.push(*entity_id);
+                }
+                BotEvent::EntitiesRemoved(ids) => seen.removed.extend(ids),
+                _ => {}
+            }
+            false
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(seen)
+}
+
+fn cues(game: &MatchActions<'_>, target: Uuid, outsider: Uuid) -> bool {
+    let viewer = Some(target);
+    let play = |viewer, name: &str, at| Presentation::Play {
+        viewer,
+        name: name.into(),
+        at,
+        channel: Category::Ambient,
+        volume: 0.5,
+        pitch: 1.5,
+    };
+    let requests = [
+        play(viewer, "block.note_block.bell", None),
+        play(None, HARP, Some(STAND)),
+        Presentation::Title {
+            viewer,
+            card: Some(TitleCard {
+                text: "Round".into(),
+                subtitle: "Begin".into(),
+                fade_in: 3,
+                stay: 60,
+                fade_out: 4,
+            }),
+        },
+        Presentation::ActionBar {
+            viewer,
+            text: "Find the target".into(),
+        },
+        Presentation::BossBar {
+            viewer: None,
+            slot: 1,
+            value: Some(Bar {
+                text: "Time".into(),
+                color: BarColor::Yellow,
+                progress: 0.75,
+            }),
+        },
+        Presentation::Dust {
+            viewer,
+            start: STAND,
+            end: Some([26.5, 65.0, 0.5]),
+            count: 3,
+            spread: 0.125,
+            color: 0xcd1234,
+        },
+        Presentation::Dust {
+            viewer: None,
+            start: STAND,
+            end: None,
+            count: 8,
+            spread: 0.0,
+            color: 0xff0000,
+        },
+        Presentation::Restrict(Restrictions {
+            no_hunger: true,
+            no_healing: true,
+            no_breaking: true,
+            no_placing: true,
+            no_drops: true,
+        }),
+        Presentation::Sky {
+            time: 18_000,
+            climate: Weather::Thunder,
+        },
+        Presentation::Lightning { at: STAND },
+    ];
+    !game.present(play(Some(outsider), BELL, None))
+        && requests.into_iter().all(|request| game.present(request))
+}
+
+fn check_opening(seen: Seen, private: Option<i32>) -> Result<(Uuid, i32)> {
+    let Some((HudPacket::BossAdded { title, uuid }, earlier)) = seen.hud.split_last() else {
+        return Err(format!("missing boss bar in {seen:?}").into());
+    };
+    assert_eq!(title, "Time");
+    let shared = (HARP.into(), SoundPlace::Position(STAND));
+    if let Some(entity) = private {
+        assert_eq!(
+            earlier,
+            [
+                HudPacket::TitleTimes {
+                    fade_in: 3,
+                    stay: 60,
+                    fade_out: 4
+                },
+                HudPacket::Subtitle("Begin".into()),
+                HudPacket::Title("Round".into()),
+                HudPacket::ActionBar("Find the target".into()),
+            ]
+        );
+        assert_eq!(
+            seen.plays,
+            [(BELL.into(), SoundPlace::Entity(entity)), shared]
+        );
+        assert_eq!(seen.dust, [1, 1, 1, 8]);
+    } else {
+        assert!(earlier.is_empty());
+        assert_eq!(seen.plays, [shared]);
+        assert_eq!(seen.dust, [8]);
+    }
+    assert_eq!(seen.bolts.len(), 1);
+    assert!(seen.stops.is_empty());
+    Ok((*uuid, seen.bolts[0]))
+}
+
+async fn build(bot: &mut Bot, sequence: i32, place: bool) -> Result {
+    if place {
+        bot.use_item_on(FLOOR, sequence).await?;
+    } else {
+        bot.break_block(ABOVE, sequence).await?;
+    }
+    bot.wait_for(
+        |event| matches!(event, BotEvent::BlockAck(n) if *n == sequence),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn match_cues_rules_and_world_queries_follow_participants() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut config = Distro::Arena.settings();
+    config.data_dir = root.path().join("arena");
+    config.port = 0;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    let server = Engine::start(config).await?;
+    let template = MatchTemplate {
+        map: "courtyard".into(),
+        map_id: None,
+        revision: 1,
+        snapshot: None,
+    };
+    let id = server.create_match(template.clone()).await?.id;
+    let other = server.create_match(template).await?.id;
+    server.start_match(id)?;
+    let mut first = join(&server, id, "Runner").await?;
+    let mut second = join(&server, id, "Builder").await?;
+    let mut outside = join(&server, other, "Visitor").await?;
+    let (runner, builder, visitor) = (first.uuid(), second.uuid(), outside.uuid());
+    let release = ReleaseId::generate();
+    let huds = server.install_huds(HudContent {
+        registry: Arc::new(hud::registry()?),
+        release: Some(release),
+        direct_pack: false,
+    })?;
+
+    // Work outside ordinary spawn protection. The host can edit the loaded
+    // map even while the players are forbidden to build.
+    let stone = game_block_state("minecraft:stone").ok_or("stone")?;
+    let candle = game_block_state("minecraft:candle[candles=3,lit=true]").ok_or("candle")?;
+    let (_, view) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            let view = ctx.game_world(id)?;
+            ctx.set_block_in_match(id, [24, 64, 0], stone)?;
+            ctx.set_block_in_match(id, FLOOR, stone)?;
+            ctx.set_block_in_match(id, ABOVE, candle)?;
+            ctx.teleport_in_match(id, builder, STAND).then_some(())?;
+            ctx.equip_in_match(id, builder, &[(0, "minecraft:torch", 1)])
+                .then_some(view)
+        })?
+        .wait()
+        .await?;
+    let view = view.ok_or("could not prepare match")?;
+    second
+        .wait_for(
+            |e| matches!(e, BotEvent::PositionSync { position, .. } if *position == STAND),
+            WAIT,
+        )
+        .await?;
+    assert_eq!(
+        view.state("minecraft:candle[lit=true,candles=3]"),
+        Some(candle)
+    );
+    assert_eq!(view.block(ABOVE), Some((candle, false)));
+    assert_eq!(view.block([1_000_000, 65, 0]), None);
+    assert_eq!(server.match_block(other, ABOVE).await?, 0);
+    server.set_match_block(id, ABOVE, 0).await?;
+    assert_eq!(view.block(ABOVE), Some((0, true)));
+
+    boundary(&server, id, move |_, game| cues(game, runner, visitor)).await?;
+    let (a, flash) = check_opening(seen(&mut first).await?, Some(first.entity_id()))?;
+    let (b, other_flash) = check_opening(seen(&mut second).await?, None)?;
+    assert_eq!(seen(&mut outside).await?, Seen::default());
+    assert_ne!(a, b);
+    build(&mut second, 1, true).await?;
+    assert_eq!(view.block(ABOVE), Some((0, true)));
+
+    // Both updates are covered by the game. Only the newest line should
+    // surface when it releases the action bar.
+    let viewer = PlayerId(runner);
+    let handle = HudHandle {
+        viewer,
+        scope: huds.open_scope(viewer, HudScope::Server)?,
+        id: HudHandleId::generate(),
+    };
+    huds.apply(HudCommand::Create {
+        handle,
+        view: hud::view(release, hud::ACTION, "en", 1),
+    })?;
+    huds.apply(HudCommand::Update {
+        handle,
+        view: hud::view(release, hud::ACTION, "en", 2),
+    })?;
+
+    // Clear just the departing player's claims. Repeating the operation
+    // must not send duplicate removals or affect the remaining participant.
+    boundary(&server, id, move |_, game| {
+        let accepted = game.present(Presentation::Stop {
+            viewer: Some(runner),
+            name: Some("block.note_block.bell".into()),
+            channel: Some(Category::Ambient),
+        });
+        game.clear(Some(runner));
+        game.clear(Some(runner));
+        accepted
+    })
+    .await?;
+    let end = seen(&mut first).await?;
+    assert_eq!(end.stops, [BELL, HARP]);
+    assert_eq!(
+        end.hud,
+        [
+            HudPacket::ClearTitles,
+            HudPacket::ActionBar("Coins 2".into()),
+            HudPacket::BossRemoved(a)
+        ]
+    );
+    assert_eq!(end.removed.iter().filter(|&&id| id == flash).count(), 1);
+    assert_eq!(seen(&mut second).await?, Seen::default());
+    assert_eq!(seen(&mut outside).await?, Seen::default());
+    first.disconnect().await?;
+    timeout(WAIT, async {
+        while server.match_info(id)?.players != 1 || huds.viewer_count() != 0 {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Result::Ok(())
+    })
+    .await??;
+    let mut back = join(&server, id, "Runner").await?;
+    build(&mut second, 2, true).await?;
+    assert_eq!(view.block(ABOVE), Some((0, true)));
+    boundary(&server, id, |_, game| {
+        game.tick(None);
+        game.tick(None);
+        game.present(Presentation::Restrict(Restrictions {
+            no_breaking: true,
+            ..Default::default()
+        }))
+    })
+    .await?;
+    let mut remaining = seen(&mut second).await?;
+    assert_eq!(
+        remaining
+            .removed
+            .iter()
+            .filter(|&&id| id == other_flash)
+            .count(),
+        1
+    );
+    remaining.removed.clear();
+    assert_eq!(remaining, Seen::default());
+    assert_eq!(seen(&mut back).await?, Seen::default());
+    assert_eq!(seen(&mut outside).await?, Seen::default());
+    build(&mut second, 3, true).await?;
+    let torch = game_block_state("minecraft:torch").ok_or("torch")?;
+    assert_eq!(view.block(ABOVE).map(|p| p.0), Some(torch));
+    build(&mut second, 4, false).await?;
+    assert_eq!(view.block(ABOVE).map(|p| p.0), Some(torch));
+
+    boundary(&server, id, |_, game| {
+        game.clear(None);
+        game.clear(None);
+        true
+    })
+    .await?;
+    let end = seen(&mut second).await?;
+    assert_eq!(end.hud, [HudPacket::BossRemoved(b)]);
+    assert_eq!(end.stops, [HARP]);
+    assert!(!end.removed.contains(&other_flash));
+    assert_eq!(seen(&mut back).await?, Seen::default());
+    assert_eq!(seen(&mut outside).await?, Seen::default());
+    build(&mut second, 5, false).await?;
+    assert_eq!(view.block(ABOVE), Some((0, true)));
+    server.shutdown().await?;
+    Ok(())
+}

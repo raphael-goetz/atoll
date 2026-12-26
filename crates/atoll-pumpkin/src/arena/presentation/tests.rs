@@ -20,7 +20,7 @@ use pumpkin_data::{
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as packet},
 };
 use pumpkin_protocol::{
-    ServerPacket,
+    ConnectionState, ServerPacket,
     java::client::play::{CActionBar, CParticle},
 };
 use pumpkin_util::{
@@ -276,8 +276,12 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
         ["Ready", "Round", "Take cover", "Time", "Last minute"]
     );
 
-    // Releasing one viewer must not end the other viewer's playback.
-    f.game.clear(&f.world, viewer);
+    // A transfer detaches this player without a network leave event. Its
+    // old world must release the socket before the guest's next boundary.
+    assert!(f.world.remove_player(&a, false).await.is_some());
+    assert_eq!(sounds.active(PlayerId(a.gameprofile.id)), 0);
+    assert!(lock(&a.title_owner).is_none());
+    // The following roster diff must not replay the cleanup.
     f.game.clear(&f.world, viewer);
     let ended = collect(&a, &mut first).await?;
     assert_eq!(
@@ -315,6 +319,76 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
     assert!(lock(&f.game.state).viewers.is_empty());
     a.client.clear_player();
     b.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let id = a.gameprofile.id;
+    let viewer = Some(id);
+    let notice = Presentation::ActionBar {
+        viewer,
+        text: "Changing map".into(),
+    };
+
+    // Installing the HUD after the first cue must not strand that cue.
+    assert!(f.send(notice.clone()));
+    let huds = f.engine.install_huds(HudContent {
+        release: None,
+        direct_pack: true,
+        registry: Arc::default(),
+    })?;
+    f.game.clear(&f.world, viewer);
+    assert_eq!(
+        collect(&a, &mut peer).await?.hud,
+        [
+            HudPacket::ActionBar("Changing map".into()),
+            HudPacket::ActionBar(String::new())
+        ]
+    );
+
+    let sounds = f.release()?;
+    assert!(f.send(Presentation::Play {
+        viewer,
+        name: "port:bell".into(),
+        at: None,
+        volume: 1.,
+        pitch: 1.,
+        channel: Category::Ambient,
+    }));
+    assert!(f.send(title(id)));
+    assert!(f.send(notice));
+    assert!(f.send(Presentation::BossBar {
+        viewer,
+        slot: 1,
+        value: Some(Bar {
+            text: "Time".into(),
+            color: BarColor::Red,
+            progress: 1.
+        }),
+    }));
+    assert!(f.send(Presentation::Lightning { at: [0., 64., 0.] }));
+    let opening = collect(&a, &mut peer).await?;
+    assert_eq!(opening.bolts.len(), 1);
+    assert_eq!(sounds.active(PlayerId(id)), 1);
+    assert_eq!(huds.viewer_count(), 1);
+    let java = a.client.java().ok_or("missing client")?;
+    java.connection_state.store(ConnectionState::Config);
+    f.game.tick(&f.world);
+    java.connection_state.store(ConnectionState::Play);
+    assert_eq!(sounds.active(PlayerId(id)), 0);
+    assert_eq!(huds.viewer_count(), 0);
+    assert!(lock(&a.title_owner).is_none());
+    let released = collect(&a, &mut peer).await?;
+    assert!(
+        released.hud.is_empty() && released.audio.is_empty(),
+        "{released:?}"
+    );
+    assert!(!released.removed.contains(&opening.bolts[0]));
+    a.client.clear_player();
     f.engine.shutdown().await?;
     Ok(())
 }
@@ -450,6 +524,13 @@ async fn restrictions_apply_only_to_the_match_and_end_with_the_round() -> Result
         9_000,
         "a second clear has no claim"
     );
+    assert!(f.send(Presentation::Restrict(limits)));
+    f.game.retire(&f.world);
+    // An action captured by an earlier tick cannot repopulate a closed world.
+    assert!(!f.send(Presentation::Restrict(limits)));
+    assert!(!f.send(title(player.gameprofile.id)));
+    assert!(policy.hunger() && policy.allow_drops() && policy.may_break());
+    assert!(lock(&player.title_owner).is_none());
     player.client.clear_player();
     f.engine.shutdown().await?;
     Ok(())

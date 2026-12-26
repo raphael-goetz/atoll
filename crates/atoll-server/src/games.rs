@@ -56,6 +56,8 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 
 #[derive(Default)]
 struct Sample {
+    owner: Option<(u32, u32)>,
+    inputs: Vec<atoll_game_host::MatchInput>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
@@ -275,6 +277,7 @@ impl MatchGames {
         let results = Arc::new(ResultFiles::default());
         let secrets = Arc::new(ServerSecrets(secrets));
         let host = GameHost::new(policy)?
+            .with_block_states(atoll_pumpkin::game_block_state)
             .with_progress(results.clone())
             .with_secrets(secrets.clone());
         let games = Arc::new(Self {
@@ -615,7 +618,15 @@ impl MatchGames {
         commands: &CommandQueue,
     ) -> Result<Option<StepReport>, CommandError> {
         let _step = self.stepping.lock().await;
-        let ids: Vec<MatchId> = self.lock().keys().copied().collect();
+        let ids: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|(&id, game)| {
+                let owner = (game.round_active() && game.accepts_input())
+                    .then(|| (game.round(), game.reloads()));
+                (id, owner)
+            })
+            .collect();
         if ids.is_empty() && self.pending().is_empty() {
             return Ok(None);
         }
@@ -628,12 +639,14 @@ impl MatchGames {
                 let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|id| {
+                    .filter_map(|(id, owner)| {
                         let actions = ctx.game_actions(id)?;
-                        actions.tick();
+                        let inputs = actions.tick(owner);
                         Some((
                             id,
                             Sample {
+                                owner,
+                                inputs,
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -684,11 +697,21 @@ impl MatchGames {
                 self.handles().remove(&(*id, PlayerId(gone)));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
+            for player in present.iter().filter(|player| known.contains(&player.uuid)) {
+                game.set_position(player.uuid, player.position);
+                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
+            }
             for player in present
                 .iter()
                 .filter(|player| !known.contains(&player.uuid))
             {
-                if let Some(handle) = game.player_joined(player.uuid, &player.name) {
+                if let Some(handle) = game.player_joined_at(
+                    player.uuid,
+                    &player.name,
+                    player.position,
+                    player.look,
+                    player.health,
+                ) {
                     self.handles().insert(
                         (*id, PlayerId(player.uuid)),
                         Membership {
@@ -698,9 +721,14 @@ impl MatchGames {
                     );
                 }
             }
-            for player in present {
-                game.set_position(player.uuid, player.position);
-                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
+            if let Some(sample) = sample {
+                for event in &sample.inputs {
+                    if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
+                    {
+                        break;
+                    }
+                    game.input(event.clone());
+                }
             }
             game.tick();
             ticked += 1;
@@ -817,44 +845,6 @@ async fn deliver_scene_events(
     }
 }
 
-fn current_targets(effect: &Effect, current: impl Fn(Uuid) -> bool) -> bool {
-    use atoll_game_host::{PlayerAction as A, Presentation as P};
-    match effect {
-        Effect::Message { player, .. }
-        | Effect::Teleport { player, .. }
-        | Effect::Equip { player, .. } => current(*player),
-        Effect::Player(action) => match action {
-            A::Side { player, .. }
-            | A::Health { player, .. }
-            | A::Heal { player, .. }
-            | A::Hold { player, .. }
-            | A::Push { player, .. }
-            | A::Effect { player, .. }
-            | A::Watch { player, .. }
-            | A::Revive { player, .. }
-            | A::Lock { player, .. }
-            | A::Cooldown { player, .. } => current(*player),
-            A::Hide { player, viewer, .. } => current(*player) && viewer.is_none_or(current),
-            A::Glow { player, viewer, .. } => current(*player) && current(*viewer),
-            A::Allow { .. } | A::Intercept { .. } => true,
-        },
-        Effect::Present(cue) => match cue {
-            P::Play { viewer, .. }
-            | P::Stop { viewer, .. }
-            | P::Title { viewer, .. }
-            | P::ActionBar { viewer, .. }
-            | P::BossBar { viewer, .. }
-            | P::Dust { viewer, .. } => viewer.is_none_or(current),
-            P::Restrict(_) | P::Sky { .. } | P::Lightning { .. } => true,
-        },
-        Effect::Broadcast { .. }
-        | Effect::SetBlock { .. }
-        | Effect::Figure { .. }
-        | Effect::Score { .. }
-        | Effect::Clear(_) => true,
-    }
-}
-
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
 fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwitch>) -> usize {
@@ -878,12 +868,12 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
                 .is_some_and(|entity| actions.current(player, *entity))
         };
         for effect in effects {
-            if !current_targets(&effect, current) {
+            if !effect.targets_current(current) {
                 continue;
             }
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
-                Effect::Player(_) => false,
+                Effect::Player(action) => actions.player(action),
                 Effect::Clear(player) => {
                     actions.clear(player);
                     true

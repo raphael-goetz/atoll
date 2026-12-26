@@ -5,227 +5,358 @@ use uuid::Uuid;
 
 /// Client mixer channel, in protocol order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(missing_docs)]
 pub enum Category {
+    /// Master output.
     Master,
+    /// Background music.
     Music,
+    /// Jukeboxes and note blocks.
     Record,
+    /// Rain and thunder.
     Weather,
+    /// Blocks and mechanisms.
     Block,
+    /// Hostile creatures.
     Hostile,
+    /// Passive creatures.
     Neutral,
+    /// Player actions.
     Player,
+    /// Environmental ambience.
     Ambient,
+    /// Voice and speech.
     Voice,
 }
 
 /// Colour of a boss bar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(missing_docs)]
 pub enum BarColor {
+    /// Pink.
     Pink,
+    /// Blue.
     Blue,
+    /// Red.
     Red,
+    /// Green.
     Green,
+    /// Yellow.
     Yellow,
+    /// Purple.
     Purple,
+    /// White.
     White,
 }
 
 /// A title and its duration in ticks.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(missing_docs)]
 pub struct TitleCard {
+    /// Large line in the middle of the screen.
     pub text: String,
+    /// Smaller line below the title.
     pub subtitle: String,
+    /// Ticks to reach full opacity.
     pub fade_in: u32,
+    /// Ticks at full opacity.
     pub stay: u32,
+    /// Ticks to fade out.
     pub fade_out: u32,
 }
 
 /// A named progress indicator. Progress runs from zero to one.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(missing_docs)]
 pub struct Bar {
+    /// Label above the progress indicator.
     pub text: String,
+    /// Client bar colour.
     pub color: BarColor,
+    /// Filled fraction in the inclusive range 0–1.
     pub progress: f32,
 }
 
 /// Weather fixed for a match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(missing_docs)]
 pub enum Weather {
+    /// No precipitation.
     Clear,
+    /// Precipitation without thunder.
     Rain,
+    /// Thunderstorm.
     Thunder,
 }
 
 /// Opt-in restrictions. False leaves the normal engine rule in force.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[allow(missing_docs)]
 pub struct Restrictions {
+    /// Suspend exhaustion and hunger depletion.
     pub no_hunger: bool,
+    /// Disable natural regeneration from food.
     pub no_healing: bool,
+    /// Keep inventory on death and prevent new item drops.
     pub no_drops: bool,
+    /// Prevent players breaking terrain.
     pub no_breaking: bool,
+    /// Prevent players placing blocks.
     pub no_placing: bool,
 }
 
 /// A command for one viewer, or the whole match if the viewer is absent.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(missing_docs)]
 pub enum Presentation {
+    /// Play a vanilla sound event or a sound of the active release.
     Play {
+        /// Listener, or the match.
         viewer: Option<Uuid>,
+        /// Event key. An omitted namespace means Minecraft.
         name: String,
+        /// World position, or each listener's own position.
         at: Option<[f64; 3]>,
+        /// Gain from zero to four.
         volume: f32,
+        /// Playback rate from half to double speed.
         pitch: f32,
+        /// Mixer category.
         channel: Category,
     },
+    /// Stop the game's matching sounds. Both filters are optional.
     Stop {
+        /// Listener, or the match.
         viewer: Option<Uuid>,
+        /// Limit the stop to one event.
         name: Option<String>,
+        /// Limit the stop to one mixer category.
         channel: Option<Category>,
     },
+    /// Borrow or release the central title surface.
     Title {
+        /// Recipient, or the match.
         viewer: Option<Uuid>,
+        /// None releases the title.
         card: Option<TitleCard>,
     },
+    /// Write above the hotbar.
     ActionBar {
+        /// Recipient, or the match.
         viewer: Option<Uuid>,
+        /// Empty releases the surface.
         text: String,
     },
+    /// Set or remove one progress indicator.
     BossBar {
+        /// Recipient, or the match.
         viewer: Option<Uuid>,
+        /// Match-local index from zero to three.
         slot: u8,
+        /// None removes this bar.
         value: Option<Bar>,
     },
+    /// A burst or line of coloured particles.
     Dust {
+        /// Recipient, or the match.
         viewer: Option<Uuid>,
+        /// Burst origin or beginning of the line.
         start: [f64; 3],
+        /// End of a line, absent for bursts.
         end: Option<[f64; 3]>,
+        /// Total samples, including both endpoints of a line.
         count: u16,
+        /// Random offset scale in blocks.
         spread: f32,
+        /// Packed RGB in the low 24 bits.
         color: u32,
     },
+    /// Replace the set of gameplay restrictions.
     Restrict(Restrictions),
+    /// Fix the world's clock and weather.
     Sky {
+        /// Time of day in ticks, 0–23999.
         time: u32,
+        /// Weather to show until the next change.
         climate: Weather,
     },
+    /// Flash a visual bolt without damage or fire.
     Lightning {
+        /// Base of the bolt in world coordinates.
         at: [f64; 3],
     },
 }
 
 /// A timed status, with a one-based level.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
-#[allow(missing_docs)]
 pub enum Status {
+    /// Pulsing darkness.
     Darkness,
+    /// Reduced sight distance.
     Blindness,
+    /// Lower movement speed.
     Slowness,
+    /// Higher movement speed.
     Speed,
+    /// Vanilla invisibility, distinct from hiding the entire body per viewer.
     Invisibility,
+    /// Increased melee damage.
     Strength,
+    /// Reduced melee damage.
     Weakness,
+    /// Periodic healing.
     Regeneration,
+    /// Increased jump height.
     JumpBoost,
+    /// Reduced incoming damage.
     Resistance,
+    /// Improved vision in darkness.
     NightVision,
 }
 
 /// A change to a player or to the damage table of this match.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(missing_docs)]
 pub enum PlayerAction {
+    /// Apply, replace or remove a timed status.
     Effect {
+        /// Affected player.
         player: Uuid,
+        /// Vanilla status.
         kind: Status,
+        /// Remaining ticks, zero to remove.
         ticks: u32,
+        /// One-based strength.
         level: u8,
     },
+    /// Set health and its limit together.
     Health {
+        /// Affected player.
         player: Uuid,
+        /// Positive health in half hearts.
         current: f32,
+        /// Maximum health in half hearts.
         maximum: f32,
     },
+    /// Add health up to the current maximum.
     Heal {
+        /// Recipient of healing.
         player: Uuid,
+        /// Positive number of health points.
         amount: f32,
     },
+    /// Replace a player's velocity.
     Push {
+        /// Affected player.
         player: Uuid,
+        /// Blocks per tick along each axis.
         velocity: [f64; 3],
     },
+    /// Acquire or release a movement lock.
     Hold {
+        /// Affected player.
         player: Uuid,
+        /// True while the player must stay in place.
         still: bool,
     },
+    /// Change whether other players can see a body and its equipment.
     Hide {
+        /// Subject of the visibility change.
         player: Uuid,
+        /// One other player, or everyone.
         viewer: Option<Uuid>,
+        /// True hides the subject from this audience.
         hidden: bool,
     },
+    /// Override the outline for exactly one viewer.
     Glow {
+        /// Subject of the outline.
         player: Uuid,
+        /// Other player who sees the outline.
         viewer: Uuid,
+        /// True adds an outline, false releases the override.
         glowing: bool,
     },
+    /// Assign a player to a combat side.
     Side {
+        /// Player joining the side.
         player: Uuid,
+        /// Side index from zero to fifteen.
         team: u8,
     },
+    /// Set one cell in the directional damage table.
     Allow {
+        /// Attacking side.
         from: u8,
+        /// Defending side.
         to: u8,
+        /// True permits damage subject to the engine's usual rules.
         damage: bool,
     },
+    /// Choose how lethal hits are handled for the whole match.
     Intercept {
+        /// True keeps the victim alive until the game chooses a role.
         enabled: bool,
     },
+    /// Enter or leave the spectator role.
     Watch {
+        /// Player changing roles.
         player: Uuid,
+        /// True to watch, false to return to the saved location.
         enabled: bool,
     },
+    /// Return a player to play at full health.
     Revive {
+        /// Returning player.
         player: Uuid,
+        /// New position in the match.
         at: [f64; 3],
     },
+    /// Change whether the owner may move a kit slot's contents.
     Lock {
+        /// Owner of the inventory.
         player: Uuid,
+        /// Inventory slot, zero through forty.
         slot: u8,
+        /// True blocks moves and drops.
         locked: bool,
     },
+    /// Set a visible cooldown on an item group.
     Cooldown {
+        /// Owner of the inventory.
         player: Uuid,
+        /// Namespaced vanilla item name.
         item: String,
+        /// Duration in ticks, zero to clear.
         ticks: u32,
     },
 }
 
 /// An observation captured by the engine before the guest's next tick.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(missing_docs)]
 pub enum MatchInput {
+    /// The player used an item held in either hand.
     ItemUsed {
+        /// Player using the item.
         player: Uuid,
+        /// Actual item name or content ID.
         item: String,
+        /// Hotbar index, or forty for the off hand.
         slot: u8,
     },
+    /// The player used a block.
     BlockUsed {
+        /// Player who clicked.
         player: Uuid,
+        /// Block under the crosshair.
         pos: [i32; 3],
     },
+    /// A damaging hit passed the side rules.
     Hit {
+        /// Victim of the hit.
         player: Uuid,
+        /// Attacking player, if still available.
         attacker: Option<Uuid>,
+        /// Damage to health after mitigation.
         damage: f32,
     },
+    /// A lethal hit, including an intercepted one.
     Down {
+        /// Downed player.
         player: Uuid,
+        /// Attacking player, if still available.
         attacker: Option<Uuid>,
     },
 }
@@ -233,6 +364,8 @@ pub enum MatchInput {
 /// Bounded, read-only access to the loaded blocks of one arena generation.
 /// Implementations never generate chunks, fetch data from disk or wait for a tick.
 pub trait WorldView: Send + Sync {
+    /// Whether this kit item has an entry in the vanilla item registry.
+    fn kit_item(&self, name: &str) -> bool;
     /// Resolve a vanilla name with optional block properties.
     fn state(&self, name: &str) -> Option<u16>;
     /// State and whether a player's body can occupy this block. Missing is solid.

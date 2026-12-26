@@ -2,7 +2,7 @@
 // `lifecycle` (default) reports every callback through `host::log`, `spin`
 // loops forever on its first tick, `bomb` allocates until memory runs out,
 // `leak` ends its round with a timer that still runs, `sleep` waits for a
-// minute and `trap` panics.
+// minute, `flood` overfills a callback with slot locks and `trap` panics.
 
 use std::{
     cell::{Cell, RefCell},
@@ -11,7 +11,7 @@ use std::{
 
 use atoll_game_sdk::{
     BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3,
-    blocks, figures, host, messages, scores, teleport, timers,
+    bindings::atoll::game::items, blocks, figures, host, messages, scores, teleport, timers,
 };
 
 thread_local! {
@@ -82,6 +82,9 @@ impl RawGame for Fixture {
         assert_ne!(mode(), "join-trap");
         host::log(&format!("joined {}", player.name));
         PLAYERS.with_borrow_mut(|players| players.push(player.id));
+        if mode() == "trap" {
+            let _ = items::lock(player.id, 0, true);
+        }
         let joins = JOINS.get() + 1;
         JOINS.set(joins);
         let welcome = format!("welcome {} from build {VERSION}", player.name);
@@ -118,7 +121,28 @@ impl RawGame for Fixture {
                 let _ = host::finish_round(RoundOutcome::Finished);
             }
             "sleep" => std::thread::sleep(std::time::Duration::from_secs(60)),
-            "trap" => panic!("fixture trap on tick {tick}"),
+            "flood" => PLAYERS.with_borrow(|players| {
+                if let Some(player) = players.first() {
+                    for index in 0..300 {
+                        let response = items::lock(*player, 0, true);
+                        if index < 64 {
+                            assert!(response.is_ok());
+                        } else {
+                            assert_eq!(response, Err(HostError::LimitExceeded));
+                        }
+                    }
+                }
+            }),
+            "trap" => {
+                // This new command must be rolled back, while ownership from
+                // the earlier callback must be released even though we trap.
+                PLAYERS.with_borrow(|players| {
+                    if let Some(player) = players.first() {
+                        let _ = items::lock(*player, 1, true);
+                    }
+                });
+                panic!("fixture trap on tick {tick}");
+            }
             _ => host::log(&format!("tick {tick} build {VERSION}")),
         }
     }

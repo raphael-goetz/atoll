@@ -35,7 +35,10 @@ impl HungerManager {
 
         let world = player.world();
         let level_info = world.level_info.load();
-        let hunger = world.player_policy.get().is_none_or(|policy| policy.hunger());
+        let hunger = world
+            .player_policy
+            .get()
+            .is_none_or(|policy| policy.hunger());
         let difficulty = level_info.difficulty;
         let natural_regen = level_info.game_rules.natural_health_regeneration;
         let health = player.living_entity.health.load();

@@ -27,9 +27,7 @@ pub(crate) fn allow_slot_click(
     let Some(policy) = world.player_policy.get() else {
         return true;
     };
-    if !policy.allow_drops()
-        && (packet.mode == SlotActionType::Throw || packet.slot == -999)
-    {
+    if !policy.allow_drops() && (packet.mode == SlotActionType::Throw || packet.slot == -999) {
         return false;
     }
     let locks = policy.locked_slots(player);

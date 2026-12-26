@@ -114,10 +114,15 @@ impl JavaClient {
             &crate::item::hooks::ItemAction::UseOnBlock(hand),
             &initial,
         ) || world.player_policy.get().is_some_and(|policy| {
-            !policy.use_item(player, hand, &initial, Some(position), use_item_on.sequence.0)
-                || (!policy.may_place()
-                    && !initial.is_empty()
-                    && Block::from_item_id(initial.item.id).is_some())
+            !policy.use_item(
+                player,
+                hand,
+                &initial,
+                Some(position),
+                use_item_on.sequence.0,
+            ) || (!policy.may_place()
+                && !initial.is_empty()
+                && Block::from_item_id(initial.item.id).is_some())
         }) {
             player.sync_block_state(&world, position);
             player.sync_block_state(&world, position.offset(face.to_offset()));

@@ -58,6 +58,8 @@ pub struct GameMatch {
 /// Sealed rounds a match keeps while its sink refuses them.
 const OUTBOX: usize = 64;
 
+const INPUT_CALLBACK: &str = "on-input";
+
 fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
     MatchInfo {
         match_id: id,
@@ -83,13 +85,15 @@ fn new_store(
     clock: &Arc<AtomicU64>,
     secrets: Option<Arc<dyn SecretSource>>,
 ) -> Store<MatchState> {
-    let state = MatchState::new(budget, &build.manifest, seed, clock, secrets);
+    let mut state = MatchState::new(budget, &build.manifest, seed, clock, secrets);
+    state.block_states = build.block_states;
     let mut store = Store::new(build.pre.engine(), state);
     store.limiter(|state| state);
     store
 }
 
-/// Run one callback with a fresh fuel budget. Classifies a failure.
+/// Run one callback. The whole batch of clicks and hits shares one fuel
+/// allowance, so a busy match cannot multiply its compute budget by 16.
 fn run<R>(
     store: &mut Store<MatchState>,
     instance: &Game,
@@ -97,12 +101,17 @@ fn run<R>(
     call: impl FnOnce(&Game, &mut Store<MatchState>) -> wasmtime::Result<R>,
 ) -> Result<R, EndReason> {
     store.data_mut().begin_callback();
-    let fuel = store.data().budget.fuel_per_callback;
+    let budget = store.data().budget.fuel_per_callback;
+    let fuel = if callback == INPUT_CALLBACK {
+        budget.saturating_sub(store.data().data.play.input_fuel)
+    } else {
+        budget
+    };
     store.set_fuel(fuel).map_err(|error| EndReason::Trap {
         callback,
         message: store.data().diagnostic(&format!("{error:#}")),
     })?;
-    call(instance, store).map_err(|error| {
+    let value = call(instance, store).map_err(|error| {
         if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
             EndReason::FuelExhausted { callback }
         } else if store.data().memory_exceeded {
@@ -119,7 +128,15 @@ fn run<R>(
                     .diagnostic(&format!("{}: {error:#}", error.root_cause())),
             }
         }
-    })
+    })?;
+    if callback == INPUT_CALLBACK {
+        let left = store.get_fuel().map_err(|error| EndReason::Trap {
+            callback,
+            message: store.data().diagnostic(&format!("{error:#}")),
+        })?;
+        store.data_mut().data.play.input_fuel = budget.saturating_sub(left);
+    }
+    Ok(value)
 }
 
 /// Instantiate a build and deliver `match-created`.
@@ -149,7 +166,7 @@ fn instantiate(
             .get_export_index(&mut *store, Some(&interface), "on-input")
             .ok_or_else(|| MatchError::Instantiate("events is missing on-input".into()))?;
         let input = raw
-            .get_typed_func(&mut *store, &index)
+            .get_typed_func(&mut *store, index)
             .map_err(|_| MatchError::Instantiate("events.on-input has the wrong type".into()))?;
         store.data_mut().input = Some(input);
     }
@@ -312,7 +329,7 @@ impl GameMatch {
             return false;
         };
         self.data_mut().play.inputs += 1;
-        let delivered = self.deliver("on-input", |_, store| callback.call(store, (event,)));
+        let delivered = self.deliver(INPUT_CALLBACK, |_, store| callback.call(store, (event,)));
         self.settle();
         delivered
     }
@@ -328,7 +345,11 @@ impl GameMatch {
             None => Some(None),
         };
         Some(match input {
-            MatchInput::ItemUsed { player, item, slot } if item.len() <= 128 && slot <= 40 => {
+            MatchInput::ItemUsed { player, item, slot }
+                if matches!(slot, 0..=8 | 40)
+                    && (crate::state::identifier(&item, true)
+                        || item.parse::<atoll_types::ContentId>().is_ok()) =>
+            {
                 InputEvent::ItemUsed(ItemUse {
                     player: handle(player)?,
                     item,
@@ -338,10 +359,15 @@ impl GameMatch {
             MatchInput::BlockUsed {
                 player,
                 pos: [x, y, z],
-            } => InputEvent::BlockUsed(BlockUse {
-                player: handle(player)?,
-                pos: BlockPos { x, y, z },
-            }),
+            } if x.unsigned_abs() <= 29_999_984
+                && z.unsigned_abs() <= 29_999_984
+                && (-64..320).contains(&y) =>
+            {
+                InputEvent::BlockUsed(BlockUse {
+                    player: handle(player)?,
+                    pos: BlockPos { x, y, z },
+                })
+            }
             MatchInput::Hit {
                 player,
                 attacker,
@@ -516,11 +542,41 @@ impl GameMatch {
     /// match-scoped handle, or none if the player is already in the match or
     /// the match ended.
     pub fn player_joined(&mut self, uuid: Uuid, name: &str) -> Option<u32> {
+        self.join(uuid, name, |_, _| {})
+    }
+
+    /// Join with the engine's first sample. Even the join callback can read
+    /// the new player's actual position, direction and current/maximum health.
+    pub fn player_joined_at(
+        &mut self,
+        uuid: Uuid,
+        name: &str,
+        position: [f64; 3],
+        look: [f64; 3],
+        health: [f32; 2],
+    ) -> Option<u32> {
+        self.join(uuid, name, |data, handle| {
+            data.positions.insert(handle, position);
+            data.play.look.insert(uuid, look);
+            data.play.health.insert(uuid, health);
+        })
+    }
+
+    fn join(
+        &mut self,
+        uuid: Uuid,
+        name: &str,
+        before_callback: impl FnOnce(&mut MatchData, u32),
+    ) -> Option<u32> {
         if self.status != MatchStatus::Running || self.data().handle(uuid).is_some() {
             return None;
         }
         let data = self.data_mut();
         data.next_handle = data.next_handle.checked_add(1)?;
+        // A signal can queue private effects after the previous sample and
+        // before a disconnect and rejoin. Never bind those to the new handle.
+        data.effects
+            .retain(|effect| effect.targets_current(|target| target != uuid));
         let handle = data.next_handle;
         data.roster.insert(
             handle,
@@ -530,6 +586,7 @@ impl GameMatch {
                 joined: std::time::SystemTime::now(),
             },
         );
+        before_callback(data, handle);
         let player = Player {
             id: handle,
             name: name.to_owned(),

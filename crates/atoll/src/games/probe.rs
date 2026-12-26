@@ -6,6 +6,7 @@
 //! loads the map on a loopback port and bots play the objective on it.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::Path,
@@ -19,13 +20,16 @@ use atoll_game_host::{BuildError, GameHost, GameManifest, HostPolicy, MatchStatu
 use atoll_ops::games::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Scenario, Step,
 };
-use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, RunningEngine};
+use atoll_pumpkin::{
+    CommandQueue, Distro, Engine, EngineConfig, MatchId, MatchTemplate, RunningEngine,
+};
 use atoll_server::games::MatchGames;
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
+use atoll_wire::{effects::Effect, hud::HudPacket, items::ItemPacket, sounds::SoundPacket};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::broadcast::error::RecvError,
+    sync::{broadcast::error::RecvError, watch},
     task::{JoinSet, block_in_place},
     time::{Instant, sleep},
 };
@@ -129,7 +133,9 @@ fn refused(error: &BuildError) -> Box<Finding> {
 /// every call of a guest it must not run on an async thread: what a guest
 /// prints, for example the message of a panic, goes through a blocking call.
 fn activate(manifest: &GuestManifest, component: &[u8]) -> Result<GameHost, Box<Finding>> {
-    let host = GameHost::new(HostPolicy::default()).map_err(|error| refused(&error))?;
+    let host = GameHost::new(HostPolicy::default())
+        .map_err(|error| refused(&error))?
+        .with_block_states(atoll_pumpkin::game_block_state);
     host.activate(guest(manifest)?, component)
         .map_err(|error| refused(&error))?;
     Ok(host)
@@ -401,31 +407,44 @@ async fn host_round(
             timeline: Vec::new(),
         });
     }
-    let driver = games.spawn(server.commands());
+    let commands = server.commands();
+    let marker = uuid::Uuid::new_v4().to_string();
     let log = Log::new();
     let mut players = Vec::new();
+    let status = || games.status(id).unwrap_or(MatchStatus::Running);
     for index in 0..usize::from(scenario.players) {
         let name = simulation::name(index);
         server.place_player(simulation::offline_uuid(&name), id)?;
-        let bot = Bot::connect(server.local_addr(), BotOptions::named(name.clone()))
+        let options = BotOptions {
+            observe_effects: true,
+            observe_sounds: true,
+            ..BotOptions::named(name.clone())
+        };
+        let bot = Bot::connect(server.local_addr(), options)
             .await
             .context("connecting a bot")?;
-        players.push(Player::new(bot, name, index == 0, log.clone()));
-    }
-    // The game learns about its players at the next tick.
-    let status = || games.status(id).unwrap_or(MatchStatus::Running);
-    let joined = Instant::now() + Duration::from_secs(10);
-    while games.with(id, |game| game.players().len()) < Some(players.len())
-        && status() == MatchStatus::Running
-        && Instant::now() < joined
-    {
-        sleep(POLL).await;
+        players.push(Player::new(bot, name, log.clone(), marker.clone()));
+        // Subscribe before the first join callback, in script order. A game
+        // can give the first player a special role, and hit targets use it.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while games.with(id, |game| game.players().len()) < Some(players.len())
+                && status() == MatchStatus::Running
+            {
+                games.step(&commands).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        .context("a bot did not join the match in time")??;
     }
     say(&Line::Progress(50))?;
     log.note(MomentKind::Transition, "round started");
     block_in_place(|| games.start_round(id));
-    // A round that breaks on its first ticks did not start.
-    sleep(Duration::from_secs(1)).await;
+    // The first step collects round-start effects. The next applies them to
+    // the engine. A selector such as `told` can now use the actual delivery.
+    games.step(&commands).await?;
+    games.step(&commands).await?;
+    observe_boundary(&commands, id, &marker, &mut players).await?;
     let (startup, limit) = match status() {
         MatchStatus::Running => (Check::pass("a server started a round with bots"), None),
         MatchStatus::Ended(reason) => {
@@ -433,6 +452,7 @@ async fn host_round(
             (Check::fail(fault.detail), fault.limit)
         }
     };
+    let driver = games.spawn(commands.clone());
     let played = match ticks {
         Some(ticks) if startup.passed => {
             let expected = Duration::from_millis(ticks.saturating_mul(50));
@@ -457,7 +477,13 @@ async fn host_round(
         _ => None,
     };
     driver.abort();
+    let _ = driver.await;
+    // The round can be sealed while its last effects are still pending.
+    // Apply those before detach replaces pending work with cleanup.
+    games.step(&commands).await?;
     block_in_place(|| games.detach(id));
+    games.step(&commands).await?;
+    observe_boundary(&commands, id, &marker, &mut players).await?;
     say(&Line::Progress(90))?;
     Ok(Served {
         startup,
@@ -465,6 +491,36 @@ async fn host_round(
         played,
         timeline: log.take(),
     })
+}
+
+/// Each bot receives this private marker after the game's packets on the
+/// same socket. Wait for its listener, including on an otherwise quiet bot.
+async fn observe_boundary(
+    commands: &CommandQueue,
+    id: MatchId,
+    marker: &str,
+    players: &mut [Player],
+) -> anyhow::Result<()> {
+    let marker = marker.to_owned();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (_, sent) = commands
+            .try_enqueue(move |ctx| ctx.broadcast_to_match(id, marker))?
+            .wait()
+            .await?;
+        if sent != players.len() {
+            bail!("a bot left the match before receiving the game's output");
+        }
+        for player in players {
+            player
+                .observed
+                .changed()
+                .await
+                .context("a bot stopped listening")?;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("a bot did not receive the game's output in time")?
 }
 
 /// Compare the sealed result with the expected winner.
@@ -494,24 +550,102 @@ fn verdict(results: &Path, scenario: &Scenario, limit: Duration, log: &Log) -> R
 
 /// The timeline of the run on the server, shared by the listeners.
 #[derive(Clone)]
-struct Log(Arc<Mutex<Timeline>>, Instant);
+struct Log(Arc<Mutex<Live>>, Instant);
+
+struct Live {
+    timeline: Timeline,
+    names: BTreeMap<i32, String>,
+}
 
 impl Log {
     fn new() -> Self {
-        let timeline = Timeline::new(Part::Server, 80);
-        Self(Arc::new(Mutex::new(timeline)), Instant::now())
+        let live = Live {
+            timeline: Timeline::new(Part::Server, 80),
+            names: BTreeMap::new(),
+        };
+        Self(Arc::new(Mutex::new(live)), Instant::now())
+    }
+
+    fn register(&self, entity: i32, name: &str) {
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.names.insert(entity, name.into());
     }
 
     fn note(&self, kind: MomentKind, text: &str) {
         // Ticks of 50 ms since the bots connected.
         let tick = u64::try_from(self.1.elapsed().as_millis() / 50).unwrap_or(u64::MAX);
-        let mut timeline = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        timeline.note(tick, kind, text);
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.timeline.note(tick, kind, text);
+    }
+
+    fn effect(&self, viewer: &str, effect: Effect, glowing: &mut BTreeSet<i32>) {
+        let player = |id| {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .names
+                .get(&id)
+                .cloned()
+        };
+        match effect {
+            Effect::Particles { kind, count } => self.note(
+                MomentKind::Particles,
+                &format!("{viewer} sees {count} {kind} particles"),
+            ),
+            Effect::Spawned {
+                kind: "lightning_bolt",
+                ..
+            } => self.note(MomentKind::Rules, &format!("{viewer} sees lightning")),
+            Effect::Condition {
+                entity_id,
+                name,
+                active,
+            } => {
+                let Some(subject) = player(entity_id) else {
+                    return;
+                };
+                let what = match active {
+                    Some((level, ticks)) => format!("{name} level {level} for {ticks} ticks"),
+                    None => format!("{name} removed"),
+                };
+                self.note(
+                    MomentKind::Player,
+                    &format!("{viewer} sees {what} on {subject}"),
+                );
+            }
+            Effect::Flags {
+                entity_id,
+                glowing: on,
+            } => {
+                let Some(subject) = player(entity_id) else {
+                    return;
+                };
+                // Ordinary movement can also update these flags. Report
+                // only the moments the outline appears or disappears.
+                if on && glowing.insert(entity_id) {
+                    self.note(MomentKind::Player, &format!("{viewer} sees {subject} glow"));
+                } else if !on && glowing.remove(&entity_id) {
+                    self.note(
+                        MomentKind::Player,
+                        &format!("{viewer} sees {subject} stop glowing"),
+                    );
+                }
+            }
+            Effect::Damage { entity_id } => {
+                if let Some(subject) = player(entity_id) {
+                    self.note(
+                        MomentKind::Player,
+                        &format!("{viewer} sees {subject} take damage"),
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     fn take(&self) -> Vec<Moment> {
-        let mut timeline = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut timeline.moments)
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut live.timeline.moments)
     }
 }
 
@@ -541,6 +675,7 @@ struct Player {
     bot: Bot,
     facing: (f32, f32),
     ears: Arc<Mutex<Ears>>,
+    observed: watch::Receiver<()>,
     listener: tokio::task::JoinHandle<()>,
 }
 
@@ -550,31 +685,95 @@ impl Drop for Player {
     }
 }
 
+/// Only an exact system marker acknowledges the boundary. It must not
+/// appear in the report or satisfy a guest message selector.
+fn notice<'a>(
+    event: &'a BotEvent,
+    marker: &str,
+    arrived: &watch::Sender<()>,
+) -> Option<(MomentKind, &'static str, &'a str)> {
+    match event {
+        BotEvent::SystemMessage(text) if text == marker => {
+            arrived.send_replace(());
+            None
+        }
+        BotEvent::SystemMessage(text) => Some((MomentKind::Message, "message", text)),
+        BotEvent::Heard(SoundPacket::Play { name, .. }) => Some((MomentKind::Sound, "sound", name)),
+        BotEvent::Hud(packet) => {
+            let (kind, text) = match packet {
+                HudPacket::Title(text) => ("title", text),
+                HudPacket::Subtitle(text) => ("subtitle", text),
+                HudPacket::ActionBar(text) => ("action bar", text),
+                HudPacket::BossAdded { title, .. } | HudPacket::BossTitle { title, .. } => {
+                    ("boss bar", title)
+                }
+                _ => return None,
+            };
+            Some((MomentKind::Screen, kind, text))
+        }
+        _ => None,
+    }
+}
+
 impl Player {
-    /// Listen to everything a bot is told. Only the first bot writes to the
-    /// timeline, or every message to all would be there once per bot.
-    fn new(mut bot: Bot, name: String, writes: bool, log: Log) -> Self {
+    /// Keep a private stream per bot. A title visible only to the second bot
+    /// must neither disappear from the report nor unblock the first one.
+    fn new(mut bot: Bot, name: String, log: Log, marker: String) -> Self {
+        log.register(bot.entity_id(), &name);
         let ears = Arc::new(Mutex::new(Ears::default()));
         let (heard, mut events) = (ears.clone(), bot.events().resubscribe());
+        let (arrived, observed) = watch::channel(());
         let listener = tokio::spawn(async move {
+            let mut glowing = BTreeSet::new();
             loop {
                 match events.recv().await {
-                    Ok(BotEvent::SystemMessage(text)) => {
-                        if writes {
-                            log.note(MomentKind::Message, &format!("to {name}: {text}"));
-                        }
-                        heard
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(&text);
+                    Ok(BotEvent::Heard(SoundPacket::Stop { name: sound, .. })) => log.note(
+                        MomentKind::Sound,
+                        &format!("{name} stops {}", sound.as_deref().unwrap_or("all sounds")),
+                    ),
+                    Ok(BotEvent::Hud(HudPacket::ClearTitles)) => {
+                        log.note(MomentKind::Screen, &format!("{name} clears the title"))
                     }
+                    Ok(BotEvent::Hud(HudPacket::BossRemoved(_))) => {
+                        log.note(MomentKind::Screen, &format!("{name} loses a boss bar"))
+                    }
+                    Ok(BotEvent::Effect(effect)) => log.effect(&name, effect, &mut glowing),
+                    Ok(BotEvent::EntitiesRemoved(ids)) => {
+                        for id in ids {
+                            glowing.remove(&id);
+                        }
+                    }
+                    Ok(BotEvent::Item(ItemPacket::Cooldown { group, ticks })) => log.note(
+                        MomentKind::Kit,
+                        &format!("{name} sees a {ticks} tick cooldown on {group}"),
+                    ),
+                    Ok(BotEvent::GameMode(mode)) => log.note(
+                        MomentKind::Player,
+                        &format!("{name} enters game mode {mode}"),
+                    ),
                     Ok(BotEvent::Disconnect { reason }) => {
                         log.note(
                             MomentKind::Transition,
                             &format!("{name} was disconnected: {reason}"),
                         );
+                        break;
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(event) => {
+                        if let Some((kind, label, text)) = notice(&event, &marker, &arrived) {
+                            log.note(kind, &format!("{label} to {name}: {text}"));
+                            heard
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(text);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        log.note(
+                            MomentKind::Transition,
+                            &format!("{name} missed game output"),
+                        );
+                        break;
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -583,6 +782,7 @@ impl Player {
             bot,
             facing: (0.0, 0.0),
             ears,
+            observed,
             listener,
         }
     }
@@ -592,7 +792,13 @@ impl Player {
         ears.told(text)
     }
 
-    async fn act(&mut self, act: &Act, manifest: &GuestManifest) -> Result<(), BotError> {
+    async fn act(
+        &mut self,
+        act: &Act,
+        manifest: &GuestManifest,
+        sequence: i32,
+        target: Option<i32>,
+    ) -> Result<(), BotError> {
         match act {
             Act::Walk { to } => {
                 let Some([x, y, z]) = to.position(&manifest.settings) else {
@@ -615,6 +821,9 @@ impl Player {
                 }
             }
             Act::Hear { text } => loop {
+                if self.observed.has_changed().is_err() {
+                    return Err(BotError::Closed);
+                }
                 {
                     let mut ears = self.ears.lock().unwrap_or_else(PoisonError::into_inner);
                     if ears.hear(text) {
@@ -627,8 +836,33 @@ impl Player {
                 sleep(Duration::from_millis(u64::from(*ticks) * 50)).await;
                 Ok(())
             }
+            Act::UseItem { slot } => {
+                let offhand = *slot == 40;
+                if !offhand {
+                    self.bot.select_hotbar(i16::from(*slot)).await?;
+                }
+                self.bot.use_item(i32::from(offhand), sequence).await
+            }
+            Act::UseBlock { at } => {
+                let pos = at
+                    .block(&manifest.settings)
+                    .ok_or(atoll_wire::WireError::Invalid("invalid block target"))?;
+                self.bot.use_item_on(pos, sequence).await
+            }
+            Act::Hit { .. } => {
+                let entity =
+                    target.ok_or(atoll_wire::WireError::Invalid("invalid player target"))?;
+                self.bot.attack(entity).await
+            }
         }
     }
+}
+
+/// A vanilla block click can send a second packet with the next sequence
+/// number. Leave that number free so consecutive script steps always count
+/// as separate clicks, even in the same tick. A script has at most 256 steps.
+fn click_sequence(step: usize) -> i32 {
+    i32::try_from((step + 1) * 2).unwrap_or(i32::MAX)
 }
 
 /// Let the bots do the steps of the objective, together at each step.
@@ -640,16 +874,30 @@ async fn play(
 ) -> Result<(), Fault> {
     let shared = Arc::new(manifest.clone());
     for (index, step) in scenario.steps.iter().enumerate() {
+        let target = match step.act {
+            Act::Hit { target } => usize::from(target)
+                .checked_sub(1)
+                .and_then(|i| players.get(i))
+                .map(|p| p.bot.entity_id()),
+            _ => None,
+        };
+        let sequence = click_sequence(index);
         let mut acting = JoinSet::new();
         let mut idle = Vec::new();
         for (place, mut player) in std::mem::take(players).into_iter().enumerate() {
-            if step.told.as_ref().is_some_and(|text| !player.told(text)) {
+            if target == Some(player.bot.entity_id())
+                || step.told.as_ref().is_some_and(|text| !player.told(text))
+            {
                 idle.push((place, player));
                 continue;
             }
             let (act, manifest) = (step.act.clone(), shared.clone());
             acting.spawn(async move {
-                let done = tokio::time::timeout_at(deadline, player.act(&act, &manifest)).await;
+                let done = tokio::time::timeout_at(
+                    deadline,
+                    player.act(&act, &manifest, sequence, target),
+                )
+                .await;
                 (place, player, done)
             });
         }
@@ -680,4 +928,61 @@ async fn play(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scripted_click_leaves_room_for_the_block_click_follow_up() {
+        for step in 1..256 {
+            let follow_up = click_sequence(step - 1) + 1;
+            assert!(click_sequence(step) > follow_up);
+        }
+    }
+
+    #[test]
+    fn only_a_private_system_marker_acknowledges_delivery() {
+        let (arrived, mut observed) = watch::channel(());
+        let packet = |event: &BotEvent| notice(event, "marker", &arrived).is_some();
+        assert!(packet(&BotEvent::Hud(HudPacket::Title("marker".into()))));
+        assert!(packet(&BotEvent::SystemMessage("a marker".into())));
+        for _ in 0..2 {
+            assert!(matches!(observed.has_changed(), Ok(false)));
+            assert!(!packet(&BotEvent::SystemMessage("marker".into())));
+            assert!(matches!(observed.has_changed(), Ok(true)));
+            drop(observed.borrow_and_update());
+        }
+    }
+
+    #[test]
+    fn the_server_timeline_names_both_the_subject_and_the_viewer() {
+        let log = Log::new();
+        let mut glowing = BTreeSet::new();
+        log.register(5, "Bot1");
+        log.register(7, "Bot2");
+        let flags = |glowing| Effect::Flags {
+            entity_id: 5,
+            glowing,
+        };
+        for on in [false, true, true, false] {
+            log.effect("Bot2", flags(on), &mut glowing);
+        }
+        let speed = Effect::Condition {
+            entity_id: 5,
+            name: "minecraft:speed",
+            active: Some((2, 40)),
+        };
+        log.effect("Bot1", speed, &mut glowing);
+        let texts: Vec<_> = log.take().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "Bot2 sees Bot1 glow",
+                "Bot2 sees Bot1 stop glowing",
+                "Bot1 sees minecraft:speed level 2 for 40 ticks on Bot1",
+            ]
+        );
+    }
 }

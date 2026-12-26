@@ -251,6 +251,19 @@ fn classify(stack: &ItemStack) -> Classified {
     }
 }
 
+/// The identity a game receives after the item hook permits an interaction.
+/// A custom stack never impersonates its vanilla carrier.
+pub(crate) fn game_item_name(stack: &ItemStack) -> Option<String> {
+    match classify(stack) {
+        Classified::Vanilla => Some(format!("minecraft:{}", stack.item.registry_key)),
+        Classified::Custom {
+            identity,
+            inert: false,
+        } => Some(identity.id.to_string()),
+        Classified::Custom { inert: true, .. } | Classified::Malformed => None,
+    }
+}
+
 /// Mark a menu icon that borrows a custom item's model. It has no identity, so
 /// it counts as malformed and is never usable, and a client cannot create it.
 pub(crate) fn icon() -> CustomDataImpl {

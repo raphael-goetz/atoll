@@ -40,6 +40,10 @@ pub struct MatchPlayer {
 struct Loaded(Weak<World>);
 
 impl WorldView for Loaded {
+    fn kit_item(&self, name: &str) -> bool {
+        game_kit_item(name)
+    }
+
     fn state(&self, name: &str) -> Option<u16> {
         game_block_state(name)
     }
@@ -49,6 +53,12 @@ impl WorldView for Loaded {
         let id = world.get_block_state_id_if_loaded(&BlockPos::new(x, y, z))?;
         Some((id.as_u16(), game_passable(id.as_u16())))
     }
+}
+
+/// A kit cooldown names a nonempty vanilla stack, never a custom item or air.
+pub fn game_kit_item(name: &str) -> bool {
+    name.starts_with("minecraft:")
+        && Item::from_registry_key(name).is_some_and(|item| item.id != Item::AIR.id)
 }
 
 /// Resolve a vanilla state, leaving unspecified properties at their default.

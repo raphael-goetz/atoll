@@ -1,0 +1,310 @@
+//! Real Java clients and an unticked server so no damage, item-use or
+//! metadata packet can race a simulated tick.
+
+use std::{error::Error, num::NonZero, time::Duration};
+
+mod condition;
+mod items;
+mod view;
+use atoll_wire::hud::HudPacket;
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_core::{data::VanillaData, server::Server};
+use pumpkin_data::{
+    damage::DamageType,
+    packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as client},
+};
+use pumpkin_protocol::{ClientPacket, RawPacket, java::client::play::CActionBar};
+use pumpkin_util::{GameMode, math::vector2::Vector2, text::TextComponent};
+use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+use tokio::io::DuplexStream;
+
+use super::*;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    server: Arc<Server>,
+    world: Arc<World>,
+    game: Arc<GamePlayers>,
+}
+
+struct Bot {
+    player: Arc<Player>,
+    peer: DuplexStream,
+}
+
+impl Drop for Bot {
+    fn drop(&mut self) {
+        self.player.client.clear_player();
+    }
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: dir.path().join("arena").to_string_lossy().into_owned(),
+            allow_end: false,
+            allow_nether: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = Arc::clone(&server.worlds.load()[0]);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let game = Arc::new(GamePlayers::default());
+        game.install(&world, Arc::default());
+        assert!(game.tick(&world, Some((1, 0))).is_empty());
+        Ok(Self {
+            _dir: dir,
+            server,
+            world,
+            game,
+        })
+    }
+
+    fn bot(&self, x: f64) -> Result<Bot> {
+        let (player, peer) = crate::scenes::tests::viewer_in(&self.server, &self.world)?;
+        let chunk = Vector2::new(0, 0);
+        player
+            .watched_section
+            .store(Cylindrical::new(chunk, NonZero::new(3).ok_or("view")?));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 65., 4.));
+        lock(&player.chunk_sender).mark_sent_out_of_band(chunk);
+        assert!(player.set_observer_gamemode(GameMode::Survival));
+        self.world.add_arriving_player(&player);
+        self.world.pair_new_player_with_tracked_entities(&player);
+        Ok(Bot { player, peer })
+    }
+
+    fn apply(&self, action: PlayerAction) {
+        assert!(self.game.apply(&self.world, action));
+    }
+}
+
+#[derive(Default)]
+struct Observed {
+    killed: bool,
+    glow: Vec<(i32, bool)>,
+    cooldowns: Vec<i32>,
+    removed: Vec<i32>,
+}
+
+impl Bot {
+    fn id(&self) -> Uuid {
+        self.player.gameprofile.id
+    }
+
+    fn input(&self, server: &Arc<Server>, packet: PacketId, command: impl ClientPacket) -> Result {
+        let mut data = Vec::new();
+        command.write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
+        let packet = RawPacket {
+            id: packet.0,
+            payload: data.into(),
+        };
+        self.player
+            .client
+            .java()
+            .ok_or("no Java client")?
+            .handle_play_packet(&self.player, server, &packet)
+            .map_err(|_| "Java packet refused")?;
+        Ok(())
+    }
+
+    async fn read(&mut self) -> Result<Observed> {
+        let marker = "boundary";
+        self.player
+            .try_send_client_packet(&CActionBar::new(&TextComponent::text(marker)));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut observed = Observed::default();
+            loop {
+                let frame = atoll_wire::read_frame(&mut self.peer, None).await?;
+                if matches!(atoll_wire::hud::decode(&frame)?, Some(HudPacket::ActionBar(text)) if text == marker) {
+                    return Ok(observed);
+                }
+                let mut packet = frame.as_slice();
+                match PacketId(atoll_wire::read_varint(&mut packet)?) {
+                    client::PLAYER_COMBAT_KILL => observed.killed = true,
+                    client::SET_ENTITY_DATA => {
+                        let entity = atoll_wire::read_varint(&mut packet)?;
+                        if let [0, 0, flags, 255] = packet {
+                            observed.glow.push((entity, flags & 64 != 0));
+                        }
+                    }
+                    client::REMOVE_ENTITIES => {
+                        if let atoll_wire::PlayPacket::EntitiesRemoved(ids) = atoll_wire::decode_play(&frame)? {
+                            observed.removed.extend(ids);
+                        }
+                    }
+                    client::COOLDOWN => {
+                        let len = usize::try_from(atoll_wire::read_varint(&mut packet)?)?;
+                        packet = packet.get(len..).ok_or("short cooldown")?;
+                        observed.cooldowns.push(atoll_wire::read_varint(&mut packet)?);
+                    }
+                    _ => {}
+                }
+            }
+        }).await?
+    }
+}
+
+#[test]
+fn restarting_between_ticks_drops_the_old_rounds_entire_backlog() {
+    let mut inputs = Inputs::default();
+    let click = MatchInput::BlockUsed {
+        player: Uuid::new_v4(),
+        pos: [1, 2, 3],
+    };
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    for next in [(2, 0), (2, 1)] {
+        for _ in 0..BACKLOG {
+            inputs.push(click.clone());
+        }
+        inputs.reserve(Uuid::new_v4(), None, 25.0);
+        assert!(inputs.drain(Some(next)).is_empty());
+        inputs.push(click.clone());
+        assert_eq!(inputs.drain(Some(next)), std::slice::from_ref(&click));
+    }
+}
+
+#[test]
+fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
+    let mut inputs = Inputs::default();
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    let player = Uuid::new_v4();
+    let bystander = Uuid::new_v4();
+    let click = |player| MatchInput::BlockUsed {
+        player,
+        pos: [1, 2, 3],
+    };
+    inputs.push(click(player));
+    inputs.push(click(bystander));
+    inputs.reserve(player, Some(bystander), 21.);
+    inputs.push(click(player));
+    inputs.leave(bystander);
+    assert_eq!(
+        inputs.drain(Some((1, 0))),
+        [
+            click(player),
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 21.
+            },
+            MatchInput::Down {
+                player,
+                attacker: None
+            },
+            click(player),
+        ]
+    );
+}
+
+#[test]
+fn an_input_flood_cannot_lose_a_reserved_death_or_grow_another_queue() {
+    let mut inputs = Inputs::default();
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    let player = Uuid::new_v4();
+    for _ in 0..1000 {
+        inputs.push(MatchInput::BlockUsed {
+            player,
+            pos: [1, 2, 3],
+        });
+    }
+    assert_eq!(inputs.ordinary.len(), BACKLOG);
+    inputs.reserve(player, None, 42.);
+    let batch = inputs.drain(Some((1, 0)));
+    assert_eq!(batch.len(), INPUTS_PER_TICK);
+    assert!(matches!(
+        batch[..2],
+        [MatchInput::Hit { damage: 42., .. }, MatchInput::Down { .. }]
+    ));
+    inputs.leave(player);
+    assert!(inputs.drain(Some((1, 0))).is_empty());
+    assert!(Inputs::default().drain(Some((1, 0))).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -> Result {
+    let f = Fixture::new().await?;
+    let attacker = f.bot(4.)?;
+    let mut victim = f.bot(5.)?;
+    let player = victim.id();
+    let source = attacker.id();
+    f.apply(PlayerAction::Side {
+        player: source,
+        team: 1,
+    });
+    f.apply(PlayerAction::Side { player, team: 2 });
+    f.apply(PlayerAction::Allow {
+        from: 1,
+        to: 2,
+        damage: false,
+    });
+    f.apply(PlayerAction::Intercept { enabled: true });
+    let target = Arc::clone(&victim.player);
+    let strike = || {
+        target.damage_with_context(
+            target.as_ref(),
+            40.,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(attacker.player.as_ref()),
+            Some(attacker.player.as_ref()),
+        )
+    };
+    assert!(!strike());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    assert_eq!(target.living_entity.health.load(), 20.);
+    f.apply(PlayerAction::Allow {
+        from: 1,
+        to: 2,
+        damage: true,
+    });
+    assert!(strike());
+    assert!(!strike());
+    assert_eq!(target.living_entity.health.load(), 1.);
+    assert!(target.is_movement_locked());
+    assert!(!f.game.may_interact(&target));
+    assert_eq!(
+        f.game.tick(&f.world, Some((1, 0))),
+        [
+            MatchInput::Hit {
+                player,
+                attacker: Some(source),
+                damage: 40.
+            },
+            MatchInput::Down {
+                player,
+                attacker: Some(source)
+            }
+        ]
+    );
+    assert!(!victim.read().await?.killed);
+    f.apply(PlayerAction::Revive {
+        player,
+        at: [6., 65., 4.],
+    });
+    assert_eq!(target.living_entity.health.load(), 20.);
+    assert!(!target.is_movement_locked());
+    assert!(f.game.may_interact(&target));
+    assert_eq!(target.position(), Vector3::new(6., 65., 4.));
+    f.game.clear(&f.world, None);
+    assert!(f.game.state().actors.is_empty());
+    Ok(())
+}

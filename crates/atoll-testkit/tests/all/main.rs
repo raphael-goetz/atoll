@@ -15,6 +15,7 @@ mod items;
 mod lobby_floor;
 mod menus;
 mod mobs;
+mod play;
 mod proxy;
 mod reservations;
 mod scenes;

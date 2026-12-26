@@ -278,6 +278,43 @@ fn an_infinite_loop_ends_only_its_match() -> Result {
 }
 
 #[test]
+fn a_guest_flood_cannot_consume_sibling_output_or_its_own_cleanup() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    host.activate(
+        manifest("busy", "1")
+            .with_setting("mode", "flood")
+            .with_capability(Capability::Items),
+        &bytes,
+    )?;
+    host.activate(manifest("quiet", "1"), &bytes)?;
+    let mut busy = host.create_match(1, 0, "busy")?;
+    let mut quiet = host.create_match(2, 0, "quiet")?;
+    let player = Uuid::from_u128(1);
+    busy.player_joined(player, "Runner");
+    busy.start_round();
+    busy.take_effects();
+    quiet.start_round();
+    busy.tick();
+    let effects = busy.take_effects();
+    assert_eq!(effects.len(), 64, "{:?}", busy.status());
+    assert!(effects.iter().all(|effect| matches!(
+        effect, Effect::Player(atoll_game_host::PlayerAction::Lock { player: id, slot: 0, locked: true }) if *id == player
+    )));
+    quiet.tick();
+    quiet.tick();
+    quiet.signal("finish", "");
+    assert!(!quiet.round_active());
+    assert!(quiet.take_effects().iter().any(|effect| matches!(
+        effect, Effect::Broadcast { text } if text == "timer 1 fired"
+    )));
+    busy.end_round(RoundOutcome::Aborted);
+    assert_eq!(busy.status(), &MatchStatus::Running);
+    assert_eq!(busy.take_effects(), [Effect::Clear(None)]);
+    Ok(())
+}
+
+#[test]
 fn a_memory_bomb_hits_its_limit() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let limit = 16 << 20;
@@ -309,8 +346,24 @@ fn a_memory_bomb_hits_its_limit() -> Result {
 fn a_trap_ends_the_match_with_its_reason() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let host = host()?;
-    host.activate(manifest("trap", "1").with_setting("mode", "trap"), &bytes)?;
+    host.activate(
+        manifest("trap", "1")
+            .with_setting("mode", "trap")
+            .with_capability(Capability::Items),
+        &bytes,
+    )?;
     let mut game = host.create_match(1, 0, "trap")?;
+    let player = Uuid::from_u128(1);
+    game.player_joined(player, "Runner");
+    game.start_round();
+    assert!(
+        game.take_effects()
+            .contains(&Effect::Player(atoll_game_host::PlayerAction::Lock {
+                player,
+                slot: 0,
+                locked: true
+            }))
+    );
     game.tick();
     assert!(
         matches!(
@@ -323,6 +376,9 @@ fn a_trap_ends_the_match_with_its_reason() -> Result {
         "{:?}",
         game.status()
     );
+    game.close();
+    game.tick();
+    assert_eq!(game.take_effects(), [Effect::Clear(None)]);
     Ok(())
 }
 
@@ -538,7 +594,12 @@ fn invalid_builds_fail_before_play_and_keep_the_previous_build() -> Result {
     // A host that does not permit teleport rejects a component importing it,
     // and a manifest requesting it.
     let strict = GameHost::new(HostPolicy {
-        permitted: BTreeSet::from([Capability::Messages, Capability::Timers, Capability::Scores]),
+        permitted: BTreeSet::from([
+            Capability::Messages,
+            Capability::Timers,
+            Capability::Scores,
+            Capability::Items,
+        ]),
         ..HostPolicy::default()
     })?;
     let imported = strict.activate(manifest("fixture", "1"), &bytes);
@@ -617,14 +678,15 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     use atoll_game_host::{MatchInput, PlayerAction, Presentation};
     let host = host()?;
     let bytes = fs::read(fixtures()?.play)?;
-    let mut manifest = GameManifest::new("chase", "1");
+    let mut manifest = GameManifest::new("chase", "1").with_setting("round_ticks", "3");
     manifest.capabilities.extend(Capability::ALL);
     host.activate(manifest.clone(), &bytes)?;
     let mut game = host.create_match(1, 0, "chase")?;
+    for _ in 0..4 {
+        game.tick();
+    }
     let runner = Uuid::from_u128(1);
     let pursuer = Uuid::from_u128(2);
-    game.player_joined(runner, "Runner");
-    game.player_joined(pursuer, "Pursuer");
     assert!(game.accepts_input());
     let click = MatchInput::ItemUsed {
         player: runner,
@@ -633,13 +695,42 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
     };
     assert!(!game.input(click.clone()));
     game.start_round();
+    let spawn = [8.5, 65.0, 0.5];
+    game.player_joined_at(runner, "Runner", spawn, [0.0, 0.0, 1.0], [15.0, 20.0]);
+    game.player_joined(pursuer, "Pursuer");
     let effects = game.take_effects();
     assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Present(Presentation::Dust {
+        viewer: Some(player), start, ..
+    }) if *player == runner && *start == spawn))
+    );
+    assert!(
         effects.iter().any(
-            |e| matches!(e,Effect::Present(Presentation::Play { viewer:Some(u),.. }) if *u==runner)
+            |e| matches!(e, Effect::Present(Presentation::Play { viewer: Some(u), .. }) if *u == runner)
         ),
         "{effects:?}"
     );
+    assert!(!game.input(MatchInput::ItemUsed {
+        player: runner,
+        item: "minecraft:stick".into(),
+        slot: 30,
+    }));
+    assert!(!game.input(MatchInput::BlockUsed {
+        player: runner,
+        pos: [0, i32::MAX, 0],
+    }));
+    let hit = MatchInput::Hit {
+        player: runner,
+        attacker: Some(pursuer),
+        damage: 1.0,
+    };
+    for _ in 0..16 {
+        assert!(game.input(hit.clone()));
+    }
+    assert!(!game.input(hit));
+    game.tick();
     assert!(game.input(click.clone()));
     let effects = game.take_effects();
     assert!(
@@ -649,6 +740,33 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
             glowing: true
         })),
         "{effects:?}"
+    );
+    game.signal("cue", "Pursuer");
+    assert!(game.input(click.clone()));
+    game.player_left(pursuer);
+    game.player_joined(pursuer, "Pursuer");
+    let queued = game.take_effects();
+    // The guest reserves the original seat. A new handle is a late join
+    // and may receive only its own watcher assignment, after teardown.
+    let (fresh, previous) = queued.split_last().expect("new watcher assignment");
+    assert_eq!(
+        fresh,
+        &Effect::Player(PlayerAction::Watch {
+            player: pursuer,
+            enabled: true,
+        })
+    );
+    assert_eq!(previous.last(), Some(&Effect::Clear(Some(pursuer))));
+    assert!(
+        previous
+            .iter()
+            .all(|effect| effect.targets_current(|id| id != pursuer)),
+        "{queued:?}"
+    );
+    assert!(
+        queued
+            .iter()
+            .any(|effect| matches!(effect, Effect::Message { player, .. } if *player == runner))
     );
     assert!(game.input(MatchInput::Down {
         player: runner,
@@ -667,6 +785,11 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
         .activate(Some(&mut game))?;
     assert!(!game.accepts_input());
     let after = game.take_effects();
+    game.tick();
+    assert!(
+        game.round_active(),
+        "a replacement should get its full round"
+    );
     assert_eq!(after.first(), Some(&Effect::Clear(None)));
     assert_eq!(
         after

@@ -3,6 +3,8 @@
 //! bots use this to prove that a refused action stays invisible.
 
 use pumpkin_data::{
+    data_component_impl::IDSetContent,
+    effect::StatusEffect,
     entity::EntityType,
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
     particle::Particle,
@@ -21,6 +23,22 @@ use crate::{
 /// One effect as a stock client receives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// An update of the shared entity flags alone, including private outlines.
+    Flags {
+        /// Entity ID within this viewer's world.
+        entity_id: i32,
+        /// Whether the viewer should draw a glowing outline.
+        glowing: bool,
+    },
+    /// An applied or removed status, as delivered to this client.
+    Condition {
+        /// Affected entity.
+        entity_id: i32,
+        /// Namespaced registry ID.
+        name: &'static str,
+        /// One-based strength and remaining ticks, or none for removal.
+        active: Option<(i32, i32)>,
+    },
     /// An entity came into view.
     Spawned {
         /// Entity ID within the viewer's world.
@@ -103,9 +121,40 @@ pub fn decode(packet: &[u8]) -> Result<Option<Effect>, WireError> {
                     .collect(),
             }
         }
-        id::SET_ENTITY_DATA => Effect::Data {
-            entity_id: read_varint(&mut body)?,
-        },
+        id::SET_ENTITY_DATA => {
+            let entity_id = read_varint(&mut body)?;
+            // Metadata index zero, byte serializer, value, end marker.
+            if let [0, 0, flags, 255] = body {
+                Effect::Flags {
+                    entity_id,
+                    glowing: flags & 64 != 0,
+                }
+            } else {
+                Effect::Data { entity_id }
+            }
+        }
+        id::UPDATE_MOB_EFFECT | id::REMOVE_MOB_EFFECT => {
+            let entity_id = read_varint(&mut body)?;
+            let Some(status) = u16::try_from(read_varint(&mut body)?)
+                .ok()
+                .and_then(StatusEffect::from_id)
+            else {
+                return Ok(None);
+            };
+            let active = if packet_id == id::UPDATE_MOB_EFFECT {
+                let level = read_varint(&mut body)?.saturating_add(1);
+                let duration = read_varint(&mut body)?;
+                body.get_i8().map_err(WireError::codec)?;
+                Some((level, duration))
+            } else {
+                None
+            };
+            Effect::Condition {
+                entity_id,
+                name: status.minecraft_name,
+                active,
+            }
+        }
         id::ENTITY_EVENT => Effect::Status {
             entity_id: body.get_i32_be().map_err(WireError::codec)?,
             status: body.get_i8().map_err(WireError::codec)?,
@@ -135,6 +184,38 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn reports_private_flags_and_status_lifetimes() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::{
+            CRemoveMobEffect, CSetEntityMetadata, CUpdateMobEffect,
+        };
+        let flags = CSetEntityMetadata::new(77.into(), Box::new([0, 0, 66, 255]));
+        assert_eq!(
+            decode(&crate::encode(&flags)?)?,
+            Some(Effect::Flags {
+                entity_id: 77,
+                glowing: true
+            })
+        );
+        let speed = i32::from(StatusEffect::SPEED.id);
+        let add = CUpdateMobEffect::new(77.into(), speed.into(), 1.into(), 40.into(), 0);
+        let remove = CRemoveMobEffect::new(77.into(), speed.into());
+        for (packet, active) in [
+            (crate::encode(&add)?, Some((2, 40))),
+            (crate::encode(&remove)?, None),
+        ] {
+            assert_eq!(
+                decode(&packet)?,
+                Some(Effect::Condition {
+                    entity_id: 77,
+                    name: "minecraft:speed",
+                    active
+                })
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn identifies_a_particle_burst() -> Result<(), WireError> {

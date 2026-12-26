@@ -7439,7 +7439,9 @@ impl Player {
                         }
                     }
                     for (&index, slot) in inventory.equipment_slots.iter() {
-                        if locks & (1 << index) != 0 && let Some(stack) = gear.remove(slot) {
+                        if locks & (1 << index) != 0
+                            && let Some(stack) = gear.remove(slot)
+                        {
                             equipment.equipment.insert(slot.clone(), stack);
                         }
                     }
@@ -7912,7 +7914,10 @@ impl Player {
             && (!policy.allow_drops()
                 || policy.locked_slots(self) & (1 << self.inventory.get_selected_slot()) != 0)
         {
-            self.sync_hand_slot(usize::from(self.inventory.get_selected_slot()), self.inventory.held_item());
+            self.sync_hand_slot(
+                usize::from(self.inventory.get_selected_slot()),
+                self.inventory.held_item(),
+            );
             return;
         }
         item_stack.decrement(drop_amount);
@@ -7948,11 +7953,18 @@ impl Player {
         }
         if let Some(policy) = self.world().player_policy.get()
             && policy.locked_slots(self)
-                & ((1 << self.inventory.get_selected_slot()) | (1 << PlayerInventory::OFF_HAND_SLOT))
+                & ((1 << self.inventory.get_selected_slot())
+                    | (1 << PlayerInventory::OFF_HAND_SLOT))
                 != 0
         {
-            self.sync_hand_slot(usize::from(self.inventory.get_selected_slot()), self.inventory.held_item());
-            self.sync_hand_slot(PlayerInventory::OFF_HAND_SLOT, self.inventory.off_hand_item());
+            self.sync_hand_slot(
+                usize::from(self.inventory.get_selected_slot()),
+                self.inventory.held_item(),
+            );
+            self.sync_hand_slot(
+                PlayerInventory::OFF_HAND_SLOT,
+                self.inventory.off_hand_item(),
+            );
             return;
         }
         let (main_hand_item, off_hand_item) = self.inventory.swap_item();

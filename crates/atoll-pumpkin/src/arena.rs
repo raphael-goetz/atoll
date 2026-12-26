@@ -13,6 +13,7 @@
 //! A match plays by the same rules on every profile that hosts one: its players
 //! arrive in Survival, and its world changes only through players and the game.
 
+mod players;
 pub(crate) mod presentation;
 
 use std::{
@@ -213,6 +214,7 @@ impl From<CommandError> for ArenaError {
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Entry {
+    players: Arc<players::GamePlayers>,
     presentation: Arc<presentation::GamePresentation>,
     template: MatchTemplate,
     world: Arc<World>,
@@ -226,6 +228,7 @@ struct Entry {
 /// One world incarnation, borrowed during a tick. The arena index is never
 /// locked while a cue is sent or a release service is consulted.
 pub struct MatchActions<'tick> {
+    players: Arc<players::GamePlayers>,
     world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
     boundary: std::marker::PhantomData<&'tick ()>,
@@ -249,13 +252,21 @@ impl MatchActions<'_> {
         self.presentation.apply(&self.world, cue)
     }
 
-    /// Advance transient state once at the game boundary.
-    pub fn tick(&self) {
+    /// Advance once at the game boundary. Only deliver observations captured
+    /// for the same (round, build generation). None disables capture.
+    pub fn tick(&self, owner: Option<(u32, u32)>) -> Vec<atoll_types::play::MatchInput> {
         self.presentation.tick(&self.world);
+        self.players.tick(&self.world, owner)
+    }
+
+    /// Apply a player change or update the damage table synchronously.
+    pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
+        self.players.apply(&self.world, action)
     }
 
     /// Release only what the game owns. None ends ownership for the whole round.
     pub fn clear(&self, player: Option<Uuid>) {
+        self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);
     }
 }
@@ -314,10 +325,24 @@ impl Drop for Placement {
 }
 
 impl Arena {
+    fn game_state(
+        &self,
+        world: &World,
+    ) -> (
+        Arc<players::GamePlayers>,
+        Arc<presentation::GamePresentation>,
+    ) {
+        let presentation = Arc::new(presentation::GamePresentation::new(&self.presentation));
+        let players = Arc::new(players::GamePlayers::default());
+        players.install(world, Arc::clone(&presentation));
+        (players, presentation)
+    }
+
     pub(crate) fn game_actions(&self, id: MatchId) -> Option<MatchActions<'_>> {
         let matches = lock(&self.matches);
         let entry = matches.get(&id)?;
         Some(MatchActions {
+            players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),
             boundary: std::marker::PhantomData,
@@ -748,8 +773,10 @@ impl RunningEngine {
                 return Err(error);
             }
         };
+        let (players, presentation) = arena.game_state(&world);
         let entry = Entry {
-            presentation: Arc::new(presentation::GamePresentation::new(&arena.presentation)),
+            players,
+            presentation,
             template,
             world: Arc::clone(&world),
             root: root.clone(),
@@ -821,9 +848,10 @@ impl RunningEngine {
             let mut matches = lock(&arena.matches);
             match (matches.get_mut(&id), fresh) {
                 (Some(entry), Ok(world)) => {
-                    retired = Some(std::mem::replace(
-                        &mut entry.presentation,
-                        Arc::new(presentation::GamePresentation::new(&arena.presentation)),
+                    let (players, presentation) = arena.game_state(&world);
+                    retired = Some((
+                        std::mem::replace(&mut entry.players, players),
+                        std::mem::replace(&mut entry.presentation, presentation),
                     ));
                     let old = std::mem::replace(&mut entry.world, world);
                     let old_root = std::mem::replace(&mut entry.root, root);
@@ -842,7 +870,8 @@ impl RunningEngine {
         };
         let elapsed = started.elapsed();
         if let Some(world) = stale {
-            if let Some(presentation) = retired {
+            if let Some((players, presentation)) = retired {
+                players.retire(&world);
                 presentation.retire(&world);
             }
             discard(&self.server, &world).await;
@@ -862,6 +891,7 @@ impl RunningEngine {
         // Preserve the managed guard through teardown. A concurrent login
         // must never fall back to staging after losing the promised world.
         lock(&arena.placements).retain(|_, placed| placed.slot != id || placed.resets.is_some());
+        entry.players.retire(&entry.world);
         entry.presentation.retire(&entry.world);
         discard(&self.server, &entry.world).await;
         remove_root(&entry.root);

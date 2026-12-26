@@ -167,6 +167,48 @@ pub enum Effect {
     },
 }
 
+impl Effect {
+    /// Check every named subject and viewer before binding this effect to
+    /// a connection. Global operations and teardown have no such target.
+    pub fn targets_current(&self, current: impl Fn(Uuid) -> bool) -> bool {
+        use crate::{PlayerAction as A, Presentation as P};
+        match self {
+            Effect::Message { player, .. }
+            | Effect::Teleport { player, .. }
+            | Effect::Equip { player, .. } => current(*player),
+            Effect::Player(action) => match action {
+                A::Side { player, .. }
+                | A::Health { player, .. }
+                | A::Heal { player, .. }
+                | A::Hold { player, .. }
+                | A::Push { player, .. }
+                | A::Effect { player, .. }
+                | A::Watch { player, .. }
+                | A::Revive { player, .. }
+                | A::Lock { player, .. }
+                | A::Cooldown { player, .. } => current(*player),
+                A::Hide { player, viewer, .. } => current(*player) && viewer.is_none_or(current),
+                A::Glow { player, viewer, .. } => current(*player) && current(*viewer),
+                A::Allow { .. } | A::Intercept { .. } => true,
+            },
+            Effect::Present(cue) => match cue {
+                P::Play { viewer, .. }
+                | P::Stop { viewer, .. }
+                | P::Title { viewer, .. }
+                | P::ActionBar { viewer, .. }
+                | P::BossBar { viewer, .. }
+                | P::Dust { viewer, .. } => viewer.is_none_or(current),
+                P::Restrict(_) | P::Sky { .. } | P::Lightning { .. } => true,
+            },
+            Effect::Broadcast { .. }
+            | Effect::SetBlock { .. }
+            | Effect::Figure { .. }
+            | Effect::Score { .. }
+            | Effect::Clear(_) => true,
+        }
+    }
+}
+
 /// A host call refused because the match was not granted its capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Refusal {
@@ -263,6 +305,7 @@ pub enum MatchError {
 
 /// A validated and compiled game build.
 pub struct GameBuild {
+    block_states: Option<fn(&str) -> Option<u16>>,
     manifest: GameManifest,
     digest: blake3::Hash,
     pre: bindings::GamePre<MatchState>,
@@ -317,6 +360,7 @@ pub trait SecretSource: Send + Sync {
 
 /// One per server process: the Wasmtime engine, linker, policy and active builds.
 pub struct GameHost {
+    block_states: Option<fn(&str) -> Option<u16>>,
     engine: Engine,
     linker: Linker<MatchState>,
     policy: HostPolicy,
@@ -390,6 +434,7 @@ impl GameHost {
             .and_then(|()| refuse_waiting(&mut linker))
             .map_err(|error| component_error(&error))?;
         Ok(Self {
+            block_states: None,
             engine,
             linker,
             policy,
@@ -398,6 +443,13 @@ impl GameHost {
             progress: None,
             secrets: None,
         })
+    }
+
+    /// Resolve vanilla state names even during the activation probe, before
+    /// the first sample of a real or simulated world is available.
+    pub fn with_block_states(mut self, resolve: fn(&str) -> Option<u16>) -> Self {
+        self.block_states = Some(resolve);
+        self
     }
 
     /// Make the template's credentials available to games that request them.
@@ -441,6 +493,7 @@ impl GameHost {
             .and_then(bindings::GamePre::new)
             .map_err(|error| component_error(&error))?;
         Ok(Arc::new(GameBuild {
+            block_states: self.block_states,
             manifest,
             digest: blake3::hash(bytes),
             pre,

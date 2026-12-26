@@ -19,7 +19,7 @@ type Checked<T = ()> = Result<T, HostError>;
 #[derive(Clone, Default)]
 pub(crate) struct Play {
     pub(super) owned: bool,
-    pub(super) watching: BTreeSet<Uuid>,
+    pub(crate) watching: BTreeSet<Uuid>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
@@ -29,6 +29,7 @@ pub(crate) struct Play {
     tick_work: BTreeMap<Capability, u32>,
     recipients: usize,
     pub(crate) inputs: u32,
+    pub(crate) input_fuel: u64,
 }
 
 impl Play {
@@ -39,6 +40,7 @@ impl Play {
             self.tick_work.clear();
             self.recipients = 0;
             self.inputs = 0;
+            self.input_fuel = 0;
         }
     }
 
@@ -121,16 +123,14 @@ impl MatchState {
     }
 
     fn resource(&self, name: &str, namespaced: bool) -> Checked {
+        let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        // Match the release Key grammar. Dots within a segment are allowed.
+        let segment = |text: &str| text.bytes().any(|b| b != b'.');
         valid(
             identifier(name, namespaced)
-                && !name.contains("..")
-                && !name.contains("//")
-                && !name.starts_with('/')
-                && !name.contains(":/")
-                && !name.ends_with('/')
-                && !name
-                    .split_once(':')
-                    .is_some_and(|(namespace, _)| namespace.contains('/'))
+                && !namespace.contains('/')
+                && segment(namespace)
+                && path.split('/').all(segment)
                 && !self.contains_secret(name),
         )
     }
@@ -459,7 +459,16 @@ impl items::Host for MatchState {
         self.group(Capability::Items)?;
         let player = self.member(player)?;
         self.resource(&item, true)?;
-        valid(ticks <= 72_000)?;
+        valid(
+            ticks <= 72_000
+                && item.starts_with("minecraft:")
+                && self
+                    .data
+                    .play
+                    .view
+                    .as_ref()
+                    .is_none_or(|view| view.kit_item(&item)),
+        )?;
         let tick = self.data.tick;
         let active = self.data.play.cooldowns.entry(player).or_default();
         active.retain(|_, until| *until > tick);
@@ -525,7 +534,10 @@ impl world_view::Host for MatchState {
             .play
             .view
             .as_ref()
-            .and_then(|view| view.state(&name))
+            .map_or_else(
+                || self.block_states.and_then(|resolve| resolve(&name)),
+                |view| view.state(&name),
+            )
             .map(u32::from)
             .ok_or(HostError::InvalidArgument)
     }
@@ -572,12 +584,13 @@ impl world_view::Host for MatchState {
             direction.z / length,
         ];
         let mut previous = start;
+        let mut checked = None;
         // Test the whole swept player box, including both ends of each
         // quarter-block interval. Even clipping a diagonal corner stops us.
         for step in 1..=128 {
             let d = (f64::from(step) / 4.0).min(distance);
             let next = std::array::from_fn(|i| start[i] + d * unit[i]);
-            if !clear(world.as_ref(), previous, next) {
+            if !clear(world.as_ref(), previous, next, &mut checked) {
                 break;
             }
             previous = next;
@@ -589,16 +602,29 @@ impl world_view::Host for MatchState {
     }
 }
 
-fn clear(world: &dyn WorldView, a: [f64; 3], b: [f64; 3]) -> bool {
+fn clear(
+    world: &dyn WorldView,
+    a: [f64; 3],
+    b: [f64; 3],
+    checked: &mut Option<[std::ops::Range<i32>; 3]>,
+) -> bool {
     let span = |i: usize, below: f64, above: f64| {
         let low = (a[i].min(b[i]) - below).floor() as i32;
         // An exact face touching the next block does not intersect it.
         let high = (a[i].max(b[i]) + above).ceil() as i32;
         low..high
     };
-    for x in span(0, 0.3, 0.3) {
-        for y in span(1, 0.0, 1.8) {
-            for z in span(2, 0.3, 0.3) {
+    let bounds = [span(0, 0.3, 0.3), span(1, 0.0, 1.8), span(2, 0.3, 0.3)];
+    for x in bounds[0].clone() {
+        for y in bounds[1].clone() {
+            for z in bounds[2].clone() {
+                // A straight sweep is monotone on every axis. The overlap
+                // with the last box has already been checked on this call.
+                if checked.as_ref().is_some_and(|[xs, ys, zs]| {
+                    xs.contains(&x) && ys.contains(&y) && zs.contains(&z)
+                }) {
+                    continue;
+                }
                 if !(-64..320).contains(&y)
                     || x.unsigned_abs() > 29_999_984
                     || z.unsigned_abs() > 29_999_984
@@ -609,6 +635,7 @@ fn clear(world: &dyn WorldView, a: [f64; 3], b: [f64; 3]) -> bool {
             }
         }
     }
+    *checked = Some(bounds);
     true
 }
 
@@ -653,6 +680,25 @@ mod tests {
             color: 0x11ffff,
             spread: 0.1,
         }
+    }
+
+    #[test]
+    fn game_sound_names_follow_the_release_key_grammar() {
+        let mut game = interactive();
+        for invalid in [
+            "...:bell",
+            "a/b:bell",
+            "a:./bell",
+            "a:bell//end",
+            "a:bell/..",
+        ] {
+            assert!(matches!(
+                sounds::Host::stop(&mut game, None, Some(invalid.into()), None),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.effects.is_empty());
+        assert!(sounds::Host::stop(&mut game, None, Some("a:bell..end".into()), None).is_ok());
     }
 
     #[test]
@@ -743,6 +789,62 @@ mod tests {
     }
 
     #[test]
+    fn a_full_audience_spends_the_shared_viewer_budget_until_the_next_tick() {
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let line = particles::Dust {
+            end: Some(vector([16.0, 64.0, 0.0])),
+            ..cloud()
+        };
+        assert!(particles::Host::show(&mut game, None, line).is_ok());
+        game.begin_callback();
+        assert!(matches!(
+            screen::Host::action_bar(&mut game, Some(1), "one".into()),
+            Err(LimitExceeded)
+        ));
+        assert!(matches!(
+            sounds::Host::stop(&mut game, None, None, None),
+            Err(LimitExceeded)
+        ));
+        assert_eq!(game.data.effects.len(), 1);
+        // The guest cannot spend the host's cleanup or a sibling's allowance.
+        game.data.release(None);
+        assert_eq!(game.data.effects.last(), Some(&Effect::Clear(None)));
+        assert!(screen::Host::action_bar(&mut interactive(), Some(1), "two".into()).is_ok());
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(screen::Host::action_bar(&mut game, Some(1), "three".into()).is_ok());
+    }
+
+    #[test]
+    fn world_queries_and_rules_have_independent_tick_limits() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        let step = |game: &mut MatchState| {
+            world_view::Host::free_way(game, vector([0.5, 64.0, 0.5]), vector([1.0, 0.0, 0.0]), 1.0)
+        };
+        for _ in 0..2 {
+            game.begin_callback();
+            for _ in 0..8 {
+                assert!(rules::Host::sky(&mut game, 0, rules::Weather::Rain).is_ok());
+                assert!(step(&mut game).is_ok());
+            }
+            assert!(matches!(step(&mut game), Err(LimitExceeded)));
+            assert!(matches!(
+                rules::Host::sky(&mut game, 1, rules::Weather::Clear),
+                Err(LimitExceeded)
+            ));
+        }
+        game.begin_callback();
+        assert!(matches!(step(&mut game), Err(LimitExceeded)));
+        assert!(matches!(
+            rules::Host::sky(&mut game, 1, rules::Weather::Clear),
+            Err(LimitExceeded)
+        ));
+        assert!(items::Host::lock(&mut game, 1, 0, true).is_ok());
+    }
+
+    #[test]
     fn watching_suspends_scoring_and_release_is_idempotent() {
         let mut g = interactive();
         assert!(watching::Host::watch(&mut g, 1, true).is_ok());
@@ -758,9 +860,31 @@ mod tests {
         assert!(scores::Host::set_score(&mut g, "wins".into(), 1, 1).is_ok());
     }
 
+    #[test]
+    fn state_names_can_be_resolved_before_the_first_world_sample() {
+        let mut game = interactive();
+        game.block_states = Some(|name| (name == "minecraft:air").then_some(0));
+        assert!(matches!(
+            world_view::Host::state(&mut game, "minecraft:air".into()),
+            Ok(0)
+        ));
+        assert!(matches!(
+            world_view::Host::state(&mut game, "minecraft:unknown".into()),
+            Err(InvalidArgument)
+        ));
+        assert!(matches!(
+            world_view::Host::block(&mut game, BlockPos { x: 0, y: 1, z: 0 }),
+            Err(InvalidArgument)
+        ));
+    }
+
     struct Hall;
 
     impl WorldView for Hall {
+        fn kit_item(&self, name: &str) -> bool {
+            name == "minecraft:stick"
+        }
+
         fn state(&self, name: &str) -> Option<u16> {
             (name == "minecraft:stone").then_some(1)
         }
@@ -768,6 +892,51 @@ mod tests {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
         }
+    }
+
+    #[test]
+    fn an_unknown_cooldown_does_not_consume_a_slot_or_send_an_effect() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        for item in ["other:stick", "minecraft:unknown"] {
+            assert!(matches!(
+                items::Host::cooldown(&mut game, 1, item.into(), 5),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.play.cooldowns.is_empty());
+        assert!(game.data.effects.is_empty());
+        assert!(items::Host::cooldown(&mut game, 1, "minecraft:stick".into(), 5).is_ok());
+    }
+
+    #[test]
+    fn a_maximum_length_step_reads_each_block_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Open(AtomicUsize);
+        impl WorldView for Open {
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some((0, true))
+            }
+        }
+        let mut game = interactive();
+        let view = Arc::new(Open(AtomicUsize::new(0)));
+        game.data.play.view = Some(view.clone());
+        let end = world_view::Host::free_way(
+            &mut game,
+            vector([0.5, 64.0, 0.5]),
+            vector([0.0, 0.0, 1.0]),
+            32.0,
+        )
+        .unwrap();
+        assert_eq!(end.z, 32.5);
+        assert_eq!(view.0.load(Ordering::Relaxed), 33 * 2);
     }
 
     #[test]
