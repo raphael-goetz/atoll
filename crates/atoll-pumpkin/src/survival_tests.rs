@@ -270,6 +270,27 @@ async fn saves_of_the_same_advancements_do_not_meet() -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_link_to_missing_advancements_is_not_replaced() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let player = join_saved(&engine).await?;
+    let id = player.player().gameprofile.id;
+    player.disconnect().await?;
+    let file = dir
+        .path()
+        .join(format!("world/players/advancements/{id}.json"));
+    std::fs::remove_file(&file)?;
+    std::os::unix::fs::symlink("missing", &file)?;
+    assert!(join_saved(&engine).await.is_err());
+    assert!(file.is_symlink());
+    std::fs::remove_file(&file)?;
+    join_saved(&engine).await?.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

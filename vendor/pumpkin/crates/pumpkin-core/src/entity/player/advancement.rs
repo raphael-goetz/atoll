@@ -478,7 +478,10 @@ impl PlayerAdvancement {
         self.load_failed = true;
         let json = match read(&self.path) {
             Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A link to a missing file is a failed read: a save would replace the link.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !self.path.is_symlink() =>
+            {
                 self.load_failed = false;
                 self.unloaded_progress.clear();
                 self.register_all_listeners();
