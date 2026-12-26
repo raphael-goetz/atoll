@@ -29,7 +29,7 @@ pub(super) fn numbers() -> Vec<Number> {
             "Escape (seconds)",
             (60, 300, 120),
         ),
-        number("end_seconds", Duration, "Results (seconds)", (1, 30, 10)),
+        number("end_seconds", Duration, "Results (seconds)", (4, 30, 10)),
         number(
             "choice_seconds",
             Duration,

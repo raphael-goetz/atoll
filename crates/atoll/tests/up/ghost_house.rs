@@ -34,7 +34,7 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         "game.scaffold",
         json!({
             "template":"ghost-house", "key":"manor", "name":"Ghost House",
-            "values":{"numbers":{"hide_seconds":20, "end_seconds":2, "keys":0}}
+            "values":{"numbers":{"hide_seconds":20, "end_seconds":4, "keys":0}}
         }),
     )
     .await?;

@@ -7,10 +7,37 @@ use super::{
 use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard};
 
 pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
+    if phase == Phase::Hiding {
+        let (text, subtitle) = if s.ghost {
+            ("Ghost".into(), "Wait for the hunt. Strike with slot 1.")
+        } else {
+            let colour = COLOURS[s.colour].0;
+            let goal = if s.found { "lock" } else { "key" };
+            let hint = if s.kind.is_some() {
+                "Hide. Use slot 1 when the hunt starts."
+            } else {
+                "Hide. Right-click a gift in slots 1–6."
+            };
+            (format!("{colour} {goal}"), hint)
+        };
+        check(
+            ctx,
+            ctx.title(
+                Some(s.id),
+                Some(TitleCard {
+                    text,
+                    subtitle: subtitle.into(),
+                    fade_in: 3,
+                    stay: 88,
+                    fade_out: 9,
+                }),
+            ),
+        );
+    }
     if s.ghost {
         let names = abilities::POWERS.map(|p| p.0).join(" · ");
         let task = if phase == Phase::Hiding {
-            "Wait for the hunt."
+            "Hunt them before they escape."
         } else {
             "Stop the escape."
         };
@@ -18,14 +45,20 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
             ctx,
             ctx.send(
                 s.id,
-                &format!("You are a ghost. {task} Slots 2–5 · {names}"),
+                &format!("You are a ghost. {task} Right-click slots 2–5 · {names}"),
             ),
         );
     } else {
         let colour = COLOURS[s.colour].0;
-        let task = s
-            .kind
-            .map_or("Use an item to choose your gift.", |k| k.name());
+        let task = if phase == Phase::Escape {
+            "Run to the garden gate or cellar tunnel."
+        } else if s.opened {
+            "Your lock is open. Help the others."
+        } else if s.found {
+            "Find the glint. Right-click with slot 9 and keep aiming."
+        } else {
+            "Find the glint and right-click the floor to take your key."
+        };
         check(
             ctx,
             ctx.send(
@@ -34,17 +67,23 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
             ),
         );
         if s.kind.is_none() {
-            let choices = abilities::Kind::ALL.map(|k| k.name()).join(" · ");
-            check(ctx, ctx.send(s.id, &choices));
+            check(
+                ctx,
+                ctx.send(
+                    s.id,
+                    "1 Dash · 2 Vanish · 3 Sense · 4 Trail · 5 Mend · 6 Snare",
+                ),
+            );
         }
     }
 }
 
 pub(super) fn turn(ctx: &Ctx, round: &Round) {
     let (text, subtitle) = match round.phase {
-        Phase::Hiding => ("Hide", "The house is listening"),
+        // The private role cards arrive with the kits in the next few ticks.
+        Phase::Hiding => return clock(ctx, round),
         Phase::Hunt if round.seats.iter().any(Seat::has_key) => {
-            ("The hunt begins", "Find your lock. Use the key in slot 9.")
+            ("The hunt begins", "The ghosts are loose. Watch the locks.")
         }
         Phase::Hunt => (
             "The hunt begins",
@@ -73,7 +112,7 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
                 text: text.into(),
                 subtitle: subtitle.into(),
                 fade_in: 6,
-                stay: 45,
+                stay: if round.phase == Phase::End { 100 } else { 45 },
                 fade_out: 12,
             }),
         ),
@@ -84,7 +123,7 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
 
 pub(super) fn clock(ctx: &Ctx, round: &Round) {
     let (label, color) = match round.phase {
-        Phase::Hiding => ("Hide", BarColor::Purple),
+        Phase::Hiding => ("Hunt starts in", BarColor::Purple),
         Phase::Hunt => ("Hunt", BarColor::Red),
         Phase::Escape => ("Escape", BarColor::Yellow),
         Phase::End => ("Return", BarColor::White),
@@ -120,10 +159,10 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
         "Key nearby · Right-click the floor under the glint".into()
     } else if round.phase == Phase::Hunt && s.has_key() && ctx.look(s.id).is_ok_and(|v| s.aiming(v))
     {
-        "Lock in reach · Use the key in slot 9".into()
+        "Lock in reach · Right-click slot 9 and keep aiming".into()
     } else if round.phase == Phase::Hiding {
         if s.ghost {
-            "The hunt will set you free".into()
+            "Hunt at zero · Strike with 1 · Right-click 2–5 for powers".into()
         } else if let Some(kind) = s.kind {
             format!(
                 "{} · {} · Find somewhere to hide",
@@ -132,7 +171,7 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
             )
         } else {
             format!(
-                "Choose a gift · {}s",
+                "Right-click 1–6 to choose a gift · {}s",
                 round.choice_end.saturating_sub(now).div_ceil(SECOND)
             )
         }

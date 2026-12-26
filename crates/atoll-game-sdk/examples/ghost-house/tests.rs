@@ -840,6 +840,52 @@ fn the_screen_only_prompts_for_available_actions() {
 }
 
 #[test]
+fn each_side_gets_instructions_and_a_catch_finishes_before_the_verdict() {
+    let mut g = just_started(2, &[("end_seconds", "4")]);
+    let ghost = state(&g).seats[0].id;
+    let haunted = state(&g).seats[1].id;
+    g.tick(1);
+    let start = g.mock().take();
+    assert!(
+        start
+            .iter()
+            .any(|a| matches!(a, Action::Title(Some(id), Some(card))
+        if *id == ghost && card.text == "Ghost" && card.subtitle.contains("slot 1")))
+    );
+    assert!(
+        start
+            .iter()
+            .any(|a| matches!(a, Action::Title(Some(id), Some(card))
+        if *id == haunted && card.text.contains("lock") && card.subtitle.contains("1–6")))
+    );
+    begin_hunt(&mut g);
+    down(&mut g, 1, 0);
+    g.tick(901);
+    g.tick(920);
+    let before = g.mock().take();
+    assert!(
+        before
+            .iter()
+            .any(|a| matches!(a, Action::Picture(Some(id), _, _, 16) if *id == haunted))
+    );
+    assert!(!before.iter().any(|a| matches!(a, Action::Title(None, _))));
+    g.tick(921);
+    g.tick(980);
+    let shown = g.mock().take();
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|a| matches!(a, Action::Title(None, Some(card))
+        if card.text == "The ghosts win" && card.stay >= 60))
+            .count(),
+        1
+    );
+    assert!(!shown.contains(&Action::FinishRound));
+    g.tick(981);
+    assert_eq!(g.mock().take(), [Action::FinishRound]);
+}
+
+#[test]
 fn a_catch_has_one_private_scare_and_respects_the_switch() {
     for face in [false, true] {
         let mut g = with_options(3, &[("face", if face { "true" } else { "false" })]);

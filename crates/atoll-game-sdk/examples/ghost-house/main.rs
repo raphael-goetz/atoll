@@ -160,6 +160,9 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             abilities::end(ctx, &mut r.seats);
             combat::settle(ctx, r);
             screen::roll(ctx, r);
+            // Let the last private catch finish before replacing its title.
+            screen::clock(ctx, r);
+            return;
         }
     }
     screen::turn(ctx, r);
@@ -273,6 +276,9 @@ impl Game for House {
             }
             if now >= r.deadline {
                 check(ctx, ctx.finish_round());
+            } else if !r.result_shown && now >= r.since + SECOND {
+                screen::turn(ctx, r);
+                r.result_shown = true;
             } else if now.is_multiple_of(SECOND) {
                 screen::clock(ctx, r);
             }

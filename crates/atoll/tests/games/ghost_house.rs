@@ -38,7 +38,7 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
     for (name, value) in [
         ("ghosts", "3"),
         ("quota", "100"),
-        ("timing", "20 3 60 1 20 1 30 20"),
+        ("timing", "20 3 60 4 20 1 30 20"),
         ("lock", "0 65 1;0 65 2;-1 65 2;1 65 2"),
         ("exit", "0.5 64 6.5;2.5 64 6.5"),
     ] {
@@ -59,7 +59,8 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
         game.set_condition(id, [0.0, 0.0, 1.0], 20.0, 20.0);
     }
     game.start_round();
-    assert_eq!(frame(&mut game).len(), 64);
+    // The opening role titles now arrive privately with each kit.
+    assert_eq!(frame(&mut game).len(), 62);
     let mut busiest = 0;
     for tick in 1..=400 {
         game.tick();
@@ -122,7 +123,7 @@ fn a_full_house_opens_every_lock_and_records_every_survivor() {
 fn check_exit_lights(game: &mut GameMatch, lamps: usize) {
     let lit = atoll_pumpkin::game_block_state("minecraft:redstone_lamp[lit=true]").unwrap();
     let mut switched = std::collections::BTreeSet::new();
-    for _ in 0..=20 {
+    for _ in 0..=80 {
         game.tick();
         for effect in frame(game) {
             if let Effect::SetBlock { pos, state } = effect
