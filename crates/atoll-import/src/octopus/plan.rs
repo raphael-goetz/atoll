@@ -100,7 +100,7 @@ fn inspect(record: &Record, rules: &[Mapping]) -> Result<Decision> {
             "invalid source identity, version or digest",
         );
     } else if operational {
-        // The name of a collection comes from the profile, not from a player.
+        // The collection names no player. The key stays a fingerprint.
         decision.reject(
             Action::Exclude,
             format!(
