@@ -304,9 +304,9 @@ mod tests {
         .await?
         .context("no verified release")?;
         let pinned = (active.view, active.release);
-        assert!(commands.reload(&pinned, Some(b"broken")).is_err());
+        assert!(load(&pinned, Some(b"broken")).is_err());
         assert_eq!(huds.shown(player)[0].text, "Münzen 7");
-        let switch = commands.reload(&pinned, Some(&edited.registry))?;
+        let switch = commands.reload(load(&pinned, Some(&edited.registry))?)?;
         engine
             .commands()
             .try_enqueue(move |_| switch())?
@@ -317,7 +317,7 @@ mod tests {
         assert!(commands.handle(&line(&show(None, 9))?).is_err());
 
         let empty = (pinned.0.clone(), ReleaseId::generate());
-        let remove = commands.reload(&empty, None)?;
+        let remove = commands.reload(load(&empty, None)?)?;
         engine
             .commands()
             .try_enqueue(move |_| remove())?
