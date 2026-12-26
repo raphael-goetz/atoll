@@ -16,7 +16,7 @@ use atoll_types::InstanceId;
 use serde_json::json;
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep, timeout},
 };
@@ -244,6 +244,38 @@ async fn a_message_to_a_server_that_never_takes_the_player_is_reported_as_lost()
     )
     .await?;
     bot.disconnect().await?;
+    network.api.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_leaves_while_the_store_is_busy_is_noticed() -> Result {
+    let network = network(LOGIN).await?;
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Leaver")).await?;
+    network.seated(&mut bot).await?;
+    let (taken, busy) = oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let store = network.store.clone();
+    let writer = spawn_blocking(move || {
+        store.write(|_| {
+            let _ = taken.send(());
+            let _ = released.recv();
+            Ok(())
+        })
+    });
+    timeout(WAIT, busy).await??;
+    timeout(WAIT, network.server.shutdown()).await??;
+    let id = bot.uuid();
+    assert!(network.edge.switches.identity(id).is_some());
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while network.edge.switches.identity(id).is_some() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    release.send(())?;
+    writer.await??;
     network.api.abort();
     Ok(())
 }

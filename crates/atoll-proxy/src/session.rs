@@ -12,7 +12,7 @@ use std::{
 
 use atoll_routing::{
     Purpose,
-    seats::{RequestId, SeatError},
+    seats::{Member, RequestId, SeatError},
 };
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
@@ -35,13 +35,12 @@ use crate::{
     revoked,
     routing::{Attempt, Standing},
     transport::Peer,
-    waiting::Waiting,
+    waiting::{Waiting, enqueue},
 };
 
 /// How long a player in the waiting room waits for a place in the queue while
-/// the authority does not answer. A client gives up after 30 seconds without a
-/// keep-alive, and the first one goes out with that place.
-const AUTHORITY_PATIENCE: Duration = Duration::from_secs(20);
+/// the authority does not answer.
+const AUTHORITY_PATIENCE: Duration = Duration::from_secs(60);
 
 pub(super) struct Session<'a> {
     migrating: bool,
@@ -733,7 +732,29 @@ impl<'a> Session<'a> {
         self.recent.push(key);
     }
 
-    async fn recover(&mut self, mut failed_config: bool) -> Result<(), ProxyError> {
+    /// Drop the server that failed and leave the client where it can wait.
+    async fn abandon(&mut self, failed_config: bool) -> Result<(), ProxyError> {
+        self.play.departing();
+        self.play.target.admission = None;
+        if let Some(old) = self.play.target.server.take() {
+            let b = &old.assignment.backend;
+            self.remember((b.replica.clone(), b.generation));
+        }
+        if failed_config && !self.play.entered {
+            if self.play.client.link.playing() {
+                // Finish was acknowledged but Join Game never arrived.
+                // Establish a play listener before asking for another ACK.
+                self.play.client.spawn().await?;
+                // The player stands in a world, if only in an empty one.
+                self.play.arrived.send_replace(true);
+            } else {
+                self.play.client.fence().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover(&mut self, failed_config: bool) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
@@ -750,38 +771,23 @@ impl<'a> Session<'a> {
         } else {
             tracing::debug!(failed_config, "Starting lobby fallback");
         }
+        if self.since.elapsed() >= Duration::from_secs(10) {
+            self.recent.clear();
+        }
+        self.abandon(failed_config).await?;
         if let Some(identity) = &self.registration.identity {
-            match identity.checkpoint().await {
+            match self.play.apart(identity.checkpoint()).await? {
                 Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
                 result => result?,
             }
         }
-        if self.since.elapsed() >= Duration::from_secs(10) {
-            self.recent.clear();
-        }
         for attempt in 0..=ATTEMPTS {
-            self.play.departing();
-            if let Some(old) = self.play.target.server.take() {
-                let b = &old.assignment.backend;
-                self.remember((b.replica.clone(), b.generation));
-            }
-            if failed_config && !self.play.entered {
-                if self.play.client.link.playing() {
-                    // Finish was acknowledged but Join Game never arrived.
-                    // Establish a play listener before asking for another ACK.
-                    self.play.client.spawn().await?;
-                    // The player stands in a world, if only in an empty one.
-                    self.play.arrived.send_replace(true);
-                } else {
-                    self.play.client.fence().await?;
-                }
-            }
-            failed_config = false;
             let target = if self.play.waiting.is_none()
                 && attempt < ATTEMPTS
                 && self.recent.len() <= ATTEMPTS
-                && let Ok(assignment) = proxy
-                    .assign(
+                && let Ok(assignment) = self
+                    .play
+                    .apart(proxy.assign(
                         proxy.route_request(self.profile.id, &self.host, Purpose::Fallback),
                         Attempt {
                             id: RequestId::generate(),
@@ -792,14 +798,15 @@ impl<'a> Session<'a> {
                             grant: None,
                             evacuates: false,
                         },
-                    )
-                    .await
+                    ))
+                    .await?
             {
                 let key = (
                     assignment.backend.replica.clone(),
                     assignment.backend.generation,
                 );
-                match proxy.prepare(assignment, &self.profile, self.ip).await {
+                let prepare = proxy.prepare(assignment, &self.profile, self.ip);
+                match self.play.apart(prepare).await? {
                     Ok((target, _)) => target,
                     Err(ProxyError::Refused(reason)) => {
                         let kick = if self.play.client.link.playing() {
@@ -839,7 +846,7 @@ impl<'a> Session<'a> {
             }
             self.play.target = target;
             match self.play.enter(&mut self.registration, &self.host).await {
-                Err(ProxyError::Backend) => failed_config = true,
+                Err(ProxyError::Backend) => self.abandon(true).await?,
                 Ok(()) => {
                     self.confirm();
                     self.since = Instant::now();
@@ -996,25 +1003,39 @@ impl Play<'_> {
         registration: &Registration,
         host: &str,
     ) -> Result<(), ProxyError> {
-        let member = registration.member()?;
-        let patience = Instant::now() + AUTHORITY_PATIENCE;
-        let mut waiting = loop {
-            match Waiting::new(self.proxy, self.id, member, host, pack_hold).await {
-                Ok(waiting) => break waiting,
-                Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
-                // The player already stands in the waiting room. An authority
-                // that is away for a moment is no reason to end that.
-                Err(ProxyError::Backend) if Instant::now() < patience => {
-                    self.relay(sleep(PAUSE)).await?;
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        waiting
-            .tick(&mut self.client.link, self.client.state.locale())
-            .await?;
-        self.waiting = Some(waiting);
+        self.waiting = Some(Waiting::new(self.proxy));
+        if !pack_hold {
+            self.enqueue(registration.member()?, host).await?;
+        }
+        if let Some(waiting) = &mut self.waiting {
+            waiting
+                .begin(&mut self.client.link, self.client.state.locale())
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Get a place in the queue. The player already stands in the waiting
+    /// room, so an authority that is away for a moment is no reason to end
+    /// that. Keep-alives go on in the meantime, and a client that leaves is
+    /// noticed.
+    async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
+        let (proxy, id) = (self.proxy, self.id);
+        let patience = Instant::now() + AUTHORITY_PATIENCE;
+        loop {
+            match self.relay(enqueue(proxy, id, member, host)).await? {
+                Ok(place) => {
+                    if let Some(waiting) = &mut self.waiting {
+                        waiting.attach(place);
+                    }
+                    return Ok(());
+                }
+                Err(SeatError::Full) => return self.disconnect("Queue full or locked").await,
+                Err(SeatError::Ineligible) => return Err(ProxyError::Denied),
+                Err(_) if Instant::now() < patience => self.relay(sleep(PAUSE)).await?,
+                Err(_) => return Err(ProxyError::Backend),
+            }
+        }
     }
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
@@ -1095,6 +1116,16 @@ impl Play<'_> {
     /// login is pending. A write is never cancelled in favor of a switch.
     async fn relay<T>(&mut self, until: impl Future<Output = T>) -> Result<T, ProxyError> {
         self.relay_until(until, Relay::Playing).await
+    }
+
+    /// Do the same for a player who has no server at the moment. During
+    /// configuration the next step reads the client.
+    async fn apart<T>(&mut self, work: impl Future<Output = T>) -> Result<T, ProxyError> {
+        if self.client.link.playing() {
+            self.relay(work).await
+        } else {
+            Ok(work.await)
+        }
     }
 
     async fn relay_until<T>(
@@ -1366,6 +1397,11 @@ impl Play<'_> {
                 _ => packet,
             };
             server.send(packet).await?;
+        } else if self.waiting.is_none()
+            && matches!(kind, ClientPacket::Chat | ClientPacket::ChatCommand(_))
+        {
+            // Between two servers. The next world shows the answer.
+            self.client.pending_notice = Some("Message not delivered. Send it again.".into());
         }
         Ok(())
     }
