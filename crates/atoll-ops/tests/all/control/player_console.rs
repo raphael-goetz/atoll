@@ -74,9 +74,13 @@ async fn a_private_scene_rechecks_every_seat_and_queues_one_reviewed_line() {
             };
             let mut absent = request.clone();
             absent["viewers"] = json!([atoll_types::PlayerId(uuid::Uuid::new_v4())]);
-            let online = denied(request.clone()).await;
-            let offline = denied(absent).await;
+            let mut online = denied(request.clone()).await;
+            let mut offline = denied(absent).await;
             assert_eq!(online.code, ErrorCode::Forbidden);
+            // Each dispatch has its own diagnostic ID, regardless of audience.
+            for error in [&mut online, &mut offline] {
+                assert!(error.details["trace_id"].take().is_string());
+            }
             assert_eq!(
                 serde_json::to_value(online).unwrap(),
                 serde_json::to_value(offline).unwrap()
