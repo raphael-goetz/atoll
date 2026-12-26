@@ -140,6 +140,9 @@ pub struct Client {
     download: Option<Download>,
     online: bool,
     activation_failed: bool,
+    // The publisher rejected our cursor and promised a complete snapshot,
+    // which may be older than ours after it was restored from a backup.
+    recovering: bool,
 }
 
 impl Client {
@@ -188,6 +191,7 @@ impl Client {
                 download: None,
                 online: false,
                 activation_failed: false,
+                recovering: false,
             })
         })
         .await
@@ -205,6 +209,7 @@ impl Client {
     pub fn disconnect(&mut self) {
         self.online = false;
         self.download = None;
+        self.recovering = false;
         self.base = self.staged.clone();
     }
 
@@ -307,6 +312,7 @@ impl Client {
         let cursor = match &message {
             ServerMessage::Reset(reason) => {
                 self.reset();
+                self.recovering = true;
                 if *reason == crate::distribution::ResetReason::ProjectionChanged {
                     self.runtime = Runtime::default();
                     self.active_at = None;
@@ -323,6 +329,7 @@ impl Client {
                     return Ok(vec![ClientMessage::Resync]);
                 }
                 self.online = true;
+                self.recovering = false;
                 let mut replies = vec![self.ack(cursor.generation, Phase::Staged)];
                 if self.view().is_some_and(|v| v.cursor() == *cursor) {
                     replies.push(self.ack(cursor.generation, Phase::Activated));
@@ -382,16 +389,19 @@ impl Client {
                         self.base = self.staged.clone();
                     }
                     self.online = true;
+                    self.recovering = false;
                     replies.push(self.ack(cursor.generation, Phase::Staged));
                     if self.view().is_some_and(|v| v.cursor() == cursor) {
                         replies.push(self.ack(cursor.generation, Phase::Activated));
                     }
                     return Ok(());
                 }
-                if self
-                    .staged
-                    .as_ref()
-                    .is_some_and(|s| s.cursor.generation > cursor.generation)
+                // A delayed frame must not take us back, a recovery may.
+                if !self.recovering
+                    && self
+                        .staged
+                        .as_ref()
+                        .is_some_and(|s| s.cursor.generation > cursor.generation)
                 {
                     return Ok(());
                 }
@@ -402,6 +412,7 @@ impl Client {
                 .await?;
                 self.projection = Some(snapshot.cursor.projection);
                 self.begin(snapshot).await?;
+                self.recovering = false;
             }
             ServerMessage::Change(change) => {
                 let Some(base) = self.base.clone() else {
