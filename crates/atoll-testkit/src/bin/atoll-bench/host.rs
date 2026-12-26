@@ -211,6 +211,16 @@ impl Control {
             .await
     }
 
+    /// Players in the waiting room who want a place on a server, without those
+    /// who queue for a match. Nobody new joins directly while one waits.
+    async fn waiting(&self) -> Result<usize> {
+        let queue = self
+            .read("queue.inspect", &json!({"network_id": self.network}))
+            .await?;
+        let tickets = queue["tickets"].as_array().context("no list of tickets")?;
+        Ok(admissions(tickets))
+    }
+
     async fn instances(&self) -> Result<Vec<Value>> {
         let rows = self
             .read("instance.list", &json!({"network_id": self.network}))
@@ -785,14 +795,25 @@ fn limits(
     idle_mib: f64,
     total_mib: f64,
     lost: usize,
+    waiting: f64,
     heard: &BTreeMap<String, Heard>,
 ) -> Vec<Value> {
-    let mut limits = vec![limit(
-        "bots that could not join or were lost".into(),
-        Some(lost as f64),
-        0.0,
-        lost > 0,
-    )];
+    let mut limits = vec![
+        limit(
+            "bots that could not join or were lost".into(),
+            Some(lost as f64),
+            0.0,
+            lost > 0,
+        ),
+        // They are connected and play nowhere. One that waits for a moment does
+        // not count, a line that stands for half of the window does.
+        limit(
+            "bots in the waiting room".into(),
+            Some(waiting),
+            0.0,
+            waiting > 0.0,
+        ),
+    ];
     for (server, heard) in heard {
         let rate = heard.rate();
         limits.push(limit(
@@ -853,6 +874,14 @@ fn rules(lobby: &Value, survival: &Value) -> Value {
         {"name": SURVIVAL, "when": {"host": SURVIVAL}, "group": survival},
         {"name": "default"},
     ])
+}
+
+/// Tickets for any server rather than for the room of a match.
+fn admissions(tickets: &[Value]) -> usize {
+    tickets
+        .iter()
+        .filter(|ticket| ticket["room"].is_null())
+        .count()
 }
 
 const FIGHTERS: usize = ARENAS.len() * SEATS;
@@ -1163,6 +1192,19 @@ async fn measure(
         tally.online() + tally.failed.load(Relaxed) + tally.disconnected.load(Relaxed) >= step.bots
     })
     .await;
+    // One refused bot makes everybody behind it wait too, about a second each.
+    let start = Instant::now();
+    loop {
+        let waiting = network.control.waiting().await?;
+        if waiting == 0 {
+            break;
+        }
+        if start.elapsed() > SEATING {
+            eprintln!("[bench] {waiting} bots are still in the waiting room");
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
     eprintln!(
         "[bench] {} of {} bots joined in {:.1} s, warming up {} s",
         tally.online(),
@@ -1181,6 +1223,7 @@ async fn measure(
     let mut online_sum = 0;
     let mut looks = 0_u32;
     let mut fewest = usize::MAX;
+    let mut waiting = Vec::new();
     let window = Instant::now();
     let mut second = tokio::time::interval(Duration::from_secs(1));
     // A read that takes longer than a second must not be followed by a burst.
@@ -1191,6 +1234,9 @@ async fn measure(
         let online = tally.online();
         fewest = fewest.min(online);
         online_sum += online;
+        if looks.is_multiple_of(5) {
+            waiting.push(network.control.waiting().await? as f64);
+        }
         looks += 1;
         for row in network.control.instances().await? {
             let name = row["id"].as_str().and_then(|id| about.servers.get(id));
@@ -1255,10 +1301,16 @@ async fn measure(
         snapshot.usage.iter().map(|one| one.user + one.system).sum()
     };
     let idle_mib = about.idle["total_mib"].as_f64().unwrap_or(f64::NAN);
-    let limits = limits(idle_mib, total_mib, failed + lost, &heard);
+    let waiting = json!({
+        "median": baseline::median(&waiting),
+        "most": waiting.iter().copied().fold(0.0, f64::max),
+    });
+    let stuck = waiting["median"].as_f64().unwrap_or(0.0);
+    let limits = limits(idle_mib, total_mib, failed + lost, stuck, &heard);
     record["host"] = json!({
         "bots": parts(step.bots),
         "idle": about.idle,
+        "waiting": waiting,
         "total_rss_mib": total_mib,
         "total_cores": (busy(&last) - busy(&first)) / seconds,
         "broke": broken(&limits),
@@ -1334,6 +1386,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_ticket_for_a_match_is_not_a_player_without_a_server() {
+        let tickets = [
+            json!({"ticket": "a", "room": "grp_a"}),
+            json!({"ticket": "b", "room": null}),
+        ];
+        assert_eq!(admissions(&tickets), 1);
+    }
+
     fn report(ticks: u64, missed: u64, ms: u64) -> Value {
         json!({"tick_count": ticks, "missed_deadlines": missed, "tick_ns": ms * 1_000_000,
             "tps_milli": 20_000})
@@ -1368,19 +1429,21 @@ mod tests {
         fine.hear(&report(1000, 0, 4));
         fine.hear(&report(1100, 0, 4));
         let mut heard = BTreeMap::from([(LOBBY.to_owned(), fine.clone())]);
-        assert_eq!(broken(&limits(200.0, 900.0, 0, &heard)), None);
+        assert_eq!(broken(&limits(200.0, 900.0, 0, 0.0, &heard)), None);
         // More memory than allowed without players is reported and does not
         // depend on the number of bots.
-        let idle = limits(300.0, 900.0, 0, &heard);
+        let idle = limits(300.0, 900.0, 0, 0.0, &heard);
         assert_eq!(broken(&idle), None);
         assert!(idle.iter().any(|limit| limit["broke"] == true));
         fine.hear(&report(1200, 40, 45));
         heard.insert(SURVIVAL.to_owned(), fine);
-        let slow = limits(200.0, 9000.0, 0, &heard);
+        let slow = limits(200.0, 9000.0, 0, 0.0, &heard);
         assert_eq!(broken(&slow), Some("tick p95 of bench-survival in ms"));
-        let lost = limits(200.0, 9000.0, 2, &heard);
+        let lost = limits(200.0, 9000.0, 2, 0.0, &heard);
         assert_eq!(broken(&lost), Some("bots that could not join or were lost"));
-        let memory = limits(200.0, 9000.0, 0, &BTreeMap::new());
+        let line = limits(200.0, 900.0, 0, 3.0, &heard);
+        assert_eq!(broken(&line), Some("bots in the waiting room"));
+        let memory = limits(200.0, 9000.0, 0, 0.0, &BTreeMap::new());
         assert_eq!(broken(&memory), Some("memory of all processes in MiB"));
     }
 
