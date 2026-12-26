@@ -1,12 +1,18 @@
 //! Optional world-local player decisions for embedding hosts.
 
-use crate::entity::player::Player;
+use std::sync::Arc;
+
+use crate::{entity::player::Player, world::World};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::{Hand, math::position::BlockPos};
 
 /// Installed once before admission. Calls are synchronous. Implementations
 /// must only consult local data, never invoke guest code or wait on I/O.
 pub trait PlayerPolicy: Send + Sync {
+    /// Once the player and its tracking edges are detached, on both
+    /// disconnect and transfer, while the old world still owns the body.
+    fn departed(&self, _world: &World, _player: &Arc<Player>) {}
+
     /// False leaves movement and protocol acknowledgements available, but
     /// denies inventory, entity, block and command interactions.
     fn may_interact(&self, _player: &Player) -> bool {

@@ -6795,6 +6795,9 @@ impl World {
             );
         }
         if let Some(ref player) = removed_player {
+            if let Some(policy) = self.player_policy.get() {
+                policy.departed(self, player);
+            }
             if fire_event {
                 self.broadcast_player_list_removal(player);
                 let uuid = player.gameprofile.id;
