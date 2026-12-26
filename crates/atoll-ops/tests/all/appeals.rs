@@ -13,10 +13,10 @@ use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices,
 };
-use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTx};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, Table, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId, moderation::Explanation,
-    players::PlayerRef,
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, OperationId, Timestamp, TokenId,
+    moderation::Explanation, players::PlayerRef,
 };
 use serde_json::{Value, json};
 
@@ -62,6 +62,18 @@ struct Host {
 }
 
 impl Host {
+    fn receipt(&self, ctx: &Context) -> Value {
+        const RECEIPTS: Table<(String, String, OperationId), Value> = Table::new("ops.receipts", 1);
+        let key = (
+            ctx.principal.id.clone(),
+            ctx.principal.scope.clone(),
+            ctx.request_id,
+        );
+        self.store
+            .read(|tx| Ok(tx.get(RECEIPTS, &key)?.unwrap().value["output"].clone()))
+            .unwrap()
+    }
+
     fn staff(&self, id: AccountId) -> Context {
         let grants = [
             "moderation.read",
@@ -182,11 +194,23 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     assert_eq!(mine[0]["sanction"], sanction);
     assert_eq!(mine[0]["appealable"], true);
     let file = json!({"sanction": sanction, "statement": "Wrong account"});
+    let file_op = "moderation.appeal.file";
+    let (_, filing) = host.plan(&web, file_op, file.clone()).await.unwrap();
+    let filer = web.fresh();
     let filed = host
-        .run(&web, "moderation.appeal.file", file.clone())
+        .registry
+        .dispatch(&filer, file_op, filing.clone())
         .await
         .unwrap();
     let appeal = filed["id"].clone();
+    assert_eq!(host.receipt(&filer), json!({"appeal_id": appeal}));
+    assert_eq!(
+        host.registry
+            .dispatch(&filer, file_op, filing.clone())
+            .await
+            .unwrap(),
+        filed
+    );
     // Another player can neither appeal nor see this decision. Staff cannot file.
     let stranger = host.player(PlayerRef::generate());
     assert_eq!(
@@ -232,13 +256,32 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
         .await
         .unwrap();
     // A private staff note between the player's appeal and the answer to it.
-    host.run(
+    let note_op = "moderation.case.comment";
+    let (_, comment) = host.plan(
         &by_reviewer,
-        "moderation.case.comment",
+        note_op,
         json!({"id": case_id, "expected_revision": 3, "change": {"comment": "Ask about the sibling"}}),
     )
     .await
     .unwrap();
+    let author = by_reviewer.fresh();
+    let noted = host
+        .registry
+        .dispatch(&author, note_op, comment.clone())
+        .await
+        .unwrap();
+    assert!(noted.to_string().contains("Ask about the sibling"));
+    assert_eq!(
+        host.receipt(&author),
+        json!({"case_id":case_id,"revision":4})
+    );
+    assert_eq!(
+        host.registry
+            .dispatch(&author, note_op, comment.clone())
+            .await
+            .unwrap(),
+        noted
+    );
     let decide = json!({"id": appeal, "expected_revision": 4, "outcome": "lift",
         "reason": "Shared device", "response": "The ban is lifted"});
     // The issuer can neither propose the decision nor confirm it.
@@ -278,6 +321,10 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
         .await
         .unwrap();
     assert_eq!(decided["sanction"]["id"], sanction);
+    for (ctx, op, call) in [(&filer, file_op, filing), (&author, note_op, comment)] {
+        let error = host.registry.dispatch(ctx, op, call).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
     // The lift is an ordinary journal entry, so every edge replica applies it.
     let snapshot = feed.snapshot().unwrap();
     assert_eq!(snapshot.head, head + 1);

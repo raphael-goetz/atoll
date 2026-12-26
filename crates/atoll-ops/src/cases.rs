@@ -373,6 +373,49 @@ struct Revise {
 
 struct CaseEdit<const KIND: u8>;
 
+fn edit_receipt(output: &Value) -> Value {
+    json!({"case_id": output["case"]["id"], "revision": output["case"]["revision"]})
+}
+
+// Older edit receipts held the entire case timeline. Recognize only the
+// CaseView shape so an unrelated operation's retry result is untouched.
+pub(crate) fn scrub_receipt(output: &Value) -> Value {
+    if let Some(case) = output.get("case")
+        && case
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.parse::<CaseId>().is_ok())
+        && case.get("revision").is_some_and(Value::is_u64)
+        && case.get("timeline").is_some_and(Value::is_array)
+        && case.get("evidence").is_some_and(Value::is_array)
+        && output.get("intact").is_some_and(Value::is_array)
+        && output.get("withheld").is_some_and(Value::is_boolean)
+    {
+        return edit_receipt(output);
+    }
+    output.clone()
+}
+
+fn replay_edit(
+    ctx: &Context,
+    input: &Revise,
+    tx: &WriteTx,
+    receipt: Value,
+) -> Result<Value, ApiError> {
+    let (network, _) = staff(ctx)?;
+    ctx.principal.authorize("moderation.read", Some(tx))?;
+    let case = cases::get(tx, network, input.id)?;
+    if scrub_receipt(&receipt) != json!({"case_id":case.id, "revision":case.revision}) {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The case changed. Read the current case",
+        ));
+    }
+    // Retention can clear text without changing the timeline revision.
+    // Only the current, authorized view can be returned.
+    encode(view(case, false))
+}
+
 macro_rules! edit {
     ($op:ty, $name:literal, $grant:literal, $summary:literal, $description:literal, $accept:pat) => {
         impl Operation for $op {
@@ -388,6 +431,19 @@ macro_rules! edit {
 
         impl Mutation for $op {
             const PRIVATE_EVENTS: bool = true;
+
+            fn receipt(output: &Value) -> Value {
+                edit_receipt(output)
+            }
+
+            fn replay(
+                ctx: &Context,
+                input: &Revise,
+                tx: &WriteTx,
+                receipt: Value,
+            ) -> Result<Value, ApiError> {
+                replay_edit(ctx, input, tx, receipt)
+            }
 
             fn audit_target(output: &CaseView, _: &Impact) -> String {
                 cases::audit_reference(output.case.id)

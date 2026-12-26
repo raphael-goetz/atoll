@@ -135,6 +135,23 @@ pub trait Mutation: Operation {
         Ok(ctx.clone())
     }
 
+    /// Keep a minimal replay reference when the response contains protected
+    /// domain data with its own lifetime. One-time outputs bypass this hook.
+    fn receipt(output: &Value) -> Value {
+        output.clone()
+    }
+
+    /// Resolve a stored receipt after rechecking the caller and all grants.
+    /// A replay must not recreate a removed record or repeat the mutation.
+    fn replay(
+        _ctx: &Context,
+        _input: &Self::Input,
+        _tx: &WriteTx,
+        receipt: Value,
+    ) -> Result<Value, ApiError> {
+        Ok(receipt)
+    }
+
     /// Redacted resource reference. Never use free-form input as an audit target.
     fn audit_target(_: &Self::Output, impact: &Impact) -> String {
         if impact.resources.is_empty() {
@@ -602,7 +619,7 @@ impl WriteServices {
                             )
                             .into());
                         }
-                        return Ok(receipt.value.output);
+                        return Ok(O::replay(ctx, &input, tx, receipt.value.output)?);
                     }
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
@@ -716,7 +733,7 @@ impl WriteServices {
                     output: if O::ONE_TIME_OUTPUT {
                         Value::Null
                     } else {
-                        output.clone()
+                        O::receipt(&output)
                     },
                 };
                 tx.put(RECEIPTS, &key, &receipt, Some(0))?;
