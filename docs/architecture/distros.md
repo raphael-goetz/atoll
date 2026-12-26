@@ -614,7 +614,7 @@ On this smaller fixture, 200-bot CPU per join fell by 89% and loaded RSS
 by 63%. The isolated single join took longer on step 24. These short burst
 observations exclude online authentication, real client rendering and
 sustained gameplay. [Benchmarks per distro](benchmarks.md#server-distros) has
-optimized Linux runs with 100 bots. Runs of 30 minutes are still to be done.
+optimized Linux runs with 100 bots. They are short: runs of 30 minutes per distro were not measured.
 
 ## Step 34 proxy lobby joins
 
