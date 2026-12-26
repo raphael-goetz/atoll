@@ -63,7 +63,10 @@ impl Furniture {
                     item: model.shape.item?,
                     // The registry names the model file and no revision.
                     revision: 0,
-                    permission: model.shape.permission.clone().flatten(),
+                    // Only somebody who may edit the whole map gets a hand to
+                    // place anything here, and that is what Build asks for.
+                    // `map.metadata.update` asks the same.
+                    permission: None,
                     shape: model.shape,
                     rig: model.rig,
                     java: model.java,

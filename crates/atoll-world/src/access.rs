@@ -547,8 +547,8 @@ impl MetadataEdit {
                 "dimensions differ from world",
             ));
         }
+        let mut denied = Vec::new();
         if let (Some(acl), Some(actor)) = (access.policy, actor) {
-            let mut denied = Vec::new();
             for (id, list) in &acl.regions {
                 if granted(list, actor, MapAction::Edit) {
                     continue;
@@ -564,7 +564,48 @@ impl MetadataEdit {
                 self.check_placements(maps, &old, &denied)?;
             }
         }
+        if actor.is_some() && old.placements != self.metadata.placements {
+            self.check_new_pieces(maps, &old, denied.is_empty())?;
+        }
         Ok(access.version)
+    }
+
+    /// Ask for new furniture what Build asks when somebody places it. A kind
+    /// with a permission needs edit rights on the whole map. An older pack
+    /// does not say which kinds have one, so nothing more can be placed.
+    fn check_new_pieces(&self, maps: &MapStore, old: &MapMetadata, whole: bool) -> Result<()> {
+        let Some(registry) = maps.manifest(self.revision)?.dependencies.registry else {
+            return Ok(());
+        };
+        // A registry without readable furniture has no kinds with a rule.
+        let Ok(models) =
+            atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+        else {
+            return Ok(());
+        };
+        for (name, placement) in &self.metadata.placements {
+            if old
+                .placements
+                .get(name)
+                .is_some_and(|before| before.asset == placement.asset)
+            {
+                continue;
+            }
+            let Some(model) = models.get(&placement.asset) else {
+                continue;
+            };
+            match &model.shape.permission {
+                None if model.shape.item.is_some() => {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "the pinned pack is too old to place more furniture. Build the pack again and select it for this map",
+                    ));
+                }
+                Some(Some(_)) if !whole => return Err(WorldError::Forbidden),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     // Moving a piece frees its old cells and fills its new ones. The same

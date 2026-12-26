@@ -206,38 +206,108 @@ async fn pieces(engine: &RunningEngine, count: usize) -> Result<Vec<FurnitureRec
     Ok(done.await?)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn holding_the_item_does_not_grant_the_furniture_permission() -> Result {
-    for (permission, message) in [
-        (
-            Some(Some("demo:furniture.stool")),
-            "You may not place this.",
-        ),
-        (None, "Update this map's pack"),
-    ] {
-        let fixture = Fixture::new()?;
-        let (map, _) = packed_map(&fixture, 0.5, permission)?;
-        let stage = Stage::on(fixture).await?;
-        let builder = stage.crowd.join("Creator", writer());
-        stage
-            .say(builder, "open Harbor", "You are in Harbor.")
-            .await?;
-        stage
-            .say(builder, "item demo:stool_item", "Use it on a block")
-            .await?;
-        let mut bot = stage.crowd.bot(builder);
-        let [x, y, z] = bot.position().map(|n| n.floor() as i32);
-        bot.use_item_on([x + 2, y - 1, z], 1).await?;
+/// Try to place the stool as somebody who may edit the whole map.
+async fn place_stool(permission: Option<Option<&str>>, refusal: Option<&str>) -> Result {
+    let fixture = Fixture::new()?;
+    let (map, _) = packed_map(&fixture, 0.5, permission)?;
+    let stage = Stage::on(fixture).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Harbor", "You are in Harbor.")
+        .await?;
+    stage
+        .say(builder, "item demo:stool_item", "Use it on a block")
+        .await?;
+    let mut bot = stage.crowd.bot(builder);
+    let [x, y, z] = bot.position().map(|n| n.floor() as i32);
+    bot.use_item_on([x + 2, y - 1, z], 1).await?;
+    if let Some(refusal) = refusal {
         bot.wait_for(
-            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(message)),
+            |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(refusal)),
             WAIT,
         )
         .await?;
-        let edit = stage.project(map)?.edit(writer()).await?;
-        assert!(edit.engine.placed_furniture().is_empty());
+    }
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let placed = pieces(&edit.engine, usize::from(refusal.is_none())).await?;
+    if refusal.is_some() {
         assert_eq!(edit.engine.loaded_block_state([x + 2, y, z]), Some(0));
-        drop(edit);
-        stage.close().await?;
+    } else {
+        assert_eq!(placed[0].cell, [x + 2, y, z]);
+    }
+    drop(edit);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn who_may_edit_the_whole_map_places_furniture_with_a_permission() -> Result {
+    place_stool(Some(Some("demo:furniture.stool")), None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_older_pack_places_no_more_furniture() -> Result {
+    place_stool(None, Some("Update this map's pack")).await
+}
+
+#[test]
+fn metadata_asks_the_same_as_build_for_new_furniture() -> Result {
+    use atoll_world::{MetadataEdit, WorldError};
+
+    for permission in [Some(Some("demo:furniture.stool")), Some(None), None] {
+        let fixture = Fixture::new()?;
+        let (map, mut stool) = packed_map(&fixture, 0.5, permission)?;
+        let maps = MapStore::new(fixture.store.clone());
+        let (head, mut metadata) = maps.read_metadata("local", "admin", map, "main")?;
+        metadata.regions.insert(
+            "vault".into(),
+            ProtectedRegion {
+                dimension: stool.position.dimension.clone(),
+                priority: 0,
+                rules: Default::default(),
+                shape: RegionShape::Cuboid {
+                    bounds: MapBounds {
+                        min: [50, 70, 50],
+                        max: [60, 80, 60],
+                    },
+                },
+            },
+        );
+        let revision = maps.update_metadata("local", map, "main", head, &metadata)?;
+        let policy: MapPolicy = serde_json::from_value(json!({
+            "map": map, "version": 0, "policy": {
+                "world": {"admin":["admin","edit"], "builder":["edit"]},
+                "regions": {"vault":{"admin":["admin","edit"]}}
+            }
+        }))?;
+        fixture
+            .store
+            .write(|tx| Ok(policy.commit(tx, "local", "admin")?))?;
+        // Far from the region that names other builders.
+        stool.position.xyz = [0.5, 69.5, 0.5];
+        stool.transform = [[1., 0., 0., 0.], [0., 1., 0., 0.5], [0., 0., 1., 0.]];
+        metadata.placements.insert("seat".into(), stool);
+        let edit = MetadataEdit {
+            map,
+            branch: "main".into(),
+            revision,
+            metadata,
+        };
+        let [whole, part] = ["admin", "builder"].map(|who| edit.prepare(&maps, "local", who).err());
+        match permission {
+            Some(Some(_)) => {
+                assert!(whole.is_none(), "{whole:?}");
+                assert!(matches!(part, Some(WorldError::Forbidden)), "{part:?}");
+            }
+            Some(None) => assert!(whole.is_none() && part.is_none(), "{whole:?} {part:?}"),
+            None => {
+                for refused in [whole, part] {
+                    assert!(
+                        matches!(&refused, Some(WorldError::Invalid { path, .. }) if path == "placements/seat"),
+                        "{refused:?}"
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

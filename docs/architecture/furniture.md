@@ -146,9 +146,11 @@ item and the transform. The entry and the item come from the content registry
 that the map's dependencies pin, so a later release changes nothing in it.
 
 - **Build worlds.** `/build item <key>` gives a builder the item, and placing,
-  turning and removing work as above. Build checks the furniture permission
-  stored in the pinned registry. Older packs without this field still show
-  existing pieces. Rebuild and pin a new pack to place more.
+  turning and removing work as above. Whoever may edit the whole map may also
+  place furniture that needs a permission on a server. `map.metadata.update`
+  asks the same for a new piece. Older packs do not say which furniture needs
+  a permission. They still show existing pieces. Rebuild and pin a new pack to
+  place more.
   A build world makes its records from the
   placements when it opens, and
   [each save](../../crates/atoll-build/src/furniture.rs) writes them back
