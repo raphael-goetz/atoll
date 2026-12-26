@@ -25,6 +25,7 @@ pub(crate) const HELP: &str = "\
 /build fill <blocks> [only], replace <only> <blocks>, outline <blocks>, hollow [walls] [blocks], clear
 /build copy, cut, load <asset>, paste [turn <1-3>] [mirror <x|z>] [noair]
 /build ball <radius> <blocks> [only], column <radius> <height> <blocks> [only]
+/build item <key>: gives you an item of the map's content, such as one that places furniture
 /build confirm, cancel, undo [number], redo [number], history, save";
 
 /// A direction in the world.
@@ -113,6 +114,8 @@ pub(crate) enum Command {
     Redo(Option<u64>),
     History,
     Save,
+    /// Get an item of the map's content by its key.
+    Item(String),
 }
 
 fn number<T: std::str::FromStr>(word: Option<&str>, what: &str) -> Result<T, String> {
@@ -315,6 +318,12 @@ impl Command {
             }
             "history" => Self::History,
             "save" => Self::Save,
+            "item" => Self::Item(
+                words
+                    .next()
+                    .ok_or("Name an item, such as mynetwork:bench")?
+                    .into(),
+            ),
             _ => return Err(format!("There is no /build {verb}. Try /build help")),
         };
         match words.next() {
@@ -470,7 +479,9 @@ mod tests {
                 air: false
             }
         );
+        assert_eq!(parse("item demo:stool"), Command::Item("demo:stool".into()));
         for (text, reason) in [
+            ("item", "Name an item"),
             ("dig", "There is no /build dig"),
             ("fill", "Name the blocks"),
             ("fill stnoe", "In \"stnoe\", character 1: unknown block"),

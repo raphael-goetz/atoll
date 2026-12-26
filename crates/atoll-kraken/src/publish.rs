@@ -585,12 +585,12 @@ impl<S: Storage> Kraken<S> {
         kind: ReleaseKind,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<()> {
-        use crate::builtin::{FONT, GAME, HOLOGRAM, ITEM, MENU, NPC};
+        use crate::builtin::{FONT, FURNITURE, GAME, HOLOGRAM, ITEM, MENU, NPC};
         if matches!(kind, ReleaseKind::Rollback(_))
             || !manifest
                 .content
                 .values()
-                .any(|r| matches!(r.schema.as_str(), MENU | NPC | HOLOGRAM | GAME))
+                .any(|r| matches!(r.schema.as_str(), MENU | NPC | HOLOGRAM | FURNITURE | GAME))
         {
             return self.verify(manifest);
         }
@@ -604,7 +604,7 @@ impl<S: Storage> Kraken<S> {
         if let Some(previous) = &parent {
             let before = &previous.content;
             for row in manifest.content.values() {
-                if matches!(row.schema.as_str(), MENU | NPC | HOLOGRAM)
+                if matches!(row.schema.as_str(), MENU | NPC | HOLOGRAM | FURNITURE)
                     && before.get(&row.id) == Some(row)
                     && row.dependencies.iter().all(|edge| {
                         matches!(edge.schema.as_str(), ITEM | FONT)
@@ -641,7 +641,7 @@ impl<S: Storage> Kraken<S> {
         let mut schemas = BTreeMap::new();
         crate::builtin::validation::check_graph(&manifest.content, |row| {
             let payload = self.payload(row.digest)?;
-            if crate::builtin::validation::supported(&row.schema) {
+            if crate::builtin::validation::supported(&row.schema, row.schema_version) {
                 let key = (row.schema.clone(), row.schema_version);
                 let schema = match schemas.entry(key) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),

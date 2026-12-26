@@ -1,18 +1,22 @@
 //! Operator console lines relayed by the node monitor over the authenticated,
 //! generation-fenced runtime link (`instance.console.send`). Reserved item
-//! grants, menu, HUD, mob and actor lines are consumed here and never reach Pumpkin's
+//! grants, menu, HUD, mob, furniture and actor lines are consumed here and never reach Pumpkin's
 //! text command dispatcher. Ordinary lines go to that dispatcher.
 
 use std::{
     collections::{BTreeSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use atoll_control::{CONSOLE_RETAINED, RuntimeReport};
 use atoll_node::CONSOLE_CAPABILITY;
-use atoll_ops::item_delivery::{DeliveryCommand, DeliveryLog, DeliveryStatus, PREFIX, RECEIPTS};
+use atoll_ops::{
+    furniture_live::{LAST_PAGE, page_file},
+    item_delivery::{DeliveryCommand, DeliveryLog, DeliveryStatus, PREFIX, RECEIPTS},
+};
 use atoll_pumpkin::{RunningEngine, items::ItemError};
 use atoll_types::{InstanceId, OperationId};
+use serde::Serialize;
 use tracing::warn;
 
 use crate::actors::Commands;
@@ -25,6 +29,8 @@ pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
 pub(crate) struct Console {
     directory: PathBuf,
     results: VecDeque<(OperationId, DeliveryStatus)>,
+    /// State of the furniture list that was written last.
+    furniture: Option<u64>,
 }
 
 impl Console {
@@ -32,11 +38,46 @@ impl Console {
         Self {
             directory,
             results: VecDeque::new(),
+            furniture: None,
+        }
+    }
+
+    /// Write down the placed furniture for `furniture.list` if it changed.
+    pub(crate) async fn list_furniture(
+        &mut self,
+        engine: &RunningEngine,
+        assignment: (InstanceId, u64),
+    ) {
+        let changes = engine.furniture_changes();
+        if changes.is_none() || changes == self.furniture {
+            return;
+        }
+        let pages = crate::furniture::pages(engine, assignment);
+        let directory = self.directory.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            for (index, page) in pages.iter().enumerate() {
+                write(&directory, &page_file(index), page)?;
+            }
+            // A shorter list must not leave pages of the longer one behind.
+            for index in pages.len()..=LAST_PAGE {
+                match std::fs::remove_file(directory.join(page_file(index))) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => self.furniture = changes,
+            _ => warn!("Could not write the list of furniture"),
         }
     }
 
     /// Run the lines received with the last report, oldest first. Item
-    /// grants come first, then game lines, menu, HUD and mob lines, then actor
+    /// grants come first, then game lines, menu, HUD, mob and furniture lines, then actor
     /// operations, then ordinary commands.
     pub(crate) async fn run(
         &mut self,
@@ -89,6 +130,14 @@ impl Console {
                 Ok(true) => continue,
                 Err(error) => {
                     warn!(%error, "mob command rejected");
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            match crate::furniture::handle(engine, &line) {
+                Ok(true) => continue,
+                Err(error) => {
+                    warn!(%error, "furniture command rejected");
                     continue;
                 }
                 Ok(false) => {}
@@ -152,14 +201,16 @@ impl Console {
             generation,
             results: self.results.clone(),
         };
-        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let file = tempfile::NamedTempFile::new_in(&directory)?;
-            serde_json::to_writer(file.as_file(), &log)?;
-            file.persist(directory.join(RECEIPTS))?;
-            Ok(())
-        })
-        .await?
+        tokio::task::spawn_blocking(move || write(&directory, RECEIPTS, &log)).await?
     }
+}
+
+/// Replace a file that workspace readers get, so that none sees half of it.
+fn write(directory: &Path, name: &str, value: &impl Serialize) -> anyhow::Result<()> {
+    let file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(file.as_file(), value)?;
+    file.persist(directory.join(name))?;
+    Ok(())
 }
 
 #[cfg(test)]

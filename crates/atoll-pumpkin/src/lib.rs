@@ -13,6 +13,7 @@ mod console;
 mod distro;
 mod edits;
 mod figures;
+pub mod furniture;
 mod hud;
 mod instance;
 pub mod items;
@@ -122,6 +123,15 @@ pub enum EngineError {
     /// A filesystem or listener operation failed.
     #[error("server I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// Saved records are damaged or were written by a newer version. Nothing
+    /// replaces the file.
+    #[error("cannot read {}, which is damaged or from a newer version: {source}", path.display())]
+    Records {
+        /// The file to restore or to open with the newer version.
+        path: std::path::PathBuf,
+        /// What did not fit.
+        source: serde_json::Error,
+    },
     /// The new world could not be initialized with the requested terrain.
     #[error("could not load or persist the selected world preset")]
     Preset,
@@ -266,6 +276,8 @@ impl Engine {
         let active_storage = Arc::downgrade(&storage);
         let blocks = Arc::new(blocks::Slot::default());
         let saved_blocks = Arc::clone(&blocks);
+        let furniture = Arc::new(furniture::Slot::default());
+        let saved_furniture = Arc::clone(&furniture);
         let mobs = Arc::new(mobs::Slot::default());
         let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
@@ -298,6 +310,9 @@ impl Engine {
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
             transport::verify_disconnects(&pumpkin.server, &local_clients)?;
             saved_blocks.save()?;
+            if let Some(records) = saved_furniture.hold() {
+                records.close()?;
+            }
             saved_mobs.close()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
@@ -317,6 +332,7 @@ impl Engine {
             ticks,
             storage: active_storage,
             blocks,
+            furniture,
             mobs,
             arena,
             items,
@@ -363,6 +379,7 @@ pub struct RunningEngine {
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
+    furniture: Arc<furniture::Slot>,
     mobs: Arc<mobs::Slot>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
@@ -416,16 +433,22 @@ impl RunningEngine {
         }
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
+        let furniture = Arc::clone(&self.furniture);
         let mobs = Arc::clone(&self.mobs);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
             };
             writer.check()?;
+            // A piece and the player who pays for it belong to one save.
+            let records = furniture.hold();
             server
                 .runtime
                 .block_on(server.checkpoint(|| {
                     blocks.save().map_err(|e| e.to_string())?;
+                    if let Some(records) = &records {
+                        records.save().map_err(|e| e.to_string())?;
+                    }
                     mobs.save().map_err(|e| e.to_string())?;
                     storage.publish().map_err(|e| e.to_string())
                 }))

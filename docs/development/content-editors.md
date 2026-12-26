@@ -45,6 +45,7 @@ The preview and the pack take these model files:
 |---|---|---|
 | Item | Preview and pack | Preview and pack |
 | Block | Preview only | Preview and pack |
+| Furniture | Preview and pack | Preview and pack |
 
 The pack compiler refuses a `.bbmodel` as the model of a block, and the editor
 warns about it. Export the Java block model from Blockbench and bind that.
@@ -110,15 +111,19 @@ the editor says so.
 
 ### Furniture
 
-`Furniture` in `crates/atoll-content` holds the model reference, a display
-transform (`display`: translation, XYZ rotation and uniform scale up to 4),
-collision and interaction boxes, seats and the rotation step (`fixed`,
-`cardinal`, `sixteen_way` or `free`). The engine cannot place furniture yet
-(roadmap step 38), so the pack schema installer does not add the family. A
-staff member registers it once on **Kraken → Models → Register furniture
-schema**, which calls `kraken.schema.register` with the content model's own
-JSON Schema. The editor then says on the page that placement in game is not
-available yet.
+An `atoll.furniture` entry names the custom item that places the piece
+(`item`), an optional permission node to place it, what a click does
+(`on_use`, the actions a menu slot has) and the `shape`: the model, a display
+transform, solid and clickable boxes, seats and the rotation rule (`fixed`,
+`cardinal`, `sixteen_way` or `free`). The checks refuse a shape that a server
+could not place, such as one that fills more than 64 blocks. Install the type
+with the other pack schemas (`kraken.schema.install_packs`). See
+[Furniture](../architecture/furniture.md) for what the server does with it.
+
+Until step 38, Studio registered a version 1 of this schema by hand, with the
+shape alone. The built-in type is version 2. Entries of version 1 stay
+readable and can be released, but nobody can place them, and they cannot be
+edited: rename the old entry, then create a new one with an item.
 
 ## Models and mobs
 

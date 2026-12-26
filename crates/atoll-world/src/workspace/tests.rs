@@ -229,7 +229,7 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
         };
         edits::start(tx, &branch, first.id(), &row)
     })?;
-    let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest)?;
+    let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest, None)?;
     let row = maps.store.read(|tx| edits::get(tx, &branch, number))?;
     assert!(row.ok_or("the edit is gone")?.published);
     assert!(matches!(
@@ -258,7 +258,7 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     let mut objects: Vec<_> = objects.into_values().collect();
     let restored = root.join("restored");
     assert_eq!(
-        MapStore::restore_arena(pinned, objects.clone(), &restored)?,
+        MapStore::restore_arena(pinned, objects.clone(), &restored)?.0,
         [[3, 64, 3]]
     );
     assert_eq!(fs::read(restored.join(region))?, bytes);
@@ -276,13 +276,13 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     )?;
     let digest = write_save(&writable, &workspace, &input)?;
     assert!(matches!(
-        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        maps.checkpoint_writable(&workspace, id, &writable, digest, None),
         Err(WorldError::Nbt { .. })
     ));
     assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, id);
     fs::write(writable.join(".atoll/generation"), "99")?;
     assert!(matches!(
-        maps.checkpoint_writable(&workspace, id, &writable, digest),
+        maps.checkpoint_writable(&workspace, id, &writable, digest, None),
         Err(WorldError::Conflict)
     ));
     Ok(())
@@ -313,7 +313,7 @@ fn failed_save_or_interrupted_transaction_cannot_change_a_head() -> Result {
         let root = root.join("world");
         let digest = write_save(&root, &workspace, &input)?;
         assert!(
-            maps.checkpoint_writable(&workspace, first.id(), &root, digest)
+            maps.checkpoint_writable(&workspace, first.id(), &root, digest, None)
                 .is_err()
         );
         assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, first.id());

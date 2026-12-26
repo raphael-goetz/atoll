@@ -258,22 +258,19 @@ fn an_unsupported_project_reports_its_diagnostics_with_source_pointers() {
 #[test]
 fn invalid_definitions_report_errors_at_their_fields() {
     let model = json!({"path":"demo:models/chair.bbmodel","hash":"ab".repeat(32)});
-    let furniture = json!({"model": model, "rotation": "cardinal",
+    let furniture = json!({"shape": {"model": model, "rotation": "cardinal",
         "display": {"scale": 9.0},
-        "collision_boxes": [{"min":[0,0,0],"max":[1,0,1]}]});
+        "collision_boxes": [{"min":[0,0,0],"max":[1,0,1]}]}});
     let errors = super::errors(super::FURNITURE, &furniture);
     assert!(
-        errors.contains_key("/collision_boxes/0/max/1"),
+        errors.contains_key("/shape/collision_boxes/0/max/1"),
         "{errors:?}"
     );
-    assert!(errors.contains_key("/display/scale"), "{errors:?}");
-    let fixed = json!({"model": model, "rotation": "cardinal",
-        "collision_boxes": [{"min":[0,0,0],"max":[1,1,1]}]});
+    assert!(errors.contains_key("/shape/display/scale"), "{errors:?}");
+    let fixed = json!({"shape": {"model": model, "rotation": "cardinal",
+        "collision_boxes": [{"min":[0,0,0],"max":[1,1,1]}]}});
     assert!(super::errors(super::FURNITURE, &fixed).is_empty());
     assert!(super::errors("game.quest", &furniture).is_empty());
-    let schema = super::furniture_schema();
-    assert_eq!(schema["id"], "atoll.furniture");
-    assert!(schema["json_schema"]["properties"]["display"].is_object());
 }
 
 #[test]
@@ -284,11 +281,11 @@ fn the_preview_renders_its_states_on_the_server() {
     assert!(item.contains("3D preview"));
     assert!(item.contains("Choose demo:models/sword.bbmodel to preview it."));
     assert!(item.contains("No model loaded"));
-    assert!(!item.contains("not available yet"));
     let furniture = dioxus::ssr::render_element(rsx! {
-        super::ContentPreview { schema: super::FURNITURE, payload: json!({}) }
+        super::ContentPreview { schema: super::FURNITURE, payload: json!({"shape":
+            {"model":{"path":"demo:models/chair.bbmodel","hash":""}}}) }
     });
-    assert!(furniture.contains("Placing furniture in game is not available yet"));
+    assert!(furniture.contains("Choose demo:models/chair.bbmodel to preview it."));
 
     let model = Shared::new(loaded());
     let triangles = Shared::new(model.0.triangles(Motion::Rest).unwrap());
@@ -335,10 +332,10 @@ fn the_rig_inspector_and_timeline_render_on_the_server() {
 
 #[test]
 fn furniture_boxes_and_seats_are_drawn_as_guides() {
-    let payload = json!({"model":{"path":"demo:models/chair.bbmodel","hash":"ab".repeat(32)},
+    let payload = json!({"shape":{"model":{"path":"demo:models/chair.bbmodel","hash":"ab".repeat(32)},
         "rotation":"cardinal","collision_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,0.5,0.5]}],
         "interaction_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,1,0.5]}],
-        "seats":[{"position":[0,0.5,0],"yaw":0}]});
+        "seats":[{"position":[0,0.5,0],"yaw":0}]}});
     let (lines, legend) = super::guides(super::FURNITURE, &payload);
     assert_eq!(
         lines.len(),

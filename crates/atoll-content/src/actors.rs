@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AssetRef, ContentId, DropEntry, Inspect, Key, Kind};
+use crate::{AssetRef, ContentId, DropEntry, Inspect, Key, Kind, MAX_FURNITURE_REACH};
 
 /// X, Y and Z in blocks relative to the owning object's origin.
 pub type Vec3 = [f32; 3];
@@ -104,6 +104,18 @@ impl Hitbox {
     }
 }
 
+// Not finite is a finding of its own.
+fn within_reach(cx: &mut Inspect<'_>, path: &str, point: &Vec3) {
+    for (axis, coordinate) in point.iter().enumerate() {
+        if coordinate.is_finite() && coordinate.abs() > MAX_FURNITURE_REACH {
+            cx.invalid(
+                &format!("{path}/{axis}"),
+                format!("Stay within {MAX_FURNITURE_REACH} blocks of the origin of the piece"),
+            );
+        }
+    }
+}
+
 /// How to orient a placed furnishing around its vertical axis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -124,7 +136,9 @@ pub enum Rotation {
 pub struct Seat {
     /// Rider anchor.
     pub position: Vec3,
-    /// Rider orientation relative to the furniture in degrees.
+    /// Rider orientation relative to the furniture in degrees,
+    /// counterclockwise from above. At zero the rider faces the way the front
+    /// (north) of the model does.
     pub yaw: f32,
 }
 
@@ -162,6 +176,11 @@ impl Default for FurnitureDisplay {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Furniture {
+    /// Item that places it. Publication fills this in from the entry around
+    /// the shape, so authored shapes leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub item: Option<ContentId>,
     /// Source model.
     pub model: AssetRef,
     /// Model placement relative to the furnishing's origin.
@@ -182,8 +201,12 @@ pub struct Furniture {
 
 impl Furniture {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if let Some(item) = self.item {
+            cx.reference("/item", item, Kind::Item);
+        }
         cx.asset("/model", &self.model);
         cx.position("/display/translation", &self.display.translation);
+        within_reach(cx, "/display/translation", &self.display.translation);
         for (axis, angle) in self.display.rotation.iter().enumerate() {
             if !angle.is_finite() {
                 cx.invalid(&format!("/display/rotation/{axis}"), "Angle must be finite");
@@ -193,7 +216,9 @@ impl Furniture {
             cx.invalid("/display/scale", "Scale must be above 0 and at most 4");
         }
         for (i, seat) in self.seats.iter().enumerate() {
-            cx.position(&format!("/seats/{i}/position"), &seat.position);
+            let path = format!("/seats/{i}/position");
+            cx.position(&path, &seat.position);
+            within_reach(cx, &path, &seat.position);
             if !seat.yaw.is_finite() {
                 cx.invalid(&format!("/seats/{i}/yaw"), "Seat yaw must be finite");
             }
@@ -203,7 +228,11 @@ impl Furniture {
             ("interaction_boxes", &self.interaction_boxes),
         ] {
             for (i, bounds) in boxes.iter().enumerate() {
-                cx.at(&format!("/{name}/{i}"), |cx| bounds.inspect(cx));
+                cx.at(&format!("/{name}/{i}"), |cx| {
+                    bounds.inspect(cx);
+                    within_reach(cx, "/min", &bounds.min);
+                    within_reach(cx, "/max", &bounds.max);
+                });
             }
         }
     }

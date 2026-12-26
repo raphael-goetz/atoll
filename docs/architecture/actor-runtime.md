@@ -143,9 +143,11 @@ The proxy must offer the matching base pack for clients to see these actors.
 
 ## Limits
 
-- Actors live in the instance's default world.
+- `actor.spawn` and mobs use the instance's default world. The furniture of a
+  map is also shown in every match world.
 - Hits do not check for blocks or other actors between the player and the box.
-- A rig without a visible bone never pairs, so its hitboxes cannot be clicked.
+- A rig without a visible bone has viewers only for its hitboxes, and every
+  client gets them, with or without the pack.
 - `actor.spawn` places rigs only, without hitboxes. `mob.spawn` places
   [mobs](mobs.md).
 - Party audiences are rejected until the engine has party membership.

@@ -93,6 +93,9 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// shows them and stays valid when they change.
     const REPORTED: &'static [&'static str] = &[];
 
+    /// Whether only a person may decide about this change.
+    const PERSON: bool = false;
+
     /// Whether servers may start a game component because of this change.
     fn component(&self) -> bool {
         false

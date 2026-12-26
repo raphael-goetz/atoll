@@ -394,8 +394,10 @@ impl Item {
     }
 }
 
+/// Whether this is a `namespace:node` permission the server can look up.
 // Pumpkin resolves wildcard parents per dot-separated segment after the colon.
-fn valid_permission(node: &str) -> bool {
+#[must_use]
+pub fn valid_permission(node: &str) -> bool {
     let Some((namespace, path)) = node.split_once(':') else {
         return false;
     };

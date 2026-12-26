@@ -264,6 +264,9 @@ async fn serve(
     let staged = prepared.as_ref().map(items::Prepared::source);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
+    // Before custom blocks, so furniture sees the use of its item first.
+    let furniture =
+        crate::furniture::install(&engine, pinned.as_ref(), staged.as_deref(), map.as_ref())?;
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
     let content = crate::mobs::load(pinned.as_ref(), staged.as_deref())?;
     crate::mobs::install(&engine, content.as_deref())?;
@@ -278,6 +281,7 @@ async fn serve(
         crate::menus::Site {
             template: link.template(),
             map: map.as_ref(),
+            furniture,
         },
     )?;
     // Placed sounds play while this handle lives, which includes the drain.
@@ -538,6 +542,7 @@ async fn sample(
     link.report(report)
         .await
         .context("reporting runtime state")?;
+    console.list_furniture(engine, link.assignment()).await;
     let lines = link.take_commands();
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands

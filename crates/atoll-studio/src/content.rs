@@ -25,12 +25,11 @@ use atoll_ui::{
     FileStatus, Select, Status, StatusPill, Tag, TagTone,
 };
 use dioxus::prelude::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use model::{Finding, Loaded, Triangle};
 
-/// Kraken family for furniture. Studio registers it through the standard
-/// schema operation, because the engine has no furniture runtime yet.
+/// Kraken family for furniture. Its model and boxes are under `shape`.
 pub(crate) const FURNITURE: &str = "atoll.furniture";
 
 /// Largest accepted `.bbmodel`, the importer's own limit.
@@ -39,17 +38,6 @@ pub(crate) const MAX_MODEL_BYTES: u64 = 16 * 1024 * 1024;
 /// Content families with a typed editor and a model preview.
 pub(crate) fn supported(schema: &str) -> bool {
     matches!(schema, "atoll.item" | "atoll.block" | FURNITURE)
-}
-
-/// Kraken schema definition for furniture, generated from `atoll-content`.
-pub(crate) fn furniture_schema() -> Value {
-    let body = atoll_content::schemas()
-        .remove("Furniture")
-        .map(serde_json::to_value)
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    json!({"id": FURNITURE, "version": 1, "json_schema": body,
-        "editor": {"label": "Furniture", "groups": [], "fields": {}}})
 }
 
 /// Shared, immutable data in component props, compared by identity.
@@ -95,8 +83,13 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
         "atoll.block" => serde_json::from_value::<Block>(payload.clone())
             .map(|d| keep(d.analyze().1))
             .unwrap_or_default(),
-        FURNITURE => serde_json::from_value::<Furniture>(payload.clone())
-            .map(|d| keep(d.analyze().1))
+        FURNITURE => serde_json::from_value::<Furniture>(payload["shape"].clone())
+            .map(|d| {
+                keep(d.analyze().1)
+                    .into_iter()
+                    .map(|(path, message)| (format!("/shape{path}"), message))
+                    .collect()
+            })
             .unwrap_or_default(),
         _ => BTreeMap::new(),
     }
@@ -104,7 +97,7 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
 
 /// Furniture display transform from a payload, applied to the preview.
 fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
-    let display = serde_json::from_value::<Furniture>(payload.clone())
+    let display = serde_json::from_value::<Furniture>(payload["shape"].clone())
         .ok()?
         .display;
     let v = |a: [f32; 3]| a.map(f64::from);
@@ -260,7 +253,11 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         block::appearances(&payload)
     } else {
         vec![block::Appearance {
-            model: payload["model"].clone(),
+            model: if schema == FURNITURE {
+                payload["shape"]["model"].clone()
+            } else {
+                payload["model"].clone()
+            },
             ..Default::default()
         }]
     };
@@ -339,10 +336,6 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     rsx! {
         section { class: "ce-preview", aria_label: "Model preview",
             h3 { "3D preview" }
-            if schema == FURNITURE {
-                Banner { tone: AlertTone::Info, title: "Placing furniture in game is not available yet",
-                    body: "Furniture definitions are drafted, reviewed and released here. The server places them once furniture support ships." }
-            }
             if let Some(text) = base_look(&schema, &payload) {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
@@ -414,7 +407,7 @@ pub(crate) fn guides(schema: &str, payload: &Value) -> (Vec<raster::Line>, Vec<S
     if schema != FURNITURE {
         return (lines, legend);
     }
-    let Ok(furniture) = serde_json::from_value::<Furniture>(payload.clone()) else {
+    let Ok(furniture) = serde_json::from_value::<Furniture>(payload["shape"].clone()) else {
         return (lines, legend);
     };
     let v = |a: [f32; 3]| a.map(f64::from);

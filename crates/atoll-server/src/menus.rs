@@ -17,8 +17,11 @@ use atoll_content::{
     rich_text::{Kind, Template, Value, Values, normalize_locale},
     space_advances,
 };
+use atoll_control::DIRECT_CLICK;
 use atoll_kraken::{
-    builtin::{Action, Game, Kit, KitSlot, Menu, MenuPage, NetworkSettings, RenderedPage},
+    builtin::{
+        Action, Furniture, Game, Kit, KitSlot, Menu, MenuPage, NetworkSettings, RenderedPage,
+    },
     client::View,
 };
 use atoll_ops::{
@@ -30,6 +33,7 @@ use atoll_pumpkin::{
     EMIT_PERMISSION, FigureEvent, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack,
     MenuView, MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, RunningEngine,
     TRANSFER_PERMISSION,
+    furniture::FurnitureUse,
     items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp};
@@ -84,6 +88,8 @@ struct Content {
     games: BTreeMap<ContentId, Game>,
     kits: BTreeMap<ContentId, Kit>,
     settings: BTreeMap<ContentId, NetworkSettings>,
+    /// What a use of each placed kind does.
+    furniture: BTreeMap<ContentId, Action>,
 }
 
 /// What an allowed click still has to do after the menu state is unlocked.
@@ -100,8 +106,8 @@ enum Signal {
 }
 
 /// Where an action was clicked, as the control plane finds it in the release:
-/// a slot of a menu page, a reply of an NPC's dialogue node, or the figure
-/// itself with [`atoll_control::DIRECT_CLICK`].
+/// a slot of a menu page, a reply of an NPC's dialogue node, or the figure or
+/// piece of furniture itself with [`atoll_control::DIRECT_CLICK`].
 #[derive(Clone, Copy)]
 struct Source {
     entry: ContentId,
@@ -414,7 +420,8 @@ impl State {
             .context("menu not in the active release")
     }
 
-    /// Open the first page for a player who used an item or talked to an NPC.
+    /// Open the first page for a player who used an item or furniture, or talked
+    /// to an NPC.
     fn open_for(&mut self, menus: &Menus, player: PlayerId, menu: ContentId) -> Result<()> {
         ensure!(
             menus.allows(player, OPEN_PERMISSION),
@@ -663,6 +670,20 @@ impl State {
         Ok(None)
     }
 
+    /// The action of a placed piece of furniture that a player used.
+    fn furniture(&mut self, menus: &Menus, used: &FurnitureUse) -> Result<Option<Signal>> {
+        let Some(action) = self.content.furniture.get(&used.definition).cloned() else {
+            return Ok(None);
+        };
+        let source = Source {
+            entry: used.definition,
+            page: 0,
+            slot: DIRECT_CLICK,
+            window: false,
+        };
+        self.act(menus, used.player, action, source)
+    }
+
     /// Hand the click to the control plane, which reads the action from the
     /// release itself. The player hears the answer once.
     fn ask(
@@ -790,7 +811,7 @@ pub(crate) fn install(
     staged: Option<&[u8]>,
     games: Option<Arc<MatchGames>>,
     network: Network,
-    site: Site<'_>,
+    mut site: Site<'_>,
 ) -> Result<Commands> {
     let Some((view, release)) = active else {
         return Ok(Commands::default());
@@ -822,11 +843,16 @@ pub(crate) fn install(
             .iter::<NetworkSettings>()
             .map(|(id, settings)| (id, settings.clone()))
             .collect(),
+        furniture: view
+            .iter::<Furniture>()
+            .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
+            .collect(),
     };
     let mut state = State::new(content, items, huds, Some(*release), network);
+    let furniture = site.furniture.take();
     let (cast, clicks) = cast::install(engine, view, *release, site)?;
     state.cast = cast;
-    Ok(start(engine, state, games, clicks))
+    Ok(start(engine, state, games, clicks, furniture))
 }
 
 fn start(
@@ -834,12 +860,14 @@ fn start(
     state: State,
     games: Option<Arc<MatchGames>>,
     clicks: Option<mpsc::UnboundedReceiver<FigureEvent>>,
+    furniture: Option<mpsc::Receiver<FurnitureUse>>,
 ) -> Commands {
     if let (Some(games), Some(switch)) = (&games, state.cast.switch()) {
         games.set_figures(switch);
     }
-    // Without figures nothing ever arrives here.
+    // Without figures or furniture nothing ever arrives here.
     let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
+    let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
     let (requests, mut uses) = mpsc::unbounded_channel();
     // The map is ordered, so the oldest of two menus with the same item wins.
@@ -884,6 +912,14 @@ fn start(
                     | FigureEvent::Clicked(player, _)
                     | FigureEvent::Answered(player, ..)) = event;
                     (player, result.context("NPC or hologram action"))
+                }
+                Some(used) = pieces.recv() => {
+                    if !pump.admit(used.player) {
+                        continue;
+                    }
+                    let signal = lock(&shared).furniture(&pump, &used);
+                    let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
+                    (used.player, result.context("furniture action"))
                 }
                 Some((player, menu)) = uses.recv() => {
                     let result = lock(&shared).open_for(&pump, player, menu);
@@ -1419,7 +1455,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let mut commands = start(&engine, state(only(menus)), None, None);
+        let mut commands = start(&engine, state(only(menus)), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -1547,7 +1583,7 @@ mod tests {
         ]))?;
         menu.opened_by = vec![compass, pass];
         let menus = BTreeMap::from([(shop, menu)]);
-        let _commands = start(&engine, state(only(menus)), None, None);
+        let _commands = start(&engine, state(only(menus)), None, None, None);
         let (sender, mut used) = mpsc::unbounded_channel();
         engine.subscribe_items(Arc::new(Uses(sender)));
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
@@ -1734,7 +1770,7 @@ mod tests {
         )?;
         let mut state = state(content);
         state.cast = cast;
-        let mut commands = start(&engine, state, Some(Arc::clone(&games)), Some(clicks));
+        let mut commands = start(&engine, state, Some(Arc::clone(&games)), Some(clicks), None);
         engine.place_player(offline_uuid("Alpha"), played)?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
         let deadline = Instant::now() + WAIT;
@@ -2042,7 +2078,7 @@ mod tests {
             ..Content::default()
         };
         let state = State::new(content, None, None, None, Network::open(&data, link)?);
-        let mut commands = start(&engine, state, None, None);
+        let mut commands = start(&engine, state, None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let player = PlayerId(bot.uuid());
@@ -2169,7 +2205,7 @@ mod tests {
             ]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), None, None);
+        let mut commands = start(&engine, state(content), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {
@@ -2221,7 +2257,7 @@ mod tests {
                     {"translations": {}, "packaged": "<server_online:int> online"}}]}
         ]))?;
         let content = only(BTreeMap::from([(shop, menu)]));
-        let mut commands = start(&engine, state(content), None, None);
+        let mut commands = start(&engine, state(content), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {

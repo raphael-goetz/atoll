@@ -420,9 +420,9 @@ mod tests {
     use atoll_kraken::{
         DraftEdit,
         builtin::{
-            BLOCK, FONT, GAME, HOLOGRAM, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
-            NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
-            TAB_LIST,
+            BLOCK, FONT, FURNITURE, GAME, HOLOGRAM, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD,
+            MapImport, NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND,
+            SOUND_EMITTER, TAB_LIST,
         },
         client::{Cache, Client},
         distribution::ServerMessage,
@@ -505,6 +505,7 @@ mod tests {
         let version = |schema: &str| match schema {
             MENU => atoll_kraken::builtin::INTERACTION_VERSION,
             NPC => atoll_kraken::builtin::NPC_VERSION,
+            FURNITURE => atoll_kraken::builtin::FURNITURE_VERSION,
             _ => 1,
         };
         let mut add = |schema: &str, payload: Value| {
@@ -617,6 +618,12 @@ mod tests {
             json!({"locales": locales, "pages": [{"title": text("Play"), "rows": 1, "slots": [
                 {"index": 0, "item": item, "label": text("Again"),
                     "action": {"kind": "emit_event", "game": game, "event": "retry"}}]}]}),
+        );
+        add(
+            FURNITURE,
+            json!({"item": item, "on_use": {"kind": "open_menu", "menu": menu}, "shape": {
+                "model": {"path": "demo:bench.json", "hash": hash}, "rotation": "cardinal",
+                "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [1.5, 1, 0.5]}]}}),
         );
         add(
             NPC,

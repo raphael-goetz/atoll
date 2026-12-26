@@ -24,14 +24,6 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     let n = serde_json::from_value(network["id"].clone()).unwrap();
     let staff = base.clone().with_scope(Scope::Network(n));
     change(&staff, "kraken.schema.install_packs", json!({})).await;
-    // Furniture uses the standard registration with the content model's schema.
-    let schema = crate::content::furniture_schema();
-    change(
-        &staff,
-        "kraken.schema.register",
-        json!({ "schema": schema }),
-    )
-    .await;
     let route = |view: View| view.route(Some(n), "dev").to_string();
     open(
         &base,
@@ -43,13 +35,12 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
             "No model loaded",
             "Preview in game",
             "Spawn actor",
-            "Register furniture schema",
         ],
     )
     .await;
     let entry = |schema: &str| View::Entry {
         schema: schema.into(),
-        version: 1,
+        version: if schema == "atoll.furniture" { 2 } else { 1 },
         id: String::new(),
         draft: String::new(),
     };
@@ -63,10 +54,7 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     open(
         &base,
         &route(entry("atoll.furniture")),
-        &[
-            "3D preview",
-            "Placing furniture in game is not available yet",
-        ],
+        &["3D preview", "Preview model", "Save draft"],
     )
     .await;
     server.abort();

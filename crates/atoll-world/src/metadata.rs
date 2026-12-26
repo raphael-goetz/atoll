@@ -196,6 +196,9 @@ pub struct Placement {
     pub transform: [[f32; 4]; 3],
 }
 
+/// Placed models by their permanent name.
+pub type Placements = BTreeMap<String, Placement>;
+
 /// Parameters are ordered by field name for reproducible snapshot bytes.
 pub type GameFields = BTreeMap<String, GameField>;
 

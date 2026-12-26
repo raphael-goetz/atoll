@@ -321,7 +321,7 @@ impl ActionCatalog {
         self.check(action, "", allows).map(|_| ())
     }
 
-    pub(super) fn check(
+    pub(in crate::builtin) fn check(
         &self,
         action: &Action,
         path: &str,
@@ -462,7 +462,11 @@ impl Operation {
 }
 
 impl Action {
-    pub(super) fn check_resolved(&self, targets: &Targets, path: &str) -> Result<(), Problem> {
+    pub(in crate::builtin) fn check_resolved(
+        &self,
+        targets: &Targets,
+        path: &str,
+    ) -> Result<(), Problem> {
         match self {
             Self::Transfer { network, route }
                 if !targets

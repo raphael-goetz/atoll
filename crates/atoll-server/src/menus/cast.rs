@@ -13,7 +13,7 @@ use atoll_kraken::{
 use atoll_node::ArenaMap;
 use atoll_pumpkin::{
     Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
-    Figures, Menus, RunningEngine,
+    Figures, Menus, RunningEngine, furniture::FurnitureUse,
 };
 use atoll_types::{PlayerId, ReleaseId, TemplateId, Timestamp};
 use tokio::sync::mpsc;
@@ -28,11 +28,13 @@ const LINE: f32 = 10.;
 /// Bounds for the width of a clickable box, which is as deep as it is wide.
 const WIDTH: (f32, f32) = (0.5, 2.5);
 
-/// Where this server stands, for entries that name a place.
-#[derive(Clone, Copy, Default)]
+/// Where this server stands, for entries that name a place, and the uses of the
+/// furniture that stands there.
+#[derive(Default)]
 pub(crate) struct Site<'a> {
     pub(crate) template: Option<TemplateId>,
     pub(crate) map: Option<&'a ArenaMap>,
+    pub(crate) furniture: Option<mpsc::Receiver<FurnitureUse>>,
 }
 
 enum Role {
@@ -442,7 +444,7 @@ impl Cast {
             .map(|(id, hologram)| (id, Role::Hologram(hologram)));
         let site = Site {
             template: Some(template),
-            map: None,
+            ..Site::default()
         };
         let cast = Self::new(figures, npcs.chain(holograms).collect(), site);
         Ok((cast, events))

@@ -271,6 +271,10 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let item = json!({"material": "minecraft:paper", "model": asset("port:models/token.json"),
                       "display_name": [{"text": "Harbor token"}]});
     let item = add("port:token", "atoll.item", item).await?;
+    let bench = json!({"item": item, "shape": {
+        "model": asset("port:models/bench.json"), "rotation": "cardinal",
+        "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}});
+    add("port:bench", "atoll.furniture", bench).await?;
     let block = json!({"model": asset("port:models/marker.json"), "carrier": "note_block",
                        "collision": "full", "hardness": 2.5, "fallback": "minecraft:stone"});
     add("port:marker", "atoll.block", block).await?;

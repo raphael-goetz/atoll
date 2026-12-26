@@ -41,6 +41,19 @@ impl From<&Candidate> for Validation {
     }
 }
 
+fn furniture_warnings(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Result<Vec<String>> {
+    use crate::builtin::{BLOCK, FURNITURE};
+    let rows = || manifest.content.values();
+    if !rows().any(|row| row.schema == FURNITURE) {
+        return Ok(Vec::new());
+    }
+    let entries = rows()
+        .filter(|row| [BLOCK, FURNITURE].contains(&row.schema.as_str()))
+        .map(|row| Ok((row, cms.payload(row.digest)?)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::builtin::furniture_warnings(entries))
+}
+
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
     let m = &proposal.manifest;
     let before = m
@@ -188,6 +201,9 @@ pub(super) fn prepare_submission(
             "entries": effects(tx, n, &proposal)?,
         }),
     );
+    impact
+        .warnings
+        .extend(furniture_warnings(cms, &proposal.manifest)?);
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
@@ -318,6 +334,9 @@ impl Change for Publish {
         impact
             .warnings
             .push("Consumers activate this generation at their next safe boundary.".into());
+        impact
+            .warnings
+            .extend(furniture_warnings(cms, &proposal.manifest)?);
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
         if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());

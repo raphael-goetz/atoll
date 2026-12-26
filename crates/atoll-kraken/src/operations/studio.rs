@@ -322,7 +322,7 @@ impl Change for RegisterSchema {
         }
         // These types have their own validators, renderer bindings or
         // compiler contracts. A custom document cannot install one of them.
-        if builtin::validation::supported(&schema.id)
+        if builtin::validation::supported(&schema.id, schema.version)
             || matches!(
                 schema.id.as_str(),
                 builtin::MESSAGE
@@ -330,6 +330,7 @@ impl Change for RegisterSchema {
                     | builtin::TAB_LIST
                     | builtin::MOTD
                     | builtin::SERVER_LIST
+                    | builtin::FURNITURE
                     | builtin::ITEM
                     | builtin::BLOCK
                     | builtin::FONT

@@ -335,7 +335,7 @@ contracts! {
     }
     Write, register_mutation, Change, Write {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build";
-        InstallPackSchemas => "schema.install_packs", REVIEW, "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them";
+        InstallPackSchemas => "schema.install_packs", REVIEW, "Install only the item, block, font, HUD, rig, mob, sound and furniture types as staff. kraken.schema.install_builtins includes them";
         InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them";
         InstallGameplaySchemas => "schema.install_gameplay", REVIEW, "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";

@@ -290,7 +290,7 @@ mod tests {
         let maps = other;
         let objects = maps.arena_tree(revision)?.into_values().collect();
         let world = dir.path().join("world");
-        let spawns = MapStore::restore_arena(revision, objects, &world)?;
+        let (spawns, _) = MapStore::restore_arena(revision, objects, &world)?;
         assert_eq!(spawns, [[0, 64, 0]]);
         assert!(world.join("level.dat").is_file());
         Ok(())

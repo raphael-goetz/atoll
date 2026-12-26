@@ -27,8 +27,8 @@ use atoll_control::{
 use atoll_kraken::{
     Kraken,
     builtin::{
-        Action, HOLOGRAM, Hologram, MENU, Menu, NETWORK_SETTINGS, NPC, NetworkSettings, Npc,
-        Parameter, Values,
+        Action, FURNITURE, Furniture, HOLOGRAM, Hologram, MENU, Menu, NETWORK_SETTINGS, NPC,
+        NetworkSettings, Npc, Parameter, Values,
     },
 };
 use atoll_ops::{
@@ -283,6 +283,10 @@ fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
             let page = menu.pages.into_iter().nth(page)?;
             page.slots.into_iter().find(|s| s.index == slot)?.action
         }
+        FURNITURE => {
+            let piece: Furniture = serde_json::from_value(payload).ok()?;
+            piece.on_use.filter(|_| direct)
+        }
         NPC => {
             let npc: Npc = serde_json::from_value(payload).ok()?;
             if direct {
@@ -338,7 +342,7 @@ impl Operation for Live {
     const CAPABILITY: &'static str = NODE_ASSIGNMENTS;
     const SUMMARY: &'static str =
         "Hand over menu clicks and read the network values that a node's servers show";
-    const DESCRIPTION: &'static str = "Each click names a slot of a menu, an NPC or a hologram in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
+    const DESCRIPTION: &'static str = "Each click names a slot of a menu, an NPC, a hologram or a piece of furniture in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
@@ -844,7 +848,7 @@ pub enum Bound {
     Instance,
     /// That server's process lifetime.
     Generation,
-    /// The release that holds the menu, NPC or hologram.
+    /// The release that holds the menu, NPC, hologram or furniture.
     Release,
 }
 
@@ -941,8 +945,7 @@ impl Operation for ListActions {
     type Input = ListInput;
     type Output = Vec<Entry>;
     const NAME: &'static str = "menu.actions.list";
-    const SUMMARY: &'static str =
-        "List the operations that players may start with a click on a menu, NPC or hologram";
+    const SUMMARY: &'static str = "List the operations that players may start with a click on a menu, NPC, hologram or piece of furniture";
     const DESCRIPTION: &'static str = "Shows each approved operation with its fixed values, the values taken from the click, the limits of the values a menu entry chooses, the waiting time per player and the runs per minute for the whole network.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
@@ -963,9 +966,8 @@ impl Operation for ApproveAction {
     type Input = Approve;
     type Output = Entry;
     const NAME: &'static str = MENU_ACTIONS_APPROVE;
-    const SUMMARY: &'static str =
-        "Let players start one operation with a click on a menu, NPC or hologram";
-    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram that names it, until it is revoked. An approval given before NPCs and holograms could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.";
+    const SUMMARY: &'static str = "Let players start one operation with a click on a menu, NPC, hologram or piece of furniture";
+    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram, or use a placed piece of furniture, that names it, until it is revoked. An approval given before NPCs, holograms and furniture could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -1108,8 +1110,7 @@ impl Operation for RevokeAction {
     type Input = Revoke;
     type Output = bool;
     const NAME: &'static str = "menu.actions.revoke";
-    const SUMMARY: &'static str =
-        "Stop players from starting an operation with a click on a menu, NPC or hologram";
+    const SUMMARY: &'static str = "Stop players from starting an operation with a click on a menu, NPC, hologram or piece of furniture";
     const DESCRIPTION: &'static str =
         "Takes effect with the next click. Returns whether the operation was approved.";
     const CAPABILITY: &'static str = "network.write";
@@ -2186,6 +2187,35 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), fresh)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_click_on_furniture_finds_only_its_own_action() {
+        let run = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+        let piece = json!({"item": ContentId::generate(), "on_use": run("direct"), "shape": {
+            "model": {"path": "demo:stool.json", "hash": "a".repeat(64)}, "rotation": "fixed",
+            "collision_boxes": [{"min": [0, 0, 0], "max": [1, 1, 1]}]}});
+        let found = |schema, page, slot| {
+            let click = MenuClick {
+                instance_id: InstanceId::generate(),
+                generation: 1,
+                sequence: 1,
+                player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001"))
+                    .unwrap(),
+                menu: ContentId::generate(),
+                page,
+                slot,
+                at: Timestamp::now(),
+            };
+            match bound(schema, piece.clone(), &click) {
+                Some(Action::RunOperation { operation, .. }) => Some(operation.to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(found(FURNITURE, 0, DIRECT_CLICK).as_deref(), Some("direct"));
+        assert_eq!(found(FURNITURE, 1, DIRECT_CLICK), None);
+        assert_eq!(found(FURNITURE, 0, 0), None);
+        assert_eq!(found(MENU, 0, DIRECT_CLICK), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use atoll_ops::{
     Principal,
     build::{ProjectRef, RunState},
 };
-use atoll_pumpkin::WandClick;
+use atoll_pumpkin::{WandClick, items::ItemError};
 use atoll_types::{ApiError, ErrorCode, OperationId};
 use atoll_world::{MapRecord, MapStore};
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ const ARRIVAL: Duration = Duration::from_secs(10);
 const LISTED: usize = 10;
 
 const BY_HAND: &str = "The wand works only for builders who may build by hand here, and a region of this project is closed to you. Set the corners with /build corner 1 and /build corner 2";
+const NO_ITEMS: &str = "Items work only for builders who may build by hand here, and a region of this project is closed to you";
 const OUTSIDE: &str = "Open a project first: /build open <project>";
 const STOPPING: &str = "This network is stopping. Your project is saved first";
 const BUSY: &str = "Your last command is still running. /build cancel stops an edit";
@@ -308,6 +309,7 @@ impl BuildNetwork {
             return Err("The project is open, but you could not be moved there. Try again".into());
         }
         let may_build = visit.begin_edit().is_ok();
+        let notice = visit.notice().map(|text| format!("\n{text}"));
         let mut guests = locked(&self.guests);
         let guest = guests.get_mut(&player).ok_or(OUTSIDE)?;
         guest.visit = Some(Arc::new(visit));
@@ -317,7 +319,8 @@ impl BuildNetwork {
         Ok((
             if may_build {
                 format!(
-                    "You are in {name}. /build wand selects an area, /build help lists the rest"
+                    "You are in {name}. /build wand selects an area, /build help lists the rest{}",
+                    notice.unwrap_or_default()
                 )
             } else {
                 format!("You are in {name} as a visitor")
@@ -539,6 +542,8 @@ impl BuildNetwork {
             Command::Wand if !visit.access.grant.editor() => return Err(BY_HAND.into()),
             Command::Wand => Task::Wand,
             Command::Save => Task::Save(guest.key.clone()),
+            Command::Item(_) if !visit.access.grant.editor() => return Err(NO_ITEMS.into()),
+            Command::Item(key) => Task::Item(key),
             Command::History => Task::History,
             Command::Undo(number) => Task::Reverse { number, undo: true },
             Command::Redo(number) => Task::Reverse {
@@ -665,6 +670,30 @@ impl BuildNetwork {
                     Ok(false) => "Make room in your inventory first",
                     Err(_) => "The wand could not be given. Try again",
                 }))
+            }
+            Task::Item(key) => {
+                let id = edit
+                    .engine
+                    .item_registry()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .find(|item| item.key.as_str() == key)
+                            .map(|item| item.id)
+                    })
+                    .ok_or("This map has no item with that key. Its dependencies name the content that it can use")?;
+                match edit.engine.give_item(caller.player, id, 1).await {
+                    Ok(_) => Ok(Left::text(
+                        "Use it on a block to place it. Use a piece while sneaking with an empty hand to turn it",
+                    )),
+                    Err(ItemError::InventoryFull) => {
+                        Ok(Left::text("Make room in your inventory first"))
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "a builder did not get an item");
+                        Ok(Left::text("The item could not be given. Try again"))
+                    }
+                }
             }
             Task::Save(key) => {
                 // The handle would not stop a save, but the world stays open.
@@ -939,6 +968,7 @@ enum Task {
     Wand,
     History,
     Save(Key),
+    Item(String),
     Reverse {
         number: Option<u64>,
         undo: bool,

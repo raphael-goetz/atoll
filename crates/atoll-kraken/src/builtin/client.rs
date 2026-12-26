@@ -1,11 +1,13 @@
 use atoll_types::{ApiError, ContentId, ErrorCode};
+use serde::de::IgnoredAny;
 
 use super::{
-    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HOLOGRAM, HUD,
-    Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOB, MOTD, Map, Menu,
-    Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, RIG,
-    Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar,
-    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, FURNITURE, FURNITURE_VERSION,
+    Furniture, GAME, Game, HOLOGRAM, HUD, Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU,
+    MESSAGE, MOB, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION,
+    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND,
+    SOUND_EMITTER, ServerList, ShapeOnlyFurniture, Sidebar, SidebarPreview, TAB_LIST, TabList,
+    VERSION, Values,
 };
 use crate::{
     Result,
@@ -70,6 +72,12 @@ impl Compiler {
             self.register::<Npc>(NPC, version, Boundary::Live)?;
         }
         self.register::<Hologram>(HOLOGRAM, VERSION, Boundary::Live)?;
+        for version in VERSION..FURNITURE_VERSION {
+            self.register_with(FURNITURE, version, Boundary::Live, |_: IgnoredAny| {
+                Ok(ShapeOnlyFurniture)
+            })?;
+        }
+        self.register::<Furniture>(FURNITURE, FURNITURE_VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Item>(ITEM, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
@@ -80,7 +88,7 @@ impl Compiler {
         self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
-            .filter(|schema| super::validation::supported(&schema.id))
+            .filter(|schema| super::validation::supported(&schema.id, schema.version))
             .map(|schema| (schema.id.clone(), schema))
             .collect();
         Ok(())

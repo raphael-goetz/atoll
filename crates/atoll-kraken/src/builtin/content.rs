@@ -9,7 +9,8 @@ use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
 use super::{
-    BLOCK, FONT, HUD, ITEM, MOB, NPC, NPC_VERSION, Npc, RIG, SOUND, SOUND_EMITTER, in_pack,
+    BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, MOB, NPC, Npc, RIG, SOUND, SOUND_EMITTER,
+    in_pack,
 };
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
@@ -69,6 +70,18 @@ pub(super) fn dependencies(
         .collect()
 }
 
+// The pack needs the look and the boxes, and a map that pins the pack's registry
+// the item. The permission and action stay with the authored entry, which the
+// server reads.
+fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
+    serde_json::from_slice::<super::Furniture>(bytes).map(|piece| {
+        Definition::Furniture(atoll_content::Furniture {
+            item: Some(piece.item),
+            ..piece.shape
+        })
+    })
+}
+
 // Only the look of an NPC goes into the pack. Its text, places and actions
 // stay with the authored entry, which the server reads.
 fn figure(bytes: &[u8]) -> serde_json::Result<Definition> {
@@ -90,7 +103,8 @@ impl<S: Storage> Kraken<S> {
             .values()
             .filter(|row| {
                 roots.contains(&row.schema.as_str())
-                    && (row.schema != NPC || row.schema_version >= NPC_VERSION)
+                    && (!matches!(row.schema.as_str(), NPC | FURNITURE)
+                        || in_pack(&row.schema, row.schema_version))
             })
             .map(|row| row.id)
             .collect();
@@ -101,10 +115,18 @@ impl<S: Storage> Kraken<S> {
                     .get(&id)
                     .filter(|row| row.id == id && !row.tombstone)
                     .ok_or_else(|| field_error(id, "/id", "select a live release entry"))?;
-                // What an NPC's clicks lead to is no part of its look.
-                if row.schema != NPC {
-                    pending.extend(row.dependencies.iter().map(|edge| edge.id));
-                }
+                // What a click on an NPC or furniture leads to is no part of
+                // its look.
+                pending.extend(
+                    row.dependencies
+                        .iter()
+                        .filter(|edge| match row.schema.as_str() {
+                            NPC => false,
+                            FURNITURE => edge.schema == ITEM,
+                            _ => true,
+                        })
+                        .map(|edge| edge.id),
+                );
             }
         }
 
@@ -114,7 +136,12 @@ impl<S: Storage> Kraken<S> {
         };
         for id in selected {
             let row = &graph[&id];
-            if row.schema != NPC && row.schema_version != SCHEMA_VERSION {
+            let known = match row.schema.as_str() {
+                NPC => row.schema_version,
+                FURNITURE => FURNITURE_VERSION,
+                _ => SCHEMA_VERSION,
+            };
+            if row.schema_version != known {
                 return Err(field_error(
                     id,
                     "/schema_version",
@@ -141,6 +168,7 @@ impl<S: Storage> Kraken<S> {
                 MOB => serde_json::from_slice(&bytes).map(Definition::Mob),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
+                FURNITURE => shape(&bytes),
                 NPC => figure(&bytes),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }

@@ -60,7 +60,7 @@ pub const TICK: Duration = Duration::from_millis(50);
 /// Live actors per engine. Each one costs a clock and a planner baseline.
 pub const MAX_ACTORS: usize = 4096;
 
-/// A released, rigged model to place in the instance's default world.
+/// A released, rigged model to place in a world of the instance.
 #[derive(Clone)]
 pub struct ActorSpec {
     /// Display graph from the release's pack manifest.
@@ -73,6 +73,8 @@ pub struct ActorSpec {
     pub easing: BTreeMap<String, Easing>,
     /// Cross-fade between clips and back to the bind pose.
     pub blend: Duration,
+    /// UUID of the world. `None` is the instance's default world.
+    pub world: Option<Uuid>,
     /// Anchor in world blocks.
     pub position: [f64; 3],
     /// Turn about the vertical axis in degrees, counterclockwise from above.
@@ -87,8 +89,8 @@ pub struct ActorSpec {
     /// Withhold the displays until a viewer has applied this release's packs.
     pub release: Option<ReleaseId>,
     /// Clickable boxes, resolved with [`HitboxShape::resolve`]. They exist
-    /// for a viewer as long as the displays do, so a rig without a visible
-    /// bone cannot be clicked.
+    /// for a viewer as long as the displays do. A rig without a visible bone
+    /// can be clicked as well.
     pub hitboxes: Vec<HitboxShape>,
     /// Permission node a player needs to click the actor. `None` lets every
     /// player in the audience click it.
@@ -104,6 +106,7 @@ impl ActorSpec {
             events: BTreeMap::new(),
             easing: BTreeMap::new(),
             blend: Duration::from_millis(200),
+            world: None,
             position,
             yaw: 0.,
             audience: Audience::Public,
@@ -431,11 +434,9 @@ impl Actors {
             .get()
             .and_then(Weak::upgrade)
             .ok_or(ActorError::Stopped)?;
-        let world = server
-            .worlds
-            .load()
-            .first()
-            .map(|world| world.uuid)
+        let world = spec
+            .world
+            .or_else(|| server.worlds.load().first().map(|world| world.uuid))
             .ok_or(ActorError::Stopped)?;
         let clock = Driver::new(Arc::clone(&program))?;
         let mut state = lock(&self.inner.state);
@@ -472,6 +473,7 @@ impl Actors {
         let mut instance = RigInstance::new(id, world, spec.rig, transform, spec.audience);
         instance.tracking = spec.tracking;
         instance.options = spec.display;
+        instance.clickable = clickable;
         let chunk = chunk_of(spec.position);
         state.actors.insert(
             id,
@@ -565,6 +567,20 @@ impl Actors {
             .filter(|(_, actor)| !actor.removing)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// World and position of every live actor.
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> Vec<(Uuid, [f64; 3])> {
+        let state = lock(&self.inner.state);
+        let live = state.actors.values().filter(|actor| !actor.removing);
+        live.flat_map(|actor| {
+            let at = actor.instance.transform.translation;
+            let world = actor.instance.world();
+            let worlds = state.worlds.iter().filter(move |(_, id)| **id == world);
+            worlds.map(move |(uuid, _)| (*uuid, at))
+        })
+        .collect()
     }
 
     /// Destination state after the last tick: a clip name, or `None` at rest.

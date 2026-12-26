@@ -52,7 +52,7 @@ const WATER_BUCKETS: [u16; 7] = [
 ];
 
 /// Read Atoll's identity fields from a stack. Grants nothing by itself.
-pub(super) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
+pub(crate) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
     let data = &stack.get_data_component::<CustomDataImpl>()?.data;
     Some(ItemIdentity {
         id: data.get_string(ID)?.parse().ok()?,
@@ -109,6 +109,18 @@ fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
     position.to_centered_f64()
 }
 
+/// Take back what the acting client predicted. Nobody else saw it.
+pub(crate) fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return;
+    };
+    for position in positions {
+        let state = world.get_block_state_id(&position).as_u16();
+        client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
+    }
+    crate::items::show_held(player, hand);
+}
+
 impl Hooks {
     fn play(&self, world: &Arc<World>, position: &BlockPos, sound: Option<ContentId>) {
         if let Some(key) = sound.and_then(|id| self.0.registry().sound(id)) {
@@ -120,18 +132,6 @@ impl Hooks {
                 1.0,
             );
         }
-    }
-
-    /// Take back what the acting client predicted. Nobody else saw it.
-    fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
-        let ClientPlatform::Java(client) = player.client.as_ref() else {
-            return;
-        };
-        for position in positions {
-            let state = world.get_block_state_id(&position).as_u16();
-            client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
-        }
-        crate::items::show_held(player, hand);
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -154,13 +154,13 @@ impl Hooks {
         // A placement is a use of the item and obeys the same policy.
         let items = &self.0.items;
         let Some(accepted) = items.placing(&self.0.fallback, player, hand, held) else {
-            Self::resync(player, world, [clicked, target], hand);
+            resync(player, world, [clicked, target], hand);
             return;
         };
         let expected = world.get_block_state_id(&target);
         // Like vanilla placement, non-operators cannot build near spawn.
         if world.is_in_spawn_protection(player, &target) {
-            Self::resync(player, world, [clicked, target], hand);
+            resync(player, world, [clicked, target], hand);
             return;
         }
         let blocked = !replaceable(&target)
@@ -181,7 +181,7 @@ impl Hooks {
                 .write(world, target, Some(logical), expected)
                 .is_err()
         {
-            Self::resync(player, world, [clicked, target], hand);
+            resync(player, world, [clicked, target], hand);
             return;
         }
         let inventory = player.inventory();
@@ -278,7 +278,7 @@ impl Hooks {
                 && self.0.stored(&target).is_some()
             {
                 event.cancelled = true;
-                Self::resync(&player, &world, [clicked, target], event.hand);
+                resync(&player, &world, [clicked, target], event.hand);
             }
             return;
         }

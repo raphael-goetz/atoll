@@ -4,6 +4,7 @@ mod actors;
 mod blocks;
 mod console;
 mod content;
+mod furniture;
 pub mod games;
 mod hud;
 mod items;

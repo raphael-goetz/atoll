@@ -16,6 +16,7 @@ const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
 const SOUND: i32 = 120;
 const GAME_EVENT: i32 = 40;
 const SET_CAMERA: i32 = 96;
+const SET_PASSENGERS: i32 = 110;
 // Game event 3 announces a new game mode; its value is the mode number.
 const CHANGE_GAME_MODE: u8 = 3;
 const PLAYER_ACTION: u8 = 41;
@@ -54,6 +55,13 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
             (event[0] == CHANGE_GAME_MODE).then_some(BotEvent::GameMode(value as u8))
         }
         SET_CAMERA => Some(BotEvent::Camera(read_varint(&mut body)?)),
+        SET_PASSENGERS => {
+            let vehicle = read_varint(&mut body)?;
+            let riders = (0..read_varint(&mut body)?)
+                .map(|_| read_varint(&mut body))
+                .collect::<Result<_, _>>()?;
+            Some(BotEvent::Passengers { vehicle, riders })
+        }
         _ => return super::items::observe(bytes),
     })
 }

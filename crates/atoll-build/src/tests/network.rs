@@ -1,6 +1,8 @@
 //! Builders who only have what a player has: commands, the wand and what the
 //! server tells them.
 
+mod furniture;
+
 use std::{
     collections::HashMap,
     path::PathBuf,

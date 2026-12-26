@@ -29,6 +29,8 @@ pub(crate) enum Action {
     Close,
     Hotbar(i16),
     Use,
+    UseOn([i32; 3]),
+    Sneak(bool),
     Attack(i32),
     Interact(i32),
     Answer(usize),
@@ -140,6 +142,18 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                 "jump" => Action::Jump,
                 "close" => Action::Close,
                 "use" => Action::Use,
+                "use-on" => {
+                    let mut block = [0; 3];
+                    for (axis, name) in block.iter_mut().zip(["x", "y", "z"]) {
+                        *axis = number(words.next(), name)?;
+                    }
+                    Action::UseOn(block)
+                }
+                "sneak" => Action::Sneak(match words.next() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err("sneak takes on or off".into()),
+                }),
                 "respawn" => Action::Respawn,
                 "leave" => Action::Leave,
                 "join" => Action::Join,
@@ -246,6 +260,12 @@ mod tests {
             bot("A", Action::ChatMode(ChatMode::Commands))
         );
         assert_eq!(parse("A hotbar 8"), bot("A", Action::Hotbar(8)));
+        assert_eq!(
+            parse("A use-on 3 63 -2"),
+            bot("A", Action::UseOn([3, 63, -2]))
+        );
+        assert_eq!(parse("A sneak on"), bot("A", Action::Sneak(true)));
+        assert_eq!(parse("A sneak off"), bot("A", Action::Sneak(false)));
     }
 
     #[test]
@@ -264,6 +284,10 @@ mod tests {
             "A chat-mode",
             "A chat-mode off",
             "A jump twice",
+            "A use-on 3 63",
+            "A use-on 3 63.5 0",
+            "A sneak",
+            "A sneak maybe",
             "wait",
             "wait -1",
             "quit now",

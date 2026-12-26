@@ -2,7 +2,7 @@
 //! journal to the engine. A world runs one of these at a time.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -218,6 +218,28 @@ impl View for Live {
 
     fn same(&self, now: &Cell, recorded: &Cell) -> bool {
         now == recorded || same_block(&block(now), &block(recorded))
+    }
+}
+
+/// The world as a copy sees it. A copy holds no pieces of furniture, so it must
+/// not hold the barriers that make them solid either.
+struct WithoutFurniture<'a> {
+    live: &'a Live,
+    cells: HashSet<Pos>,
+}
+
+impl View for WithoutFurniture<'_> {
+    fn cell(&self, pos: Pos) -> Option<Cell> {
+        let cell = self.live.cell(pos)?;
+        if self.cells.contains(&pos) {
+            Some(Cell::new(0, Extra::default()))
+        } else {
+            Some(cell)
+        }
+    }
+
+    fn displays(&self, area: &Selection) -> Vec<Display> {
+        self.live.displays(area)
     }
 }
 
@@ -510,7 +532,12 @@ impl Edit {
             live.hold(&selection.chunks().collect::<Vec<_>>(), Authority::Builder)?;
             let live = &*live;
             let memory = bulk.limits.memory;
-            Ok(edit::copy(live, live, &selection, &mask, origin, memory)?)
+            let pieces = live.engine.placed_furniture();
+            let view = WithoutFurniture {
+                live,
+                cells: pieces.into_iter().flat_map(|piece| piece.cells).collect(),
+            };
+            Ok(edit::copy(&view, live, &selection, &mask, origin, memory)?)
         })
         .await
     }

@@ -2822,7 +2822,7 @@
             "minItems": 3
           },
           "yaw": {
-            "description": "Rider orientation relative to the furniture in degrees.",
+            "description": "Rider orientation relative to the furniture in degrees,\ncounterclockwise from above. At zero the rider faces the way the front\n(north) of the model does.",
             "type": "number",
             "format": "float"
           }

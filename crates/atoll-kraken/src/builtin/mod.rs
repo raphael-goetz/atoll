@@ -15,6 +15,7 @@ mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod content;
 mod equipment;
+mod furniture;
 mod game;
 #[cfg(not(target_arch = "wasm32"))]
 mod hud;
@@ -50,6 +51,7 @@ pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use content::check_key;
 pub use equipment::*;
+pub use furniture::*;
 pub use game::*;
 pub use interactions::*;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
@@ -82,12 +84,15 @@ pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
 pub const RIG: &str = "atoll.rig";
 /// Schemas whose definitions become part of a Java pack. See [in_pack] for
-/// NPCs, which only join it since [NPC_VERSION].
+/// NPCs and furniture, which only join it since [NPC_VERSION] and
+/// [FURNITURE_VERSION].
 pub const PACK_SCHEMAS: [&str; 8] = [FONT, HUD, BLOCK, ITEM, RIG, MOB, SOUND, SOUND_EMITTER];
 /// Whether an entry of this schema and version becomes part of a Java pack.
 /// A release without any of them needs no pack.
 pub fn in_pack(schema: &str, version: u32) -> bool {
-    PACK_SCHEMAS.contains(&schema) || schema == NPC && version >= NPC_VERSION
+    PACK_SCHEMAS.contains(&schema)
+        || schema == NPC && version >= NPC_VERSION
+        || schema == FURNITURE && version >= FURNITURE_VERSION
 }
 
 /// Localized rich text with an entry-specific signature.
@@ -245,6 +250,7 @@ impl BindingCatalog {
             mob_schema(),
             sound_schema(),
             sound_emitter_schema(),
+            furniture_schema(&self.actions),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -322,7 +328,7 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pack_schemas() -> [Schema; 8] {
+pub(crate) fn pack_schemas() -> [Schema; 9] {
     [
         item_schema(),
         block_schema(),
@@ -332,7 +338,15 @@ pub(crate) fn pack_schemas() -> [Schema; 8] {
         mob_schema(),
         sound_schema(),
         sound_emitter_schema(),
+        furniture_schema(&ActionCatalog::default()),
     ]
+}
+
+fn furniture_schema(actions: &ActionCatalog) -> Schema {
+    let mut schema = definition::<Furniture>(FURNITURE, "Furniture");
+    schema.version = FURNITURE_VERSION;
+    schema.json_schema[ACTIONS] = json!(actions);
+    schema
 }
 
 fn sound_schema() -> Schema {
@@ -580,7 +594,7 @@ pub(crate) fn validate(
     payload: &Json,
     allows: &dyn Fn(&str) -> bool,
 ) -> crate::Result<Vec<crate::Dependency>> {
-    if validation::supported(&schema.id) {
+    if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
     if schema.version == atoll_content::SCHEMA_VERSION {

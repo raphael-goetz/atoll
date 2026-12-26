@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
-    AssetHash, BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry,
-    ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION, Severity,
-    SoundArea, SoundError, SoundRegistry,
+    AssetHash, BlockRegistry, ContentId, ContentSet, Definition, Furniture, GlyphAdvances,
+    HudRegistry, ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION,
+    Severity, SoundArea, SoundError, SoundRegistry,
 };
-use atoll_model::{AnimationClip, RuntimeRig};
+use atoll_model::{AnimationClip, RigNode, RuntimeDisplay, RuntimeRig};
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -637,6 +637,58 @@ pub fn release_registries(
     let items = compile_items(&data.content, &data.allocations, &data.fallbacks)?;
     let blocks = data.allocations.block_registry(&data.content)?;
     Ok((data.target, items, blocks))
+}
+
+/// A kind of furniture and the displays that show it.
+#[derive(Clone, Debug)]
+pub struct FurnitureModel {
+    /// Boxes, seats, rotation rule and the item that places it.
+    pub shape: Furniture,
+    /// Displays above the piece's origin.
+    pub rig: RuntimeRig,
+    /// Whether this is a Java model. Its one display is in the middle of the
+    /// model, half a block above the origin, and not at its floor.
+    pub java: bool,
+}
+
+/// Load the furniture from a release's private registry artifact whose digest
+/// the caller already verified, such as a Kraken view artifact. A kind whose
+/// model the pack does not have is left out.
+pub fn release_furniture(
+    registry: &[u8],
+) -> Result<BTreeMap<ContentId, FurnitureModel>, Diagnostic> {
+    let mut data: Registry =
+        serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let mut kinds = BTreeMap::new();
+    for entry in data.content.entries {
+        let Definition::Furniture(shape) = entry.definition else {
+            continue;
+        };
+        let (rig, java) = if let Some(rig) = data.rigs.remove(&entry.id) {
+            (rig, false)
+        } else if let Some(item_model) = data.allocations.item_models.remove(&entry.id) {
+            let node = RigNode {
+                id: "model".into(),
+                parent: None,
+                pivot: [0., 8., 0.],
+                rotation: [0.; 3],
+                display: Some(RuntimeDisplay {
+                    item_model,
+                    scale: 1.,
+                    compensation: 1.,
+                }),
+            };
+            (RuntimeRig { nodes: vec![node] }, true)
+        } else {
+            continue;
+        };
+        kinds.insert(entry.id, FurnitureModel { shape, rig, java });
+    }
+    Ok(kinds)
 }
 
 /// Load the measured fonts and HUD definitions from a release's private
