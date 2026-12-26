@@ -294,6 +294,12 @@ impl Round<'_> {
                 .get_mut(&claim.member.player)
                 .ok_or_else(|| crate::conflict("Missing waiting ticket"))?;
             lease.view.deadline = claim.expires_at;
+            // The final arrival can take the entire hold window. Reserve
+            // enough time for Start to be acknowledged or rolled back.
+            ticket.expires = ticket.expires.max(after(
+                claim.expires_at,
+                self.rules.prepare_seconds + self.grace,
+            ));
             ticket.offer = Some(Offer {
                 request: RequestId::generate(),
                 claim,

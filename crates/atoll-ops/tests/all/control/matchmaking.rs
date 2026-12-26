@@ -9,6 +9,9 @@ use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction
 #[path = "matchmaking/finish.rs"]
 mod finish;
 
+#[path = "matchmaking/startup.rs"]
+mod startup;
+
 struct Room {
     host: Host,
     f: Fixture,

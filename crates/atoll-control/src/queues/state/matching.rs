@@ -71,6 +71,13 @@ impl Lease {
 }
 
 impl Book {
+    pub(super) fn started(&self, ticket: ReservationId) -> bool {
+        self.leases.values().any(|lease| {
+            (lease.view.phase == MatchPhase::Running || lease.finished)
+                && lease.roster.iter().any(|p| p.ticket == ticket)
+        })
+    }
+
     // A queued game plays one round. The result can arrive before the first
     // heartbeat acknowledging Start, or after the slot was already retired.
     pub(crate) fn finish_game(&mut self, row: &crate::StoredResult) -> bool {
@@ -92,8 +99,10 @@ impl Book {
 
     pub(super) fn matched(&self, player: atoll_types::PlayerId) -> bool {
         self.leases.values().any(|lease| {
-            matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
-                && lease.roster.iter().any(|p| p.member.player == player)
+            matches!(
+                lease.view.phase,
+                MatchPhase::Transferring | MatchPhase::Starting | MatchPhase::Running
+            ) && lease.roster.iter().any(|p| p.member.player == player)
         })
     }
 
@@ -130,8 +139,7 @@ impl Book {
             else {
                 return false;
             };
-            // A confirmed arrival no longer has a ticket and may already
-            // have rotated its epoch at the handoff barrier.
+            // An arrival may already have rotated its epoch at the barrier.
             if *status == Status::Occupied {
                 continue;
             }
@@ -206,6 +214,7 @@ struct Round<'a> {
     policy: &'a CompiledPolicy,
     room: &'a RoomPolicy,
     rules: &'a Rules,
+    grace: u32,
 }
 
 impl Round<'_> {
@@ -233,6 +242,9 @@ impl Round<'_> {
             {
                 ticket.offer = None;
                 ticket.reason = Some(Deferred::Preparation);
+                if !ticket.ready && ticket.live_until <= self.now {
+                    ticket.expires = after(self.now, self.grace);
+                }
             }
         }
         if lease.view.phase == MatchPhase::Preparing {
@@ -339,6 +351,7 @@ impl Round<'_> {
                 None => return Ok(true),
             }
         }
+        let previous = lease.view.phase;
         match lease.view.phase {
             MatchPhase::Preparing => {
                 if !self.accepting(instance)
@@ -391,6 +404,17 @@ impl Round<'_> {
                 }
             }
             MatchPhase::Running | MatchPhase::Closing => {}
+        }
+        if previous != MatchPhase::Running && lease.view.phase == MatchPhase::Running {
+            for p in &lease.roster {
+                if book
+                    .entries
+                    .get(&p.member.player)
+                    .is_some_and(|t| t.id == p.ticket)
+                {
+                    book.entries.remove(&p.member.player);
+                }
+            }
         }
         if lease.view.phase == MatchPhase::Running
             && (lease.finished || lease.charges(ledger, self.now).is_empty())
@@ -554,6 +578,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
                 policy: &routes,
                 room,
                 rules,
+                grace: policy.grace_seconds,
             };
             round.tick(tx, &mut book, &mut ledger)?;
         }

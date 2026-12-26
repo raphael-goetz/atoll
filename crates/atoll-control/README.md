@@ -396,6 +396,8 @@ start, running and closure. An arena must acknowledge the assigned revision,
 map, generation and slot before any seat is offered. Each player receives an
 individual one-use offer for an already charged seat. The match starts only
 after all players have confirmed arrival and the runtime acknowledges start.
+Until then a confirmed arrival keeps the original ticket and cannot enter
+another mode. If startup fails, returning players keep their queue age.
 Cancellation invalidates outstanding offers immediately. Failed preparation
 releases unconfirmed holds, retains ambiguous arrivals for reconciliation,
 and closes the slot, including late successful creates. Reconnecting within
