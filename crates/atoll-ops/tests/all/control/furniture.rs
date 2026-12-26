@@ -12,8 +12,11 @@ const LIST: &str = "furniture.list";
 const REMOVE: &str = "furniture.remove";
 
 fn principal(kind: PrincipalKind, f: &Fixture) -> Principal {
-    let mut principal =
-        Principal::new("keeper", [GRANT]).authenticated(kind, TokenId::generate(), TestAuthority);
+    let mut principal = Principal::new("keeper", [GRANT, "ops.production"]).authenticated(
+        kind,
+        TokenId::generate(),
+        TestAuthority,
+    );
     principal.scope = format!("network:{}", f.network);
     principal
 }
@@ -36,13 +39,19 @@ async fn a_removal_waits_for_a_person_and_reaches_the_node() {
 
     // A token plans, and its plan names what is missing.
     let plan = token.plan(REMOVE, &input).await;
-    assert_eq!(plan.impact.approvals, ["Human confirmation"]);
+    assert_eq!(
+        plan.impact.approvals,
+        ["Human confirmation", "ops.production"]
+    );
     assert_eq!(plan.impact.changes["remove"], input["target"]);
+    // The plan cannot know how many pieces there are, so it says where to look.
+    let warnings = &plan.impact.warnings;
+    assert!(warnings.iter().any(|text| text.contains(LIST)));
     let refused = token.apply(REMOVE, input.clone(), &plan).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
     // Nor can an agent apply the plan in the name of a member of staff.
     let plan = staff.plan(REMOVE, &input).await;
-    assert!(plan.impact.approvals.is_empty());
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
     let tern = staff
         .ctx
         .fresh()

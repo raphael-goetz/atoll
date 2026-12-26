@@ -114,7 +114,7 @@ impl Change for Remove {
         prepared.impact.warnings.push(match self.target {
             Target::Piece(_) => "Removes one piece that a player placed.".into(),
             Target::Kind(_) => {
-                "Removes every piece of this kind in the world, whoever placed it.".into()
+                "Removes every piece of this kind in the world, whoever placed it, also those placed after this plan. furniture.list shows them and their number.".into()
             }
         });
         prepared.impact.recovery = vec![

@@ -158,7 +158,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.staff",
             "support.read",
             "support.assign",
-            // Removes what players placed. A person confirms every removal.
+            // Removes what players placed. An owner confirms every removal.
             "furniture.manage",
         ],
     );
