@@ -239,6 +239,47 @@ fn countdown_shortens_cancels_then_closes_before_a_late_join_and_times_out() {
 }
 
 #[test]
+fn a_player_who_lost_their_server_gets_a_lobby_while_the_mode_is_locked() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    let keys = [1, 2].map(|id| (a.enqueue(player(id), &rule.host, &[]).unwrap(), true));
+    a.queue_positions(&keys).unwrap();
+    now.store(11, SeqCst);
+    a.queue_positions(&keys).unwrap();
+    assert_eq!(
+        a.inspect_queues().unwrap().rooms[&rule.group].locked.len(),
+        2
+    );
+    let reserve = |purpose, group: String| {
+        a.reserve(
+            RequestId::generate(),
+            player(3),
+            &RouteRequest {
+                purpose,
+                host: rule.host.clone(),
+                ..Default::default()
+            },
+            &Replica {
+                group,
+                ..destination()
+            },
+            true,
+        )
+    };
+    let hub = String::new;
+    assert_eq!(reserve(Purpose::Join, hub()), Err(SeatError::Full));
+    // The way into the mode itself still leads through its queue.
+    assert_eq!(
+        reserve(Purpose::Fallback, rule.group.to_string()),
+        Err(SeatError::Full)
+    );
+    reserve(Purpose::Fallback, hub()).unwrap();
+}
+
+#[test]
 fn solo_room_target_is_bound_to_the_closed_roster_and_network_gate() {
     let rule = RoomPolicy {
         minimum: 1,
