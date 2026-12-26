@@ -101,6 +101,34 @@ async fn changing_configuration_invalidates_plans_and_pending_work() {
 }
 
 #[tokio::test]
+async fn a_restore_cannot_displace_newer_recovery_points_until_reattached() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    let config = settings(&path, &key, 1);
+    host.change(&owner, "backup.configure", config.clone())
+        .await
+        .unwrap();
+    let now = unix_now();
+    atoll_ops::backups::tick(&host.store, now).unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let target = host._dir.path().join("restore");
+    repo.restore(None, &key, &target).unwrap();
+    atoll_ops::backups::tick(&host.store, now + 8 * 86400).unwrap();
+    let before = repo.generations().unwrap();
+    let restored = Store::open(&target).unwrap();
+    assert!(!atoll_ops::backups::tick(&restored, now + 16 * 86400).unwrap());
+    assert_eq!(repo.generations().unwrap(), before);
+    let ctx = Authenticator::new(restored.clone()).context(owner.principal.clone());
+    let status = host.read(&ctx, "backup.status", json!({})).await.unwrap();
+    assert!(status["unsatisfied"].to_string().contains("suspended"));
+    assert!(host.change(&ctx, "backup.prune", json!({})).await.is_err());
+    host.change(&ctx, "backup.configure", config).await.unwrap();
+    assert!(atoll_ops::backups::tick(&restored, now + 16 * 86400).unwrap());
+}
+
+#[tokio::test]
 async fn expiry_within_one_minute_and_approved_pruning_keep_a_replacement() {
     for approved in [false, true] {
         let host = Host::new();

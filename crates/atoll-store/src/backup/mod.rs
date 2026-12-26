@@ -4,7 +4,7 @@
 //! generation:
 //!
 //! ```text
-//! <repository>/atoll-backup.json        identity and public recipient key
+//! <repository>/atoll-backup.json        identity, sequence and public recipient key
 //! <repository>/objects/ab/cdef…          sealed chunks, named by BLAKE3 of the ciphertext
 //! <repository>/generations/<id>.json     one manifest per generation
 //! ```
@@ -22,9 +22,9 @@
 //! ciphertext, so integrity is checked without any key.
 //!
 //! Retention deletes a generation's manifest first and then only objects that
-//! no surviving manifest lists. A backup that fails, including one that hits
-//! the storage limit or a full disk, removes only its own objects and keeps
-//! them if manifest publication may have succeeded.
+//! no surviving manifest lists. A retained backup can reclaim space once the
+//! incoming snapshot is sized and a surviving copy has been checked. Rollback
+//! removes only new objects and leaves them if the manifest might be visible.
 
 pub mod keys;
 mod repo;
@@ -145,5 +145,22 @@ impl From<crate::Error> for BackupError {
 impl From<crate::BlobError> for BackupError {
     fn from(error: crate::BlobError) -> Self {
         Self::Store(Box::new(error.into()))
+    }
+}
+
+/// Set in restored installations until an operator reviews the destination.
+pub const SUSPENDED: crate::Table<(), ()> = crate::Table::new("backup.suspended", 1);
+
+impl crate::Store {
+    fn suspend_backups(&self) -> crate::Result<()> {
+        use crate::{ReadTransaction, Storage, Table, WriteTransaction};
+
+        const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
+        self.write(|tx| {
+            if tx.get(CONFIG, &())?.is_some() {
+                tx.put(SUSPENDED, &(), &(), None)?;
+            }
+            Ok(())
+        })
     }
 }

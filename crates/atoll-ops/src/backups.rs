@@ -109,6 +109,9 @@ pub fn erasure_settled(
     job: &str,
     at: atoll_types::Timestamp,
 ) -> Result<bool, ApiError> {
+    if binding::suspended(tx)? {
+        return Ok(false);
+    }
     if tx.get(CONFIG, &())?.is_none() {
         return Ok(true);
     }
@@ -127,6 +130,9 @@ pub fn erasure_expired(
     tx: &impl ReadTransaction,
     erased_at: atoll_types::Timestamp,
 ) -> Result<bool, ApiError> {
+    if binding::suspended(tx)? {
+        return Ok(false);
+    }
     if tx.get(CONFIG, &())?.is_none() {
         return Ok(true);
     }
@@ -356,6 +362,8 @@ struct StatusOutput {
     last_failure: Option<Failure>,
     last_prune: Option<PruneSummary>,
     pending: bool,
+    /// Writing, pruning and erasure expiry wait for reattachment after restore.
+    suspended: bool,
     /// Empty when the policy is met.
     unsatisfied: Vec<String>,
 }
@@ -451,7 +459,7 @@ impl ReadOperation for Status {
         let store = store(ctx)?;
         blocking(move || {
             let now = now();
-            let (config, target, state, expiring) = store.read(|tx| {
+            let (config, target, state, expiring, suspended) = store.read(|tx| {
                 Ok((
                     tx.get(CONFIG, &())?.map(|row| row.value),
                     binding::current(tx)?,
@@ -459,12 +467,15 @@ impl ReadOperation for Status {
                         .map(|row| row.value)
                         .unwrap_or_default(),
                     expire_within(tx, now, ERASURE_NOTICE)?,
+                    binding::suspended(tx)?,
                 ))
             })?;
             let mut unsatisfied = unsatisfied(config.as_ref(), &state, now);
             let mut inventory = None;
             let mut bytes_held = None;
-            if let Some(config) = &config {
+            if suspended {
+                unsatisfied = vec![binding::SUSPENDED.into()];
+            } else if let Some(config) = &config {
                 let inspection = target.as_ref()
                     .ok_or(BackupError::NotARepository)
                     .and_then(|target| target.open(config))
@@ -482,7 +493,8 @@ impl ReadOperation for Status {
             }
             Ok(StatusOutput {
                 unsatisfied,
-                pending: state.requested || state.prune_requested,
+                suspended,
+                pending: !suspended && (state.requested || state.prune_requested),
                 config,
                 repository_id: target.as_ref().map(|t| t.id.clone()),
                 settings_revision: target.as_ref().map(|t| t.revision),
@@ -620,7 +632,7 @@ impl Operation for Configure {
     const NAME: &'static str = "backup.configure";
     const SUMMARY: &'static str =
         "Set the backup repository, recipient key, interval and retention";
-    const DESCRIPTION: &'static str = "Deleting generations needs staff confirmation. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient.";
+    const DESCRIPTION: &'static str = "Deleting generations and reattaching after restore need staff confirmation. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient.";
     const CAPABILITY: &'static str = "backups.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -728,6 +740,9 @@ fn with_staged<T>(
             "The backup destination changed. Plan again",
         ));
     }
+    if staged.missing && binding::suspended(state)? {
+        return Err(not_mounted(&config.repository));
+    }
     if !staged.missing
         && current.is_some_and(|c| same_directory(&c.repository, &config.repository))
         && let Some(target) = binding::current(state)?
@@ -829,8 +844,12 @@ impl Mutation for Configure {
                 input.repository
             ));
         }
+        let suspended = binding::suspended(state)?;
+        if suspended {
+            warnings.push("Reattach this restored installation. Writing, retention and privacy expiry resume under these settings. Preserve a separate recovery copy first".into());
+        }
         let mut approvals = Vec::new();
-        if !plan.removed.is_empty() {
+        if suspended || !plan.removed.is_empty() {
             approvals.push("ops.production".into());
         }
         if !plan.removed.is_empty() {
@@ -842,7 +861,7 @@ impl Mutation for Configure {
         }
         Ok(Preview {
             observed: json!({ "revision": current.as_ref().map(|row| row.version), "current": target,
-                "destination": candidate, "create": create, "missing": missing }),
+                "destination": candidate, "create": create, "missing": missing, "suspended": suspended }),
             impact: Impact {
                 changes: json!({
                     "repository_id": candidate,
@@ -919,6 +938,15 @@ impl Mutation for Configure {
                 outstanding,
                 ..BackupState::default()
             };
+        }
+        if binding::suspended(tx)? {
+            tx.delete(atoll_store::backup::SUSPENDED, &(), None)?;
+            state.last_attempt = None;
+            state.last_success = None;
+            state.last_failure = None;
+            state.last_prune = None;
+            state.retention_failure = None;
+            state.expired_revision = 0;
         }
         state.cancel_requests();
         state.next_cleanup = None;
@@ -1294,7 +1322,7 @@ fn back_up(
 /// anything ran. Public for hosts and tests that drive the schedule.
 pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     let _guard = binding::guard(store)?;
-    if store.read(|tx| Ok(tx.get(CONFIG, &())?.is_none()))? {
+    if store.read(|tx| Ok(binding::suspended(tx)? || tx.get(CONFIG, &())?.is_none()))? {
         return Ok(false);
     }
     binding::activate(store)?;

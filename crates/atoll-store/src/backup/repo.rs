@@ -1007,6 +1007,7 @@ impl Repository {
         }
         let dump = target.join(DUMP_FILE);
         let (store, summary) = Store::import_snapshot(target, BufReader::new(File::open(&dump)?))?;
+        store.suspend_backups()?;
         drop(store);
         fs::remove_file(&dump)?;
         if summary != body.store {

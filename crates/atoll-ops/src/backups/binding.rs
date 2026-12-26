@@ -8,6 +8,12 @@ use atoll_store::Record;
 
 use super::*;
 
+pub(super) const SUSPENDED: &str = "Backups, retention and privacy expiry are suspended after restore. Review and apply backup.configure to reattach a repository";
+
+pub(super) fn suspended(tx: &impl ReadTransaction) -> atoll_store::Result<bool> {
+    Ok(tx.get(atoll_store::backup::SUSPENDED, &())?.is_some())
+}
+
 const BINDING: Table<(), Binding> = Table::new("backup.binding", 1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +57,9 @@ pub(super) fn current(tx: &impl ReadTransaction) -> atoll_store::Result<Option<T
 }
 
 pub(super) fn checked(tx: &impl ReadTransaction) -> Result<(BackupConfig, Target), ApiError> {
+    if suspended(tx)? {
+        return Err(unavailable(SUSPENDED));
+    }
     let row = tx.get(CONFIG, &())?.ok_or_else(not_configured)?;
     let binding = tx
         .get(BINDING, &())?
