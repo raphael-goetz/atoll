@@ -44,6 +44,22 @@ remains available for isolated, empty candidates.
 
 Content releases, packs and configuration may change between the revisions.
 
+## Live content
+
+A group following a Kraken environment can use `strategy: live`. The
+[compatibility rules](content-delivery.md#which-changes-are-live) apply to
+the whole release. When the group needs a replacement, `rollout.reason`
+explains why. The same reason appears in `node.live` and on Studio's
+Releases page.
+
+Live batches reuse each instance ID, generation, connection and writer.
+There is no surge, drain or checkpoint. Each slot waits for an authenticated
+report of the target release from that generation, then for the usual
+health gates. The time limit starts with the batch. A rejection or failed
+gate requests the previous pin on every started slot. A canceled update
+can already be queued on a server, so the rollback also waits for fresh
+confirmation. The replacement procedures below apply to the other strategies.
+
 ## Batches
 
 Replicas are ordered round robin across hosts. The first `settings.canary`

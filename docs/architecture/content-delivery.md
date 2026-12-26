@@ -1,8 +1,7 @@
 # Content on deployed servers
 
 A Kraken release reaches the servers of a network in three steps. Each
-step keeps the existing guarantee that a process runs exactly one
-immutable set of inputs.
+server runs one complete, immutable set of inputs at a time.
 
 1. **Follow.** A group can follow a Kraken environment
    (`group.content.set`). The installation's controller checks every five
@@ -10,25 +9,82 @@ immutable set of inputs.
    serving revision's `content_release`. If it does, the controller
    builds and publishes the release's Java pack when it has fonts, HUDs,
    blocks, items or sounds, publishes a template revision with that pin through `template.publish`
-   and starts a rolling deploy with `group.rollout.begin`, both with the
+   and starts a rollout with `group.rollout.begin`, both with the
    normal review and audit path. An automatic build writes a `pack.build`
    and a `pack.publish` audit entry for the release. Both name the account
    that published or rolled back, with principal kind `local` and request
    surface `automatic`. Publish, promote and rollback all move the
    environment's head, so they all reach the group the same way. The
    bundled lobby of `atoll up` follows `dev` from its first start.
-2. **Provision.** Before an instance starts, its node asks control for the
+2. **Provision.** Before a start or a live update, the node asks control for the
    assignment's release (`node.content`). Control projects the release for
    one server consumer and hands back a sealed Kraken snapshot. The node
    feeds it to the Kraken SDK, which requests every missing artifact. The
    node fetches each one with `node.artifact`, its existing bounded fetch,
    and the SDK verifies and stages the release in the instance's data
    directory. When the release has a staged Java build, the node also stores its manifest and registry under `items/`.
-3. **Load.** The node writes a `[content]` section (consumer, environment,
+3. **Load.** For a new process the node writes a `[content]` section (consumer, environment,
    projection) and, with items, an `[items]` section (release, manifest
    pin) into the instance's `atoll.toml`. The server restores the view
    from local files and checks that it is exactly the release its runtime
-   link assigns. It never talks to control.
+   link assigns. For a live update the monitor sends the same pins on
+   that link. The server never talks to control.
+
+## Which changes are live
+
+The [rollout decision](../../crates/atoll-control/src/rollout/reload.rs)
+compares both complete releases for a group following an environment.
+Every running replica must already serve the previous pin and advertise
+`content.reload`. All changes must qualify. If one needs replacement, the
+whole revision goes through the usual surge or writer restart.
+
+| Change | Boundary |
+| --- | --- |
+| Messages, menus and their actions, fonts and HUDs | Live. Open menus close and existing HUD layers redraw. |
+| Item definitions, including additions, removals and model changes | Live with the same base material and schema. An incompatible saved count or wear stays inert until a definition can hold it. |
+| Recordings, sound settings and emitter placements | Live. Changing a sound key needs replacement because block effects keep the key. |
+| A placed furniture kind | Only seat heights change live. The next use reads the new height. |
+| A mob kind | Only drops change live. Each death uses the current table once. |
+| NPCs and holograms | Existing NPCs can change names, translations, dialogue and click actions. Non-clickable holograms can change text and translations. Clickable ones can change their action. Geometry, skins and placements stay fixed. |
+| Resource pack from a compatible edit | Per player after application. Previously applied, identical pack bytes require no new offer. |
+| Block definitions or state allocations, actor rigs, spawn rules, recipes, independent action rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. |
+| Match servers, game components and map bindings | Use the existing deployment and match boundaries. A running match retains its release and pack. |
+
+First deployment, manual pin changes, schema changes, altered compatibility
+requirements or release artifacts, other template changes and a
+generation-based disconnect limit also use replacement. Building a new
+Java pack alongside a release is separate from changing artifacts embedded
+in the release. A failed build blocks publication to servers before rollout.
+
+## The live boundary
+
+1. Control keeps the acknowledged assignment intact. Only the owning
+   node gets the proposed pin in its work and permission to fetch those
+   artifacts. The node stages at most one transfer per generation and
+   publishes a complete instruction by atomic rename. The monitor checks
+   the instance, generation and expected pin before offering it.
+2. The [server supervisor](../../crates/atoll-server/src/reload.rs)
+   verifies the cache and Java build and compiles one pending snapshot
+   outside simulation. A superseded result is discarded. The supervisor
+   must still have the same instruction before it queues one command.
+3. At a tick boundary the command checks capabilities and the active
+   release. If a placement, save or menu operation is busy it yields the
+   intact candidate for another boundary. Fallible checks finish before
+   the first registry changes. The menu state fences clicks and preserves
+   cooldowns. The ordered actions switch items, block views, mob rewards,
+   actor visibility, HUDs, sounds and furniture. Existing entities keep
+   their identities. Earlier menu and dialogue answers cannot run new actions.
+4. An authenticated heartbeat advances the assignment and the rollout
+   together. `instance.list` and the proxy use the confirmed pin. The
+   server's row in `kraken.consumer.list` identifies the generation and
+   applied release. `node.live` includes the rollout under `reload`.
+   The proxy [handles pack changes per connection](pack-hosting.md#declining-during-play).
+
+The boundary is per server. Other replicas can still be preparing or
+waiting for their batch. A rejected candidate leaves the old snapshot
+active. A failed health gate after activation sends the old release back
+to every started slot, including one whose reply may still be in flight.
+Restoring and publishing an older release uses the same decision again.
 
 ## Where the policy lives
 
@@ -97,9 +153,9 @@ A group stops following in two cases:
 
 Following is refused for a group in an environment that needs staff approval
 for its rollouts, because the controller cannot give that approval. A group
-with writable worlds needs `accept_replacement`: each publication stops its
-servers and starts them again in place, and no checkpoint is restored on a
-rollback. `group.create` can set `follow` in the same change.
+with writable worlds needs `accept_replacement` because an incompatible
+publication stops its servers and starts them again in place. A rollback
+leaves the world intact. `group.create` can set `follow` in the same change.
 
 Kraken retention never collects a release that a group is pinned to, rolls
 to or would roll back to, or that an instance still runs. The same holds for
@@ -136,7 +192,11 @@ server does not become ready.
   the recorded settings and reuses it, so a restart works while control is
   unreachable. Only when the record has no Java build does the node ask
   control once whether there is one now.
-- **Short control failure:** the instance stays in `preparing` and the node
+- **Live cache recovery.** Each candidate has its own directory under
+  `kraken-live-v1` in the instance data. A later generation verifies the
+  exact assigned cache again, even if a different transfer was interrupted.
+  Staging retains the running and proposed caches and prunes earlier ones.
+- **Short control failure on startup.** The instance stays in `preparing` and the node
   repeats the transfer until `startup_ms` has passed. Then the instance
   fails and restarts within the restart limit. Transfers run beside
   the supervision loop, so a slow download delays no heartbeats. One transfer
@@ -161,7 +221,7 @@ at a phase change. The proxy also waits up to a second for the next heartbeat
 before it gives up on a lobby that a player is just entering. Game servers get
 no such wait.
 
-During a rollout the proxy moves players off an old lobby to one with another
+During a replacement the proxy moves players off an old lobby to one with another
 release. It compares releases and does not know which one is the target, so a
 player can need one move more than necessary when:
 

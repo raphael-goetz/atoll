@@ -51,8 +51,10 @@ download or a timeout depends on whether the pack is required.
 
 Before play, while somebody joins or changes servers, declining a required
 pack disconnects them. The packs of Kraken releases are required. A group
-that follows an environment never changes the release of a running server:
-the rollout moves players to new servers, and they get the offer there.
+that follows an environment can [switch a release in play](content-delivery.md#which-changes-are-live).
+The proxy offers changed packs on the existing connection. When the digest
+stays the same it carries the successful application forward to the new
+release without another push.
 
 ## Remote clients
 
