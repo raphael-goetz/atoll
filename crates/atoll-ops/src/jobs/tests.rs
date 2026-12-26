@@ -42,7 +42,9 @@ impl JobOperation for Demo {
         })
     }
 
-    fn step(&self, _: &Context, input: &Input, checkpoint: Value) -> Result<Step, ApiError> {
+    fn step(&self, ctx: &Context, input: &Input, checkpoint: Value) -> Result<Step, ApiError> {
+        // What a menu may name has to be known in a job too.
+        assert!(ctx.service::<crate::Changes>()?.0.contains_key(Self::NAME));
         if checkpoint.is_null() {
             return Ok(Step::Progress {
                 percent: 40,

@@ -589,6 +589,8 @@ impl Registry {
                 .workers
                 .get(record.job.operation.as_str())
                 .ok_or_else(internal)?;
+            // A step checks the actions of menus like an operation does.
+            let ctx = ctx.with_service(self.changes());
             claim.run(store, || worker(store, &claim, ctx))
         });
         if let Err(error) = result {
