@@ -191,7 +191,23 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
             Class::Timing,
             process["missed_deadlines"].as_f64(),
         );
+        for (metric, field) in [
+            ("content_p50_ms", "p50_ms"),
+            ("content_p95_ms", "p95_ms"),
+            ("content_p99_ms", "p99_ms"),
+        ] {
+            let value = percentile(&process["content"], field);
+            add(name, metric, Class::Timing, value);
+        }
+        let figures = &process["figures"];
+        for (metric, field) in [
+            ("displays", "displays"),
+            ("updates_per_display_second", "updates_per_display_second"),
+        ] {
+            add(name, metric, Class::Work, figures[field].as_f64());
+        }
         for (metric, group, field) in [
+            ("figure_packets_per_ps", "figures", "packets"),
             ("packets_encoded_per_ps", "work", "packets_encoded"),
             ("compressions_per_ps", "work", "compressions"),
             ("bytes_compressed_per_ps", "work", "bytes_compressed"),
@@ -246,6 +262,9 @@ const SKIPPED: f64 = 0.02;
 
 /// Busy share of the driver's threads above which it slows the load.
 const DRIVER_BUSY: f64 = 0.8;
+
+/// Share of the ticks whose content time was read.
+const CONTENT_TICKS: f64 = 0.95;
 
 /// Every reason why a record cannot be compared: a load that did not happen
 /// looks cheap, and times from a machine whose clock jumps mean nothing. A
@@ -328,6 +347,23 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
         found.push(format!(
             "{undecoded:.0} of {packets:.0} play packets did not decode"
         ));
+    }
+    if let Some(wanted) = record["expected_displays"].as_f64() {
+        for process in record["processes"].as_array().into_iter().flatten() {
+            let shown = low(&process["figures"]["displays"]);
+            if shown != wanted {
+                found.push(format!(
+                    "the bots saw {shown:.0} displays of figures instead of {wanted:.0}"
+                ));
+            }
+            let read = low(&process["content"]["ticks"]);
+            let ticks = high(&process["ticks"]["ticks"]);
+            if read < ticks * CONTENT_TICKS {
+                found.push(format!(
+                    "the content time of {read:.0} of {ticks:.0} ticks was read"
+                ));
+            }
+        }
     }
     let mut servers = 0;
     for process in record["processes"].as_array().into_iter().flatten() {
@@ -906,12 +942,13 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
     let above = records
         .iter()
         .flat_map(|record| record["processes"].as_array().into_iter().flatten())
-        .filter_map(|process| process["ticks"]["above_ms"].as_f64())
+        .flat_map(|process| [&process["ticks"], &process["content"]])
+        .filter_map(|histogram| histogram["above_ms"].as_f64())
         .fold(0.0, f64::max);
     if above > 0.0 {
         let _ = writeln!(
             text,
-            "`above` stands for longer than {above:.0} ms, the last bound of the tick histogram.\n"
+            "`above` stands for longer than {above:.0} ms, the last bound of the histogram.\n"
         );
     }
     table(
@@ -952,6 +989,32 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
             ("Backend bytes in", "backend_bytes_in_per_ps", 0),
         ],
     );
+    if samples.keys().any(|key| key.metric == "displays") {
+        text.push_str(
+            "Content is the work of figures, scenes and content commands inside a tick. \
+             The budget is a p95 below 5 ms.\n\n",
+        );
+        table(
+            &mut text,
+            false,
+            &[
+                ("Content p50 ms", "content_p50_ms", 2),
+                ("Content p95 ms", "content_p95_ms", 2),
+                ("Content p99 ms", "content_p99_ms", 2),
+                ("Active displays", "displays", 0),
+                (
+                    "Updates per display and second",
+                    "updates_per_display_second",
+                    1,
+                ),
+                (
+                    "Figure packets per player-second",
+                    "figure_packets_per_ps",
+                    1,
+                ),
+            ],
+        );
+    }
     text.push_str(&load_table(all));
     let mut metrics: BTreeMap<(Class, &str), Spreads> = BTreeMap::new();
     for (key, (class, runs)) in &samples {
@@ -1457,6 +1520,24 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn figures_that_nobody_saw_refuse_the_record() -> Result<()> {
+        let mut record = crate::record::sample::figures(60_000);
+        assert_eq!(faults(&record), Vec::<String>::new());
+        let text = summary(std::slice::from_ref(&record))?;
+        // 150 updates of every display in 15 seconds.
+        assert!(text.contains("| 60000 | 10.0 | 3.0 |"), "{text}");
+        let missing = crate::record::sample::figures(48_000);
+        let reason = faults(&missing).join("; ");
+        assert_eq!(
+            reason,
+            "the bots saw 48000 displays of figures instead of 60000"
+        );
+        record["processes"][0]["content"]["ticks"] = json!(200);
+        assert!(faults(&record)[0].starts_with("the content time of 200 of 300 ticks"));
         Ok(())
     }
 

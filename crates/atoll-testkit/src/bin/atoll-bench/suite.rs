@@ -27,12 +27,24 @@ pub(crate) const DISTROS: [&str; 7] = [
     "atoll-proxy",
 ];
 
+/// Scenarios of `--suite figures`: the same lobby with and without figures.
+pub(crate) const FIGURES: [&str; 2] = ["figures", "figures-none"];
+
+/// Animated figures in a scenario, or `None` where they are not the subject.
+pub(crate) fn figures(scenario: &str) -> Option<usize> {
+    match scenario {
+        "figures" => Some(crate::figures::FIGURES),
+        "figures-none" => Some(0),
+        _ => None,
+    }
+}
+
 /// Arena grid of the suite. It is sized for the largest bot count, so the
 /// first 20 bots stand at the same places whether or not 80 more follow.
 pub(crate) const GRID_BOTS: usize = 100;
 
 /// Feet height on the superflat preset: bedrock at -64, grass at -61.
-const FEET: i32 = -60;
+pub(crate) const FEET: i32 = -60;
 
 /// Chunks around the origin in the published floor. The widest bot route plus
 /// the lobby's and arena's view distance of 6 stays inside.
@@ -82,6 +94,11 @@ pub(crate) fn profile(scenario: &str) -> Option<Profile> {
     Some(match scenario {
         // A hub: strolling, jumping and standing around, no combat.
         "lobby" => base,
+        // The same players around the figures, and without them.
+        "figures" | "figures-none" => Profile {
+            max_bots: GRID_BOTS,
+            ..base
+        },
         // A match: mostly fighting at arm's length.
         "arena" => Profile {
             distro: "arena",

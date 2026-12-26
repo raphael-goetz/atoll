@@ -12,6 +12,7 @@ default = ["atoll-pumpkin/full"]
 
 [dependencies]
 anyhow.workspace = true
+atoll-model.workspace = true
 atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false }
 atoll-wire.workspace = true
 md5.workspace = true
@@ -30,7 +31,6 @@ atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
-atoll-model.workspace = true
 atoll-moderation.workspace = true
 atoll-observe.workspace = true
 atoll-ops.workspace = true

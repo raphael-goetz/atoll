@@ -78,7 +78,11 @@ fn stats_span(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> Option<f6
 /// Quantiles of a cumulative histogram's change between two scrapes. One that
 /// falls above the last bound is null, and `above_ms` names that bound: how much
 /// longer it took is not known.
-fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -> Option<Value> {
+pub(crate) fn quantiles(
+    a: &BTreeMap<String, f64>,
+    b: &BTreeMap<String, f64>,
+    name: &str,
+) -> Option<Value> {
     let prefix = format!("{name}_bucket{{le=\"");
     let mut buckets: Vec<(f64, f64)> = b
         .iter()
@@ -189,6 +193,8 @@ pub(crate) struct Observation<'a> {
     pub(crate) idle: Option<&'a Idle>,
     /// Threads that ran the bots.
     pub(crate) driver_threads: usize,
+    /// Displays that the bots should see together, where figures are the subject.
+    pub(crate) displays: Option<usize>,
     pub(crate) players: Players,
     pub(crate) expected: Vec<(&'static str, Expected)>,
     pub(crate) reports: BTreeMap<String, String>,
@@ -276,6 +282,23 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
             entry["missed_deadlines"] =
                 json!(delta(a, b, "atoll_tick_missed_deadlines_total") * scale);
         }
+        if seen.displays.is_some() {
+            let gauge = |file: &BTreeMap<String, f64>, key| file.get(key).copied();
+            // A server without figures has no such line.
+            let displays = |file| gauge(file, "atoll_actor_displays").unwrap_or(0.0);
+            let shown = displays(a).min(displays(b));
+            let updates = delta(a, b, "atoll_actor_display_updates_total") * scale;
+            entry["content"] = json!(quantiles(a, b, "bench_tick_content_seconds"));
+            entry["figures"] = json!({
+                "count": gauge(b, "atoll_actors"),
+                "bones": gauge(b, "atoll_actor_bones"),
+                "displays": shown,
+                "updates": updates,
+                "updates_per_display_second":
+                    (shown > 0.0).then(|| updates / shown / seconds),
+                "packets": delta(a, b, "atoll_actor_packets_total") * scale,
+            });
+        }
         if a.contains_key("atoll_proxy_client_packets_out_total") {
             let d = |key: &str| delta(a, b, key) * scale;
             let delivered = d("atoll_proxy_client_packets_out_total")
@@ -359,6 +382,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         "session_switches": players.switches,
         "session_switch_failures": players.switch_failures,
         "driver": { "cores": driver / seconds, "threads": seen.driver_threads },
+        "expected_displays": seen.displays,
         "total_cpu_ms_per_player_second": total_cpu,
         "processes": processes,
         "bots_read": bots_read,
@@ -523,6 +547,7 @@ pub(crate) mod sample {
             window(cpu, packets),
             window(cpu, packets),
             vec![server],
+            None,
         )
     }
 
@@ -559,7 +584,36 @@ pub(crate) mod sample {
                 ticks: Ticks::None,
             },
         ];
-        observe("a", 1, with_proxy(), with_proxy(), processes)
+        observe("a", 1, with_proxy(), with_proxy(), processes, None)
+    }
+
+    /// A window of 50 bots around 100 figures of 12 bones.
+    pub(crate) fn figures(displays: u64) -> Value {
+        let mut snapshots = window(2.0, 30_000);
+        for (index, snapshot) in snapshots.iter_mut().enumerate() {
+            let last = index as u64;
+            let text = format!(
+                "atoll_actors 100\natoll_actor_bones 1200\natoll_actor_displays {displays}\n\
+                 atoll_actor_display_updates_total {}\natoll_actor_packets_total {}\n\
+                 bench_tick_content_seconds_bucket{{le=\"0.004\"}} {}\n\
+                 bench_tick_content_seconds_bucket{{le=\"+Inf\"}} {}\n\
+                 bench_tick_content_seconds_sum {}\n",
+                last * displays * 150,
+                last * 900,
+                last * 300,
+                last * 300,
+                last,
+            );
+            snapshot.metrics[0].extend(parse_prometheus(&text));
+        }
+        let server = Process {
+            name: "server".into(),
+            ticks: Ticks::Counted,
+        };
+        let quiet = window(2.0, 30_000);
+        let mut record = observe("a", 1, snapshots, quiet, vec![server], Some(60_000));
+        record["scenario"] = json!("figures");
+        record
     }
 
     fn observe(
@@ -568,6 +622,7 @@ pub(crate) mod sample {
         [first, last]: [Snapshot; 2],
         mut quiet: [Snapshot; 2],
         processes: Vec<Process>,
+        displays: Option<usize>,
     ) -> Value {
         for snapshot in &mut quiet {
             snapshot.usage[0].rss_kib = 80 * 1024;
@@ -596,6 +651,7 @@ pub(crate) mod sample {
             last: &last,
             idle: Some(&idle),
             driver_threads: 4,
+            displays,
             players: Players {
                 seconds: 300.0,
                 fewest: 20,

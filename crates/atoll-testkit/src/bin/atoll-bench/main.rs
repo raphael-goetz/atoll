@@ -16,6 +16,7 @@
 mod baseline;
 mod bots;
 mod cpus;
+mod figures;
 mod prepared;
 mod procs;
 mod record;
@@ -49,11 +50,14 @@ atoll-bench: play-like CPU benchmark
 
 Options (defaults in brackets):
   --suite NAME         distros: every server distro and the proxy, with the
-                       settings of the committed baseline. Other options
-                       override single settings
+                       settings of the committed baseline.
+                       figures: 100 animated figures seen by 50 bots, and the
+                       same without figures. Other options override single
+                       settings
   --scenarios LIST     lobby, arena, build, survival, survival-terrain, dev,
                        atoll, atoll-proxy, paper, velocity, velocity-fast
-                       (Velocity at Atoll's compression level)
+                       (Velocity at Atoll's compression level), figures,
+                       figures-none
                        [atoll,atoll-proxy]
   --bots LIST          bot counts, ascending. A suite adds bots to the running
                        processes, other runs start new ones per count [20,100]
@@ -64,7 +68,7 @@ Options (defaults in brackets):
   --run LABEL          names this full run in the results [1]
   --idle SECS          measure the processes without players first [0, suite 3]
   --warmup SECS        load before measuring [20, suite 12]
-  --duration SECS      measured window, at least 60 with Paper [60, suite 12]
+  --duration SECS      measured window, at least 60 with Paper [60, distros 12]
   --mix LIST           role weights for the scenarios without their own
                        [walk=30,sprint=15,jump=15,fight=30,idle=10]
   --chat-every SECS    mean seconds between chat messages per bot, 0 = off [30]
@@ -191,7 +195,11 @@ impl Args {
         if let Some(at) = words.iter().position(|word| word == "--suite") {
             match words.get(at + 1).map(String::as_str) {
                 Some("distros") => args.distros(),
-                other => bail!("unknown suite {}, use distros", other.unwrap_or("")),
+                Some("figures") => args.figures(),
+                other => bail!(
+                    "unknown suite {}, use distros or figures",
+                    other.unwrap_or("")
+                ),
             }
             words.drain(at..at + 2);
         }
@@ -304,6 +312,14 @@ impl Args {
         self.warmup = 12;
         self.duration = 12;
         self.arena_spacing = 16.0;
+    }
+
+    /// Settings of the run with 100 figures and 50 bots.
+    fn figures(&mut self) {
+        self.distros();
+        self.scenarios = suite::FIGURES.map(String::from).to_vec();
+        self.bots = vec![50];
+        self.duration = 60;
     }
 
     /// Everything that changes the load or the window. Two runs with different
@@ -556,6 +572,30 @@ fn paper(args: &Args, dir: &Path, name: &str, rcon_port: u16) -> Result<Proc> {
 async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) -> Result<Topology> {
     let base = args.port_base;
     let local = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if let Some(figures) = suite::figures(scenario) {
+        let program = std::env::current_exe()?;
+        let floor = floor.context("this scenario needs the published floor")?;
+        let mut server = Proc::spawn(
+            "server",
+            &program,
+            &figures::arguments(&dir.join("server-data"), base + 1, figures, floor),
+            dir,
+            Some(dir.join("server.prom")),
+        )?;
+        server.server = true;
+        procs::wait_port(base + 1, Duration::from_secs(60)).await?;
+        return Ok(Topology {
+            procs: vec![server],
+            entry: local(base + 1),
+            servers: Vec::new(),
+            arena_server: None,
+            lenient: false,
+            software: json!({ "atoll-bench": {
+                "version": args.revision,
+                "binary": prepared::digest(&program)?,
+            } }),
+        });
+    }
     if let Some(profile) = suite::profile(scenario) {
         let body = profile.config(floor)?;
         if profile.operators {
@@ -789,7 +829,8 @@ async fn steps(
         None
     };
     let most = counts.last().copied().unwrap_or(0);
-    let grid = if args.suite {
+    // Figures stand in the middle, so their bots stay as close as they fit.
+    let grid = if args.suite && suite::figures(scenario).is_none() {
         most.max(suite::GRID_BOTS)
     } else {
         most
@@ -1000,6 +1041,7 @@ async fn measure(
         last: &last,
         idle,
         driver_threads: args.driver_threads(),
+        displays: suite::figures(scenario).map(|count| count * figures::BONES * bots),
         players,
         expected: bots::expected(roles, load, seconds).to_vec(),
         reports,
@@ -1110,7 +1152,14 @@ const DRIVER_THREADS: usize = 4;
 const OWN_CPUS_THREADS: usize = 8;
 
 fn main() -> Result<()> {
-    let args = Args::parse(std::env::args().skip(1))?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((figures::COMMAND, rest)) = words
+        .split_first()
+        .map(|(word, rest)| (word.as_str(), rest))
+    {
+        return figures::serve(rest);
+    }
+    let args = Args::parse(words.into_iter())?;
     if let Some(cpus) = args.cpus.as_ref().filter(|_| args.results.is_empty()) {
         // Afterwards this process sees only the CPUs of the bots.
         procs::machine();
@@ -1258,6 +1307,17 @@ mod tests {
         std::fs::write(release.path().join("atoll-proxy"), "changed")?;
         records.extend(rounds(&args, "atoll-proxy", true)?);
         assert!(baseline::summary(&records).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_figures_suite_compares_two_runs() -> Result<()> {
+        let args = parse("--suite figures")?;
+        assert_eq!(args.scenarios, ["figures", "figures-none"]);
+        assert_eq!(args.sessions("figures"), [vec![50]]);
+        assert_eq!((args.duration, args.repeat), (60, 3));
+        assert_eq!(suite::figures("figures"), Some(100));
+        assert_eq!(suite::figures("lobby"), None);
         Ok(())
     }
 
